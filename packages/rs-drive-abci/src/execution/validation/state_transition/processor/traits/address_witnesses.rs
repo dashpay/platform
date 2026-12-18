@@ -7,7 +7,7 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::authorization::{
     declared_verification_operations, AddressInputDeclaration, ExecutionInput,
-    StateTransitionAuthorization,
+    StateTransitionAuthorization, TransitionForm,
 };
 use dpp::address_funds::{AddressPublicKey, AddressWitnessVerificationOperations, PlatformAddress};
 use dpp::consensus::basic::state_transition::TransitionOverMaxInputsError;
@@ -142,7 +142,7 @@ pub(crate) fn validate_address_witnesses(
             // The legacy form is its own authorization, and execution reads it without its
             // witnesses, as generation 1 of the processing does
             AddressWitnessesToCheck::LegacyForm(state_transition) => validate_address_witnesses_v2(
-                &ExecutionInput::from_legacy_form(state_transition, platform_version)?,
+                &ExecutionInput::from_legacy_form(state_transition, 0, platform_version)?,
                 state_transition,
                 drive,
                 transaction,
@@ -255,9 +255,12 @@ fn validate_address_witnesses_v2(
         execution_context,
         platform_version,
     )?;
-    // The length of the signable bytes as they are signed: a shielded bundle keeps the shape
-    // of its witness in the execution input
-    let signable_bytes_len = state_transition.signable_bytes()?.len();
+    let signable_bytes_len = match execution_input.form() {
+        // A legacy shield signs its bundle witness. Execution zeroes its bytes
+        // but preserves their encoded length, so the signed length is unchanged.
+        TransitionForm::Legacy => state_transition.signable_bytes()?.len(),
+        TransitionForm::Split => execution_input.split_transaction_len()?,
+    };
     if declarations.len() != inputs.len() {
         // The error the verification of the witnesses gives
         return Ok(SimpleConsensusValidationResult::new_with_error(

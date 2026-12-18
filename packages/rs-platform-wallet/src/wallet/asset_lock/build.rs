@@ -2,13 +2,17 @@
 
 use crate::broadcaster::TransactionBroadcaster;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::RwLockReadGuard;
 
-use crate::changeset::ShieldedRecipientRaw;
+use crate::changeset::{AssetLockRecipient, ShieldedRecipientRaw};
 use dashcore::Address as DashAddress;
-use dashcore::{OutPoint, Transaction, TxOut};
+use dashcore::{OutPoint, ScriptBuf, Transaction, TxOut};
+use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::{ChildIndex, DerivationPath};
+use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::ExtendedPubKeySigner;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::{
@@ -23,29 +27,42 @@ use key_wallet::wallet::Wallet;
 
 use crate::changeset::{
     AccountAddressPoolEntry, AccountRegistrationEntry, AssetLockChangeSet, PersistenceCapabilities,
-    PlatformWalletChangeSet,
+    PersistenceError, PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::core::{InBroadcastPin, CORE_FEE_RATE_DUFFS_PER_KB};
+use crate::wallet::core::{InBroadcastPin, WalletGeneration, CORE_FEE_RATE_DUFFS_PER_KB};
+use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::funding_account::funding_account_type;
 use super::manager::AssetLockManager;
+use super::top_up_floor::min_top_up_duffs;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationState};
+
+/// A funding address handed back in memory, located for clearing its stored
+/// used mark.
+struct ReleasedFundingAddress {
+    account_type: AccountType,
+    pool_type: AddressPoolType,
+    index: u32,
+    address: DashAddress,
+}
 
 /// Callback that receives the outpoint of an asset lock built for a
 /// [`AssetLockFunding::FromWalletBalance`](super::AssetLockFunding::FromWalletBalance),
 /// [`AssetLockFunding::DrainAccountBalance`](super::AssetLockFunding::DrainAccountBalance) or
-/// [`AssetLockFunding::DrainWalletBalance`](super::AssetLockFunding::DrainWalletBalance) request.
-/// It runs synchronously once the transaction is signed, before the lock's row is persisted or the
-/// lock is broadcast. A caller that watches persisted lock rows uses it to tell its own new lock
-/// apart from rows the wallet re-inserts during recovery; it must record the outpoint before
-/// returning, durably if that distinction has to survive a restart. The ordering covers persisted
-/// rows only, and only for calls that pass an observer: a fresh lock from a call that passes none
-/// (identity registration and top-up, a generic funded proof, a wallet drain over FFI) also appears
-/// as a row nobody reported.
+/// [`AssetLockFunding::DrainWalletBalance`](super::AssetLockFunding::DrainWalletBalance) request. It runs synchronously
+/// once the transaction is signed, before the lock's row is persisted or the
+/// lock is broadcast. A caller that watches persisted lock rows uses it to
+/// tell its own new lock apart from rows the wallet re-inserts during
+/// recovery; it must record the outpoint before returning, durably if that
+/// distinction has to survive a restart. The ordering covers persisted rows
+/// only, and only for calls that pass an observer: a fresh lock from a call
+/// that passes none (identity registration, the managed identity top-up, a
+/// generic funded proof, a wallet drain over FFI) also appears as a row
+/// nobody reported.
 ///
 /// It runs while the wallet serializes asset-lock builds, so it must not
 /// block and must not call back into the wallet: another build would wait
@@ -55,17 +72,35 @@ use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationSt
 ///   `DrainAccountBalance`) the lock is tracked in memory first, so
 ///   in-memory listings can show it just before the callback runs, and its
 ///   row is queued best-effort afterwards. The callback does not run when
-///   the wallet is gone at tracking. A lock whose broadcast then fails is
-///   removed again after a definite rejection; otherwise it stays tracked
-///   and can be resumed by its outpoint (a resume may then find it already
-///   consumed). Both hold in memory; on disk they hold only when the
-///   best-effort row store or removal succeeded, so after a restart a
-///   failed store can leave no row for a broadcast lock, or the row of a
-///   removed one.
+///   the wallet is gone at tracking. A broadcaster rejection is not by
+///   itself the verdict: the lock is removed again only if its `Built` row
+///   is still there to remove. If a concurrent resume has claimed or
+///   advanced the row, the wallet keeps it and its inputs reserved and the
+///   call fails with [`PlatformWalletError::TransactionBroadcastUnconfirmed`],
+///   so callers go by the wallet's returned error, not the broadcaster's.
+///   Once removed, only an unbound identity top-up recording the identity
+///   it pays (below) has that removal made durable; every other lock's
+///   removal is queued best-effort and the call fails with
+///   [`PlatformWalletError::TransactionBroadcast`], so a lost removal can
+///   let its row come back after a restart (#6308). After any other
+///   failure the lock stays tracked and can be resumed by its outpoint (a
+///   resume may then find it already consumed).
+///   A failed best-effort row store can leave no row for a broadcast lock
+///   after a restart.
 /// - For a wallet drain (`DrainWalletBalance`) the callback runs before the
 ///   row is stored durably and before the lock is tracked. If that store
 ///   fails, the lock is not tracked and is recovered by resuming the drain
 ///   with the same operation UUID, not by its outpoint.
+/// - For a lock whose row records its recipient durably (an unbound identity
+///   top-up, or a shielded funding on a backend that records shielded
+///   recipients) the callback likewise runs before the row is stored and
+///   flushed and before the lock is tracked. If that store fails, the row's
+///   removal is stored behind it: once that removal is durable the inputs are
+///   released and the call fails with
+///   [`PlatformWalletError::AssetLockAbandonedBeforeSend`], and nothing was
+///   sent; otherwise the row may come back after a restart, the inputs stay
+///   reserved, and the call fails with
+///   [`PlatformWalletError::TransactionBroadcastUnconfirmed`].
 ///
 /// It does not run for [`AssetLockFunding::FromExistingAssetLock`](super::AssetLockFunding::FromExistingAssetLock) (a resumed
 /// drain included), whose outpoint the caller already holds, nor when the
@@ -81,7 +116,7 @@ pub enum AssetLockBuildAmount {
     /// [`Self::Exact`] that refuses a build whose miner fee is above `max_fee_duffs`: the fee the
     /// caller showed and the user approved. Coin selection decides the inputs, so the fee is known
     /// only once the lock is built. The funded pipeline
-    /// ([`AssetLockManager::broadcast_funded_asset_lock_with_funding`] and the flows on it)
+    /// ([`AssetLockManager::broadcast_funded_asset_lock_tracked`] and the flows on it)
     /// abandons an over-ceiling build before it is tracked or broadcast, with its reservation
     /// released ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). The build-only
     /// [`AssetLockManager::build_asset_lock_transaction_with_funding`], whose result carries no
@@ -106,6 +141,62 @@ pub enum AssetLockBuildAmount {
         /// release and nothing reaches the wire. `None` skips the check.
         minimum_lock_duffs: Option<u64>,
     },
+}
+
+/// Hold a top-up lock (bound or unbound) to Platform's top-up minimum
+/// ([`min_top_up_duffs`]) wherever it is built, before anything is selected,
+/// reserved or broadcast: Core accepts a smaller lock, but Platform refuses to
+/// top up from it, stranding its funds. An exact amount below the minimum is
+/// refused, with or without a fee ceiling; a drain gets it as its floor, which the build enforces on the
+/// built lock's value. Other funding types pass through unchanged.
+fn hold_top_up_to_minimum(
+    funding_type: AssetLockFundingType,
+    amount: AssetLockBuildAmount,
+) -> Result<AssetLockBuildAmount, PlatformWalletError> {
+    if !matches!(
+        funding_type,
+        AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound
+    ) {
+        return Ok(amount);
+    }
+    let min_duffs = min_top_up_duffs()?;
+    match amount {
+        AssetLockBuildAmount::Exact(duffs)
+        | AssetLockBuildAmount::ExactWithFeeCeiling {
+            amount_duffs: duffs,
+            ..
+        } if duffs < min_duffs => Err(PlatformWalletError::InvalidParameter(format!(
+            "a top-up of {duffs} duffs is below the minimum top-up asset-lock balance of \
+                 {min_duffs} duffs"
+        ))),
+        AssetLockBuildAmount::DrainAll { minimum_lock_duffs } => {
+            Ok(AssetLockBuildAmount::DrainAll {
+                minimum_lock_duffs: Some(minimum_lock_duffs.unwrap_or(0).max(min_duffs)),
+            })
+        }
+        amount => Ok(amount),
+    }
+}
+
+/// Proof that the caller holds `generation`'s lifecycle gate
+/// ([`WalletGeneration::payment_guard`]) for the whole call, so the builder
+/// sends under that permit instead of taking another.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldLifecycleGate<'a> {
+    generation: &'a Arc<WalletGeneration>,
+    _permit: &'a RwLockReadGuard<'a, ()>,
+}
+
+impl<'a> HeldLifecycleGate<'a> {
+    pub(crate) fn new(
+        generation: &'a Arc<WalletGeneration>,
+        permit: &'a RwLockReadGuard<'a, ()>,
+    ) -> Self {
+        Self {
+            generation,
+            _permit: permit,
+        }
+    }
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
@@ -181,7 +272,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// is released again before returning — there is no dispatch here to keep it alive, and a fence
     /// with no settler behind it would hold these inputs against every later build for the life of
     /// the process. The reservation is left held exactly as before. The internal funded pipeline
-    /// ([`Self::broadcast_funded_asset_lock_with_funding`]) takes the fenced form instead and
+    /// ([`Self::broadcast_funded_asset_lock_tracked`]) takes the fenced form instead and
     /// carries the pin through to its own broadcast.
     ///
     /// The drain floor of [`AssetLockBuildAmount::DrainAll`] is judged on the
@@ -207,6 +298,29 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         ),
         PlatformWalletError,
     > {
+        // An unbound top-up lock pays only the identity its tracked row
+        // records, and this form tracks nothing: the lock would surface
+        // later, rebuilt from the chain, with no recipient. The funded
+        // pipeline builds those, recording the recipient first.
+        if funding_type == AssetLockFundingType::IdentityTopUpNotBound {
+            return Err(PlatformWalletError::InvalidParameter(
+                "an unbound identity top-up lock must record its recipient; build it through \
+                 the funded top-up, not the build-only API"
+                    .to_string(),
+            ));
+        }
+        // A drained top-up is held to Platform's minimum on the BUILT lock's
+        // value, which only the funded pipeline checks before handing the
+        // transaction on; this form returns it for the caller to broadcast.
+        if matches!(funding_type, AssetLockFundingType::IdentityTopUp)
+            && matches!(amount, AssetLockBuildAmount::DrainAll { .. })
+        {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a drained identity top-up lock must be held to the top-up minimum on its \
+                 built value; build it through the funded top-up, not the build-only API"
+                    .to_string(),
+            ));
+        }
         if let AssetLockBuildAmount::ExactWithFeeCeiling { .. } = amount {
             return Err(PlatformWalletError::InvalidParameter(
                 "a fee ceiling is enforced only by the funded asset-lock pipeline".to_string(),
@@ -249,6 +363,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         ),
         PlatformWalletError,
     > {
+        // Every top-up lock, whichever entry builds it: the funded pipeline,
+        // the funded-proof export and the build-only (signed-transaction)
+        // export all come through here.
+        let amount = hold_top_up_to_minimum(funding_type, amount)?;
         let (amount_duffs, drain) = match amount {
             AssetLockBuildAmount::Exact(v)
             | AssetLockBuildAmount::ExactWithFeeCeiling {
@@ -266,6 +384,21 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let (wallet, info) = wm
             .get_wallet_mut_and_info_mut(&self.wallet_id)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+
+        // Only on the generation this manager was created for. A caller can
+        // await (an identity lookup, a quote) between taking its handle and
+        // building, and the wallet can be removed and re-created under the
+        // same id meanwhile: the info found here would be the replacement's,
+        // and the pin below would be created on its generation, so the
+        // pre-broadcast generation check would pass and the stale handle would
+        // spend the replacement's funds. Checked before anything is derived,
+        // reserved or signed, under the write guard the pin is created under,
+        // so the generation cannot change in between.
+        if !Arc::ptr_eq(&info.generation, &self.generation) {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
 
         if funding_type == AssetLockFundingType::IdentityTopUp {
             self.ensure_identity_topup_account(wallet, info, identity_index, signer)
@@ -323,16 +456,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             })?;
 
         if let Some(outpoint) = info.generation.in_broadcast_conflict(&result.transaction) {
-            for funding_account in &result.funding_accounts {
-                if let Some(account) = info.core_wallet.accounts.funds_account(funding_account) {
-                    match result.reservation_token {
-                        Some(token) => {
-                            account.release_reservation_if_owner(&result.transaction, token)
-                        }
-                        None => account.release_reservation(&result.transaction),
-                    }
-                }
-            }
+            Self::release_discarded_build_inputs(
+                &mut info.core_wallet,
+                &result.transaction,
+                &result.funding_accounts,
+                result.reservation_token,
+            );
             if let AssetLockCreditKeys::Public(keys) = &result.keys {
                 if let Some((_, path)) = keys.first() {
                     Self::release_discarded_funding_index(
@@ -347,21 +476,39 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockCreditKeys;
-        let path = match result.keys {
-            AssetLockCreditKeys::Public(mut keys) => {
-                let (_pubkey, path) = keys.drain(..).next().ok_or_else(|| {
-                    PlatformWalletError::AssetLockTransaction(
-                        "Builder returned no credit-output keys".to_string(),
-                    )
-                })?;
-                path
-            }
+        let (credit_key, path) = match result.keys {
+            AssetLockCreditKeys::Public(mut keys) => keys.drain(..).next().ok_or_else(|| {
+                PlatformWalletError::AssetLockTransaction(
+                    "Builder returned no credit-output keys".to_string(),
+                )
+            })?,
             AssetLockCreditKeys::Private(_) => {
                 return Err(PlatformWalletError::AssetLockTransaction(
                     "Builder returned Private keys; signer-driven path expected Public".to_string(),
                 ));
             }
         };
+
+        // The credit output pays the pool's address at the index, and the
+        // lock is consumed on Platform with the key the signer derived at
+        // that index's path. A pool entry its index does not derive (a
+        // damaged stored or host row, from any loader) would fund a lock no
+        // wallet key can spend there: refused before anything is fenced or
+        // sent, its inputs released. The index stays used, so the next build
+        // takes the one after it.
+        let signed_for = ScriptBuf::new_p2pkh(&dashcore::PublicKey::new(credit_key).pubkey_hash());
+        if signed_for != funding_address.script_pubkey() {
+            Self::release_discarded_build_inputs(
+                &mut info.core_wallet,
+                &result.transaction,
+                &result.funding_accounts,
+                result.reservation_token,
+            );
+            return Err(PlatformWalletError::AssetLockTransaction(format!(
+                "the funding address {funding_address} is not the one its derivation path \
+                 {path} derives; nothing was sent, and the next asset lock uses the next address"
+            )));
+        }
 
         // Pin after fallible credit-key checks, still under the same manager write guard as
         // conflict detection. Earlier failure could strand an unexpiring fence; later
@@ -379,6 +526,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_pools,
             result.fee,
         ))
+    }
+
+    /// Release the inputs a discarded build reserved, before anything was
+    /// fenced or sent. The pooled build reserves in EVERY contributing
+    /// account's own set under the one owner token, so the release sweeps
+    /// `funding_accounts`, the same per-account idiom as
+    /// `release_reservation_after_rejected_broadcast`; accounts that supplied
+    /// nothing no-op.
+    fn release_discarded_build_inputs(
+        wallet_info: &mut ManagedWalletInfo,
+        transaction: &Transaction,
+        funding_accounts: &[AccountType],
+        reservation_token: Option<key_wallet::ReservationToken>,
+    ) {
+        for funding_account in funding_accounts {
+            if let Some(account) = wallet_info.accounts.funds_account(funding_account) {
+                match reservation_token {
+                    Some(token) => account.release_reservation_if_owner(transaction, token),
+                    None => account.release_reservation(transaction),
+                }
+            }
+        }
     }
 
     fn peek_next_funding_address(
@@ -469,30 +638,39 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(address)
     }
 
+    ///
+    /// Returns the address it released, for a caller that also clears the
+    /// stored mark ([`Self::hand_back_unsent_funding_index`]).
     fn release_discarded_funding_index(
         wallet_info: &mut ManagedWalletInfo,
         funding_type: AssetLockFundingType,
         identity_index: ChildIndex,
         path: &DerivationPath,
-    ) {
+    ) -> Option<ReleasedFundingAddress> {
         let account_type = funding_account_type(funding_type, identity_index);
         for mut account in wallet_info.accounts.all_accounts_mut() {
             if account.managed_account_type().to_account_type() != account_type {
                 continue;
             }
             for pool in account.managed_account_type_mut().address_pools_mut() {
-                let Some(address) = pool
+                let Some((address, index)) = pool
                     .addresses()
                     .values()
                     .find(|info| info.path == *path && info.is_used())
-                    .map(|info| info.address.clone())
+                    .map(|info| (info.address.clone(), info.index))
                 else {
                     continue;
                 };
                 pool.unmark_used(&address);
-                return;
+                return Some(ReleasedFundingAddress {
+                    account_type,
+                    pool_type: pool.pool_type(),
+                    index,
+                    address,
+                });
             }
         }
+        None
     }
 
     async fn ensure_identity_topup_account<S: ExtendedPubKeySigner>(
@@ -631,7 +809,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     fn persist_asset_lock_account_pools(
         &self,
         entries: Vec<AccountAddressPoolEntry>,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    ) -> Result<(), PersistenceError> {
         if entries.is_empty() {
             return Ok(());
         }
@@ -705,7 +883,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         account_index: u32,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
@@ -716,7 +894,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             account_index,
             funding_type,
             identity_index,
-            shielded_recipient,
+            recipient,
             signer,
             on_built,
             on_dispatch,
@@ -759,7 +937,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_account: AssetLockFundingAccount,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
@@ -770,7 +948,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             funding_account.account_index().get(),
             funding_type,
             identity_index,
-            shielded_recipient,
+            recipient,
             signer,
             on_built,
             on_dispatch,
@@ -786,7 +964,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         source_index: u32,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
@@ -798,7 +976,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 source_index,
                 funding_type,
                 identity_index,
-                shielded_recipient,
+                recipient,
                 signer,
                 None,
                 on_built,
@@ -811,6 +989,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((proof, path, out_point))
     }
 
+    #[cfg(test)]
     pub(crate) async fn broadcast_funded_asset_lock<S: ExtendedPubKeySigner>(
         &self,
         amount_duffs: u64,
@@ -831,6 +1010,40 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
+    /// [`Self::broadcast_funded_asset_lock`] for a caller that already holds
+    /// `held`'s generation lifecycle gate through the funding and what it
+    /// records after it, as `create_invitation` does until its invitation row
+    /// is saved. The send then runs under the caller's permit instead of
+    /// taking a second one: the gate is write-preferring, so a second take
+    /// fails once a teardown queues behind the caller's permit, and that
+    /// would leave the signed `Built` row for catch-up with nothing recorded
+    /// for it. The teardown waits for the caller instead.
+    pub(crate) async fn broadcast_funded_asset_lock_holding_gate<S: ExtendedPubKeySigner>(
+        &self,
+        amount_duffs: u64,
+        account_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        signer: &S,
+        held: HeldLifecycleGate<'_>,
+    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+        self.broadcast_funded_asset_lock_tracked_gated(
+            AssetLockBuildAmount::Exact(amount_duffs),
+            &ASSET_LOCK_FUNDING_SOURCES,
+            account_index,
+            funding_type,
+            identity_index,
+            None,
+            signer,
+            None,
+            None,
+            |_| {},
+            Some(held),
+        )
+        .await
+    }
+
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn broadcast_funded_asset_lock_with_funding<S: ExtendedPubKeySigner>(
         &self,
@@ -860,9 +1073,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         account_index: u32,
         minimum_lock_duffs: Option<u64>,
+        minimum_recipient_credits: Option<u64>,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         signer: &S,
         operation: &AssetLockOperationContext,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
@@ -876,9 +1090,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 account_index,
                 funding_type,
                 identity_index,
-                shielded_recipient,
+                recipient,
                 signer,
-                Some(operation),
+                Some((operation, minimum_recipient_credits)),
                 on_built,
                 on_dispatch,
             )
@@ -889,6 +1103,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((proof, path, out_point))
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     async fn broadcast_funded_asset_lock_with_operation<S: ExtendedPubKeySigner>(
         &self,
@@ -909,7 +1124,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             identity_index,
             None,
             signer,
-            operation,
+            operation.map(|context| (context, None)),
             on_built,
             |_| {},
         )
@@ -941,6 +1156,107 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         in_broadcast_pin.settle_released();
     }
 
+    /// Hand back the funding key index of a lock that provably never reached
+    /// the network and can no longer be resumed: nothing was sent, and
+    /// nothing on chain would ever mark the index used, so kept it would use
+    /// up one of the account's few pre-generated addresses on every such exit,
+    /// until none is left to build on. Only on the generation the build ran
+    /// on, which a replacement wallet may since have built at this very
+    /// index. Not for an invitation: its funding key becomes a bearer
+    /// voucher, so an index once handed out is never reused.
+    ///
+    /// The stored used mark is cleared too
+    /// ([`WalletPersister::release_unsent_pool_address`](crate::wallet::persister::WalletPersister::release_unsent_pool_address)),
+    /// while the manager is still held, so no build can take the index in
+    /// between. Kept stored, every such exit would move the account's next
+    /// lock one address further after a restart, past the addresses a
+    /// restore from the seed scans, and that lock would not be found again.
+    /// A release that fails is only logged: the index is then skipped after a
+    /// restart, as before, and nothing is lost that was sent.
+    async fn hand_back_unsent_funding_index(
+        &self,
+        in_broadcast_pin: &InBroadcastPin,
+        funding_type: AssetLockFundingType,
+        identity_index: ChildIndex,
+        path: &DerivationPath,
+    ) {
+        if funding_type == AssetLockFundingType::IdentityInvitation {
+            return;
+        }
+        let mut wm = self.wallet_manager.write().await;
+        if let Some((_, info)) = wm.get_wallet_mut_and_info_mut(&self.wallet_id) {
+            if in_broadcast_pin.is_on(&info.generation) {
+                let released = Self::release_discarded_funding_index(
+                    &mut info.core_wallet,
+                    funding_type,
+                    identity_index,
+                    path,
+                );
+                if let Some(released) = released {
+                    if let Err(error) = self.persister.release_unsent_pool_address(
+                        &released.account_type,
+                        released.pool_type,
+                        released.index,
+                        &released.address,
+                    ) {
+                        tracing::warn!(
+                            account_type = ?released.account_type,
+                            index = released.index,
+                            %error,
+                            "unsent funding index handed back in memory only; \
+                             a restart will skip it"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Stores the removal of an unsent lock's row and makes it durable, before
+    /// the caller releases the lock's inputs: a removal that is lost would
+    /// bring the `Built` row back after a restart, resumable to its
+    /// recipient, while the released inputs fund the user's next attempt, and
+    /// the recipient would be paid twice.
+    ///
+    /// Through [`WalletPersister::withdraw_durably`](crate::wallet::persister::WalletPersister::withdraw_durably):
+    /// `Ok` only once the removal is on disk and no flush can still write the
+    /// row after it.
+    fn store_lock_removal_durably(&self, removal: AssetLockChangeSet) -> Result<(), NotDurable> {
+        self.persister.withdraw_durably(PlatformWalletChangeSet {
+            asset_locks: Some(removal),
+            ..Default::default()
+        })
+    }
+
+    /// An unbound identity top-up lock is built, and a recipient assigned,
+    /// only for a backend that keeps the recipient and the lock's signing key
+    /// across a restart
+    /// ([`PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP`]). The recipient
+    /// is not on chain, so a backend that loses it would reload the lock
+    /// unassigned; it arrives beside the row in a separate write, so only an
+    /// atomic changeset keeps a crash from committing one without the other;
+    /// and the credit output's key index is recoverable only from the stored
+    /// address pool. Checked before anything is built, reserved or assigned.
+    pub(crate) fn require_identity_recipient_persistence(&self) -> Result<(), PlatformWalletError> {
+        let capabilities = self.persister.persistence_capabilities();
+        let required = PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP;
+        if capabilities.contains(required) {
+            Ok(())
+        } else {
+            Err(PlatformWalletError::Persistence(format!(
+                "an unbound identity top-up requires persistence capabilities {:?}",
+                capabilities.missing(required).names()
+            )))
+        }
+    }
+
+    /// The build → persist → track → broadcast pipeline every funded lock
+    /// goes through. `recipient` is who the lock will pay. For a shielded
+    /// funding (Type 18, the Orchard address) and an unbound identity top-up
+    /// (the identity) it is recorded on the row created here (see
+    /// [`recorded_recipients`]), so it is exactly as durable before dispatch
+    /// as `operation_id`: flushed before the broadcast for a drain, and for a
+    /// recipient the backend can record; queued before it otherwise.
     #[allow(clippy::too_many_arguments)]
     async fn broadcast_funded_asset_lock_tracked<S: ExtendedPubKeySigner>(
         &self,
@@ -949,17 +1265,58 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         source_index: u32,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-        shielded_recipient: Option<ShieldedRecipientRaw>,
+        recipient: Option<AssetLockRecipient>,
         signer: &S,
-        operation: Option<&AssetLockOperationContext>,
+        drain: Option<(&AssetLockOperationContext, Option<u64>)>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
     ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+        self.broadcast_funded_asset_lock_tracked_gated(
+            amount,
+            funding_sources,
+            source_index,
+            funding_type,
+            identity_index,
+            recipient,
+            signer,
+            drain,
+            on_built,
+            on_dispatch,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn broadcast_funded_asset_lock_tracked_gated<S: ExtendedPubKeySigner>(
+        &self,
+        amount: AssetLockBuildAmount,
+        funding_sources: &[AccountTypePreference],
+        source_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        recipient: Option<AssetLockRecipient>,
+        signer: &S,
+        drain: Option<(&AssetLockOperationContext, Option<u64>)>,
+        on_built: Option<&AssetLockBuiltObserver<'_>>,
+        on_dispatch: impl FnOnce(OutPoint) + Send,
+        held_gate: Option<HeldLifecycleGate<'_>>,
+    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
         let source_index = asset_lock_child_index(source_index, "funding account index")?;
         let identity_index = asset_lock_child_index(identity_index, "identity index")?;
+        let (operation, minimum_recipient_credits) = match drain {
+            Some((context, minimum)) => (Some(context), minimum),
+            None => (None, None),
+        };
         if operation.is_some() {
             self.require_wallet_drain_persistence()?;
         }
+        let (shielded_recipient, identity_recipient) =
+            recorded_recipients(funding_type, recipient)?;
+        if identity_recipient.is_some() {
+            self.require_identity_recipient_persistence()?;
+        }
+        let amount = hold_top_up_to_minimum(funding_type, amount)?;
         // Serialize build→persist so a concurrent build cannot interleave its
         // pool snapshot with ours. The snapshot is collected under the build's
         // wallet-manager guard; without this serialization, build A's snapshot
@@ -987,7 +1344,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             GateGauge(&self.build_serial_gate)
         };
-        let build_persist_guard = self.build_persist_serial.lock().await;
+        // Owned, so an abandoned build's settling task can carry it past a
+        // cancelled caller.
+        let build_persist_guard = Arc::clone(&self.build_persist_serial).lock_owned().await;
 
         let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =
             self.build_asset_lock_transaction_fenced(
@@ -1073,9 +1432,34 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         }
 
-        // Persist the used funding index before dispatch. An invitation exports its bearer key,
-        // so reuse after restart is unsafe: require a durable round no other flush can empty or
-        // overwrite. Other account keys stay on device and use best-effort storage.
+        // Persist the funding account's address pool now that the build marked
+        // its index used. These asset-lock accounts fund OP_RETURN-payload
+        // credit outputs that never appear as on-chain UTXOs, so SPV can never
+        // rediscover the used index — the persisted pool is the only thing that
+        // carries `funding_index` across a restart. For an INVITATION this write
+        // is a security gate: the voucher key is exported into a bearer link, so
+        // a failed persist would let the next restart reuse this index/key.
+        // `store()` alone is only a buffer hint under the persistence contract
+        // (backends may defer I/O until `flush`), so the invitation gate also
+        // drives `flush()` — the contract's durability boundary — before
+        // anything hits the wire. That flush succeeding is no proof by itself:
+        // another flush of the wallet's records may have taken the buffered
+        // pool and failed for good, dropping it, or have written an older
+        // pool after it, so the gate trusts only a store no other flush can
+        // have emptied or written over (`WalletPersister::store_durably`).
+        // For an unbound identity top-up the pool is the only record of the
+        // credit output's key index, which a resume after a restart needs to
+        // sign the top-up: it is not stored here but in the same durable
+        // changeset as the row that records the recipient (below), so the two
+        // reach disk together or not at all, and a flush between two separate
+        // writes cannot commit the row without it.
+        // Aborting BEFORE broadcast is harmless (no tx on the wire); the other
+        // asset-lock accounts keep their keys on-device, so they stay best-effort.
+        let (funding_pools, row_funding_pools) = if identity_recipient.is_some() {
+            (Vec::new(), funding_pools)
+        } else {
+            (funding_pools, Vec::new())
+        };
         let pool_durability = if operation.is_some() {
             self.persist_asset_lock_account_pools(funding_pools)
                 .and_then(|()| self.persister.flush())
@@ -1118,12 +1502,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         }
 
+        // An identity recipient always: the backend's capability was required
+        // before the build.
         let recipient_must_be_durable = operation.is_none()
-            && shielded_recipient.is_some()
-            && self
-                .persister
-                .persistence_capabilities()
-                .contains(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS);
+            && (identity_recipient.is_some()
+                || (shielded_recipient.is_some()
+                    && self
+                        .persister
+                        .persistence_capabilities()
+                        .contains(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)));
         let tracked = TrackedAssetLock {
             operation_id: operation.map(|context| context.operation_id),
             out_point,
@@ -1135,7 +1522,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             status: AssetLockStatus::Built,
             proof: None,
             shielded_recipient,
+            identity_recipient,
+            minimum_recipient_credits,
         };
+        // A rejected lock's row is removed durably only for a drain and for an
+        // unbound top-up recording the identity it pays: a lost removal would
+        // let that row come back after a restart and be resumed, paying a
+        // third party a second time after the user re-sent. Every other row is
+        // removed best-effort, as before #5924; the case where its removal is
+        // lost is tracked in a follow-up issue (#6308).
+        let pays_recorded_identity = operation.is_none() && tracked.identity_recipient.is_some();
+        let removal_must_be_durable = operation.is_some() || pays_recorded_identity;
+        // Put back if that durable removal fails (below). A drain's row is
+        // not: its operation context recovers it.
+        let kept_on_uncertain_removal = pays_recorded_identity.then(|| tracked.clone());
         if let Some(operation) = operation {
             operation.retain_checkpoint(tracked.clone());
             operation.set(AssetLockOperationState::Pending, Some(out_point));
@@ -1155,7 +1555,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         "drain asset lock was not made durable before dispatch: {error}"
                     ))
                 })?;
-            self.track_asset_lock(tracked).await;
+            self.track_asset_lock(tracked, in_broadcast_pin.generation())
+                .await;
             operation.clear_checkpoint();
         } else if recipient_must_be_durable {
             if let Some(on_built) = on_built {
@@ -1163,57 +1564,159 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
             let mut changeset = AssetLockChangeSet::default();
             changeset.asset_locks.insert(out_point, (&tracked).into());
+            // Durable only once no other flush of the wallet's records can
+            // have dropped the row (`WalletPersister::store_durably`), and
+            // with the funding pool for an unbound top-up (see the pool gate
+            // above): a resume after a restart signs with the key index it
+            // records.
             let durable = self.persister.store_durably(PlatformWalletChangeSet {
                 asset_locks: Some(changeset),
+                account_address_pools: row_funding_pools,
                 ..Default::default()
             });
             if let Err(error) = durable {
-                // A failed flush may have buffered or persisted the row. Withdraw it durably
-                // before releasing inputs or a restart could resume a supposedly refused
-                // payment. Keep the funding index consumed.
-                let removed = self.persister.withdraw_durably(PlatformWalletChangeSet {
-                    asset_locks: Some(AssetLockChangeSet {
-                        removed: [out_point].into(),
-                        ..Default::default()
-                    }),
+                // Only a transient failure lets a new call get past it: a
+                // backend's transient error, or another flush still settling.
+                let transient = match &error {
+                    NotDurable::Store(source) | NotDurable::Flush(source) => source.is_transient(),
+                    NotDurable::OtherFlushUnsettled => true,
+                    NotDurable::Lost => false,
+                };
+                // The row may survive the failure: a failed flush may leave it
+                // buffered (a backend that restores a failed flush to its
+                // buffer) or committed (a store that succeeded before it), and
+                // a refused store may still have written it (a host without
+                // atomic changesets can write the row and fail on its recipient
+                // sidecar). A later flush or a restart would then surface a
+                // resumable row. Its removal is stored behind it — stores apply
+                // removals after upserts, and a buffered removal commits with
+                // the row it cancels — and made durable before the inputs are
+                // released: on a buffered backend another flush may already
+                // have committed the row, and a removal left only buffered
+                // would be lost with a crash. If the removal is refused or
+                // cannot be made durable, the row may outlive this call:
+                // releasing its inputs would let the user's retry be funded
+                // while a restart re-broadcasts the abandoned lock and pays
+                // the recipient a second time. The reservation and the
+                // in-broadcast fence then stay held, as for an uncertain
+                // removal after a rejected broadcast. Once the removal is
+                // durable nothing can send the lock, so its funding index is
+                // handed back, before the build→persist gate is dropped.
+                let removal = self.store_lock_removal_durably(AssetLockChangeSet {
+                    removed: [out_point].into(),
                     ..Default::default()
                 });
-                drop(build_persist_guard);
-                let removal = match removed {
-                    Ok(()) => {
-                        self.abandon_unsent_build(
-                            in_broadcast_pin,
-                            &funding_accounts,
-                            &tx,
-                            reservation_token,
-                        )
-                        .await;
-                        return Err(PlatformWalletError::Persistence(format!(
-                            "shielded recipient was not made durable before dispatch: {error}"
-                        )));
-                    }
-                    Err(removal) => removal,
+                // The row may have been committed by another flush before its
+                // removal, and the wallet removed and loaded again meanwhile:
+                // the replacement may then track the lock and resume it, so
+                // nothing here may report the build abandoned. A load
+                // re-reads the store after the wallet it replaces is gone,
+                // just before publishing, so once the removal is durable a
+                // generation that is still the wallet's proves no replacement
+                // can hold the row. Otherwise the outcome is unknown: the
+                // index, inputs and fence stay, as on the send path's
+                // generation check.
+                //
+                // The check, the fence's verdict, the funding index's hand
+                // back and the build gate's release run in a task of their
+                // own, which owns the pin and the gate: a caller cancelled
+                // while the manager lock waits must not drop the pin with its
+                // default pending verdict for a lock that is durably gone
+                // from a wallet still current, which nothing would ever
+                // clear, nor leave the unsent lock's funding index marked
+                // used.
+                let Some((in_broadcast_pin, still_current)) = self
+                    .settle_abandoned_build(
+                        in_broadcast_pin,
+                        removal.is_ok(),
+                        build_persist_guard,
+                        AbandonedFunding {
+                            funding_type,
+                            identity_index,
+                            path: path.clone(),
+                        },
+                    )
+                    .await
+                else {
+                    // The runtime shut down and cancelled the task: its pin
+                    // dropped with the verdict pending, so the inputs stay
+                    // reserved, as for any outcome not known.
+                    return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
+                        format!(
+                            "asset lock {out_point} was not sent, but the runtime shut \
+                             down while its abandoned row was being settled, so its \
+                             outcome is unknown and its inputs stay reserved: {error}"
+                        ),
+                    ));
                 };
-                tracing::error!(
-                    %out_point,
-                    %error,
-                    %removal,
-                    "an unsent shielded funding's row may be on disk, and its removal is \
-                     not known to be; keeping its inputs reserved"
-                );
-                in_broadcast_pin.settle_pending_spend();
-                return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
-                    format!(
-                        "asset lock {out_point} was not sent, but its row may be on disk and \
-                         the removal of that row is not known to be, so a restart may still \
-                         resume it; its inputs stay reserved. Shielded recipient was not \
-                         made durable before dispatch: {error}; removal: {removal}"
+                let kind = if identity_recipient.is_some() {
+                    "identity"
+                } else {
+                    "shielded"
+                };
+                if let Err(removal_error) = removal {
+                    tracing::warn!(
+                        %out_point,
+                        %error,
+                        %removal_error,
+                        "abandoned asset lock's row may survive; keeping its inputs reserved"
+                    );
+                    in_broadcast_pin.settle_pending_spend();
+                    // Not `Persistence`, which the exit below returns once the
+                    // row is gone and the inputs are free, so a retry is safe:
+                    // here a retry funded from other coins would pay the
+                    // recipient a second time when a restart resumes the row.
+                    // The unknown outcome says what holds: do not retry,
+                    // reconcile (resume or let the row settle) first.
+                    return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
+                        format!(
+                            "asset lock {out_point} was not sent, but its {kind} recipient \
+                             was not made durable before dispatch and the abandoned row's \
+                             removal was not made durable ({removal_error}), so a restart \
+                             may still resume it and its inputs stay reserved: {error}"
+                        ),
+                    ));
+                }
+                if !still_current {
+                    tracing::warn!(
+                        %out_point,
+                        %error,
+                        "wallet removed while an unsent asset lock's row was abandoned; \
+                         its outcome is unknown"
+                    );
+                    in_broadcast_pin.settle_pending_spend();
+                    return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
+                        format!(
+                            "asset lock {out_point} was not sent by this call, but its {kind} \
+                             recipient was not made durable before dispatch and wallet {} was \
+                             removed meanwhile, so a wallet now under that id may have \
+                             restored the lock and may still send it; resume it instead of \
+                             funding another: {error}",
+                            hex::encode(self.wallet_id)
+                        ),
+                    ));
+                }
+                self.abandon_unsent_build(
+                    in_broadcast_pin,
+                    &funding_accounts,
+                    &tx,
+                    reservation_token,
+                )
+                .await;
+                return Err(PlatformWalletError::AssetLockAbandonedBeforeSend {
+                    out_point,
+                    reason: format!(
+                        "its {kind} recipient was not made durable before dispatch: {error}"
                     ),
-                ));
+                    retryable: transient,
+                });
             }
-            self.track_asset_lock(tracked).await;
+            self.track_asset_lock(tracked, in_broadcast_pin.generation())
+                .await;
         } else {
-            let cs_built = self.track_asset_lock(tracked).await;
+            let cs_built = self
+                .track_asset_lock(tracked, in_broadcast_pin.generation())
+                .await;
             if cs_built.asset_locks.contains_key(&out_point) {
                 if let Some(on_built) = on_built {
                     on_built(out_point);
@@ -1228,31 +1731,150 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             "Asset lock tracked as Built and queued for persistence; broadcasting."
         );
 
+        //
+        //    The send runs under the build generation's lifecycle gate, after
+        //    checking that generation is still the wallet's: a removal can
+        //    otherwise complete while the build or its durability gate is
+        //    awaiting, discarding the reservation, and a stale handle would then
+        //    push the removed wallet's transaction onto the network beside
+        //    whatever the wallet (or one re-created under its id) builds from
+        //    the same inputs. A removed generation sends nothing. The gate is
+        //    taken holding no manager lock, as teardown takes it.
+        //
+        //    It is taken without waiting. A shielded funding reaches here
+        //    holding `shield_guard`, which ranks after the gate: a bind holds
+        //    the gate and waits for `shield_guard`, so waiting here behind a
+        //    teardown queued behind that bind would deadlock all three. A
+        //    gate held or queued for by a teardown means the generation is
+        //    being removed; waiting would only reach the removed-generation
+        //    outcome below, so it is reported now.
+        //
+        //    A caller that holds this generation's gate already (see
+        //    `HeldLifecycleGate`) sends under its permit: a second take would
+        //    fail behind a teardown queued behind that permit, which cannot
+        //    complete until the caller returns.
+        let gate_held_by_caller =
+            held_gate.is_some_and(|held| in_broadcast_pin.is_on(held.generation));
+        let lifecycle = if gate_held_by_caller {
+            None
+        } else {
+            in_broadcast_pin.generation().try_payment_guard_owned()
+        };
+        let is_current = (gate_held_by_caller || lifecycle.is_some())
+            && self
+                .wallet_manager
+                .read()
+                .await
+                .get_wallet_info(&self.wallet_id)
+                .is_some_and(|info| in_broadcast_pin.is_on(&info.generation));
+        if !is_current {
+            // This generation's teardown has completed; there is nothing left
+            // for its gate to exclude.
+            drop(lifecycle);
+            // Nothing was sent by this call, but the outcome is unknown, never
+            // a retry-safe removal: the row was published (and possibly
+            // stored) before the gate, so a resume may have sent it already,
+            // a wallet re-created under this id may have restored it, or a
+            // load may be about to publish it from the store. None of that can
+            // be ruled out from here, and deleting the row then releasing the
+            // inputs would let the caller's retry pay the recipient twice. The
+            // row and the in-broadcast fence stay; the caller resumes this
+            // outpoint (or lets the row settle) instead of retrying.
+            in_broadcast_pin.settle_pending_spend();
+            return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
+                format!(
+                    "asset lock {out_point} was not sent by this call: wallet {} was removed \
+                     (or was being removed) before the send, and the lock may still be sent by \
+                     a resume or by the \
+                     wallet now under that id, so its row and inputs stay; resume it instead \
+                     of funding another",
+                    hex::encode(self.wallet_id)
+                ),
+            ));
+        }
         on_dispatch(out_point);
         let broadcast_outcome = self.broadcaster.broadcast(&tx).await;
+        // On an error the gate stays held through the cleanup below (every
+        // arm returns): a teardown that completed in between could otherwise
+        // hand the outpoint to a wallet re-created under this id, whose
+        // resume the cleanup's claim check would not see.
         if let Err(e) = broadcast_outcome {
             if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) {
                 let cs_untrack = self.untrack_asset_lock(&out_point).await;
                 let removed_built_row = cs_untrack.removed.contains(&out_point);
-                if operation.is_some() && removed_built_row {
-                    if let Err(error) = self.persister.store(PlatformWalletChangeSet {
-                        asset_locks: Some(cs_untrack),
-                        ..Default::default()
-                    }) {
-                        // The durable removal is unknown. Keep the context
-                        // and input fence pending, but do NOT re-expose the row:
-                        // the removal may have committed, and a generic resume
-                        // must never dispatch a row with uncertain durability.
-                        return Err(PlatformWalletError::Persistence(format!(
-                            "could not durably remove rejected drain asset lock: {error}"
-                        )));
-                    }
-                    // Drains run on inline-committing backends only (see
-                    // `require_wallet_drain_persistence`), so the removal is
-                    // already durable: a failed host notification must not
-                    // strand its context or inputs.
-                    if let Err(error) = self.persister.flush() {
-                        tracing::warn!(%out_point, %error, "rejected drain removed inline; flush notification failed");
+                // A drain's or a recorded-identity top-up's row is removed
+                // durably (see `removal_must_be_durable`): the retry verdict
+                // is given only once its removal is durable.
+                if removed_built_row && removal_must_be_durable {
+                    let kind = if operation.is_some() {
+                        "drain"
+                    } else {
+                        "identity top-up"
+                    };
+                    if let Err(error) = self.store_lock_removal_durably(cs_untrack) {
+                        // The durable removal is unknown. A failed flush lands
+                        // here only on a buffered backend, which may not have
+                        // committed the removal; on one that commits each
+                        // store inline the removal is already durable, and a
+                        // failed notification must not strand the context or
+                        // the inputs.
+                        //
+                        // The row may come back after a restart, so the inputs
+                        // stay reserved and fenced, and the outcome is unknown
+                        // rather than a retry-safe rejection: a retry funded
+                        // from other coins could pay twice.
+                        //
+                        // A drain's row stays out of memory: a generic resume
+                        // must never dispatch it, and its operation context,
+                        // still `Pending` with this outpoint, recovers it.
+                        // A recorded-identity top-up's row is stored durably
+                        // again, as at its build (a resume may send it at once,
+                        // and the recipient exists nowhere else), then put
+                        // back, `Built`: the unknown outcome's "resume this
+                        // outpoint" finds it, a resume re-broadcasts it
+                        // (`Rejected` with the production broadcaster means
+                        // only that this send never left the device) and pays
+                        // the identity once, and the fence ends on its spend.
+                        // If the store fails too, or the wallet was replaced
+                        // meanwhile (the generation check in
+                        // `track_asset_lock`), it stays out.
+                        let kept = match kept_on_uncertain_removal {
+                            Some(row) => {
+                                let mut again = AssetLockChangeSet::default();
+                                again.asset_locks.insert(out_point, (&row).into());
+                                let restored = self
+                                    .persister
+                                    .store_durably(PlatformWalletChangeSet {
+                                        asset_locks: Some(again),
+                                        ..Default::default()
+                                    })
+                                    .is_ok();
+                                restored
+                                    && self
+                                        .track_asset_lock(row, in_broadcast_pin.generation())
+                                        .await
+                                        .asset_locks
+                                        .contains_key(&out_point)
+                            }
+                            None => false,
+                        };
+                        return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
+                            if kept {
+                                format!(
+                                    "asset lock {out_point} was rejected at broadcast, but the \
+                                     removal of its {kind} row could not be made durable, so \
+                                     the row is kept, `Built`, with its inputs reserved: resume \
+                                     this outpoint rather than funding another: {error}"
+                                )
+                            } else {
+                                format!(
+                                    "asset lock {out_point} was rejected at broadcast, but the \
+                                     removal of its {kind} row could not be made durable, so the \
+                                     row may survive a restart and its inputs stay reserved: \
+                                     {error}"
+                                )
+                            },
+                        ));
                     }
                 } else {
                     self.queue_asset_lock_changeset(cs_untrack);
@@ -1271,6 +1893,33 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         reservation_token,
                     )
                     .await;
+                    // Rejected, and its row durably gone: nothing can send the
+                    // lock, so its funding index goes back too. Only after a
+                    // durable removal (a drain or a recorded-identity
+                    // top-up): every other type's removal is only queued
+                    // (#6308), so its row may come back after a restart, and
+                    // a handed-back index would let the next lock share its
+                    // funding address. Those keep the index used.
+                    //
+                    // Under the build→persist gate, as on the pre-broadcast
+                    // exits: a build that ran while this lock was out
+                    // snapshotted every funding pool with the index still
+                    // used, and stores that snapshot before it lets the gate
+                    // go. Released before that store, the index would be
+                    // marked used again on disk and skipped after a restart.
+                    // Lock order is the one every build takes: this gate,
+                    // then the manager.
+                    if removal_must_be_durable {
+                        let build_persist_guard = self.build_persist_serial.lock().await;
+                        self.hand_back_unsent_funding_index(
+                            &in_broadcast_pin,
+                            funding_type,
+                            identity_index,
+                            &path,
+                        )
+                        .await;
+                        drop(build_persist_guard);
+                    }
                     in_broadcast_pin.settle_released();
                 } else {
                     in_broadcast_pin.settle_pending_spend();
@@ -1300,18 +1949,32 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
             return Err(e.into());
         }
+        drop(lifecycle);
         in_broadcast_pin.settle_pending_spend();
 
+        //    The gate is no longer held, so the wallet can be removed, or the
+        //    row with it, before this write. The network has the lock by then:
+        //    a "wallet not found" or "not tracked" here must not reach the
+        //    caller as one, since `WalletNotFound` reads as nothing sent and a
+        //    retry would fund a second lock. Such a miss is the unknown
+        //    outcome the removed-generation path reports.
         let advanced = self
-            .with_funded_lock(
-                Some(out_point),
-                self.advance_asset_lock_status_if(
-                    &out_point,
-                    |current| *current == AssetLockStatus::Built,
-                    AssetLockStatus::Broadcast,
-                    None,
-                ),
-            )
+            .with_funded_lock(Some(out_point), async {
+                match self
+                    .advance_asset_lock_status_if(
+                        &out_point,
+                        |current| *current == AssetLockStatus::Built,
+                        AssetLockStatus::Broadcast,
+                        None,
+                    )
+                    .await
+                {
+                    Ok(advanced) => Ok(advanced),
+                    Err(error) => Err(self
+                        .after_acceptance(&out_point, "the send was recorded", error)
+                        .await),
+                }
+            })
             .await?;
         if let Some(cs_broadcast) = advanced {
             self.queue_asset_lock_changeset(cs_broadcast);
@@ -1320,32 +1983,136 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((path, out_point))
     }
 
+    ///
+    /// Every caller has had the lock accepted by the network, so a missing
+    /// wallet or row (or a failed lookup of it) here is reported as the
+    /// unknown outcome [`PlatformWalletError::TransactionBroadcastUnconfirmed`],
+    /// never as `WalletNotFound`, which reads as nothing sent. A finality
+    /// timeout and a confirmed use keep their own errors.
     pub(crate) async fn wait_for_funded_asset_lock_proof(
         &self,
         out_point: &OutPoint,
         account_index: u32,
     ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
         self.with_funded_lock(Some(*out_point), async {
-            let proof = self
-                .wait_for_proof(out_point, Some(Duration::from_secs(300)))
-                .await?;
-
-            let proof = self
-                .validate_or_upgrade_proof(proof, account_index, out_point)
-                .await?;
-
-            let status = match &proof {
-                dpp::prelude::AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-                dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
-            };
-            let cs_final = self
-                .advance_asset_lock_status(out_point, status, Some(proof.clone()))
-                .await?;
-            self.queue_asset_lock_changeset(cs_final);
-
-            Ok(proof)
+            match self
+                .wait_for_accepted_asset_lock_proof(out_point, account_index)
+                .await
+            {
+                Ok(proof) => Ok(proof),
+                Err(error) => Err(self
+                    .after_acceptance(out_point, "its proof was recorded", error)
+                    .await),
+            }
         })
         .await
+    }
+
+    /// Converts an error met after the network accepted `out_point`.
+    ///
+    /// A `WalletNotFound` or `AssetLockProofWait` once the wallet or the
+    /// lock's row is gone becomes the unknown outcome
+    /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`]: the lock is
+    /// out, nothing tracked is left to resume, and a retry that funds another
+    /// lock would pay twice. While the row is still tracked (a read that
+    /// failed, say) the error is kept, and the funded-lock seam names the
+    /// lock as held. Every other error is kept too.
+    async fn after_acceptance(
+        &self,
+        out_point: &OutPoint,
+        before: &str,
+        error: PlatformWalletError,
+    ) -> PlatformWalletError {
+        if !matches!(
+            error,
+            PlatformWalletError::WalletNotFound(_) | PlatformWalletError::AssetLockProofWait(_)
+        ) || self.tracked_resume_metadata(out_point).await.is_some()
+        {
+            return error;
+        }
+        tracing::warn!(
+            %out_point,
+            %error,
+            "asset lock accepted by the network, but its wallet or row was removed \
+             before {before}"
+        );
+        PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
+            "asset lock {out_point} was sent, but wallet {} or its row was removed before \
+             {before}; resume it instead of funding another: {error}",
+            hex::encode(self.wallet_id)
+        ))
+    }
+
+    async fn wait_for_accepted_asset_lock_proof(
+        &self,
+        out_point: &OutPoint,
+        account_index: u32,
+    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+        // 5. Wait for proof via SPV events. The 300s bound is an
+        //    InstantSend-preference window, NOT a finality timeout: on
+        //    expiry the resolver falls back to an unbounded ChainLock wait
+        //    (`upgrade_to_chain_lock_proof(None)`), so a broadcast lock is
+        //    never surfaced as "failed" just because IS was slow.
+        let proof = self
+            .wait_for_proof(out_point, Some(Duration::from_secs(300)))
+            .await?;
+
+        // 5b. If we got an IS-lock proof, check whether the transaction is
+        // old enough that Platform might reject it. If so, upgrade to a
+        // ChainLock proof proactively.
+        let proof = self
+            .validate_or_upgrade_proof(proof, account_index, out_point)
+            .await?;
+
+        // 6. Attach proof — status matches the proof type received —
+        //    and queue the final changeset.
+        let status = match &proof {
+            dpp::prelude::AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
+            dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
+        };
+        let cs_final = self
+            .advance_asset_lock_status(out_point, status, Some(proof.clone()))
+            .await?;
+        self.queue_asset_lock_changeset(cs_final);
+
+        Ok(proof)
+    }
+}
+
+/// The recipients the tracked row of a new lock records, as
+/// `(shielded_recipient, identity_recipient)`.
+///
+/// - A shielded funding records its Orchard address when it has one.
+/// - An unbound identity top-up must name the identity it pays: its credit
+///   output is the next address of the wallet's unbound top-up account, so
+///   nothing on chain names the identity, and a lock built without a record
+///   could later be resumed into whichever identity a recovery passes.
+/// - A bound top-up may name its identity, but records nothing: the account's
+///   registration index already names it.
+/// - Every other pairing of a funding type and a recipient is refused, so a
+///   recipient is never silently dropped.
+fn recorded_recipients(
+    funding_type: AssetLockFundingType,
+    recipient: Option<AssetLockRecipient>,
+) -> Result<(Option<ShieldedRecipientRaw>, Option<Identifier>), PlatformWalletError> {
+    match (funding_type, recipient) {
+        (
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            Some(AssetLockRecipient::Shielded(raw)),
+        ) => Ok((Some(raw), None)),
+        (AssetLockFundingType::IdentityTopUpNotBound, Some(AssetLockRecipient::Identity(id))) => {
+            Ok((None, Some(id)))
+        }
+        (AssetLockFundingType::IdentityTopUpNotBound, _) => {
+            Err(PlatformWalletError::InvalidParameter(
+                "an unbound identity top-up lock must name the identity it pays".into(),
+            ))
+        }
+        (AssetLockFundingType::IdentityTopUp, Some(AssetLockRecipient::Identity(_)))
+        | (_, None) => Ok((None, None)),
+        (funding_type, Some(recipient)) => Err(PlatformWalletError::InvalidParameter(format!(
+            "a {funding_type:?} asset lock cannot record recipient {recipient:?}"
+        ))),
     }
 }
 
@@ -1394,6 +2161,67 @@ fn map_builder_error(e: AssetLockError, requested: u64) -> PlatformWalletError {
         }
         other => {
             PlatformWalletError::AssetLockTransaction(format!("Asset lock builder failed: {other}"))
+        }
+    }
+}
+
+/// The funding of an abandoned build whose index is handed back once the
+/// lock is durably gone from a wallet still current.
+struct AbandonedFunding {
+    funding_type: AssetLockFundingType,
+    identity_index: ChildIndex,
+    path: DerivationPath,
+}
+
+impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
+    /// Whether an abandoned build's wallet is still on the pin's generation,
+    /// read once the row's removal is durable (`removal_durable`), with the
+    /// pin settled released and the build's funding index handed back when it
+    /// is; the build gate is released after both. Runs in a task of its own
+    /// that owns the pin and the gate, so cancelling the caller can neither
+    /// leave the fence pending for a lock no wallet can send nor its funding
+    /// index marked used: the task finishes, and the pin it then drops (or
+    /// hands back) carries the verdict the read decided.
+    ///
+    /// `None` when the runtime cancelled the task (it is shutting down): the
+    /// pin dropped with it, its verdict still pending. A panic in the task is
+    /// resumed.
+    async fn settle_abandoned_build(
+        &self,
+        mut pin: InBroadcastPin,
+        removal_durable: bool,
+        build_persist_guard: tokio::sync::OwnedMutexGuard<()>,
+        funding: AbandonedFunding,
+    ) -> Option<(InBroadcastPin, bool)> {
+        let manager = self.shared_handle();
+        let task = tokio::spawn(async move {
+            let still_current = removal_durable
+                && manager
+                    .wallet_manager
+                    .read()
+                    .await
+                    .get_wallet_info(&manager.wallet_id)
+                    .is_some_and(|info| pin.is_on(&info.generation));
+            if still_current {
+                pin.settle_released_on_drop();
+                manager
+                    .hand_back_unsent_funding_index(
+                        &pin,
+                        funding.funding_type,
+                        funding.identity_index,
+                        &funding.path,
+                    )
+                    .await;
+            }
+            drop(build_persist_guard);
+            (pin, still_current)
+        });
+        match task.await {
+            Ok(settled) => Some(settled),
+            Err(join_error) if join_error.is_panic() => {
+                std::panic::resume_unwind(join_error.into_panic())
+            }
+            Err(_) => None,
         }
     }
 }

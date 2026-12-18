@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -22,9 +22,10 @@ use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_inputs,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
     top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
+use super::identity::network::{PendingBatchStore, StoreBatchNonces};
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
 use super::identity::{IdentityManager, IdentityWallet};
@@ -35,9 +36,12 @@ use super::persister::WalletPersister;
 use super::platform_addresses::merge_platform_payment_candidate_addresses;
 use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
-use super::shielded::note_selection::ensure_positive_amount;
-#[cfg(feature = "shielded")]
 use super::shielded::operations::shield_fee_reserve_credits;
+#[cfg(feature = "shielded")]
+use super::shielded::{
+    note_selection::{ensure_positive_amount, ShieldedSpendAmount, ShieldedSpendPlan},
+    operations, SubwalletId,
+};
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -51,6 +55,8 @@ use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::AddressInfos;
+#[cfg(feature = "shielded")]
+use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -63,7 +69,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
-        JournaledPrivatePayment,
+        JournaledPrivatePayment, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
@@ -84,13 +90,17 @@ use {
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
-        NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore,
+        NetworkShieldedCoordinator, OrchardKeySet, ShieldedBalanceSource,
+        ShieldedLocalBalanceState, ShieldedStore,
     },
+    crate::util::now_ms,
     crate::{
         AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
-        NewPrivateDocumentEntry, PaymentStarted, PrivateDocumentEntryCreated,
+        KeyExchangeSendOutcome, KeyExchangeWriterCryptoProvider, NewPrivateDocumentEntry,
+        PaymentStarted, PrivateDocumentEntryCreated,
     },
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+    dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
     dpp::address_funds::OrchardAddress,
     dpp::balances::credits::TokenAmount,
     dpp::data_contract::accessors::v0::DataContractV0Getters,
@@ -101,7 +111,9 @@ use {
     dpp::shielded::builder::OrchardProver,
     dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0,
     dpp::state_transition::StateTransition,
+    dpp::system_data_contracts::key_exchange_contract,
     sha2::{Digest, Sha256},
+    std::sync::atomic::{AtomicU64, Ordering},
 };
 
 /// Unique identifier for a wallet (32-byte hash).
@@ -428,6 +440,24 @@ pub struct PlatformWallet {
     /// handles share them.
     #[cfg(feature = "shielded")]
     private_payment_restores: Arc<std::sync::Mutex<PrivatePaymentRestores>>,
+    /// One key exchange send at a time on this wallet
+    /// ([`Self::send_key_exchange`]): held from a send's first check of its
+    /// pair until its outcome is read, so two sends for one pair cannot both
+    /// find no earlier one. Taken before every other lock of the wallet.
+    /// `Arc` so cloned wallet handles share the one lock.
+    #[cfg(feature = "shielded")]
+    key_exchange_send_turn: Arc<tokio::sync::Mutex<()>>,
+    /// The height of the latest block a key exchange payment of this wallet
+    /// was proved settled at, since this process started: 0 before the first.
+    /// A later send trusts its reading of the key exchange buckets only when
+    /// it is held to counts proved at or after this block, which hold the
+    /// entry that payment appended ([`Self::send_key_exchange`]). It is lost
+    /// when the process ends; the shielded store keeps, across restarts, the
+    /// height of a payment its scan settled
+    /// (`Self::key_exchange_settled_floor`). `Arc` so cloned wallet handles
+    /// share it.
+    #[cfg(feature = "shielded")]
+    key_exchange_settled_at_height: Arc<AtomicU64>,
     /// Test seam: while set, a shielded fund-from-asset-lock proof of this
     /// wallet (and its clones) fails instead of proving. Per wallet, so a
     /// test's fault reaches no other test's wallet.
@@ -472,6 +502,86 @@ impl PlatformWallet {
     /// Access the core wallet (balance, UTXOs, addresses).
     pub fn core(&self) -> &CoreWallet<SpvBroadcaster> {
         &self.core
+    }
+
+    /// Where this wallet keeps the batches it signs until proofs resolve them: the durable
+    /// store attached with [`Self::set_pending_batch_store`], or else the database of the
+    /// shielded store the wallet is bound to. Both outlive the process, and the SDK reads the
+    /// unresolved batches each keeps before it hands out an identity-contract nonce, so a
+    /// batch kept before a restart keeps its nonces whatever the wallet signs first;
+    /// `IdentityWallet::resolve_pending_batch` settles them by proof. With neither, the
+    /// wallet has nowhere to keep a batch across a restart and signs none
+    /// ([`PlatformWalletError::PendingBatchStoreUnavailable`]).
+    pub fn pending_batch_store(&self) -> Result<Arc<dyn PendingBatchStore>, PlatformWalletError> {
+        if let Some(store) = self.identity.attached_batch_store.get() {
+            return Ok(store);
+        }
+        #[cfg(feature = "shielded")]
+        if let Some(coordinator) = self
+            .shielded_binding()
+            .and_then(|binding| binding.coordinator.upgrade())
+        {
+            return Ok(coordinator.store().clone());
+        }
+        Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    }
+
+    /// Keep the batches this wallet signs in `store`, a durable store, instead of the
+    /// shielded store or for a wallet without one. The SDK reads the unresolved batches
+    /// `store` already keeps and pins their nonces before this returns, and from then on
+    /// before every identity-contract nonce it hands out until a read succeeds. A store that
+    /// does not outlive the process is refused, and so is one that cannot be read: then it is
+    /// not attached, and the SDK keeps reading it before each nonce until it can; once the
+    /// store is closed unread, every such nonce fails. Attaching the attached store again
+    /// changes nothing.
+    ///
+    /// The store the wallet keeps its batches in now is replaced only while it keeps no
+    /// unresolved batch of this wallet: after a restart nothing would read one there, and its
+    /// nonces could be handed out again. Otherwise this is refused and the store stays; once
+    /// its batches are resolved ([`IdentityWallet::resolve_pending_batch`]) it can be replaced.
+    /// No batch of this wallet is kept in the replaced store from then on.
+    pub async fn set_pending_batch_store(
+        &self,
+        store: Arc<dyn PendingBatchStore>,
+    ) -> Result<(), PlatformWalletError> {
+        if !store.is_durable() {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a pending-batch store attached to a wallet must outlive the process".into(),
+            ));
+        }
+        let attached = &self.identity.attached_batch_store;
+        let _replacing = attached.replacing().await;
+        if attached
+            .get()
+            .is_some_and(|current| Arc::ptr_eq(&current, &store))
+        {
+            return Ok(());
+        }
+        let previous = self.pending_batch_store().ok();
+        if let Some(previous) = previous
+            .as_ref()
+            .filter(|previous| !Arc::ptr_eq(previous, &store))
+        {
+            let held = previous.unresolved_batches().await?;
+            if held
+                .iter()
+                .any(|batch| batch.wallet_id == self.wallet_id && !batch.is_resolved())
+            {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "the wallet's pending-batch store still keeps unresolved batches of the \
+                     wallet; it is replaced only once they are resolved"
+                        .into(),
+                ));
+            }
+        }
+        self.sdk
+            .register_persisted_batch_source(Arc::new(StoreBatchNonces::of(&store)));
+        self.sdk
+            .restore_persisted_batch_nonces()
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
+        attached.attach(store, previous.as_ref());
+        Ok(())
     }
 
     /// Access the identity wallet.
@@ -633,7 +743,8 @@ impl PlatformWallet {
     /// The inputs give the identity exactly `amount`, and the first of them (the lowest
     /// address, which pays the fee under `[DeductFromInput(0)]`) keeps `fee_reserve` credits
     /// to pay it from, and never less than the fee the network's protocol version requires it
-    /// to afford, raised by the fee increase of `settings`. The caller names the reserve:
+    /// to afford, raised by the fee increase of `settings`, and the archive fee of the
+    /// top-up's bytes on top, which the reserve named does not count. The caller names the reserve:
     /// Drive charges what it meters, storage included, and nothing on the client estimates
     /// that for a top-up yet (platform#3040), so `None` is refused before anything is asked
     /// of the network or the signer. A reserve below the metered fee leaves a top-up that
@@ -687,24 +798,21 @@ impl PlatformWallet {
             .top_up_identity_with(
                 identity_id,
                 async {
-                    // The fees are worked out at the SDK's version when the selection first
-                    // asks for one: after the candidates were looked up, which brings an SDK
-                    // that tracks the network up to the network's version.
-                    let fees = OnceLock::new();
                     let inputs = self
                         .platform
                         .auto_select_identity_funding_inputs(
                             account_index,
                             amount,
                             &BTreeMap::new(),
-                            |input_count| {
-                                fees.get_or_init(|| {
-                                    top_up_fee_for_inputs(
-                                        fee_reserve,
-                                        user_fee_increase,
-                                        self.sdk.version(),
-                                    )
-                                })(input_count)
+                            |candidates, p2pqkh_key_types| {
+                                top_up_fee_for_selection(
+                                    *identity_id,
+                                    fee_reserve,
+                                    user_fee_increase,
+                                    candidates,
+                                    p2pqkh_key_types,
+                                    self.sdk.version(),
+                                )
                             },
                             top_up_size_for_inputs(*identity_id, user_fee_increase, || {
                                 self.sdk.version()
@@ -907,7 +1015,11 @@ impl PlatformWallet {
                         account_index,
                         total,
                         &excluded,
-                        fee_for_inputs,
+                        |_, _| {
+                            Ok(|inputs: &Vec<(PlatformAddress, Credits)>| {
+                                fee_for_inputs(inputs.len())
+                            })
+                        },
                         create_size,
                         input_address_signer,
                     )
@@ -1041,6 +1153,7 @@ impl PlatformWallet {
                 lock_notify,
                 broadcaster,
                 wallet_persister.clone(),
+                Arc::clone(&generation),
             )
             .with_mined_height_locator(mined_height_locator),
         );
@@ -1067,6 +1180,7 @@ impl PlatformWallet {
             document_erase_gate: Default::default(),
             dpns_operation_gate: Default::default(),
             dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            attached_batch_store: Default::default(),
             #[cfg(feature = "shielded")]
             contact_shielded_addresses: super::shielded::ContactShieldedAddresses::new(Arc::clone(
                 &shielded_keys,
@@ -1110,6 +1224,10 @@ impl PlatformWallet {
             shielded_binding: Arc::default(),
             #[cfg(feature = "shielded")]
             private_payment_restores: Arc::default(),
+            #[cfg(feature = "shielded")]
+            key_exchange_send_turn: Arc::default(),
+            #[cfg(feature = "shielded")]
+            key_exchange_settled_at_height: Arc::default(),
             #[cfg(all(test, feature = "shielded"))]
             fail_shield_from_asset_lock_proof: Arc::default(),
         }
@@ -1448,7 +1566,8 @@ impl PlatformWallet {
     /// Once installed, the reservations of the private contact requests the
     /// store holds unconfirmed payments for are restored into this wallet's
     /// identities ([`Self::restore_private_contact_payments`]), with no host
-    /// call and no crypto provider.
+    /// call and no crypto provider, and the wallet's SDK reads the batches the
+    /// store keeps before it hands out an identity-contract nonce.
     #[cfg(feature = "shielded")]
     async fn install_shielded_views(
         &self,
@@ -1464,6 +1583,10 @@ impl PlatformWallet {
             snapshot_generation,
         )
         .await?;
+        // Before this wallet's SDK hands out an identity-contract nonce it reads the batches
+        // the store keeps, without waiting for the store here.
+        self.sdk
+            .register_persisted_batch_source(coordinator.batch_nonce_source());
         // After the install transaction: the restore takes the store and
         // wallet locks on its own.
         self.restore_private_payments_or_defer(coordinator).await;
@@ -2297,6 +2420,9 @@ impl PlatformWallet {
     /// to run exactly that selection, or have it refused with
     /// [`PlatformWalletError::ShieldedPlanChanged`] when the notes moved.
     ///
+    /// A withdrawal estimate assumes P2PKH. Use [`Self::shielded_plan_withdrawal`]
+    /// for a confirmed plan to a P2SH destination.
+    ///
     /// Planning only reads the notes: it reserves, signs and sends nothing, so
     /// every failure is `NotSent`. One whose variant is otherwise classed
     /// possibly sent (a zero amount, a spend kind not active at this protocol
@@ -2324,6 +2450,48 @@ impl PlatformWallet {
         kind: super::shielded::note_selection::ShieldedSpendKind,
         amount: super::shielded::note_selection::ShieldedSpendAmount,
     ) -> Result<super::shielded::note_selection::ShieldedSpendPlan, PlatformWalletError> {
+        self.ensure_planning_account(account).await?;
+        super::shielded::operations::plan_spend(
+            &self.sdk,
+            coordinator.store(),
+            self.wallet_id,
+            account,
+            kind,
+            amount,
+        )
+        .await
+    }
+
+    /// Plan a withdrawal to the specified Core address, including its exact
+    /// script length in the fee and sweep amount. No notes are reserved.
+    #[cfg(feature = "shielded")]
+    pub async fn shielded_plan_withdrawal(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        to_core_address: &str,
+        amount: ShieldedSpendAmount,
+        core_fee_per_byte: u32,
+    ) -> Result<ShieldedSpendPlan, PlatformWalletError> {
+        async {
+            self.ensure_planning_account(account).await?;
+            let address = self.withdrawal_address(to_core_address)?;
+            operations::plan_withdrawal(
+                &self.sdk,
+                coordinator.store(),
+                SubwalletId::new(self.wallet_id, account),
+                &address,
+                amount,
+                core_fee_per_byte,
+            )
+            .await
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn ensure_planning_account(&self, account: u32) -> Result<(), PlatformWalletError> {
         let bound = self
             .shielded_keys
             .read()
@@ -2336,15 +2504,26 @@ impl PlatformWallet {
                 "shielded account {account} not bound"
             )));
         }
-        super::shielded::operations::plan_spend(
-            &self.sdk,
-            coordinator.store(),
-            self.wallet_id,
-            account,
-            kind,
-            amount,
-        )
-        .await
+        Ok(())
+    }
+
+    #[cfg(feature = "shielded")]
+    fn withdrawal_address(
+        &self,
+        to_core_address: &str,
+    ) -> Result<dashcore::Address, PlatformWalletError> {
+        let network = self.sdk.network;
+        to_core_address
+            .parse::<dashcore::Address<NetworkUnchecked>>()
+            .map_err(|e| {
+                PlatformWalletError::ShieldedBuildError(format!("invalid core address: {e}"))
+            })?
+            .require_network(network)
+            .map_err(|e| {
+                PlatformWalletError::ShieldedBuildError(format!(
+                    "core address network mismatch: {e}"
+                ))
+            })
     }
 
     /// [`shielded_transfer_to`](Self::shielded_transfer_to) against a plan
@@ -2440,7 +2619,9 @@ impl PlatformWallet {
     }
 
     /// Unshield from `account`'s notes to a transparent platform
-    /// address (`"dash1…"` / `"tdash1…"`). Parsed via
+    /// address (`"dash1…"` / `"tdash1…"`). V0 signs `amount` plus the quoted
+    /// fee. The address receives that total less the execution block's fee,
+    /// which can change while queued. Parsed via
     /// `PlatformAddress::from_bech32m_string`; the recipient's HRP is
     /// verified against the wallet's network HRP class here, since the
     /// network-agnostic decoder does not enforce it. `seed` supplies
@@ -2524,8 +2705,9 @@ impl PlatformWallet {
     /// Top up an existing Platform identity's balance from `account`'s
     /// shielded notes (`IdentityTopUpFromShieldedPool`, type 22). The identity
     /// need not belong to this wallet: it only has to exist on Platform. The
-    /// identity receives `amount`; the flat pool-paid fee comes out of the
-    /// spent notes on top. `seed` supplies the transient spend authority (see
+    /// signed V0 debit includes `amount` plus the quoted fee. The identity
+    /// receives that total less the execution block's fee, which can change
+    /// while queued. `seed` supplies the transient spend authority (see
     /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
@@ -3826,6 +4008,7 @@ impl PlatformWallet {
             account,
             dashpay_id,
             PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+            None,
             vec![entry],
             purpose,
             &started,
@@ -3903,6 +4086,7 @@ impl PlatformWallet {
             account,
             new.data_contract_id,
             &new.document_type_name,
+            None,
             vec![sealed.entry],
             PrivateDocumentPurpose::Entry,
             &PaymentStarted::default(),
@@ -3913,6 +4097,405 @@ impl PlatformWallet {
             commitment: sealed.commitment,
             sender_key_id: sealed.sender_key_id,
         })
+    }
+
+    /// Writes a key exchange from `initiator_id`, one of this wallet's
+    /// identities, to the identity `recipient_id`, paid for from `account`'s
+    /// shielded notes (`PrivateDocumentCreateFromShieldedPool`, version 1,
+    /// which names the bucket): an entry of the key exchange contract's
+    /// private `keyExchange` type, prepared and sealed by
+    /// `dash_sdk::platform::key_exchange`. Nothing on chain names the writer
+    /// or the recipient. `crypto` holds the writer's sender recovery secret
+    /// and signing key, which never leave it; `seed` supplies the transient
+    /// spend authority (see [`shielded_transfer_to`](Self::shielded_transfer_to)).
+    ///
+    /// In order, each step refusing before the next:
+    ///
+    /// 1. The wallet is the one this handle was taken for
+    ///    ([`PlatformWalletError::WalletRemovedBeforeSend`]) and is bound to
+    ///    `coordinator` ([`PlatformWalletError::ShieldedNotBound`]); it has
+    ///    viewing keys for `account`
+    ///    ([`PlatformWalletError::AccountNotFound`]); and the wallet holds the
+    ///    writer with an identity index.
+    /// 2. No exchange between the two is paid for and unconfirmed
+    ///    ([`PlatformWalletError::KeyExchangePending`]), read from the
+    ///    wallet's saved spends, whichever of the two wrote it. Saved spends
+    ///    the store cannot read refuse the send
+    ///    ([`PlatformWalletError::ShieldedRecoveryCorrupted`]). Then, before
+    ///    any key is read from the network, the account has spendable notes
+    ///    (see "An account that shows no notes" below).
+    /// 3. The writer is read, proved, and folded into the wallet's copy of
+    ///    it. The wallet then reads its key exchange buckets, holds that
+    ///    reading to bucket counts it proves itself
+    ///    ([`PlatformWalletError::KeyExchangeScanBehind`]), and keeps no
+    ///    exchange with the recipient that still takes new documents
+    ///    ([`PlatformWalletError::KeyExchangeAlreadyEstablished`],
+    ///    [`IdentityWallet::find_key_exchange`]'s rule).
+    /// 4. The recipient's key is read, proved, both keys are chosen by the
+    ///    SDK's rules, and the entry is signed and sealed
+    ///    (`IdentityWallet::seal_key_exchange_to_send`, which lists its
+    ///    refusals and what the wallet requires of the two proofs).
+    /// 5. The entry is appended as [`Self::create_private_document_entry`]
+    ///    appends one: notes reserved, the transition saved for a redrive
+    ///    before it is broadcast, and the spend settled by its proved result.
+    /// 6. The buckets are read again: the outcome says whether the wallet
+    ///    read the exchange back, proved
+    ///    ([`KeyExchangeSendOutcome`]). Write nothing under an exchange that
+    ///    is not proved yet.
+    ///
+    /// Every refusal of steps 1 to 4 is `NotSent`: nothing was paid, and the
+    /// wallet kept nothing of the exchange. One key exchange send runs at a
+    /// time on a wallet, so two calls for one pair cannot both pass steps 2
+    /// and 3.
+    ///
+    /// # An account that shows no notes
+    ///
+    /// A balance that is not known is never taken for zero. An account with
+    /// spendable notes goes ahead, whatever its ledger rests on. One that
+    /// shows none is told it has no currently spendable notes, and to wait
+    /// for pending spends to settle or to shield funds
+    /// ([`PlatformWalletError::KeyExchangeNoShieldedFunds`]), only when a note
+    /// scan completed in this process and found none. Until then the send is
+    /// refused with the retryable
+    /// [`PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`]: a wallet
+    /// restored from its seed has not read its notes yet, and a wallet opened
+    /// again may have received some while it was closed. Run the shielded
+    /// sync and call again. "Known" means as of the last completed scan, as
+    /// every shielded balance of the wallet is, not as of the chain's tip.
+    ///
+    /// The check comes after step 2's pending check because the balance
+    /// leaves out notes a pending spend reserved: a wallet whose only note
+    /// pays for its own unconfirmed exchange with the recipient is told the
+    /// exchange is pending, not to fund the account. Notes another pending
+    /// payment reserved (a transfer, or an exchange with someone else) are
+    /// left out too, which is why the error says to wait for pending spends
+    /// as well.
+    ///
+    /// # A second exchange, and when the outcome is unknown
+    ///
+    /// A second exchange for a pair costs a second fee and leaves a
+    /// redundant, valid exchange: both parties keep both and pick the same
+    /// one. Steps 2 and 3 keep that rare; they are not needed for an exchange
+    /// to be right (the `key_exchange_send` module says what each covers).
+    ///
+    /// A failure of step 5 once the transition may have reached a node is
+    /// `MaybeSent` ([`PlatformWalletError::ShieldedSpendUnconfirmed`],
+    /// [`PlatformWalletError::ShieldedBroadcastUnconfirmed`]): the spend is
+    /// unconfirmed and the exchange may already be in its bucket. Do not
+    /// write it again. A second call is refused by step 2 while the saved
+    /// spend is unresolved, which the wallet's shielded sync settles, and by
+    /// step 3 once the entry is in its bucket.
+    ///
+    /// Three cases are not covered, and cost one more fee each. A wallet
+    /// restarted right after a send's payment settled, before its shielded
+    /// scan has read that block, has neither a saved spend nor a floor. A
+    /// retry of [`PlatformWalletError::KeyExchangeScanBehind`] whose every
+    /// read is served by a node one block behind sees no entry, and nothing
+    /// remembers that an earlier read counted one. And a payment still
+    /// waiting in a mempool when the wallet is restored from its seed
+    /// elsewhere, or after its shielded store was cleared, shows nowhere. The
+    /// first two need a durable record of the wallet's own key exchange
+    /// payments (dashpay/platform#7030).
+    ///
+    /// # `KeyExchangeScanBehind` is to be retried
+    ///
+    /// Step 3 holds the wallet's reading of the buckets to counts proved at
+    /// or after the latest block its shielded scan marked notes spent at, or
+    /// one of its own key exchange payments settled in. That block moves with
+    /// every shielded scan that reads actions. So this send can return
+    /// [`PlatformWalletError::KeyExchangeScanBehind`] whenever the node that
+    /// serves its counts is behind the wallet's own shielded scan, also when
+    /// the wallet wrote no exchange lately. The counts are read once more
+    /// first (the SDK picks a node for each read). The error is retryable and
+    /// nothing was paid: a host must be ready to call again.
+    ///
+    /// # Lock ordering
+    ///
+    /// As [`Self::create_private_document_entry`]: the entry is sealed with
+    /// nothing held but this wallet's key exchange turn, so `crypto` holds
+    /// back neither a removal nor a Clear. The lifecycle gate and
+    /// `coordinator`'s operation admission are taken for step 5 only, and
+    /// released before the buckets are read again. A caller must hold
+    /// neither.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_key_exchange<C, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        initiator_id: &Identifier,
+        recipient_id: &Identifier,
+        crypto: &C,
+        prover: P,
+    ) -> Result<KeyExchangeSendOutcome, PlatformWalletError>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        P: OrchardProver,
+    {
+        let sdk = Arc::clone(&self.sdk);
+        self.send_key_exchange_through(
+            coordinator,
+            account,
+            initiator_id,
+            recipient_id,
+            crypto,
+            sdk.as_ref(),
+            sdk.as_ref(),
+            |bucket, entry| async move {
+                // Taken once the seal has returned, and held until the spend
+                // returns: the liveness check is made again under the gate.
+                let _admission = self.admit_shielded_payment(coordinator).await?;
+                let keyset = self.derive_spend_keyset(seed, account).await?;
+                private_document_create_from_pool_with_metadata(
+                    &self.sdk,
+                    coordinator.store(),
+                    Some(&self.persister),
+                    self.wallet_id,
+                    &keyset,
+                    account,
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    Some(u16::from(bucket)),
+                    vec![BinaryData::new(entry)],
+                    PrivateDocumentPurpose::Entry,
+                    &PaymentStarted::default(),
+                    &prover,
+                )
+                .await
+                .map(|settled| settled.height)
+            },
+        )
+        .await
+    }
+
+    /// [`Self::send_key_exchange`] with where it reads from and how it pays
+    /// given: `exchanges` serves the key exchange buckets and the keys kept
+    /// exchanges name, `identities` the writer, the recipient's key and the
+    /// proved bucket counts, and `pay` appends the sealed `entry` to `bucket`
+    /// of the `keyExchange` type and gives the height of the block its result
+    /// was proved at (steps 1 to 4, then `pay`, then step 6). The send passes
+    /// the SDK for both sources and the shielded private document create for
+    /// `pay`; a test passes canned ones.
+    ///
+    /// `pay` is called once, with nothing held but this wallet's key exchange
+    /// turn, only after every refusal of steps 1 to 4 has passed. Its error is
+    /// returned as it is, with the class the payment gave it, and the buckets
+    /// are not read again: an unconfirmed payment is found by a later sync.
+    /// The height it gives is kept, for this wallet and its clones, as the
+    /// block every later send's reading of the buckets must have reached.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_key_exchange_through<C, Pay, Paid>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        initiator_id: &Identifier,
+        recipient_id: &Identifier,
+        crypto: &C,
+        exchanges: &dyn KeyExchangeSource,
+        identities: &dyn KeyExchangeWriteSource,
+        pay: Pay,
+    ) -> Result<KeyExchangeSendOutcome, PlatformWalletError>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        Pay: FnOnce(u8, Vec<u8>) -> Paid,
+        Paid: Future<Output = Result<u64, PlatformWalletError>>,
+    {
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        self.ensure_shielded_bound_on(coordinator)?;
+        let balance = self
+            .shielded_balances(coordinator)
+            .await?
+            .get(&account)
+            .copied()
+            .ok_or_else(|| {
+                PlatformWalletError::AccountNotFound(format!(
+                    "shielded account {account} has no viewing keys in this wallet"
+                ))
+            })?;
+        // Held from the first check of the pair until the outcome is read: a
+        // second send for the pair waits here, then meets the first's saved
+        // spend or its exchange.
+        let _turn = self.key_exchange_send_turn.lock().await;
+        let identity_index = self
+            .identity
+            .key_exchange_initiator_index(initiator_id, recipient_id)
+            .await?;
+        let saved = self.unconfirmed_key_exchange_entries(coordinator).await?;
+        self.identity
+            .refuse_pending_key_exchange(crypto, identity_index, initiator_id, recipient_id, &saved)
+            .await?;
+        // After the pending check: the notes an unconfirmed exchange for the
+        // pair reserved are not in the balance, and that send is answered as
+        // pending, not as an account to fund.
+        if balance == 0 {
+            self.refuse_unfunded_key_exchange(coordinator, account)
+                .await?;
+        }
+        // Read before the wallet looks for an exchange the two already have:
+        // one written to the writer is judged by the writer's keys as held.
+        let (writer, writer_proved_at) = self
+            .identity
+            .read_key_exchange_writer(identities, initiator_id, &now_ms)
+            .await?;
+        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
+        self.identity
+            .refuse_established_key_exchange(
+                exchanges,
+                identities,
+                crypto,
+                identity_index,
+                initiator_id,
+                recipient_id,
+                &now_ms,
+                settled_at_height,
+                writer_proved_at.height,
+            )
+            .await?;
+        let KeyExchangeToSend { entry, sent } = self
+            .identity
+            .seal_key_exchange_to_send(
+                identities,
+                crypto,
+                identity_index,
+                &writer,
+                writer_proved_at,
+                recipient_id,
+                &now_ms,
+            )
+            .await?;
+        let settled_at_height = pay(sent.bucket, entry).await?;
+        // With nothing awaited since the payment returned: a send dropped
+        // while it reads the buckets back has still left the floor.
+        self.key_exchange_settled_at_height
+            .fetch_max(settled_at_height, Ordering::AcqRel);
+        Ok(self
+            .identity
+            .key_exchange_send_outcome(exchanges, crypto, initiator_id, sent)
+            .await)
+    }
+
+    /// Refuses a key exchange send whose paying `account` showed no
+    /// spendable notes, by what the wallet knows of that zero
+    /// (`NetworkShieldedCoordinator::local_balance_snapshot`, the amount
+    /// with the evidence behind it):
+    ///
+    /// - [`PlatformWalletError::KeyExchangeNoShieldedFunds`], "no currently
+    ///   spendable notes: wait for pending spends to settle or shield
+    ///   funds", only when a note scan completed in this process
+    ///   (`ShieldedBalanceSource::ScannedThisSession`) and still shows none.
+    /// - [`PlatformWalletError::KeyExchangeShieldedBalanceNotKnown`],
+    ///   retryable, otherwise: a ledger with no history (a wallet restored
+    ///   from its seed whose notes are not read yet), one restored from an
+    ///   earlier session (notes may have arrived while the wallet was
+    ///   closed), a restore the coordinator has not completed, or an account
+    ///   it does not list. A shielded sync settles each.
+    /// - [`PlatformWalletError::ShieldedNotBound`] for a wallet the
+    ///   coordinator no longer has bound.
+    ///
+    /// Returns `Ok` when the snapshot shows spendable notes after all (a scan
+    /// that ended since the first read found them). "Known" means as of the
+    /// last completed scan, as every shielded balance of the wallet is, not
+    /// as of the chain's tip: notes of a later block are found by the next
+    /// scan. Reads local state only.
+    #[cfg(feature = "shielded")]
+    async fn refuse_unfunded_key_exchange(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+    ) -> Result<(), PlatformWalletError> {
+        let snapshot = match coordinator
+            .local_balance_snapshot(self.wallet_id)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?
+        {
+            ShieldedLocalBalanceState::Unbound => {
+                return Err(PlatformWalletError::ShieldedNotBound)
+            }
+            ShieldedLocalBalanceState::RestoreIncomplete => {
+                return Err(PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account })
+            }
+            ShieldedLocalBalanceState::Ready(snapshot) => snapshot,
+        };
+        match snapshot.accounts.get(&account) {
+            Some(balance) if balance.spendable_credits > 0 => Ok(()),
+            Some(balance) if balance.source == ShieldedBalanceSource::ScannedThisSession => {
+                Err(PlatformWalletError::KeyExchangeNoShieldedFunds { account })
+            }
+            _ => Err(PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account }),
+        }
+    }
+
+    /// The block a send's reading of the key exchange buckets must have
+    /// reached: the latest block a payment that may have appended an exchange
+    /// of this wallet's was proved settled at. Counts proved at or after it
+    /// hold that entry.
+    ///
+    /// It is the later of two heights. One is kept in memory by this wallet's
+    /// own sends, from the result of each payment, until the process ends.
+    /// The other is the store's (`ShieldedStore::spend_scan_height`), kept
+    /// across restarts: the height of the latest scan that marked notes
+    /// spent, which is what drops the saved record of a payment whose result
+    /// a send did not see. The send only reads it: the shielded scan owns
+    /// that height, and the token sweep reads it too.
+    ///
+    /// So a payment settled by the shielded sync leaves a floor that outlives
+    /// the process, and one settled under a send leaves one until the process
+    /// ends. What neither covers: a restart right after a send's payment
+    /// settled, before the shielded scan has read that block.
+    ///
+    /// The store's height rises with every scan that reads a block with
+    /// shielded actions, not only with key exchange payments. So a send can
+    /// be refused, retryably, whenever the node that serves its counts is
+    /// behind the wallet's own shielded scan.
+    #[cfg(feature = "shielded")]
+    async fn key_exchange_settled_floor(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> Result<u64, PlatformWalletError> {
+        let kept = coordinator
+            .store()
+            .read()
+            .await
+            .spend_scan_height()
+            .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
+        Ok(kept.max(self.key_exchange_settled_at_height.load(Ordering::Acquire)))
+    }
+
+    /// The `keyExchange` entries of the spends from this wallet's notes that
+    /// `coordinator`'s store holds as unconfirmed, each with the bucket its
+    /// transition names: the exchanges this wallet paid for whose outcome is
+    /// not known yet.
+    ///
+    /// Fails closed, as a refusal made before anything was dispatched
+    /// ([`PlatformWalletError::ShieldedRecoveryCorrupted`]), when the store
+    /// cannot say what the wallet's saved spends carry: a damaged saved
+    /// payment it kept without loading (the store's own recovery read,
+    /// `ShieldedStore::private_contact_redrives_for_wallet`, reports those of
+    /// private document creates), or a saved transition that does not decode.
+    /// Either may be an exchange for the pair that can still be appended.
+    #[cfg(feature = "shielded")]
+    async fn unconfirmed_key_exchange_entries(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> Result<Vec<(u8, Vec<u8>)>, PlatformWalletError> {
+        let store = coordinator.store().read().await;
+        store
+            .private_contact_redrives_for_wallet(self.wallet_id)
+            .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
+        let redrives = store
+            .pending_redrives_for_wallet(self.wallet_id)
+            .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
+        key_exchange_redrive_entries(
+            redrives
+                .iter()
+                .map(|(id, redrive)| (id.account_index, redrive)),
+        )
     }
 
     /// Withdraw from `account`'s notes to a Core L1 address
@@ -3976,18 +4559,7 @@ impl PlatformWallet {
         // Held until the withdrawal has settled, as the transfer holds it.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        let network = self.sdk.network;
-        let parsed = to_core_address
-            .parse::<dashcore::Address<dashcore::address::NetworkUnchecked>>()
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!("invalid core address: {e}"))
-            })?
-            .require_network(network)
-            .map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!(
-                    "core address network mismatch: {e}"
-                ))
-            })?;
+        let parsed = self.withdrawal_address(to_core_address)?;
         super::shielded::operations::withdraw_with_plan(
             &self.sdk,
             coordinator.store(),
@@ -4822,6 +5394,10 @@ impl Clone for PlatformWallet {
             shielded_binding: self.shielded_binding.clone(),
             #[cfg(feature = "shielded")]
             private_payment_restores: self.private_payment_restores.clone(),
+            #[cfg(feature = "shielded")]
+            key_exchange_send_turn: self.key_exchange_send_turn.clone(),
+            #[cfg(feature = "shielded")]
+            key_exchange_settled_at_height: self.key_exchange_settled_at_height.clone(),
             #[cfg(all(test, feature = "shielded"))]
             fail_shield_from_asset_lock_proof: self.fail_shield_from_asset_lock_proof.clone(),
         }
@@ -5386,6 +5962,63 @@ where
     ))
 }
 
+/// The `keyExchange` entries the saved transitions `redrives` carry, each with
+/// the bucket its transition names; each record comes with the account whose
+/// notes its spend consumes. A record that is not a private document create for
+/// the key exchange contract's `keyExchange` type carries none. One whose
+/// transition does not decode, or names a bucket past the 256 the type has, may
+/// be an exchange nothing here can read: it fails the read
+/// ([`PlatformWalletError::ShieldedRecoveryCorrupted`]) instead of being passed
+/// over.
+#[cfg(feature = "shielded")]
+fn key_exchange_redrive_entries<'a>(
+    redrives: impl IntoIterator<Item = (u32, &'a PendingRedrive)>,
+) -> Result<Vec<(u8, Vec<u8>)>, PlatformWalletError> {
+    let unreadable =
+        |account_index: u32, reason: String| PlatformWalletError::ShieldedRecoveryCorrupted {
+            account_index: Some(account_index),
+            reason,
+        };
+    let mut entries = Vec::new();
+    for (account_index, redrive) in redrives {
+        let transition = match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
+            Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition)) => transition,
+            Ok(_) => continue,
+            Err(error) => {
+                return Err(unreadable(
+                    account_index,
+                    format!(
+                        "a saved, unconfirmed payment does not decode, and may be a key \
+                         exchange: {error}"
+                    ),
+                ))
+            }
+        };
+        if transition.data_contract_id() != key_exchange_contract::ID
+            || transition.document_type_name() != KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+        {
+            continue;
+        }
+        let bucket = u8::try_from(transition.bucket()).map_err(|_| {
+            unreadable(
+                account_index,
+                format!(
+                    "a saved, unconfirmed key exchange names bucket {}, which the type does \
+                     not have",
+                    transition.bucket()
+                ),
+            )
+        })?;
+        entries.extend(
+            transition
+                .entries()
+                .iter()
+                .map(|entry| (bucket, entry.to_vec())),
+        );
+    }
+    Ok(entries)
+}
+
 #[cfg(feature = "shielded")]
 fn private_contact_request_redrive_entries<'a>(
     redrives: impl IntoIterator<Item = &'a PendingRedrive>,
@@ -5647,6 +6280,101 @@ mod private_contact_request_redrive_tests {
             private_contact_request_redrive_entries(&[] as &[PendingRedrive], dashpay_id),
             Vec::<BinaryData>::new()
         );
+    }
+
+    /// Only the entries of type 29 transitions to the key exchange contract's
+    /// `keyExchange` type are read, each with the bucket its transition names:
+    /// not another contract's and not another type's. A version 0 transition
+    /// names bucket 0. A saved transition that does not decode may be an
+    /// exchange nothing can read, so it fails the read, with the account its
+    /// spend is from, instead of being passed over.
+    #[test]
+    fn should_read_key_exchanges_with_their_buckets_from_unconfirmed_spends() {
+        let entry = |byte: u8| BinaryData::new(vec![byte; 5_120]);
+        let serialized = |transition: StateTransition| {
+            transition
+                .serialize_to_bytes()
+                .expect("the transition serializes")
+        };
+        let action = SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        };
+        let in_bucket = |contract: Identifier, bucket: u16, entries: Vec<BinaryData>| {
+            PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket(
+                contract,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+                bucket,
+                entries,
+                vec![action.clone(), action.clone()],
+                0,
+                [7; 32],
+                vec![8; 64],
+                [9; 64],
+                PlatformVersion::latest(),
+            )
+            .expect("a version 1 type 29 transition")
+        };
+        let redrives = [
+            redrive(serialized(in_bucket(
+                key_exchange_contract::ID,
+                0x6C,
+                vec![entry(1)],
+            ))),
+            redrive(serialized(in_bucket(
+                Identifier::new([4; 32]),
+                0x6C,
+                vec![entry(2)],
+            ))),
+            redrive(serialized(private_document_create(
+                key_exchange_contract::ID,
+                "privateNote",
+                vec![entry(3)],
+            ))),
+            redrive(serialized(private_document_create(
+                key_exchange_contract::ID,
+                KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                vec![entry(4)],
+            ))),
+            redrive(serialized(in_bucket(
+                key_exchange_contract::ID,
+                0xFF,
+                vec![entry(5)],
+            ))),
+        ];
+        let saved = |redrives: &'_ [PendingRedrive]| {
+            key_exchange_redrive_entries(redrives.iter().map(|redrive| (3, redrive)))
+        };
+        assert_eq!(
+            saved(&redrives).expect("every record reads"),
+            vec![
+                (0x6C, vec![1; 5_120]),
+                (0, vec![4; 5_120]),
+                (0xFF, vec![5; 5_120])
+            ]
+        );
+        assert_eq!(saved(&[]).expect("no record"), Vec::<(u8, Vec<u8>)>::new());
+
+        // One record does not decode: nothing is read out, and nothing is sent
+        let mut damaged = redrives.to_vec();
+        damaged.insert(1, redrive(vec![0xFF; 16]));
+        let refused = saved(&damaged).expect_err("a record that may be an exchange is unread");
+        assert!(
+            matches!(
+                refused,
+                PlatformWalletError::ShieldedRecoveryCorrupted {
+                    account_index: Some(3),
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(!refused.is_retryable());
     }
 }
 

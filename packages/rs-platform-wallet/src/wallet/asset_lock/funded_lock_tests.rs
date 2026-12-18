@@ -5,27 +5,34 @@
 //! while the lock is resumable.
 
 use crate::test_support::prelude::*;
+
 #[cfg(feature = "shielded")]
 use dpp::balances::credits::CREDITS_PER_DUFF;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dash_spv::BroadcastResult;
+
 use dashcore::OutPoint;
+
 use dpp::{
     address_funds::AddressWitness,
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
     prelude::AssetLockProof, ProtocolError,
 };
+
 use key_wallet::{
     account::account_collection::PlatformPaymentAccountKey,
     wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
 };
+
 use tokio::sync::Notify;
 
 use dash_sdk::{
     platform::{types::epoch::EpochQuery, LimitQuery},
     query_types::ExtendedEpochInfos,
 };
+
 use dpp::{
     block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
     version::LATEST_VERSION,
@@ -191,6 +198,8 @@ async fn track_lock_of(
         TrackedAssetLock {
             operation_id: None,
             shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
             out_point,
             transaction,
             account_index: 0,
@@ -427,7 +436,18 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
     assert_holds(&error, out_point);
     let asked = identity_signer.asked();
     assert!(!asked.is_empty());
-    assert!(asked.iter().all(|key_type| *key_type == KeyType::ML_DSA_65));
+    assert_eq!(
+        asked[0],
+        KeyType::ML_DSA_65_ECDSA_P384,
+        "the MASTER key first"
+    );
+    assert!(
+        asked.iter().all(
+            |key_type| keys.iter().any(|key| key.key.key_type() == *key_type)
+                && *key_type != KeyType::ECDSA_SECP256K1
+        ),
+        "only the new identity's post-quantum keys: {asked:?}"
+    );
 
     let classical =
         classical_new_identity_keys(&seed, network, 0, CLASSICAL_NEW_IDENTITY_KEY_COUNT).unwrap();
@@ -680,6 +700,7 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
         Arc::new(Notify::new()),
         Arc::new(SpvBroadcaster::from_channel(channel.clone())),
         identity.persister.clone(),
+        Arc::clone(&identity.asset_locks.generation),
     ));
 
     let identity_signer = RecordingKeylessSigner::default();
@@ -1037,6 +1058,10 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
     use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
 
     let (_manager, wallet, signer) = wallet().await;
+    wallet
+        .sdk()
+        .mock_verified_protocol_version(wallet.sdk().protocol_version_number())
+        .unwrap();
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");

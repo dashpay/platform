@@ -148,7 +148,7 @@ impl SpendContext {
     const FORMAT: u8 = 1;
     const LEN: usize = 1 + 4 + 4 + 1 + 4 + 8;
 
-    pub(super) fn to_bytes(self) -> Option<[u8; Self::LEN]> {
+    pub(super) fn to_bytes(self) -> Option<Vec<u8>> {
         use super::note_selection::ShieldedFeeKind as Kind;
         let (tag, parameter) = match self.fee_kind {
             Kind::Base => (0u8, 0u32),
@@ -156,27 +156,38 @@ impl SpendContext {
             Kind::Withdrawal => (2, 0),
             Kind::IdentityCreate { num_keys } => (3, u32::try_from(num_keys).ok()?),
             Kind::IdentityTopUp => (4, 0),
-            Kind::PrivateDocumentCreate { .. }
-            | Kind::TokenPurchase
-            | Kind::TokenPoolSpend { .. } => return None,
+            Kind::PrivateDocumentCreate { entry_count, .. } => {
+                (5, u32::try_from(entry_count).ok()?)
+            }
+            Kind::TokenPurchase | Kind::TokenPoolSpend { .. } => return None,
         };
-        let mut bytes = [0u8; Self::LEN];
+        let mut bytes = vec![0u8; Self::LEN];
         bytes[0] = Self::FORMAT;
         bytes[1..5].copy_from_slice(&self.operation_version.to_le_bytes());
         bytes[5..9].copy_from_slice(&self.network_version.unwrap_or(0).to_le_bytes());
         bytes[9] = tag;
         bytes[10..14].copy_from_slice(&parameter.to_le_bytes());
         bytes[14..].copy_from_slice(&self.planned_fee.to_le_bytes());
+        // Only the document tag needs a second parameter. Keep the existing
+        // records byte-for-byte compatible and reject truncated extensions.
+        if let Kind::PrivateDocumentCreate { entry_size, .. } = self.fee_kind {
+            bytes.extend_from_slice(&entry_size.to_le_bytes());
+        }
         Some(bytes)
     }
 
     pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
         use super::note_selection::ShieldedFeeKind as Kind;
-        if bytes.len() != Self::LEN || bytes[0] != Self::FORMAT {
+        if bytes.len() < Self::LEN || bytes[0] != Self::FORMAT {
             return None;
         }
         let parameter = u32::from_le_bytes(bytes[10..14].try_into().ok()?);
         let fee_kind = match bytes[9] {
+            5 => Kind::PrivateDocumentCreate {
+                entry_count: usize::try_from(parameter).ok()?,
+                entry_size: u32::from_le_bytes(bytes[Self::LEN..].try_into().ok()?),
+            },
+            _ if bytes.len() != Self::LEN => return None,
             0 => Kind::Base,
             1 => Kind::Unshield,
             2 => Kind::Withdrawal,
@@ -191,7 +202,7 @@ impl SpendContext {
             operation_version: u32::from_le_bytes(bytes[1..5].try_into().ok()?),
             network_version: (network_version != 0).then_some(network_version),
             fee_kind,
-            planned_fee: u64::from_le_bytes(bytes[14..].try_into().ok()?),
+            planned_fee: u64::from_le_bytes(bytes[14..Self::LEN].try_into().ok()?),
         })
     }
 }
@@ -482,6 +493,15 @@ pub trait ShieldedStore: Send + Sync + 'static {
     fn note_spend_scan_height(&mut self, height: u64) -> Result<(), Self::Error> {
         let _ = height;
         Ok(())
+    }
+
+    /// The highest height [`Self::note_spend_scan_height`] was given, kept
+    /// across restarts: 0 when it was given none, and for a store that keeps
+    /// nothing. Every saved record a scan dropped was dropped by a scan proved
+    /// at or below this height, so whatever the spend of such a record wrote
+    /// is in the chain's state as proved at this height or after it.
+    fn spend_scan_height(&self) -> Result<u64, Self::Error> {
+        Ok(0)
     }
 
     /// Reserve `id`'s note with `nullifier` against an in-flight spend so concurrent callers can't

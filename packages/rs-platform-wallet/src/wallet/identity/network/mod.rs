@@ -11,6 +11,16 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
 mod balance;
+mod batch;
+#[cfg(feature = "shielded")]
+pub(crate) use batch::is_pool_deposit;
+pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
+pub use batch::{
+    BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
+    PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,
+    WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES, MAX_BATCH_ATTEMPTS,
+    MIN_BATCH_ITEMS,
+};
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
 mod contract_fee_claim;
@@ -47,9 +57,11 @@ mod new_identity_keys;
 #[cfg(feature = "shielded")]
 pub(crate) use new_identity_keys::seed_verified_key_ids;
 pub use new_identity_keys::{
-    classical_new_identity_keys, new_identity_funding_minimum, new_identity_funding_minimum_now,
-    new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver, NewIdentityKey,
-    NewIdentityKeys, PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    classical_new_identity_keys, key_exchange_key, key_exchange_signing_key,
+    new_identity_funding_minimum, new_identity_funding_minimum_now, new_identity_keys,
+    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver,
+    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 mod register_from_addresses;
 pub use register_from_addresses::IdentityFundingInputs;
@@ -58,10 +70,13 @@ pub(crate) use register_from_addresses::{
     NoStoredKeyAddressSigner,
 };
 mod registration;
+pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
 mod top_up;
 mod top_up_from_addresses;
-pub(crate) use top_up_from_addresses::{top_up_fee_for_inputs, top_up_size_for_inputs, TopUpScope};
+pub(crate) use top_up_from_addresses::{
+    top_up_fee_for_selection, top_up_size_for_inputs, TopUpScope,
+};
 mod transfer;
 mod transfer_to_addresses;
 mod update;
@@ -87,9 +102,31 @@ mod contacts;
 mod dashpay_view;
 mod invitation;
 pub use invitation::{
-    Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
-    MIN_INVITATION_DUFFS,
+    invitation_minimum_duffs, Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS,
+    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
+// Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
+// the signer.
+mod key_exchanges;
+pub use key_exchanges::{
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
+    KeyExchangeWrappingKey,
+};
+// Writing one: everything up to the sealed entry, which `PlatformWallet` pays for.
+mod key_exchange_send;
+pub use key_exchange_send::{
+    KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
+    KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use key_exchange_send::{KeyExchangeToSend, KeyExchangeWriteSource};
+#[cfg(feature = "shielded")]
+pub(crate) use key_exchanges::KeyExchangeSource;
+// The wrap of a key exchange's secret the wallet keeps.
+mod key_exchange_wrap;
+// DashPay's private contact requests through a key exchange, read under the kept exchanges.
+mod private_contact_requests_v2;
+pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
 mod payment_handler;
 #[cfg(test)]
 pub(crate) use payment_handler::run_dashpay_payment_hooks;

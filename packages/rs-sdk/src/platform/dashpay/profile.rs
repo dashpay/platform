@@ -29,6 +29,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::{platform_value, Value};
 use dpp::prelude::Identifier;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
@@ -310,7 +311,11 @@ impl Sdk {
             TransitionSubmission::submit(&state_transition, self, None).await?;
         broadcast?;
         submission
-            .wait_for_document_with_metadata(self, None, true)
+            .wait_for_document_with_metadata(
+                self,
+                None,
+                StateTransitionProofGuarantee::ExecutionProved,
+            )
             .await
     }
 

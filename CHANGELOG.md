@@ -2,6 +2,15 @@
 
 ### Changed
 
+- **dpp, drive (breaking Rust API)** Struct literals must include
+  `StorageAndProcessingPoolCredits.archive_pool_credits`, and implementors must
+  provide `EpochOperations::delete_archive_credits_for_distribution_operation`.
+  Protocol versions before 16 report zero archive credits. Archive fee charging
+  remains disabled.
+- **dpp (Rust API)** Exhaustive matches on `StateTransitionProofResult` must
+  handle the new `VerifiedBatchFinalState` variant. It carries the `AffectedState`
+  guarantee for a batch's final values and absences. The production batch limit
+  remains one item, including at protocol version 16.
 - **dpp (protocol version 16):** a document's properties are checked against
   their document type's schema as the platform values they are, where they
   were converted to JSON first. No verdict and no error changes: every

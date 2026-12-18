@@ -21,7 +21,7 @@ use crate::execution::validation::state_transition::batch::action_validation::to
     validate_token_pool_anchor_exists, validate_token_pool_nullifiers,
 };
 use crate::execution::validation::state_transition::state_transitions::shielded_common::FLAGS_SPENDS_AND_OUTPUTS;
-use crate::execution::validation::state_transition::authorization::{BatchBundleToCheck, BatchMemberAuthorization};
+use crate::execution::validation::state_transition::authorization::{batch_value_balance, BatchBundleToCheck, BatchMemberAuthorization};
 use crate::platform_types::platform::PlatformStateRef;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
@@ -233,13 +233,17 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch)
         platform_version,
     )?;
 
+    let value_balance = match batch_value_balance(cost, FLAGS_SPENDS_AND_OUTPUTS) {
+        Ok(value) => value,
+        Err(error) => return Ok(SimpleConsensusValidationResult::new_with_error(error)),
+    };
     member
         .authorization
         .authorize_batch_shielded_bundle(BatchBundleToCheck {
             index: member.index,
             actions: &payment.actions,
             flags: FLAGS_SPENDS_AND_OUTPUTS,
-            value_balance: cost as i64,
+            value_balance,
             anchor: &payment.anchor,
             proof_len: payment.proof.len(),
             extra_sighash_data: &extra_sighash_data,

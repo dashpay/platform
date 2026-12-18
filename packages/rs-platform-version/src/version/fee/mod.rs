@@ -1,4 +1,6 @@
 use crate::error::PlatformVersionError;
+use crate::version::fee::archive::v1::FEE_ARCHIVE_VERSION1;
+use crate::version::fee::archive::FeeArchiveVersion;
 use crate::version::fee::data_contract_registration::v1::FEE_DATA_CONTRACT_REGISTRATION_VERSION1;
 use crate::version::fee::data_contract_registration::FeeDataContractRegistrationVersion;
 use crate::version::fee::data_contract_validation::FeeDataContractValidationVersion;
@@ -26,6 +28,7 @@ use crate::version::fee::vote_resolution_fund_fees::{
 };
 use bincode::{Decode, Encode};
 
+pub mod archive;
 pub mod data_contract_registration;
 mod data_contract_validation;
 pub mod document_reference;
@@ -40,6 +43,7 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 pub mod vote_resolution_fund_fees;
 
 pub type FeeVersionNumber = u32;
@@ -54,7 +58,7 @@ pub type FeeVersionNumber = u32;
 /// Saved state keeps only the number and reloads the entry registered here, and block execution
 /// does not read what it reloads: from protocol version 15 a refund is priced at the storage rate
 /// of the protocol version that ran the epoch that stored the bytes, which the epoch's tree
-/// records. Schedules keep the previous number, which is why `FEE_VERSION2` to `FEE_VERSION4`
+/// records. Schedules keep the previous number, which is why `FEE_VERSION2` to `FEE_VERSION5`
 /// all carry 1 and are not listed.
 pub const FEE_VERSIONS: &[FeeVersion] = &[FEE_VERSION1];
 
@@ -83,6 +87,13 @@ pub struct FeeVersion {
     /// Fee versions are stored by number only, so this group does not touch any stored
     /// format; `FeeVersionFieldsBeforeVersion4` must not gain it.
     pub private_document: FeePrivateDocumentVersion,
+    /// Archive rates do not affect the schedule stored for refunds.
+    /// To preserve the legacy wire format, `FeeVersionFieldsBeforeVersion4` must not gain this field.
+    pub archive: FeeArchiveVersion,
+    /// Processing charge for one paid rewind in process_batch generation 0.
+    pub batch_rewind_fee: u64,
+    /// Raw processing credits per declared split batch witness byte, independent of archive storage.
+    pub batch_witness_byte_fee: u64,
 }
 
 impl FeeVersion {
@@ -190,6 +201,60 @@ impl From<FeeVersionFieldsBeforeVersion4> for FeeVersion {
             document_reference: FEE_DOCUMENT_REFERENCE_VERSION1,
             // Nor do they admit a private document entry; the group is unread there too.
             private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
+            archive: FEE_ARCHIVE_VERSION1,
+            batch_rewind_fee: 0,
+            batch_witness_byte_fee: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::version::PlatformVersion;
+    use std::collections::BTreeMap;
+
+    // Replaying historical blocks must never charge an archive fee.
+    #[test]
+    fn should_keep_historical_archive_rates_zero() {
+        for n in 1..=15 {
+            let version = PlatformVersion::get(n).unwrap();
+            assert_eq!(version.fee_version.archive, FeeArchiveVersion::default());
+            assert_eq!(version.fee_version.batch_rewind_fee, 0);
+            assert_eq!(version.fee_version.batch_witness_byte_fee, 0);
+            assert_eq!(version.dpp.methods.archive_fee, None);
+        }
+    }
+
+    #[test]
+    fn should_decode_fee_fields_from_legacy_platform_state_without_archive_bytes() {
+        // Freeze the field order independently of the decoder. The last amount
+        // marks the end of the table, so an extra field would run out of input.
+        let config = bincode::config::standard().with_big_endian();
+        let stored = (
+            Some(1000u64),
+            FeeStorageVersionFieldsBeforeVersion4::default(),
+            FeeSignatureVersionFieldsBeforeVersion4::default(),
+            FeeHashingVersionBeforeVersion11::default(),
+            FeeProcessingVersionFieldsBeforeVersion1Point4::default(),
+            FeeDataContractValidationVersion::default(),
+            StateTransitionMinFeesBeforeProtocolVersion11::default(),
+            (1u64, 2u64, 3u64),
+        );
+        // Old state embedded a map from epoch index to the full table.
+        let bytes = bincode::encode_to_vec(BTreeMap::from([(42u16, stored)]), config).unwrap();
+        let (mut tables, read): (BTreeMap<u16, FeeVersionFieldsBeforeVersion4>, _) =
+            bincode::decode_from_slice(&bytes, config).unwrap();
+        assert_eq!(read, bytes.len());
+        let decoded = tables.remove(&42).unwrap();
+        assert_eq!(
+            decoded
+                .vote_resolution_fund_fees
+                .contested_document_single_vote_cost,
+            3
+        );
+        let fees = FeeVersion::from(decoded);
+        assert_eq!(fees.uses_version_fee_multiplier_permille, Some(1000));
+        assert_eq!(fees.archive, FeeArchiveVersion::default());
     }
 }

@@ -1,0 +1,140 @@
+package org.dashfoundation.dashsdk.batch
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+/**
+ * Final values at [metadata]'s height, in wire order. Several items may
+ * report the same final value. Only [receipt] proves inclusion and execution.
+ * Its absence leaves execution unproved, even with an affected-state proof.
+ */
+data class BatchResult(
+    val items: List<BatchItemResult>,
+    val batchCells: List<StateCell>,
+    val guarantee: ProofGuarantee,
+    val ownerBalance: ULong?,
+    val metadata: BatchResponseMetadata,
+    val receipt: VerifiedTransactionReceipt?,
+    val intent: BatchIntent?,
+)
+
+@Serializable
+data class BatchResponseMetadata(
+    val height: ULong,
+    val coreChainLockedHeight: UInt,
+    val epoch: UInt,
+    val timeMs: ULong,
+    val protocolVersion: UInt,
+    val chainId: String,
+)
+
+/** A nonzero code proves an included, paid refusal. It authenticates no node hints. */
+@Serializable
+data class VerifiedTransactionReceipt(val blockHeight: ULong, val code: UInt, val gasUsed: Long)
+
+data class BatchItemResult(val itemIndex: UInt, val kind: BatchItemKind, val cells: List<StateCell>)
+
+data class StateCell(val key: StateKey, val state: CellState)
+
+sealed interface ProofGuarantee {
+    data object ExecutionProved : ProofGuarantee
+    data object AffectedState : ProofGuarantee
+    data class Other(val tag: Int, val payload: JsonObject) : ProofGuarantee
+}
+
+/** Other retains the entire native object, including any original wire_tag. */
+sealed interface BatchItemKind {
+    data object DocumentCreate : BatchItemKind
+    data object DocumentReplace : BatchItemKind
+    data object DocumentDelete : BatchItemKind
+    data object DocumentTransfer : BatchItemKind
+    data object DocumentUpdatePrice : BatchItemKind
+    data object DocumentPurchase : BatchItemKind
+    data object DocumentIndexOnlyDelete : BatchItemKind
+    data object DocumentErase : BatchItemKind
+    data object TokenBurn : BatchItemKind
+    data object TokenMint : BatchItemKind
+    data object TokenTransfer : BatchItemKind
+    data object TokenFreeze : BatchItemKind
+    data object TokenUnfreeze : BatchItemKind
+    data object TokenDestroyFrozenFunds : BatchItemKind
+    data object TokenClaim : BatchItemKind
+    data object TokenEmergencyAction : BatchItemKind
+    data object TokenConfigUpdate : BatchItemKind
+    data object TokenDirectPurchase : BatchItemKind
+    data object TokenSetPriceForDirectPurchase : BatchItemKind
+    data object TokenShield : BatchItemKind
+    data object TokenUnshield : BatchItemKind
+    data object TokenShieldedTransfer : BatchItemKind
+    data object TokenMintToPool : BatchItemKind
+    data object TokenBurnFromPool : BatchItemKind
+    data object TokenClaimToPool : BatchItemKind
+    data object TokenDirectPurchaseToPool : BatchItemKind
+    data class Other(val tag: Int, val payload: JsonObject) : BatchItemKind
+}
+
+enum class GroupActionStatus { Active, Closed }
+
+/** Identifiers are base58 strings. Byte strings and path segments are hex. */
+sealed interface StateKey {
+    data class Document(
+        val contractId: String,
+        val documentType: String,
+        val documentId: String,
+        val contested: Boolean,
+    ) : StateKey
+
+    data class IndexOnly(
+        val contractId: String,
+        val documentType: String,
+        val path: List<String>,
+        val key: String,
+    ) : StateKey
+
+    data class TokenBalance(val tokenId: String, val identityId: String) : StateKey
+    data class TokenInfo(val tokenId: String, val identityId: String) : StateKey
+    data class TokenHistoryDocument(
+        val tokenId: String,
+        val documentType: String,
+        val documentId: String,
+    ) : StateKey
+
+    data class TokenDirectPurchasePrice(val tokenId: String) : StateKey
+    data class TokenPoolNullifier(val tokenId: String, val nullifier: String) : StateKey
+    data class TokenPoolState(val tokenId: String) : StateKey
+    data class GroupActionSigner(
+        val contractId: String,
+        val groupPosition: UShort,
+        val actionId: String,
+        val status: GroupActionStatus,
+        val signerId: String,
+    ) : StateKey
+
+    data class GroupActionStatusKey(
+        val contractId: String,
+        val groupPosition: UShort,
+        val actionId: String,
+    ) : StateKey
+
+    data class IdentityCreditBalance(val identityId: String) : StateKey
+    data class Other(val tag: Int, val payload: JsonObject) : StateKey
+}
+
+sealed interface CellState {
+    data class Value(val value: StateValue) : CellState
+    data object Absent : CellState
+    data class Commitment(val stored: String, val matchesItem: Boolean) : CellState
+    data class Other(val tag: Int, val payload: JsonObject) : CellState
+}
+
+sealed interface StateValue {
+    data class Document(val document: JsonObject) : StateValue
+    data class Credits(val credits: ULong) : StateValue
+    data class TokenAmount(val amount: ULong) : StateValue
+    data class TokenInfo(val frozen: Boolean) : StateValue
+    data class TokenPricingSchedule(val pricing: TokenPricing) : StateValue
+    data class GroupSignerPower(val memberPower: UInt, val totalPower: UInt?) : StateValue
+    data class GroupStatus(val status: GroupActionStatus) : StateValue
+    data class RawBytes(val bytes: String) : StateValue
+    data class Other(val tag: Int, val payload: JsonObject) : StateValue
+}

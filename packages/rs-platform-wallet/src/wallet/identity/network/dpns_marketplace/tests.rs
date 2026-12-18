@@ -1231,6 +1231,7 @@ fn mirror_backed_identity_wallet_with_sdk(
         Arc::new(tokio::sync::Notify::new()),
         Arc::clone(&broadcaster),
         persister.clone(),
+        Arc::clone(&generation),
     ));
     IdentityWallet {
         sdk: Arc::clone(&sdk),
@@ -1246,6 +1247,7 @@ fn mirror_backed_identity_wallet_with_sdk(
         document_erase_gate: Default::default(),
         dpns_operation_gate: Default::default(),
         dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+        attached_batch_store: Default::default(),
         #[cfg(feature = "shielded")]
         contact_shielded_addresses: Default::default(),
     }

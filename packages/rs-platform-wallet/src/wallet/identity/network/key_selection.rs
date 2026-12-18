@@ -54,7 +54,7 @@ pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
 /// withdrawal key, which may be any of [`PLATFORM_SIGNING_KEY_TYPES`]. Pass these as
 /// `key_types` to [`usable_signing_key`] to choose the key the wallet itself would; a key the
 /// caller chose is checked against [`PLATFORM_SIGNING_KEY_TYPES`] instead.
-pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 6] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
+pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 7] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
 
 /// What a signature authorizes, as far as a key's contract bounds go.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -264,6 +264,52 @@ fn usable_signing_key_at<'a>(
         check_signing_key_eligibility(key, &[purpose], security_levels, key_types, scope).is_ok()
             && !expired_or_unknown(key, now)
             && scope.bounds_check(key) == SigningBoundsCheck::Allowed
+    };
+    let mut candidates: Vec<&IdentityPublicKey> = identity
+        .public_keys()
+        .values()
+        .filter(|key| qualifies(key))
+        .collect();
+    candidates.sort_by_key(|key| {
+        (
+            stopped.contains(key.key_type()),
+            key.has_limits(),
+            key_types
+                .iter()
+                .position(|key_type| *key_type == key.key_type()),
+            Reverse(key.security_level() as u8),
+            key.id(),
+        )
+    });
+    first_available(candidates.into_iter(), signer)
+}
+
+/// The key of `identity` that signs one batch of several items: one of `purposes`, at one of
+/// `security_levels`, of one of `key_types`, whose contract bounds cover every scope in
+/// `scopes` (one per item) and that `signer` can sign with. Keys are taken in the order of
+/// [`usable_signing_key`]. A key bound to a contract group is skipped, as there: membership is
+/// state the wallet does not hold.
+///
+/// `Ok(None)` means no key is eligible at all; `Err` means at least one eligible key exists
+/// but the signer cannot reach any of them.
+pub(crate) fn batch_signing_key<'a>(
+    identity: &'a Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    purposes: &[Purpose],
+    security_levels: &[SecurityLevel],
+    key_types: &[KeyType],
+    scopes: &[SigningScope<'_>],
+    stopped: &StoppedKeyTypes,
+) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
+    let now = wall_clock_ms();
+    let qualifies = |key: &IdentityPublicKey| {
+        !scopes.is_empty()
+            && !expired_or_unknown(key, now)
+            && scopes.iter().all(|scope| {
+                check_signing_key_eligibility(key, purposes, security_levels, key_types, *scope)
+                    .is_ok()
+                    && scope.bounds_check(key) == SigningBoundsCheck::Allowed
+            })
     };
     let mut candidates: Vec<&IdentityPublicKey> = identity
         .public_keys()

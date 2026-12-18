@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::batch::validate_token_pool_anchor_exists;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, StateTransitionAuthorization,
 };
@@ -21,6 +22,8 @@ use dpp::consensus::state::shielded::insufficient_shielded_fee_error::Insufficie
 use dpp::consensus::state::shielded::nullifier_already_spent_error::NullifierAlreadySpentError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
+use dpp::fee::Credits;
+use dpp::withdrawal::min_withdrawal_amount_with_core_fee;
 use dpp::serialization::{PlatformMessageSignable, Signable};
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -62,6 +65,8 @@ use dpp::util::hash::hash_single;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
+use drive::fees::op::LowLevelDriveOperation;
+use dpp::state_transition::split_form::split_batch_bundle;
 
 /// The (identity, nonce) pair CheckTx's `CheckTxProofVerifier` admits Orchard proof work under
 /// for identity-signed shielded transitions, so an identity cannot start unbounded verification
@@ -112,16 +117,16 @@ impl ShieldedProofAdmissionKey {
 
 /// A trait for checking whether a state transition requires shielded ZK proof validation.
 pub(crate) trait StateTransitionHasShieldedProofValidationV0 {
-    /// Returns true if this state transition has a ZK proof that must be verified
-    /// during validation.
+    /// Whether both forms use the processor's stateless shielded proof check.
+    /// A false result can mean the form or the funding path determines when to verify.
     fn has_shielded_proof_validation(&self) -> bool;
 
     /// Returns the number of Orchard actions whose proof work must be admitted.
     fn shielded_proof_action_count(&self) -> usize;
 
-    /// Returns the admission key that must not start repeated Orchard verification attempts
-    /// in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token shielded
-    /// transitions (identity contract nonce). Pool-paid shielded spends are already
+    /// Returns the admission key used to rate-limit repeated Orchard verification attempts
+    /// per nonce in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token
+    /// shielded transitions (identity contract nonce). Pool-paid shielded spends are already
     /// replay-protected by their nullifiers and return `None`.
     fn shielded_proof_identity_nonce_admission_key(&self) -> Option<ShieldedProofAdmissionKey>;
 
@@ -147,14 +152,15 @@ pub(crate) trait StateTransitionShieldedProofValidationV0 {
 
 impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
     fn has_shielded_proof_validation(&self) -> bool {
-        // Note: ShieldFromAssetLock is intentionally excluded. Its proof verification
-        // is done inside transform_into_action because a failed proof must penalize
-        // the asset lock (via PartiallyUseAssetLockAction). Moving it here would let
-        // attackers spam bad proofs without burning their asset lock.
-        // ShieldFromIdentity is excluded from the shared processor step for the same
-        // reason: block processing verifies it in its transform and turns a failure
-        // into a paid, nonce-consuming penalty. CheckTx invokes
-        // `validate_shielded_proof` explicitly after full fee admission.
+        // ShieldFromAssetLock waits for funding checks in the transform. A bad
+        // legacy proof must partially consume the lock so it cannot be retried
+        // for free. Split proof failures are unpaid. A legacy ShieldFromIdentity waits
+        // for the transform so a spent nullifier can be refused before proof work
+        // and an invalid proof can incur a nonce bump and penalty. CheckTx admits
+        // that proof work only after checking fees. Legacy batches verify per member.
+        // The processor separately selects split ShieldFromIdentity and shielded
+        // batches before any paid refusal, since the identity signature does not
+        // cover the bundle signatures.
         matches!(
             self,
             StateTransition::Shield(_)
@@ -342,6 +348,7 @@ impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
 pub(crate) trait StateTransitionShieldedMinimumFeeValidationV0 {
     fn validate_minimum_shielded_fee(
         &self,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
 }
@@ -400,6 +407,7 @@ enum ShieldedMinFeeKind {
 impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
     fn validate_minimum_shielded_fee(
         &self,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -407,7 +415,9 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
             .validation_and_processing
             .validate_minimum_shielded_fee
         {
-            0 => {
+            generation @ (0 | 1) => {
+                // Generation zero prices only the flat fee, even if passed a byte charge.
+                let archive_fee = if generation == 0 { 0 } else { archive_fee };
                 // Destructure per shielded transition type:
                 // - `validated_amount`: the amount field this type carries. For ShieldedTransfer
                 //   it IS the fee (`value_balance`); for Unshield/ShieldedWithdrawal it is the
@@ -471,7 +481,14 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                             (
                                 v0.unshielding_amount as i64,
                                 v0.actions.len(),
-                                platform_version.system_limits.min_withdrawal_amount,
+                                if generation == 1 {
+                                    min_withdrawal_amount_with_core_fee(
+                                        v0.core_fee_per_byte,
+                                        platform_version,
+                                    )
+                                } else {
+                                    platform_version.system_limits.min_withdrawal_amount
+                                },
                                 // In-place change to a shipped generation, inert: the maximum
                                 // is read through `max_withdrawal_amount_with_core_fee`, whose
                                 // gate is `None` at every protocol version up to 15, where it
@@ -680,6 +697,12 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                     )?,
                 };
 
+                let minimum_shielded_fee =
+                    minimum_shielded_fee
+                        .checked_add(archive_fee)
+                        .ok_or(Error::Execution(ExecutionError::Overflow(
+                            "shielded fee overflow",
+                        )))?;
                 if (validated_amount as u64) < minimum_shielded_fee {
                     return Ok(SimpleConsensusValidationResult::new_with_error(
                         StateError::InsufficientShieldedFeeError(
@@ -756,7 +779,7 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
             }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "StateTransition::validate_minimum_shielded_fee".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -824,7 +847,7 @@ pub(crate) fn validate_shielded_proof(
             // The legacy form is its own authorization, and execution reads it without the
             // witness of its bundles, as generation 1 of the processing does
             ShieldedProofToCheck::LegacyForm(state_transition) => validate_shielded_proof_v3(
-                &ExecutionInput::from_legacy_form(state_transition, platform_version)?,
+                &ExecutionInput::from_legacy_form(state_transition, 0, platform_version)?,
                 state_transition,
                 platform_version,
             ),
@@ -1042,6 +1065,50 @@ fn key_not_allowed_in_shielded_creation(
         })
 }
 
+fn token_pool_id(member: BatchedTransitionRef<'_>) -> Result<[u8; 32], Error> {
+    match member {
+        BatchedTransitionRef::Token(token) => Ok(token.token_id().to_buffer()),
+        BatchedTransitionRef::Document(document) => {
+            let base = document.base();
+            let info = base.token_payment_info_ref().as_ref().ok_or(
+                ExecutionError::CorruptedCodeExecution(
+                    "missing token payment for shielded document",
+                ),
+            )?;
+            Ok(info.token_id(base.data_contract_id()).to_buffer())
+        }
+    }
+}
+
+/// Use the same public inputs as block state validation. Only spends require a live
+/// anchor. An output-only bundle, including a legacy claim, may use the empty tree.
+pub(crate) fn check_batch_anchors(
+    batch: &BatchTransition,
+    drive: &Drive,
+    drive_operations: &mut Vec<LowLevelDriveOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    for member in batch.transitions_iter() {
+        let Some(bundle) =
+            split_batch_bundle(member).filter(|b| b.flags == FLAGS_SPENDS_AND_OUTPUTS)
+        else {
+            continue;
+        };
+        let result = validate_token_pool_anchor_exists(
+            drive,
+            &token_pool_id(member)?,
+            bundle.anchor,
+            None,
+            drive_operations,
+            platform_version,
+        )?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+    }
+    Ok(SimpleConsensusValidationResult::new())
+}
+
 /// Refuses a batch that names a token shielded pool nullifier the pool has already recorded.
 ///
 /// CheckTx only. A batch's pool bundles are checked against the pool in block validation, inside
@@ -1058,43 +1125,20 @@ fn key_not_allowed_in_shielded_creation(
 pub(crate) fn validate_batch_token_pool_nullifiers_unspent(
     batch: &BatchTransition,
     drive: &Drive,
+    drive_operations: &mut Vec<LowLevelDriveOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
-    let mut drive_operations = vec![];
-
     for transition in batch.transitions_iter() {
-        let (token_id, actions) = match transition {
-            BatchedTransitionRef::Token(token_transition) => {
-                match token_transition.shielded_pool_actions() {
-                    Some(actions) => (token_transition.token_id().to_buffer(), actions),
-                    None => continue,
-                }
-            }
-            // A document whose token cost is paid out of the token's shielded pool spends pool
-            // notes exactly as an unshield does.
-            BatchedTransitionRef::Document(document_transition) => {
-                let base = document_transition.base();
-                let Some(token_payment_info) = base.token_payment_info_ref().as_ref() else {
-                    continue;
-                };
-                let Some(payment) = token_payment_info.shielded_payment() else {
-                    continue;
-                };
-                (
-                    token_payment_info
-                        .token_id(base.data_contract_id())
-                        .to_buffer(),
-                    payment.actions.as_slice(),
-                )
-            }
+        let Some(actions) = transition.shielded_actions() else {
+            continue;
         };
-
+        let token_id = token_pool_id(transition)?;
         for action in actions {
             if drive.has_token_pool_nullifier(
                 &token_id,
                 &action.nullifier,
                 None,
-                &mut drive_operations,
+                drive_operations,
                 platform_version,
             )? {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
@@ -2159,8 +2203,9 @@ fn verify_token_bundle_bound_to_its_fee_bundle(
 ///
 /// Execution refuses, in generation 2's order and with its errors, an identity create from the
 /// shielded pool adding a key bound to a contract group or carrying limits, and one whose keys
-/// do not have a valid structure. The batch state validator requests each bundle after
-/// resolving its public inputs. Where generation 2 verified the proofs of possession
+/// do not have a valid structure. Split batches verify all bundles here before any paid
+/// outcome. Legacy batches verify each bundle during state validation after resolving
+/// its public inputs. Where generation 2 verified the proofs of possession
 /// of an identity create from the shielded pool and the bundles a transition carries of its
 /// own, it asks the authorization step, whose refusal is returned as it is, without a fee. A
 /// shield from asset lock verifies its bundle in its transform, so it is not asked here.
@@ -2202,7 +2247,10 @@ fn validate_shielded_proof_v3(
         | StateTransition::IdentityCreateFromShieldedPool(_) => {
             authorization.authorize_shielded_bundles(state_transition, platform_version)
         }
-        // Batch members verify during state validation, and a shield from asset lock
+        StateTransition::Batch(_) if execution_input.has_split_batch_bundles() => {
+            authorization.authorize_shielded_bundles(state_transition, platform_version)
+        }
+        // Legacy batch members verify during state validation, and a shield from asset lock
         // verifies in its transform. The remaining kinds carry no bundle.
         StateTransition::ShieldFromAssetLock(_)
         | StateTransition::DataContractCreate(_)
@@ -2464,7 +2512,7 @@ mod tests {
             let platform_version = &platform_version::version::v9::PLATFORM_V9;
             let st = make_data_contract_create_st();
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(result.is_valid());
         }
@@ -2482,7 +2530,7 @@ mod tests {
             // net = min_withdrawal_amount - 1 → just below the Core dust floor.
             let st = shielded_withdrawal_with_amount(min_fee + min_withdrawal - 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             assert!(
@@ -2510,7 +2558,7 @@ mod tests {
             // net = min_withdrawal_amount exactly → at the floor, accepted.
             let st = shielded_withdrawal_with_amount(min_fee + min_withdrawal);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(
                 result.is_valid(),
@@ -2531,7 +2579,7 @@ mod tests {
             // net = max_withdrawal_amount + 1 → just over the per-transition policy cap.
             let st = shielded_withdrawal_with_amount(min_fee + max + 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             // Must reject with the amount-RANGE error, not the below-min error — locks in the
@@ -2561,7 +2609,7 @@ mod tests {
             // net = max_withdrawal_amount exactly → at the cap, accepted.
             let st = shielded_withdrawal_with_amount(min_fee + max);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(
                 result.is_valid(),
@@ -2593,14 +2641,14 @@ mod tests {
                     min_fee + largest,
                     core_fee_per_byte
                 )
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error")
                 .is_valid());
                 let result = shielded_withdrawal_with_amount_at_rate(
                     min_fee + largest + 1,
                     core_fee_per_byte,
                 )
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
                 assert!(
                     matches!(
@@ -2623,7 +2671,7 @@ mod tests {
             // u64 and sailing past the min-fee check).
             let st = shielded_withdrawal_with_amount((i64::MAX as u64) + 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             assert!(
@@ -2705,7 +2753,7 @@ mod tests {
             .expect("fee");
             let st = identity_create_from_shielded_pool(min_fee - 1, num_actions, num_keys);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("no error");
             assert!(!result.is_valid());
             assert!(
@@ -2732,7 +2780,7 @@ mod tests {
             .expect("fee");
             let st = identity_create_from_shielded_pool(min_fee, num_actions, num_keys);
             assert!(
-                st.validate_minimum_shielded_fee(platform_version)
+                st.validate_minimum_shielded_fee(0, platform_version)
                     .expect("no error")
                     .is_valid(),
                 "a denomination equal to the min fee must be accepted"
@@ -2759,7 +2807,7 @@ mod tests {
             // A 1-key-sized denomination must be REJECTED for a 5-key identity (the fee scaled up).
             let st = identity_create_from_shielded_pool(one_key_fee, num_actions, 5);
             assert!(
-                !st.validate_minimum_shielded_fee(platform_version)
+                !st.validate_minimum_shielded_fee(0, platform_version)
                     .expect("no error")
                     .is_valid(),
                 "a 1-key-sized denomination must be rejected once the identity has 5 keys"
@@ -2767,7 +2815,7 @@ mod tests {
             // ...and accepted once the denomination covers the scaled fee.
             let st_ok = identity_create_from_shielded_pool(five_key_fee, num_actions, 5);
             assert!(st_ok
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("no error")
                 .is_valid());
         }
@@ -3052,6 +3100,7 @@ mod tests {
             let result = validate_batch_token_pool_nullifiers_unspent(
                 &pool_bearing_batch([9u8; 32]),
                 &platform.drive,
+                &mut vec![],
                 platform_version,
             )
             .expect("must answer rather than fail inside GroveDB");
@@ -3068,6 +3117,7 @@ mod tests {
             let result = validate_batch_token_pool_nullifiers_unspent(
                 &pool_bearing_batch([9u8; 32]),
                 &platform.drive,
+                &mut vec![],
                 PlatformVersion::latest(),
             )
             .expect("must answer rather than fail inside GroveDB");

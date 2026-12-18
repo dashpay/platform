@@ -12,8 +12,10 @@ secp256k1 = { workspace = true }
 # Dash Platform packages
 # `core_key_wallet`: dpp's rule for which identity keys the Dash hardened tree derives
 dpp = { path = "../rs-dpp", features = ["core_key_wallet"] }
-dash-sdk = { path = "../rs-sdk", default-features = false, features = ["dashpay-contract", "dpns-contract", "wallet"] }
+dash-sdk = { path = "../rs-sdk", default-features = false, features = ["dashpay-contract", "dpns-contract", "key-exchange-contract", "wallet"] }
 platform-encryption = { path = "../rs-platform-encryption" }
+# The wrap of a key exchange's secret the wallet keeps (RFC 8439, the AEAD of the envelopes)
+chacha20poly1305 = { version = "0.10", default-features = false }
 
 # Key wallet dependencies (from rust-dashcore)
 key-wallet = { workspace = true }
@@ -101,6 +103,7 @@ name = "shielded_chunk_timing_bench"
 required-features = ["shielded"]
 
 [dev-dependencies]
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 # Builds address strings with a legacy Bech32 checksum, which the profile
 # payment address parser must refuse.
 bech32 = "0.11"

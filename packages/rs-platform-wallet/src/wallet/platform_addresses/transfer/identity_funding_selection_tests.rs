@@ -38,7 +38,7 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
     let fee_for_inputs =
         identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version).unwrap();
     let create_size = identity_create_size_for_inputs(&keys, None, 0);
-    let ml_dsa: Vec<PlatformAddress> = (1..=9).map(p2pqkh).collect();
+    let ml_dsa: Vec<PlatformAddress> = (1..=8).map(p2pqkh).collect();
     let key_types: BTreeMap<PlatformAddress, KeyType> = ml_dsa
         .iter()
         .map(|address| (*address, KeyType::ML_DSA_65))
@@ -48,13 +48,17 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
         .map(|address| (*address, 1_000_000_000))
         .collect();
     candidates.push((p2pkh(1), 990_000_000));
-    let amount = 8_500_000_000;
+    let amount = 7_250_000_000;
     let limit = latest.system_limits.max_state_transition_size as usize;
 
-    let preferred =
-        select_identity_funding_inputs(candidates.clone(), amount, &fee_for_inputs, latest)
-            .unwrap();
-    assert_eq!(preferred.len(), 9);
+    let preferred = select_identity_funding_inputs(
+        candidates.clone(),
+        amount,
+        by_count(&fee_for_inputs),
+        latest,
+    )
+    .unwrap();
+    assert_eq!(preferred.len(), 8);
     assert!(preferred.keys().all(PlatformAddress::is_p2pqkh));
     let too_large = create_size(&preferred, &key_types).unwrap();
     assert!(too_large > limit, "{too_large}");
@@ -62,7 +66,7 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
     let selected = select_identity_funding_inputs_within_limits(
         candidates.clone(),
         amount,
-        &fee_for_inputs,
+        by_count(&fee_for_inputs),
         |selected| create_size(selected, &key_types),
         &key_types,
         latest,
@@ -83,8 +87,9 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
 fn should_refuse_before_signing_when_no_selection_fits() {
     let latest = LATEST_PLATFORM_VERSION;
     let keys = new_identitys_keys();
-    let fee_for_inputs =
-        identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version).unwrap();
+    let fee_for_inputs = by_count(
+        identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version).unwrap(),
+    );
     let create_size = identity_create_size_for_inputs(&keys, None, 0);
     let ml_dsa: Vec<PlatformAddress> = (1..=10).map(p2pqkh).collect();
     let key_types: BTreeMap<PlatformAddress, KeyType> = ml_dsa
@@ -98,7 +103,7 @@ fn should_refuse_before_signing_when_no_selection_fits() {
 
     let error = select_identity_funding_inputs_within_limits(
         candidates,
-        9_500_000_000,
+        9_250_000_000,
         &fee_for_inputs,
         |selected| create_size(selected, &key_types),
         &key_types,
@@ -123,19 +128,31 @@ fn should_keep_the_fee_the_increase_raises_on_the_first_input() {
     let amount = DASH;
 
     let keeps_the_default = vec![(p2pkh(1), amount + default_fee)];
-    assert!(
-        select_identity_funding_inputs(keeps_the_default.clone(), amount, fee_at(0), latest)
-            .is_ok()
-    );
-    let error = select_identity_funding_inputs(keeps_the_default, amount, fee_at(2_000), latest)
-        .unwrap_err();
+    assert!(select_identity_funding_inputs(
+        keeps_the_default.clone(),
+        amount,
+        by_count(fee_at(0)),
+        latest
+    )
+    .is_ok());
+    let error =
+        select_identity_funding_inputs(keeps_the_default, amount, by_count(fee_at(2_000)), latest)
+            .unwrap_err();
     assert_matches!(error, PlatformWalletError::AddressOperation(_));
 
     let keeps_the_raised = vec![(p2pkh(1), amount + raised_fee)];
-    let selected =
-        select_identity_funding_inputs(keeps_the_raised.clone(), amount, fee_at(2_000), latest)
-            .unwrap();
+    let selected = select_identity_funding_inputs(
+        keeps_the_raised.clone(),
+        amount,
+        by_count(fee_at(2_000)),
+        latest,
+    )
+    .unwrap();
     assert_first_input_pays(&selected, &keeps_the_raised, amount, raised_fee);
+}
+
+fn by_count(fee: impl Fn(usize) -> Credits) -> impl Fn(&AutoSelectCandidates) -> Credits {
+    move |inputs| fee(inputs.len())
 }
 
 fn assert_first_input_pays(
@@ -166,7 +183,7 @@ fn should_keep_the_fee_on_the_first_input() {
     let selected = select_identity_funding_inputs(
         balances.clone(),
         amount,
-        fee_for_inputs,
+        by_count(fee_for_inputs),
         LATEST_PLATFORM_VERSION,
     )
     .unwrap();

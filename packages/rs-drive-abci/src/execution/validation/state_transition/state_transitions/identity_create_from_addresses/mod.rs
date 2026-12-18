@@ -35,7 +35,7 @@ use drive::state_transition_action::StateTransitionAction;
 use crate::execution::validation::state_transition::identity_create_from_addresses::advanced_structure::v0::IdentityCreateFromAddressesStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::identity_create_from_addresses::advanced_structure::v1::IdentityCreateFromAddressesStateTransitionAdvancedStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create_from_addresses::advanced_structure::v2::IdentityCreateFromAddressesStateTransitionAdvancedStructureValidationV2;
-use crate::execution::validation::state_transition::authorization::StateTransitionAuthorization;
+use crate::execution::validation::state_transition::authorization::{ProofOfPossessionMessage, StateTransitionAuthorization};
 
 /// The action of an identity create from addresses that failed after its inputs were checked:
 /// the transition only bumps its input nonces, its inputs keep their whole balances, and the
@@ -132,10 +132,10 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreateFromAddressesTr
 pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateFromAddressesTransitionV0 {
     /// Validation of the advanced structure. From generation 2 `authorization` verifies the
     /// proofs of possession of the keys; the earlier generations read them from `self`.
-    fn validate_advanced_structure_from_state_for_identity_create_from_addresses_transition(
+    fn validate_advanced_structure_from_state_for_identity_create_from_addresses_transition<'a>(
         &self,
         action: &IdentityCreateFromAddressesTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -145,10 +145,10 @@ pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateFromAdd
 impl StateTransitionStructureKnownInStateValidationForIdentityCreateFromAddressesTransitionV0
     for IdentityCreateFromAddressesTransition
 {
-    fn validate_advanced_structure_from_state_for_identity_create_from_addresses_transition(
+    fn validate_advanced_structure_from_state_for_identity_create_from_addresses_transition<'a>(
         &self,
         action: &IdentityCreateFromAddressesTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -162,19 +162,19 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateFromAddresse
         {
             Some(0) => self.validate_advanced_structure_v0(
                 action,
-                signable_bytes,
+                message.into().bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(1) => self.validate_advanced_structure_v1(
                 action,
-                signable_bytes,
+                message.into().bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(2) => self.validate_advanced_structure_v2(
                 action,
-                signable_bytes,
+                message.into(),
                 authorization,
                 execution_context,
                 platform_version,

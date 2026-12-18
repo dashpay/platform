@@ -1,5 +1,7 @@
 use super::*;
+
 use crate::test_support::prelude::*;
+use dashcore::Txid;
 
 #[test]
 fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
@@ -17,6 +19,30 @@ fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
         }
     ));
     assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
+}
+
+/// A new identity's keys refused by the check made again before submitting (the classical
+/// DashPay pair, once the network has key exchanges) after its lock was funded: the lock still
+/// funds a registration with other keys, so the refusal names it as held.
+#[test]
+fn should_hold_the_lock_of_a_funded_create_whose_keys_the_wallet_refuses() {
+    let out_point = OutPoint::new(Txid::from_byte_array([5; 32]), 0);
+    let refused = PlatformWalletError::NewIdentityClassicalDashPayKeys {
+        key_ids: vec![4, 5],
+        network_version: 16,
+    }
+    .before_dispatch();
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+
+    let held = hold_resumable_lock(refused, Some(out_point));
+    assert_eq!(
+        held.payment_delivery(),
+        PaymentDelivery::LockHeld(out_point)
+    );
+    assert!(matches!(
+        held.dispatched_source(),
+        PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
+    ));
 }
 
 fn every_address_type() -> [PlatformAddress; 4] {
@@ -253,11 +279,80 @@ fn should_class_a_refusal_before_funding_by_whether_the_lock_may_have_been_sent(
 }
 
 #[test]
+fn should_resume_a_top_up_fallback_only_to_the_recorded_identity() {
+    use crate::wallet::asset_lock::tracked::AssetLockStatus;
+    let out_point = OutPoint::null();
+    let identity = Identifier::from([7u8; 32]);
+    let other = Identifier::from([8u8; 32]);
+    let row = |funding_type, status, identity_recipient| TrackedResumeMetadata {
+        funding_type,
+        identity_index: 0,
+        status,
+        identity_recipient,
+        minimum_recipient_credits: None,
+        shielded_recipient: None,
+        built_here_for_no_wallet_drain: false,
+    };
+    let unbound = AssetLockFundingType::IdentityTopUpNotBound;
+
+    assert!(authorize_top_up_resume(
+        out_point,
+        identity,
+        &row(unbound, AssetLockStatus::ChainLocked, Some(identity))
+    )
+    .is_ok());
+    assert!(matches!(
+        authorize_top_up_resume(
+            out_point,
+            identity,
+            &row(unbound, AssetLockStatus::ChainLocked, None)
+        ),
+        Err(PlatformWalletError::AssetLockRecipientUnknown(_))
+    ));
+    assert!(matches!(
+        authorize_top_up_resume(
+            out_point,
+            identity,
+            &row(unbound, AssetLockStatus::ChainLocked, Some(other))
+        ),
+        Err(PlatformWalletError::AssetLockIdentityRecipientMismatch { .. })
+    ));
+    assert!(matches!(
+        authorize_top_up_resume(
+            out_point,
+            identity,
+            &row(unbound, AssetLockStatus::Consumed, Some(identity))
+        ),
+        Err(PlatformWalletError::AssetLockAlreadyConsumed(_))
+    ));
+    assert!(authorize_top_up_resume(
+        out_point,
+        identity,
+        &row(
+            AssetLockFundingType::IdentityTopUp,
+            AssetLockStatus::ChainLocked,
+            None
+        )
+    )
+    .is_ok());
+}
+
+#[test]
 fn existing_lock_role_validation_binds_identity_funding() {
     let out_point = OutPoint::null();
+    let validate = |expected, expected_index, actual, actual_index| {
+        validate_existing_asset_lock_role(
+            out_point,
+            expected,
+            expected_index,
+            None,
+            actual,
+            actual_index,
+            None,
+        )
+    };
 
-    assert!(validate_existing_asset_lock_role(
-        out_point,
+    assert!(validate(
         AssetLockFundingType::IdentityRegistration,
         7,
         AssetLockFundingType::IdentityRegistration,
@@ -265,22 +360,19 @@ fn existing_lock_role_validation_binds_identity_funding() {
     )
     .is_ok());
     for error in [
-        validate_existing_asset_lock_role(
-            out_point,
+        validate(
             AssetLockFundingType::IdentityRegistration,
             7,
             AssetLockFundingType::IdentityRegistration,
             8,
         ),
-        validate_existing_asset_lock_role(
-            out_point,
+        validate(
             AssetLockFundingType::IdentityRegistration,
             7,
             AssetLockFundingType::IdentityTopUp,
             7,
         ),
-        validate_existing_asset_lock_role(
-            out_point,
+        validate(
             AssetLockFundingType::IdentityRegistration,
             0,
             AssetLockFundingType::IdentityInvitation,
@@ -293,25 +385,15 @@ fn existing_lock_role_validation_binds_identity_funding() {
         );
     }
 
-    assert!(validate_existing_asset_lock_role(
-        out_point,
+    assert!(validate(
         AssetLockFundingType::IdentityTopUp,
         11,
         AssetLockFundingType::IdentityTopUp,
         11,
-    )
-    .is_ok());
-    assert!(validate_existing_asset_lock_role(
-        out_point,
-        AssetLockFundingType::IdentityTopUp,
-        11,
-        AssetLockFundingType::IdentityTopUpNotBound,
-        999,
     )
     .is_ok());
     assert_matches!(
-        validate_existing_asset_lock_role(
-            out_point,
+        validate(
             AssetLockFundingType::IdentityTopUp,
             11,
             AssetLockFundingType::IdentityTopUp,
@@ -356,6 +438,128 @@ fn should_admit_only_a_shielded_lock_as_address_funding_under_the_shielded_remai
     }
 }
 
+/// A shielded lock's remainder funds addresses only while its row shows
+/// this wallet built it for no wallet drain. A row swept and rebuilt from
+/// the chain keeps the role but has no recorded recipient, and a drain's
+/// lock carries its operation id: both are refused, on the row read
+/// first and on the row a resume claims alike.
+#[test]
+fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drain() {
+    use crate::changeset::ShieldedRecipientRaw;
+    use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+
+    let lock = |shielded_recipient: Option<ShieldedRecipientRaw>, operation_id| {
+        TrackedResumeMetadata::of(&TrackedAssetLock {
+            operation_id,
+            shielded_recipient,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            out_point: OutPoint::null(),
+            transaction: dashcore::Transaction {
+                version: 3,
+                lock_time: 0,
+                input: vec![],
+                output: vec![],
+                special_transaction_payload: None,
+            },
+            account_index: 0,
+            funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            identity_index: 0,
+            amount: 100_000,
+            status: AssetLockStatus::Broadcast,
+            proof: None,
+        })
+    };
+    let admits = |row: &TrackedResumeMetadata| {
+        admits_shielded_remainder(
+            row.funding_type,
+            row.built_here_for_no_wallet_drain,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            ExistingLockAuthority::ShieldedRemainderToAddresses,
+        )
+    };
+
+    let recipient = Some([0x33; 43]);
+    assert!(admits(&lock(recipient, None)), "built here, for no drain");
+    assert!(
+        !admits(&lock(None, None)),
+        "rebuilt from the chain: the role stays, the provenance is gone"
+    );
+    assert!(
+        !admits(&lock(recipient, Some([0x44; 16]))),
+        "a wallet drain's lock is settled only by the drain"
+    );
+    assert!(
+        !admits_shielded_remainder(
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            true,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            ExistingLockAuthority::RoleMatch,
+        ),
+        "never without the authority"
+    );
+}
+
+#[test]
+fn should_resume_an_unbound_top_up_lock_only_to_the_identity_it_recorded() {
+    let out_point = OutPoint::null();
+    let recorded = Identifier::from([0x21; 32]);
+    let other = Identifier::from([0x22; 32]);
+    let validate = |expected, requested, recorded| {
+        validate_existing_asset_lock_role(
+            out_point,
+            expected,
+            11,
+            requested,
+            AssetLockFundingType::IdentityTopUpNotBound,
+            999,
+            recorded,
+        )
+    };
+
+    // The recorded identity, through the managed or the unbound route.
+    for expected in [
+        AssetLockFundingType::IdentityTopUp,
+        AssetLockFundingType::IdentityTopUpNotBound,
+    ] {
+        assert!(validate(expected, Some(recorded), Some(recorded)).is_ok());
+    }
+    // Any other identity, the holder's own included, is refused.
+    assert!(matches!(
+        validate(AssetLockFundingType::IdentityTopUp, Some(other), Some(recorded)),
+        Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
+            out_point: o,
+            recorded: r,
+            requested: q,
+        }) if o == out_point && r == recorded && q == other
+    ));
+    // A lock that records no identity pays nobody until one is assigned.
+    for requested in [Some(other), None] {
+        assert!(matches!(
+            validate(AssetLockFundingType::IdentityTopUp, requested, None),
+            Err(PlatformWalletError::AssetLockRecipientUnknown(o)) if o == out_point
+        ));
+    }
+    // An operation that names no identity cannot pay the recorded one.
+    assert!(matches!(
+        validate(
+            AssetLockFundingType::IdentityTopUpNotBound,
+            None,
+            Some(recorded)
+        ),
+        Err(PlatformWalletError::AssetLockFundingMismatch { .. })
+    ));
+    // Not a top-up operation at all.
+    assert!(matches!(
+        validate(
+            AssetLockFundingType::IdentityRegistration,
+            Some(recorded),
+            Some(recorded)
+        ),
+        Err(PlatformWalletError::AssetLockFundingMismatch { .. })
+    ));
+}
+
 #[test]
 fn explicit_invitation_reclaim_allows_registration_and_topup_only() {
     for expected in [
@@ -395,6 +599,7 @@ use crate::{
         tracked::{AssetLockStatus, TrackedAssetLock},
     },
 };
+
 use dpp::{
     consensus::{
         basic::{identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError, BasicError},
@@ -404,8 +609,11 @@ use dpp::{
         chain::ChainAssetLockProof, InstantAssetLockProof,
     },
 };
+
 use key_wallet::managed_account::transaction_record::TransactionRecord;
+
 use std::cell::Cell;
+
 use tokio::sync::Notify;
 
 /// A manager on `sdk` over a funded wallet that tracks one proofless lock, of the
@@ -419,7 +627,7 @@ struct TrackedLockContext {
 
 impl TrackedLockContext {
     async fn new(sdk: dash_sdk::Sdk, status: AssetLockStatus) -> Self {
-        let (wallet_manager, wallet_id, _generation, _signer) = fixtures::funded_bip44().await;
+        let (wallet_manager, wallet_id, generation, _signer) = fixtures::funded_bip44().await;
         let manager = AssetLockManager::new(
             Arc::new(sdk),
             Arc::clone(&wallet_manager),
@@ -427,6 +635,7 @@ impl TrackedLockContext {
             Arc::new(Notify::new()),
             Arc::new(AlwaysRejectedBroadcaster),
             WalletPersister::new(wallet_id, Arc::new(NoopTestPersister)),
+            generation,
         );
         let transaction = fixtures::transaction(3, vec![], vec![]);
         let out_point = OutPoint::new(transaction.txid(), 0);
@@ -440,6 +649,8 @@ impl TrackedLockContext {
                 TrackedAssetLock {
                     operation_id: None,
                     shielded_recipient: None,
+                    identity_recipient: None,
+                    minimum_recipient_credits: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -632,6 +843,7 @@ struct InstantReconciliationContext {
     transaction: dashcore::Transaction,
     out_point: OutPoint,
     instant_proof: AssetLockProof,
+    signer: crate::test_support::WalletSigner,
 }
 
 async fn instant_reconciliation_context() -> InstantReconciliationContext {
@@ -660,7 +872,7 @@ async fn instant_reconciliation_context_with(
     use dashcore::InstantLock;
     use tokio::sync::Notify;
 
-    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
@@ -669,6 +881,7 @@ async fn instant_reconciliation_context_with(
         Arc::new(Notify::new()),
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(wallet_id, persistence),
+        Arc::clone(&generation),
     );
     let (transaction, _path) = manager
         .build_asset_lock_transaction(
@@ -694,6 +907,8 @@ async fn instant_reconciliation_context_with(
             TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction: transaction.clone(),
                 account_index: 0,
@@ -713,7 +928,69 @@ async fn instant_reconciliation_context_with(
         transaction,
         out_point,
         instant_proof,
+        signer,
     }
+}
+
+/// Re-track the fixture's lock as an unbound top-up recording
+/// `recorded` (or nothing).
+async fn track_as_unbound_top_up(ctx: &InstantReconciliationContext, recorded: Option<Identifier>) {
+    let mut wm = ctx.wallet_manager.write().await;
+    let lock = wm
+        .get_wallet_info_mut(&ctx.wallet_id)
+        .expect("wallet must remain registered")
+        .tracked_asset_locks
+        .get_mut(&ctx.out_point)
+        .expect("fixture lock is tracked");
+    lock.funding_type = AssetLockFundingType::IdentityTopUpNotBound;
+    lock.identity_recipient = recorded;
+}
+
+/// The managed top-up's resume of an existing unbound lock goes through
+/// the recorded recipient: another identity and a lock that records none
+/// are refused before any proof is awaited, and the lock stays tracked
+/// and unconsumed for the right resume.
+#[tokio::test]
+async fn should_refuse_to_resume_an_unbound_top_up_lock_to_another_identity() {
+    let ctx = instant_reconciliation_context().await;
+    let recorded = Identifier::from([0x31; 32]);
+    let holder = Identifier::from([0x32; 32]);
+    let resolve = |identity| {
+        ctx.manager.resolve_funding_with_is_timeout_fallback(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: ctx.out_point,
+                consume_invitation_voucher: false,
+            },
+            AssetLockFundingType::IdentityTopUp,
+            0,
+            Some(AssetLockRecipient::Identity(identity)),
+            &ctx.signer,
+            None,
+        )
+    };
+
+    track_as_unbound_top_up(&ctx, Some(recorded)).await;
+    assert!(matches!(
+        resolve(holder).await,
+        Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
+            recorded: r,
+            requested: q,
+            ..
+        }) if r == recorded && q == holder
+    ));
+
+    track_as_unbound_top_up(&ctx, None).await;
+    assert!(matches!(
+        resolve(holder).await,
+        Err(PlatformWalletError::AssetLockRecipientUnknown(o)) if o == ctx.out_point
+    ));
+
+    let wm = ctx.wallet_manager.read().await;
+    let lock = &wm
+        .get_wallet_info(&ctx.wallet_id)
+        .unwrap()
+        .tracked_asset_locks[&ctx.out_point];
+    assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
 }
 
 async fn recoverable_lock_on(

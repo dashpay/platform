@@ -172,6 +172,54 @@ impl PlatformVersion {
 mod authorization_split_tests {
     use super::*;
 
+    // Split CheckTx calls processor generation 1 directly for its pre-execution checks.
+    #[test]
+    fn should_pair_check_tx_generation_one_with_processor_generation_one() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version.drive_abci.methods.engine.check_tx == 1 {
+                assert_eq!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition,
+                    1,
+                    "protocol version {}",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
+    /// The processor guard below also requires the asset lock transforms and
+    /// advanced structure generations that consume split authorization.
+    #[test]
+    fn should_require_separate_authorization_for_every_split_version() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version
+                .dpp
+                .state_transition_serialization_versions
+                .split_form
+                .is_some()
+            {
+                assert!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition
+                        >= 1,
+                    "protocol version {}: split processing",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
     /// Generation 1 of `process_state_transition` hands execution a transition without its
     /// identity signature, its asset lock signature, the witnesses of its address inputs, the
     /// proofs of possession of the keys it adds and the witness of the shielded bundles it
@@ -211,6 +259,7 @@ mod authorization_split_tests {
                     .validate_base_structure,
                 ops.token_mint_to_pool_transition,
                 ops.token_burn_from_pool_transition,
+                batch.basic_structure,
                 batch.state,
                 batch.token_shield_transition_state_validation,
                 batch.token_unshield_transition_state_validation,

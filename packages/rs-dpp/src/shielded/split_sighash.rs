@@ -4,15 +4,15 @@ use sha2::{Digest, Sha256};
 
 /// Domain separator of the split-form bundle sighash. It differs from the legacy domain
 /// `DashPlatformSighash`, so a digest of one form never equals a digest of the other.
-const SPLIT_SIGHASH_DOMAIN: &[u8] = b"DashPlatformSplitSighash";
+const SPLIT_SIGHASH_DOMAIN: &[u8] = b"DashPlatformSplitSighashV0";
 
 /// Domain separator of the digest the bundle of a group action signs in the split form.
-const SPLIT_GROUP_SIGHASH_DOMAIN: &[u8] = b"DashPlatformSplitGroupSighash";
+const SPLIT_GROUP_SIGHASH_DOMAIN: &[u8] = b"DashPlatformSplitGroupSighashV0";
 
 /// The digest that the spend authorization signatures and the binding signature of one
 /// shielded bundle sign in the split form of a state transition:
 ///
-/// `SHA-256("DashPlatformSplitSighash" || u8(bundle_index) || SHA-256(signed_part))`
+/// `SHA-256("DashPlatformSplitSighashV0" || u8(bundle_index) || SHA-256(signed_part))`
 ///
 /// `signed_part` is the transaction without its witness hash: both envelope tag bytes, the
 /// body version, the content and every slot declaration, the SHA-256 hash of each bundle's
@@ -42,7 +42,7 @@ pub fn split_bundle_sighash(signed_part: &[u8], bundle_index: u8) -> [u8; 32] {
 /// of a group action sign in the split form: a `MintToPool` or `BurnFromPool` token transition
 /// of a batch that carries group information, for the proposer and every other signer alike.
 ///
-/// `SHA-256("DashPlatformSplitGroupSighash" || bundle_commitment || action_id || proof_hash)`
+/// `SHA-256("DashPlatformSplitGroupSighashV0" || bundle_commitment || action_id || proof_hash)`
 ///
 /// `bundle_commitment` is the Orchard commitment of the bundle
 /// ([`orchard_bundle_commitment`](super::orchard_bundle_commitment)): its actions without their
@@ -75,7 +75,7 @@ mod tests {
 
     /// The preimage spelled out byte by byte, independently of the implementation.
     fn expected(signed_part: &[u8], bundle_index: u8) -> [u8; 32] {
-        let mut preimage = b"DashPlatformSplitSighash".to_vec();
+        let mut preimage = b"DashPlatformSplitSighashV0".to_vec();
         preimage.push(bundle_index);
         preimage.extend_from_slice(&Sha256::digest(signed_part));
         Sha256::digest(&preimage).into()
@@ -99,22 +99,22 @@ mod tests {
             (
                 b"",
                 0,
-                "12950bfa2dcfcc9810b647a4b320493ea781c2afb6e0ad19858670ffb0c31f4e",
+                "dbc781b7591e49de9667cbda860992741fe5a5778777944e8c423337a5761278",
             ),
             (
                 b"",
                 1,
-                "2341b18d05c1e96672388d04a2db05f17493c693c9ec26c559a092190c64fb39",
+                "021824db21f0840f8b0473a2dc51ab8b0f79202cee24c2aa076a3c910584a47b",
             ),
             (
                 &[0xff, 0x01, 0x00],
                 0,
-                "6fa88d3b3ef8d1b3618120174d83d4b4e0e7c3d93c732d43d6a3905ef492c81e",
+                "de71936aca6183a5e09298b7526a9f9da5c0c055aca3cf058bda8c97533d8751",
             ),
             (
                 &[0xff, 0x01, 0x00],
                 1,
-                "0abd80d65ba6e32109404ea83b7b0824aebe3d5f3480b977392d62299f97a12a",
+                "56921fb9a14f3c313647f30e7a38a339ae5a634b3ceead1c8433dfbf57acd246",
             ),
         ];
         for (signed_part, bundle_index, sighash) in cases {
@@ -143,7 +143,7 @@ mod tests {
         let commitment = [0x11; 32];
         let action_id = [0x22; 32];
         let proof_hash = [0x33; 32];
-        let mut preimage = b"DashPlatformSplitGroupSighash".to_vec();
+        let mut preimage = b"DashPlatformSplitGroupSighashV0".to_vec();
         preimage.extend_from_slice(&commitment);
         preimage.extend_from_slice(&action_id);
         preimage.extend_from_slice(&proof_hash);
@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(sighash, expected);
         assert_eq!(
             hex::encode(sighash),
-            "22a18f8148e622c2443c7972bd94b5b13921ec485520d39c779d7474ecc3a458"
+            "81f9cb7d9f46340b8258df87323edee38929d4e7150e1999b656b8fcc173b52c"
         );
     }
 

@@ -1,0 +1,355 @@
+use super::builder::SigningPlan;
+use super::bundle::confirming;
+use super::{BatchBundleSigner, BatchError, VerifiedTransactionReceipt};
+use crate::internal_cache::NonceRange;
+use crate::platform::transition::broadcast::{StateTransitionWaitResult, WaitPolicy};
+use crate::platform::transition::broadcast_request::TransitionSubmission;
+use crate::platform::transition::node_status::NodeTransitionStatus;
+use crate::platform::transition::put_settings::PutSettings;
+use crate::{Error, Sdk};
+use async_trait::async_trait;
+use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
+use dapi_grpc::tonic::Status;
+use dpp::identity::{signer::Signer, IdentityPublicKey};
+use dpp::prelude::Identifier;
+use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
+use dpp::state_transition::StateTransition;
+use rs_dapi_client::transport::TransportError;
+use rs_dapi_client::DapiClientError;
+use std::collections::BTreeMap;
+use std::future::Future;
+
+/// Pair-capable relay. Implementations submit exactly one transaction and its
+/// witness. Wrap a gRPC refusal in [Error::DapiClientError] to preserve
+/// the status metadata until the batch reads the item index.
+#[async_trait]
+pub trait SplitBatchTransport: Send + Sync {
+    async fn broadcast_pair(
+        &self,
+        raw: &RawStateTransition,
+        settings: PutSettings,
+    ) -> Result<(), Error>;
+}
+
+#[derive(Debug)]
+pub struct BatchAttempt {
+    pub(super) transition: StateTransition,
+    pub(super) raw: RawStateTransition,
+}
+
+impl BatchAttempt {
+    pub fn transition(&self) -> &StateTransition {
+        &self.transition
+    }
+    pub fn raw(&self) -> &RawStateTransition {
+        &self.raw
+    }
+    pub fn id(&self) -> [u8; 32] {
+        self.raw.id()
+    }
+
+    fn request(&self) -> BroadcastStateTransitionRequest {
+        BroadcastStateTransitionRequest {
+            state_transition: self.raw.transaction.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Resolution {
+    Included([u8; 32], VerifiedTransactionReceipt),
+    ExecutedOrSuperseded { height: u64 },
+}
+
+/// Keep this handle across a timeout, node refusal or lost connection. It owns
+/// both signed attempts and the shared nonce ranges. Dropping a signed intent
+/// never returns its nonces to the cache.
+#[must_use]
+pub struct BatchIntent<'a> {
+    sdk: &'a Sdk,
+    plan: SigningPlan<'a>,
+    attempts: Vec<BatchAttempt>,
+    ranges: BTreeMap<Identifier, NonceRange>,
+    first_contract: Identifier,
+    settings: PutSettings,
+    fallback_signed: bool,
+    resolution: Option<Resolution>,
+}
+
+fn grpc_status(error: &Error) -> Option<&Status> {
+    match error {
+        Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status))) => {
+            Some(status)
+        }
+        Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(inner)) => {
+            let TransportError::Grpc(status) = inner.as_ref();
+            Some(status)
+        }
+        Error::NoAvailableAddressesToRetry(inner)
+        | Error::StateTransitionResultUnconfirmed(inner) => grpc_status(inner),
+        _ => None,
+    }
+}
+
+fn witnesses_forbidden(error: &Error) -> bool {
+    grpc_status(error)
+        .and_then(|status| status.metadata().get("code"))
+        .and_then(|v| v.to_str().ok())
+        == Some("-32008")
+}
+
+impl<'a> BatchIntent<'a> {
+    pub(super) fn new(
+        sdk: &'a Sdk,
+        plan: SigningPlan<'a>,
+        attempt: BatchAttempt,
+        ranges: BTreeMap<Identifier, NonceRange>,
+        first_contract: Identifier,
+        settings: PutSettings,
+    ) -> Self {
+        Self {
+            sdk,
+            plan,
+            attempts: vec![attempt],
+            ranges,
+            first_contract,
+            settings,
+            fallback_signed: false,
+            resolution: None,
+        }
+    }
+
+    pub fn attempts(&self) -> &[BatchAttempt] {
+        &self.attempts
+    }
+
+    fn current_attempt(&self) -> Result<&BatchAttempt, Error> {
+        self.attempts
+            .last()
+            .ok_or_else(|| Error::InvalidRequest("missing signed batch attempt".into()))
+    }
+
+    /// The included transaction and the result authenticated for it. Code zero
+    /// consumes every item, any other code consumes just the first.
+    pub fn resolution(&self) -> Option<([u8; 32], VerifiedTransactionReceipt)> {
+        match self.resolution {
+            Some(Resolution::Included(id, receipt)) => Some((id, receipt)),
+            _ => None,
+        }
+    }
+
+    /// A proved nonce barrier also ends retries, without proving inclusion.
+    pub fn is_resolved(&self) -> bool {
+        self.resolution.is_some()
+    }
+
+    /// Resend the latest signed bytes until resolved. Only a witness refusal
+    /// can cause a new signature, and only once, to switch to legacy form.
+    pub async fn submit<S: Signer<IdentityPublicKey>>(
+        &mut self,
+        signer: &S,
+        bundle: Option<&dyn BatchBundleSigner>,
+        relay: Option<&dyn SplitBatchTransport>,
+    ) -> Result<(), BatchError> {
+        self.submit_with_before_fallback_send(signer, bundle, relay, |_| async { Ok(()) })
+            .await
+    }
+
+    /// [`Self::submit`], with `before_fallback_send` run on a newly signed legacy-form
+    /// fallback after it joins [`Self::attempts`] and before it is sent, so a caller can keep
+    /// it first. When the hook fails the fallback is not sent and its error is returned; the
+    /// fallback stays the latest attempt, and the next submit sends it without running the
+    /// hook again.
+    pub async fn submit_with_before_fallback_send<S, F, Fut>(
+        &mut self,
+        signer: &S,
+        bundle: Option<&dyn BatchBundleSigner>,
+        relay: Option<&dyn SplitBatchTransport>,
+        before_fallback_send: F,
+    ) -> Result<(), BatchError>
+    where
+        S: Signer<IdentityPublicKey>,
+        F: FnOnce(&BatchAttempt) -> Fut,
+        Fut: Future<Output = Result<(), BatchError>>,
+    {
+        if self.is_resolved() {
+            return Err(Error::InvalidRequest("batch already resolved".into()).into());
+        }
+        let attempt = self.current_attempt()?;
+        let mut settings = self.settings;
+        settings.request_settings.retries = Some(0);
+        if attempt.raw.form() == StateTransitionForm::Split {
+            let relay = relay.ok_or_else(|| {
+                Error::Config("split batch requires a witness-capable relay".into())
+            })?;
+            match relay.broadcast_pair(&attempt.raw, settings).await {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if !self.fallback_signed
+                        && witnesses_forbidden(&error)
+                        && !self.plan.batch.transitions.iter().any(confirming) =>
+                {
+                    let legacy = self
+                        .plan
+                        .sign(StateTransitionForm::Legacy, signer, bundle)
+                        .await?;
+                    self.attempts.push(legacy);
+                    self.fallback_signed = true;
+                    before_fallback_send(self.current_attempt()?).await?;
+                }
+                Err(error) => return Err(broadcast_error(error)),
+            }
+        }
+        let attempt = self.current_attempt()?;
+        let (_, result) = TransitionSubmission::submit_request(
+            &attempt.transition,
+            attempt.request(),
+            self.sdk,
+            Some(settings),
+        )
+        .await?;
+        result.map_err(broadcast_error)
+    }
+
+    /// Wait on either retained id. A missing receipt leaves both attempts pending.
+    /// For a single item the original typed proof result remains available here.
+    pub async fn wait_for_attempt(
+        &mut self,
+        index: usize,
+    ) -> Result<StateTransitionWaitResult, BatchError> {
+        let attempt = self
+            .attempts
+            .get(index)
+            .ok_or_else(|| Error::InvalidRequest("unknown batch attempt".into()))?;
+        let submission = TransitionSubmission::from_request(&attempt.transition, attempt.request());
+        let wait = submission
+            .wait_verified(
+                self.sdk,
+                Some(self.settings),
+                WaitPolicy::for_intent(self.sdk.version()),
+            )
+            .await;
+        let receipt = match &wait {
+            Ok(wait) => wait.receipt,
+            Err(BatchError::Refused(refusal)) => refusal.receipt,
+            Err(BatchError::MissingDetail { receipt, .. }) => *receipt,
+            Err(_) => None,
+        };
+        self.record_receipt(index, receipt);
+        wait
+    }
+
+    pub(super) fn record_receipt(
+        &mut self,
+        index: usize,
+        receipt: Option<VerifiedTransactionReceipt>,
+    ) {
+        if let Some(receipt) = receipt {
+            self.resolution = Some(Resolution::Included(self.attempts[index].id(), receipt));
+        }
+    }
+
+    /// Wait for the current signed attempt, whether it contains one item or many.
+    pub async fn wait(&mut self) -> Result<StateTransitionWaitResult, BatchError> {
+        self.wait_for_attempt(self.attempts.len() - 1).await
+    }
+
+    async fn proved_receipt(
+        &self,
+        attempt: &BatchAttempt,
+    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
+        let settings = self.settings.request_settings;
+        let view = self
+            .sdk
+            .recent_state_transition_status(attempt.id(), Some(settings))
+            .await?;
+        let NodeTransitionStatus::Committed { height, .. } = view.status else {
+            return Ok(None);
+        };
+        match self
+            .sdk
+            .fetch_block_receipt(height, &attempt.raw.transaction, settings)
+            .await
+        {
+            Ok(receipt) => Ok(receipt.map(Into::into)),
+            Err(error) if error.is_not_found() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Recover after an inconclusive wait. A node's status alone cannot settle an intent.
+    pub async fn resolve_by_hash(
+        &mut self,
+    ) -> Result<Option<VerifiedTransactionReceipt>, BatchError> {
+        if let Some((_, receipt)) = self.resolution() {
+            return Ok(Some(receipt));
+        }
+        let mut failure = None;
+        for attempt in &self.attempts {
+            match self.proved_receipt(attempt).await {
+                Ok(Some(receipt)) => {
+                    self.resolution = Some(Resolution::Included(attempt.id(), receipt));
+                    return Ok(Some(receipt));
+                }
+                Ok(None) => continue,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        match failure {
+            Some(error) => Err(error.into()),
+            None => Ok(None),
+        }
+    }
+
+    /// Release proved usable holes after a paid refusal or proof that the
+    /// first nonce can no longer be used by either attempt. A nonce barrier
+    /// says nothing about which transaction consumed the nonce.
+    pub async fn reconcile_nonces(&mut self) -> Result<(), BatchError> {
+        let height = match self.resolution {
+            Some(Resolution::Included(_, receipt)) if receipt.code == 0 => return Ok(()),
+            Some(Resolution::Included(_, receipt)) => receipt.block_height,
+            Some(Resolution::ExecutedOrSuperseded { height }) => height,
+            None => {
+                let first = self
+                    .ranges
+                    .get_mut(&self.first_contract)
+                    .ok_or_else(|| Error::InvalidRequest("missing first nonce range".into()))?;
+                let Some(height) = first.reconcile_barrier(self.sdk).await? else {
+                    return Ok(());
+                };
+                self.resolution = Some(Resolution::ExecutedOrSuperseded { height });
+                height
+            }
+        };
+        for (contract, range) in &mut self.ranges {
+            range
+                .reconcile_paid_refusal(self.sdk, height, *contract == self.first_contract)
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+fn broadcast_error(error: Error) -> BatchError {
+    let status = grpc_status(&error);
+    let item_index = status
+        .and_then(|status| status.metadata().get("dash-batch-item-index"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u32>().ok());
+    if let Some(cause) = error.consensus_error() {
+        return BatchError::refusal(cause.clone(), item_index, None);
+    }
+    if let Some(status) = status {
+        // The ordinary DAPI conversion decodes the consensus cause and drops
+        // gRPC metadata. Use it only after reading the index.
+        let decoded = Error::from(DapiClientError::Transport(TransportError::Grpc(
+            status.clone(),
+        )));
+        if let Some(cause) = decoded.consensus_error() {
+            return BatchError::refusal(cause.clone(), item_index, None);
+        }
+    }
+    error.into()
+}

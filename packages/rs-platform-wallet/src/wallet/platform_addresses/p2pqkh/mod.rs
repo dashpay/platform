@@ -2,6 +2,7 @@
 
 pub mod book;
 pub mod derivation;
+mod registered_signer;
 pub(crate) mod scan;
 pub mod signer;
 mod wallet;

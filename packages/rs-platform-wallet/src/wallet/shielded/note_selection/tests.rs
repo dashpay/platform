@@ -39,6 +39,7 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
     );
 }
 use super::*;
+use dpp::platform_value::BinaryData;
 
 fn test_note(value: u64, position: u64) -> ShieldedNote {
     ShieldedNote {
@@ -116,12 +117,20 @@ fn test_select_for_a_private_document_create_covers_its_fee_alone() {
     );
     assert_eq!(fee, 114_140_000 + (589 + 32) * 27_400 + 10_000_000);
 
+    let entries = [BinaryData::from(vec![0; 589])];
+    let spend = PoolSpend::Document {
+        name: "note",
+        bucket: None,
+        entries: &entries,
+    };
+    let fee = private_document_create_fee(2, "note", 1, 589, platform_version).unwrap();
+    let kind = SelectionFee(kind, Some(spend));
     let notes = vec![test_note(fee, 0), test_note(fee - 1, 1)];
     let (selected, total, exact_fee) =
-        select_notes_with_fee(&notes, 0, 2, kind, platform_version).unwrap();
+        select_priced_notes(&notes, 0, 2, kind, platform_version).unwrap();
     assert_eq!((selected.len(), total, exact_fee), (1, fee, fee));
     assert_matches!(
-        select_notes_with_fee(&notes[1..], 0, 2, kind, platform_version),
+        select_priced_notes(&notes[1..], 0, 2, kind, platform_version),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );
 }
@@ -137,8 +146,10 @@ fn should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges() {
                 .unwrap()
         );
     }
-    let fee = compute_token_purchase_from_pool_fee(2, platform_version).unwrap();
     let price = 5_000_000u64;
+    let fee = SelectionFee::from(kind)
+        .fee(2, SpendAmount::Net(price), platform_version)
+        .unwrap();
 
     let notes = vec![test_note(price + fee, 0), test_note(price + fee - 1, 1)];
     let (selected, total, exact_fee) =
@@ -193,7 +204,7 @@ fn should_check_a_token_purchase_count_as_basic_structure_does() {
 fn should_price_a_multi_note_token_purchase_by_its_selected_note_count() {
     let platform_version = PlatformVersion::latest();
     let price = 1_000_000u64;
-    let notes: Vec<ShieldedNote> = (0..20).map(|i| test_note(60_000_000, i)).collect();
+    let notes: Vec<ShieldedNote> = (0..20).map(|i| test_note(100_000_000, i)).collect();
     let (selected, total, exact_fee) = select_notes_with_fee(
         &notes,
         price,
@@ -205,7 +216,9 @@ fn should_price_a_multi_note_token_purchase_by_its_selected_note_count() {
     assert!(selected.len() > 2);
     assert_eq!(
         exact_fee,
-        compute_token_purchase_from_shielded_pool_fee(2, selected.len(), platform_version).unwrap()
+        SelectionFee::from(ShieldedFeeKind::TokenPurchase)
+            .fee(selected.len(), SpendAmount::Net(price), platform_version)
+            .unwrap()
     );
     assert!(total >= price + exact_fee);
 }
@@ -264,7 +277,7 @@ fn test_select_overflow_protection() {
 #[test]
 fn test_select_notes_with_fee_floors_to_min_actions() {
     let platform_version = PlatformVersion::latest();
-    let min_fee_2 = compute_minimum_shielded_fee(2, platform_version).unwrap();
+    let min_fee_2 = ShieldedFeeKind::Base.estimate(2, platform_version).unwrap();
     let amount = 1_000_000u64;
     let notes = vec![test_note(amount + min_fee_2 + 5, 0)];
 
@@ -286,8 +299,9 @@ fn test_select_notes_with_fee_uses_actual_action_count() {
     let (selected, total, exact_fee) =
         select_notes_with_fee(&notes, amount, 2, ShieldedFeeKind::Base, platform_version).unwrap();
 
-    let expected_fee =
-        compute_minimum_shielded_fee(selected.len().max(2), platform_version).unwrap();
+    let expected_fee = ShieldedFeeKind::Base
+        .estimate(selected.len().max(2), platform_version)
+        .unwrap();
     assert_eq!(exact_fee, expected_fee);
     assert!(total >= amount.saturating_add(exact_fee));
     assert!(selected.len() >= 2);
@@ -296,8 +310,10 @@ fn test_select_notes_with_fee_uses_actual_action_count() {
 #[test]
 fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
     let platform_version = PlatformVersion::latest();
-    let base_fee_2 = compute_minimum_shielded_fee(2, platform_version).unwrap();
-    let withdrawal_fee_2 = compute_shielded_withdrawal_fee(2, platform_version).unwrap();
+    let base_fee_2 = ShieldedFeeKind::Base.estimate(2, platform_version).unwrap();
+    let withdrawal_fee_2 = SelectionFee::from(ShieldedFeeKind::Withdrawal)
+        .fee(2, SpendAmount::Net(1_000_000), platform_version)
+        .unwrap();
     assert!(withdrawal_fee_2 > base_fee_2);
 
     let amount = 1_000_000u64;
@@ -320,8 +336,10 @@ fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
 #[test]
 fn test_select_notes_with_fee_unshield_reserves_address_write_cost() {
     let platform_version = PlatformVersion::latest();
-    let base_fee_2 = compute_minimum_shielded_fee(2, platform_version).unwrap();
-    let unshield_fee_2 = compute_shielded_unshield_fee(2, platform_version).unwrap();
+    let base_fee_2 = ShieldedFeeKind::Base.estimate(2, platform_version).unwrap();
+    let unshield_fee_2 = SelectionFee::from(ShieldedFeeKind::Unshield)
+        .fee(2, SpendAmount::Net(1_000_000), platform_version)
+        .unwrap();
     assert!(unshield_fee_2 > base_fee_2);
 
     let amount = 1_000_000u64;
@@ -416,9 +434,9 @@ fn should_plan_a_five_note_spend_at_the_five_action_fee() {
     )
     .unwrap();
 
-    let five_action_fee = compute_minimum_shielded_fee(5, platform_version).unwrap();
+    let five_action_fee = ShieldedFeeKind::Base.estimate(5, platform_version).unwrap();
     assert_eq!(plan.fee, five_action_fee);
-    assert!(plan.fee > compute_minimum_shielded_fee(2, platform_version).unwrap());
+    assert!(plan.fee > ShieldedFeeKind::Base.estimate(2, platform_version).unwrap());
     assert_eq!(plan.note_count(), 5);
     assert_eq!(plan.amount, amount);
     assert_eq!(plan.total_input, 5 * NOTE);
@@ -468,7 +486,11 @@ fn should_plan_each_kind_against_its_spend_fee() {
             platform_version,
         )
         .unwrap();
-        assert_eq!(plan.fee, fee.unwrap(), "{kind:?}");
+        assert!(plan.fee > fee.unwrap(), "{kind:?}");
+        let quoted = SelectionFee::from(kind.fee_kind())
+            .fee(2, SpendAmount::Net(NOTE / 2), platform_version)
+            .unwrap();
+        assert_eq!(plan.fee, quoted, "{kind:?}");
         assert_eq!((plan.kind, plan.note_count()), (kind, 1));
     }
 }
@@ -490,7 +512,9 @@ fn should_plan_a_sweep_as_the_balance_minus_the_fee_for_every_note() {
     )
     .unwrap();
 
-    let fee = compute_shielded_unshield_fee(3, platform_version).unwrap();
+    let fee = SelectionFee::from(ShieldedFeeKind::Unshield)
+        .fee(3, SpendAmount::Gross(balance), platform_version)
+        .unwrap();
     assert_eq!(plan.amount, balance - fee);
     assert_eq!(plan.fee, fee);
     assert_eq!(plan.total_debited(), balance);
@@ -500,7 +524,7 @@ fn should_plan_a_sweep_as_the_balance_minus_the_fee_for_every_note() {
 #[test]
 fn should_refuse_a_sweep_the_fee_eats() {
     let platform_version = PlatformVersion::latest();
-    let fee = compute_minimum_shielded_fee(2, platform_version).unwrap();
+    let fee = ShieldedFeeKind::Base.estimate(2, platform_version).unwrap();
     let notes = vec![test_note(fee, 0)];
     assert_matches!(
         plan_spend(
@@ -587,13 +611,13 @@ fn should_hold_a_plan_only_for_its_own_selection() {
 fn should_sweep_the_large_note_when_dust_costs_more_than_it_adds() {
     let platform_version = PlatformVersion::latest();
     let notes = vec![
-        test_note(150_000_000, 0),
+        test_note(200_000_000, 0),
         test_note(1, 1),
         test_note(1, 2),
         test_note(1, 3),
     ];
-    let two_action_fee = compute_minimum_shielded_fee(2, platform_version).unwrap();
-    assert!(compute_minimum_shielded_fee(4, platform_version).unwrap() > 150_000_003);
+    let two_action_fee = ShieldedFeeKind::Base.estimate(2, platform_version).unwrap();
+    assert!(ShieldedFeeKind::Base.estimate(4, platform_version).unwrap() > 200_000_003);
 
     let plan = plan_spend(
         &notes,
@@ -606,7 +630,7 @@ fn should_sweep_the_large_note_when_dust_costs_more_than_it_adds() {
     assert_eq!(plan.note_count(), 2);
     assert!(plan.nullifiers.contains(&[0; 32]));
     assert_eq!(plan.fee, two_action_fee);
-    assert_eq!(plan.amount, 150_000_001 - two_action_fee);
+    assert_eq!(plan.amount, 200_000_001 - two_action_fee);
     assert_eq!(plan.total_debited(), plan.total_input);
 }
 
@@ -620,7 +644,11 @@ fn should_sweep_fewer_notes_than_all_when_one_costs_more_than_it_adds() {
         test_note(NOTE, 2),
         test_note(dust, 3),
     ];
-    let fee = |actions| compute_minimum_shielded_fee(actions, platform_version).unwrap();
+    let fee = |actions| {
+        ShieldedFeeKind::Base
+            .estimate(actions, platform_version)
+            .unwrap()
+    };
     assert!(fee(4) - fee(3) > dust);
 
     let plan = plan_spend(
@@ -664,7 +692,9 @@ fn should_sweep_no_more_notes_than_one_transition_spends() {
         ShieldedSpendKind::IdentityTopUp,
     ] {
         let plan = plan_spend(&notes, kind, ShieldedSpendAmount::Sweep, platform_version).unwrap();
-        let fee = kind.fee_kind().compute(max, platform_version).unwrap();
+        let fee = SelectionFee::from(kind.fee_kind())
+            .fee(max, SpendAmount::Gross(max as u64 * NOTE), platform_version)
+            .unwrap();
         assert_eq!(plan.note_count(), max, "{kind:?}");
         assert_eq!(plan.fee, fee, "{kind:?}");
         assert_eq!(plan.amount, max as u64 * NOTE - fee, "{kind:?}");
@@ -955,7 +985,9 @@ fn should_cap_a_withdrawal_sweep_at_the_protocol_maximum_and_refuse_one_below_th
     assert_eq!(plan.amount, max);
     assert_eq!(plan.note_count(), 1);
 
-    let fee = compute_shielded_withdrawal_fee(2, platform_version).unwrap();
+    let fee = SelectionFee::from(ShieldedFeeKind::Withdrawal)
+        .fee(2, SpendAmount::Net(1), platform_version)
+        .unwrap();
     let planned = plan_spend(
         &[test_note(fee + 1, 0)],
         withdrawal(5),
@@ -1101,5 +1133,65 @@ fn should_refuse_a_shielded_spend_plan_only_before_the_shielded_pool_activates()
             "{kind:?} is not active at protocol 11"
         );
         plan_at(12).unwrap_or_else(|e| panic!("{kind:?} is active at protocol 12: {e}"));
+    }
+}
+
+#[test]
+fn should_price_whole_notes_and_bound_the_archive_estimate() {
+    let pv = PlatformVersion::latest();
+    let total = (1u64 << 32) + 1;
+    let inputs = [test_note(total, 0)];
+    for kind in [
+        ShieldedFeeKind::Base,
+        ShieldedFeeKind::Unshield,
+        ShieldedFeeKind::Withdrawal,
+        ShieldedFeeKind::IdentityTopUp,
+        ShieldedFeeKind::TokenPurchase,
+    ] {
+        let estimate = kind.estimate(2, pv).unwrap();
+        assert!(estimate > kind.compute(2, pv).unwrap());
+        let previous = PlatformVersion::get(15).unwrap();
+        assert_eq!(
+            kind.estimate(2, previous).unwrap(),
+            kind.compute(2, previous).unwrap()
+        );
+        if !matches!(kind, ShieldedFeeKind::TokenPurchase) {
+            let amount = sweep_amount(&inputs, kind.into(), pv).unwrap();
+            let (_, selected, fee) =
+                select_priced_notes(&inputs, amount, 2, kind.into(), pv).unwrap();
+            assert_eq!(amount + fee, selected);
+            assert!(fee <= estimate);
+            assert!(amount < 1 << 32);
+        }
+    }
+}
+
+#[test]
+fn should_refuse_archive_spends_beyond_the_action_limit() {
+    let pv = PlatformVersion::latest();
+    let notes: Vec<_> = (0..17).map(|i| test_note(NOTE, i)).collect();
+    for kind in [ShieldedSpendKind::Unshield, withdrawal(1)] {
+        let amount = 16 * NOTE;
+        assert_matches!(
+            kind.fee_kind().estimate(17, pv),
+            Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                needed: 17,
+                max: 16
+            })
+        );
+        assert_matches!(
+            plan_spend(&notes, kind, ShieldedSpendAmount::Exact(amount), pv),
+            Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                needed: 17,
+                max: 16
+            })
+        );
+        assert_matches!(
+            select_notes_with_fee(&notes, amount, 2, kind.fee_kind(), pv),
+            Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                needed: 17,
+                max: 16
+            })
+        );
     }
 }

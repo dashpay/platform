@@ -292,6 +292,8 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             PRIMARY KEY (wallet_id, account_index, token_id, marker)
         );",
     )?;
+    // The deposit judgment reads which nonces an unresolved batch holds.
+    super::pending_batches::create_tables(conn)?;
     let scan_columns = conn
         .prepare("PRAGMA table_info(shielded_token_pool_scans)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -964,6 +966,25 @@ pub(crate) fn raise_sweep_height(
             |row| row.get(0),
         )
         .map_err(storage("read sweep height"))?;
+    u64::try_from(height).map_err(|_| {
+        PlatformWalletError::ShieldedStoreError(format!("sweep height {height} is negative"))
+    })
+}
+
+/// The height [`raise_sweep_height`] keeps: the highest height a credit pool
+/// scan has read before it marked notes spent, 0 when none has. Read by a
+/// payment that must know how far the chain had got when a saved record of
+/// its kind was last dropped.
+pub(crate) fn sweep_height(conn: &Connection) -> Result<u64, PlatformWalletError> {
+    let height: Option<i64> = conn
+        .query_row(
+            "SELECT credit_height FROM shielded_token_pool_sweep WHERE id = 0",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage("read sweep height"))?;
+    let height = height.unwrap_or(0);
     u64::try_from(height).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!("sweep height {height} is negative"))
     })

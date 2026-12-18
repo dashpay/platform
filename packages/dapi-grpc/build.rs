@@ -304,20 +304,22 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     //   - Bumping the matching `FeatureVersionBounds.max_version`
     //     to 1 in `rs-platform-version`.
     //   - Implementing the v1 dispatch arm in `drive-abci`.
-    const VERSIONED_AT_V1_REQUESTS: [&str; 6] = [
+    const VERSIONED_AT_V1_REQUESTS: [&str; 7] = [
         "GetDocumentsRequest",
         "GetDocumentHistoryRequest",
         "GetIdentityRequest",
         "GetIdentityKeysRequest",
         "GetIdentityByPublicKeyHashRequest",
         "GetPrivateDocumentEntriesRequest",
+        "WaitForStateTransitionResultRequest",
     ];
-    const VERSIONED_AT_V1_RESPONSES: [&str; 5] = [
+    const VERSIONED_AT_V1_RESPONSES: [&str; 6] = [
         "GetDocumentsResponse",
         "GetDocumentHistoryResponse",
         "GetIdentityResponse",
         "GetIdentityKeysResponse",
         "GetIdentityByPublicKeyHashResponse",
+        "WaitForStateTransitionResultResponse",
     ];
     // Messages whose latest version is v2.
     const VERSIONED_AT_V2_REQUESTS: [&str; 1] = ["GetIdentityByNonUniquePublicKeyHashRequest"];

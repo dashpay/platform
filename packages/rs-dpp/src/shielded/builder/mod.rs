@@ -32,6 +32,7 @@
 mod document_token_payment;
 mod identity_create_from_shielded_pool;
 mod identity_top_up_from_shielded_pool;
+pub mod pricing;
 mod private_document_create_from_shielded_pool;
 mod shield;
 mod shield_from_asset_lock;
@@ -49,12 +50,14 @@ mod token_shielded_transfer;
 mod token_unshield;
 mod unshield;
 
-pub use self::shield::build_shield_transition;
+pub use self::shield::{build_shield_transition, build_split_shield_transition};
 pub use document_token_payment::{
     build_document_shielded_token_payment, build_split_document_shielded_token_payment_transition,
 };
 pub use identity_create_from_shielded_pool::{
-    build_identity_create_from_shielded_pool_transition, IdentityCreateFromShieldedPoolBuildResult,
+    build_identity_create_from_shielded_pool_transition,
+    build_split_identity_create_from_shielded_pool_transition,
+    IdentityCreateFromShieldedPoolBuildResult,
 };
 pub use identity_top_up_from_shielded_pool::{
     build_identity_top_up_from_shielded_pool_transition,
@@ -66,10 +69,14 @@ pub use private_document_create_from_shielded_pool::{
     build_split_private_document_create_from_shielded_pool_transition,
     build_split_private_document_create_from_shielded_pool_transition_in_bucket,
 };
-pub use shield_from_asset_lock::build_shield_from_asset_lock_transition;
 #[cfg(feature = "core_key_wallet")]
 pub use shield_from_asset_lock::build_shield_from_asset_lock_transition_with_signer;
-pub use shield_from_identity::build_shield_from_identity_transition;
+pub use shield_from_asset_lock::{
+    build_shield_from_asset_lock_transition, build_split_shield_from_asset_lock_transition,
+};
+pub use shield_from_identity::{
+    build_shield_from_identity_transition, build_split_shield_from_identity_transition,
+};
 pub use shielded_transfer::{
     build_shielded_transfer_transition, build_split_shielded_transfer_transition,
 };
@@ -621,6 +628,9 @@ mod split_form_tests;
 
 #[cfg(test)]
 mod split_form_batch_tests;
+
+#[cfg(test)]
+mod split_form_mixed_tests;
 
 #[cfg(test)]
 mod mod_tests {

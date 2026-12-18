@@ -2,27 +2,23 @@ mod v0;
 
 pub use v0::*;
 
-#[cfg(feature = "state-transition-signing")]
 use crate::shielded::SerializedAction;
-use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 #[cfg(feature = "state-transition-signing")]
+use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use crate::{
     state_transition::{
         private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0,
-        private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1,
         StateTransition,
     },
     ProtocolError,
 };
-#[cfg(feature = "state-transition-signing")]
 use platform_value::{BinaryData, Identifier};
-#[cfg(feature = "state-transition-signing")]
 use platform_version::version::PlatformVersion;
 
 impl PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0
     for PrivateDocumentCreateFromShieldedPoolTransition
 {
-    #[cfg(feature = "state-transition-signing")]
     fn try_from_bundle(
         data_contract_id: Identifier,
         document_type_name: String,
