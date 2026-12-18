@@ -1,0 +1,304 @@
+//! `platform_wallet_batch_execute`: one atomic batch of document and token items, signed by
+//! an identity of the wallet with the key the wallet chooses.
+//!
+//! The items are the same tagged JSON list `dash_sdk_batch_execute` takes, and the outcome
+//! and the typed refusal the same JSON it returns. Beside them comes the wallet's record of
+//! the batch (`intent`): what proofs established about it and the nonces it still holds.
+
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+use std::ptr;
+
+use dash_sdk::platform::transition::batch::ResolvedBatch;
+use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::Error as SdkError;
+use dpp::platform_value::string_encoding::Encoding;
+use dpp::prelude::Identifier;
+use platform_wallet::wallet::identity::network::{
+    BatchSubmitOptions, PendingBatch, PendingBatchState, WalletBatchError, WalletBatchOutcome,
+    MIN_BATCH_ITEMS,
+};
+use platform_wallet::PaymentDelivery;
+use rs_sdk_ffi::{
+    batch_failure_to_json, batch_items_from_json, batch_result_to_json, signed_batch_to_json,
+    BatchIntentAttempt, BatchIntentState, FFIError, SignedBatch, SignerHandle, VTableSigner,
+};
+use serde_json::{json, Value};
+
+use crate::check_ptr;
+use crate::error::*;
+use crate::handle::*;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::types::read_identifier;
+use crate::{unwrap_option_or_return, unwrap_result_or_return};
+
+fn nonces(batch: &PendingBatch, held: bool) -> Value {
+    let ranges = if held {
+        batch.held_nonces()
+    } else {
+        batch.nonces.as_slice()
+    };
+    Value::Array(
+        ranges
+            .iter()
+            .map(|range| {
+                json!({
+                    "contract_id": range.contract_id.to_string(Encoding::Base58),
+                    "first": range.first,
+                    "last": range.last,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The wallet's record of a batch: the signed batch every failure envelope carries
+/// (`intent_id`, `attempts`, `state`, as `dash_sdk_batch_execute` writes it), and the
+/// wallet's own fields beside it: the signer, the nonces it reserved, still holds and
+/// consumed, and the notes of its bundle proved spent elsewhere.
+pub fn pending_batch_to_json(batch: &PendingBatch) -> Value {
+    let state = match batch.state {
+        PendingBatchState::Unresolved => BatchIntentState::Unresolved,
+        PendingBatchState::Included {
+            attempt_id,
+            receipt,
+        } => BatchIntentState::Included {
+            attempt_id,
+            receipt,
+        },
+        PendingBatchState::FirstNonceConsumed => BatchIntentState::FirstNonceConsumed,
+    };
+    let mut json = signed_batch_to_json(&SignedBatch {
+        intent_id: batch.intent_id,
+        attempts: batch
+            .attempts
+            .iter()
+            .map(|attempt| BatchIntentAttempt {
+                id: attempt.id,
+                form: attempt.form(),
+            })
+            .collect(),
+        state,
+    });
+    if let Value::Object(fields) = &mut json {
+        fields.insert(
+            "identity_id".into(),
+            batch.identity_id.to_string(Encoding::Base58).into(),
+        );
+        fields.insert(
+            "first_contract".into(),
+            batch.first_contract.to_string(Encoding::Base58).into(),
+        );
+        fields.insert("nonces".into(), nonces(batch, false));
+        fields.insert("held_nonces".into(), nonces(batch, true));
+        fields.insert(
+            "consumed_nonces".into(),
+            batch
+                .consumed_nonces()
+                .into_iter()
+                .map(|(contract_id, nonce)| {
+                    json!({
+                        "contract_id": contract_id.to_string(Encoding::Base58),
+                        "nonce": nonce,
+                    })
+                })
+                .collect(),
+        );
+        fields.insert(
+            "notes_spent_elsewhere".into(),
+            batch
+                .notes_spent_elsewhere
+                .iter()
+                .map(hex::encode)
+                .collect(),
+        );
+    }
+    json
+}
+
+unsafe fn write_json(out: *mut *mut c_char, json: &Value) -> Result<(), PlatformWalletFFIResult> {
+    let text = CString::new(json.to_string()).map_err(|e| {
+        PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorSerialization,
+            format!("the batch JSON could not be written: {e}"),
+        )
+    })?;
+    *out = text.into_raw();
+    Ok(())
+}
+
+/// Sign, send and wait for one atomic batch of `identity_id`, an identity of the wallet.
+///
+/// `items_json` is a JSON list of at least two items in wire order, each an object whose
+/// `kind` names it, the list `dash_sdk_batch_execute` takes. The wallet chooses the signing
+/// key: an `AUTHENTICATION` key at the highest level any item demands (`CRITICAL` with a
+/// token item) whose bounds cover every item; a `TRANSFER` key never signs a batch of
+/// several items. `user_fee_increase` applies to the whole batch, 0 for none.
+///
+/// The wallet keeps the batch in its durable store, the shielded store it is bound to, until
+/// a proof resolves it. A wallet with no such store signs nothing and returns the error of
+/// `PlatformWalletError::PendingBatchStoreUnavailable`, with no envelope.
+///
+/// On success `*out_result_json` is `{"result": <outcome>, "intent": <record>}`: the
+/// outcome in the JSON of `dash_sdk_batch_execute`, the final state and, when the node sent
+/// one, the receipt that proves execution, and the wallet's record of the batch. On failure
+/// `*out_error_json` is the envelope `dash_sdk_batch_execute` writes, `{"error": <typed
+/// refusal or null>, "intent": <record or null>}`, whenever there is a typed refusal or a
+/// signed batch, and null otherwise. The record has the signed batch's fields (`intent_id`,
+/// `attempts`, `state`) and the wallet's own beside them. A non-null `intent` whose state is
+/// `unresolved` means the batch was signed and may still execute: its nonces stay reserved
+/// and the wallet keeps both attempts, the exact bytes sent, until a proof resolves it; never
+/// sign its items again, together or one by one. Free both strings with
+/// `platform_wallet_string_free`.
+///
+/// # Safety
+/// - `identity_id` must point to 32 readable bytes.
+/// - `items_json` must be a NUL-terminated string.
+/// - `signer_handle` must be a valid `SignerHandle`, which the caller keeps owning.
+/// - `out_result_json` and `out_error_json` must be writable.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_batch_execute(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    items_json: *const c_char,
+    user_fee_increase: u16,
+    signer_handle: *mut SignerHandle,
+    out_result_json: *mut *mut c_char,
+    out_error_json: *mut *mut c_char,
+) -> PlatformWalletFFIResult {
+    check_ptr!(items_json);
+    check_ptr!(signer_handle);
+    check_ptr!(out_result_json);
+    check_ptr!(out_error_json);
+    *out_result_json = ptr::null_mut();
+    *out_error_json = ptr::null_mut();
+
+    let identity_id: Identifier = unwrap_result_or_return!(read_identifier(identity_id));
+    let items = match CStr::from_ptr(items_json)
+        .to_str()
+        .map_err(FFIError::from)
+        .and_then(batch_items_from_json)
+    {
+        Ok(items) => items,
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                e.to_string(),
+            )
+        }
+    };
+    if items.len() < MIN_BATCH_ITEMS {
+        return PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            format!(
+                "a batch takes at least {MIN_BATCH_ITEMS} items; send one item with its own call"
+            ),
+        );
+    }
+    let settings = (user_fee_increase > 0).then(|| PutSettings {
+        user_fee_increase: Some(user_fee_increase),
+        ..Default::default()
+    });
+    let signer_addr = signer_handle as usize;
+
+    if let Err(result) = ensure_not_on_runtime("platform wallet batch") {
+        return result;
+    }
+    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
+        let wallet = wallet.clone();
+        block_on_worker(async move {
+            // Before anything is read, reserved or signed: a wallet with nowhere durable to
+            // keep the batch signs none.
+            let store = wallet.pending_batch_store()?;
+            let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            let resolved = ResolvedBatch::resolve(wallet.sdk(), identity_id, items)
+                .await
+                .map_err(|error| WalletBatchError::Batch {
+                    error,
+                    intent: None,
+                })?;
+            let items = resolved
+                .batch_items()
+                .map_err(|error| WalletBatchError::Batch {
+                    error: error.into(),
+                    intent: None,
+                })?;
+            wallet
+                .identity()
+                .submit_batch(
+                    &identity_id,
+                    items,
+                    signer,
+                    BatchSubmitOptions {
+                        settings,
+                        ..Default::default()
+                    },
+                    &*store,
+                )
+                .await
+        })
+    });
+    let outcome = unwrap_option_or_return!(option);
+    match outcome.and_then(batch_outcome_to_json) {
+        Ok(json) => {
+            unwrap_result_or_return!(write_json(out_result_json, &json));
+            PlatformWalletFFIResult::ok()
+        }
+        Err(error) => {
+            let (json, result) = batch_failure(error);
+            if let Some(json) = json {
+                unwrap_result_or_return!(write_json(out_error_json, &json));
+            }
+            result
+        }
+    }
+}
+
+fn batch_outcome_to_json(outcome: WalletBatchOutcome) -> Result<Value, WalletBatchError> {
+    match batch_result_to_json(&outcome.result) {
+        Ok(result) => Ok(json!({
+            "result": result,
+            "intent": pending_batch_to_json(&outcome.intent),
+        })),
+        Err(error) => Err(WalletBatchError::Batch {
+            error: match error {
+                FFIError::SDKError(source) => source,
+                other => SdkError::Generic(other.to_string()),
+            }
+            .into(),
+            intent: Some(Box::new(outcome.intent)),
+        }),
+    }
+}
+
+/// The failure envelope and the result of a batch that returned no outcome. The envelope's
+/// `intent` is present whenever the batch was signed, its record kept or not.
+pub(crate) fn batch_failure(error: WalletBatchError) -> (Option<Value>, PlatformWalletFFIResult) {
+    match error {
+        WalletBatchError::Wallet(e) => (None, e.into()),
+        WalletBatchError::NotStored { error, intent } => {
+            // Signed, never sent: its newest attempt stayed in the wallet. Only a split-form
+            // attempt refused before its fallback may have left it.
+            let sent = intent.attempts.len() > 1;
+            let json = json!({"error": null, "intent": pending_batch_to_json(&intent)});
+            let result = PlatformWalletFFIResult::from(error).with_payment_class(if sent {
+                (PaymentDelivery::MaybeSent, false)
+            } else {
+                (PaymentDelivery::NotSent, true)
+            });
+            (Some(json), result)
+        }
+        WalletBatchError::Batch { error, intent } => {
+            let record = intent.as_deref().map(pending_batch_to_json);
+            let json = batch_failure_to_json(&error, record);
+            (
+                json,
+                PlatformWalletFFIResult::from_batch_error(error, intent.is_some()),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

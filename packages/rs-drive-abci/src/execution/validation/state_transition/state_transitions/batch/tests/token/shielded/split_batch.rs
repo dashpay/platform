@@ -10,12 +10,17 @@ use super::token_shielded_pool_tests::{
     pool_balance, process, spend_keys, spendable_note,
 };
 use super::*;
+use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
+use crate::execution::validation::state_transition::authorization::split_authorization_tests::check_tx::{check, unpaid};
+use crate::error::{execution::ExecutionError, Error};
+use crate::execution::types::batch_phase::BatchPhase;
+use crate::execution::validation::state_transition::authorization::batch_shielded_bundle_tests::{BUNDLE_CHECKS, PUBLIC_INPUT_MEMBER};
 use crate::execution::validation::state_transition::authorization::{
     split_authorization_tests::{apply, apply_checked, archive_pair, assert_unpaid, decode, sign},
     tests::WitnessOmitted,
-    ExecutionInput, SplitStateTransitionAuthorization, SplitAuthorizationOutcome,
+    BatchBundleToCheck, BatchShieldedBundleAuthorization, ExecutionInput, SplitStateTransitionAuthorization, SplitAuthorizationOutcome,
 };
-use crate::execution::validation::state_transition::processor::v1::tests::signed_with;
+use crate::execution::validation::state_transition::processor::v1::tests::{note_create, signed_with, state_at};
 use crate::execution::validation::state_transition::test_helpers::get_proving_key;
 use crate::execution::validation::state_transition::shielded_common::ShieldedBundleVerificationFailure::{ProofInvalid, SignatureInvalid};
 use crate::execution::types::execution_event::ExecutionEvent;
@@ -58,6 +63,7 @@ use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use drive::util::test_helpers::setup_contract;
 use grovedb_commitment_tree::{Anchor, Builder, BundleType, DashMemo, Flags, NoteValue};
 use platform_version::version::mocks::{v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8};
 use platform_version::version::v16::PLATFORM_V16;
@@ -233,6 +239,39 @@ fn pool(group: bool) -> ([Platform; 2], Wallet, Wallet, Identifier, Identifier) 
         (a, b, id, contract.id())
     });
     (platforms, a, b, id, contract)
+}
+
+#[tokio::test]
+async fn should_check_tx_bundle_signatures_before_reserving_the_contract_nonce() {
+    let ([platform, _], owner, _, id, contract) = pool(false);
+    let raw = owner.shield(id, contract, 10_000, 2).await;
+    for binding in [true, false] {
+        let mut st = decode(&raw).transition;
+        let TokenTransition::Shield(TokenShieldTransition::V0(t)) = token(&mut st) else {
+            panic!("expected a token shield")
+        };
+        if binding {
+            t.binding_signature[0] ^= 1;
+        } else {
+            t.actions[0].spend_auth_sig[0] ^= 1;
+        }
+        let copy = RawStateTransition::split(&st, None, VERSION).unwrap();
+        assert_eq!(decode(&copy).signed_part, decode(&raw).signed_part);
+        assert_ne!(copy.id(), raw.id());
+        let response = check(&platform, &copy, FirstTimeCheck, VERSION);
+        assert_eq!(response.code, 40902);
+        unpaid(response);
+        assert!(platform
+            .check_tx_proof_verifier
+            .admitted_keys(copy.id(), VERSION.protocol_version)
+            .is_none());
+    }
+    assert_eq!(check(&platform, &raw, FirstTimeCheck, VERSION).code, 0);
+    let _capacity = platform
+        .check_tx_proof_verifier
+        .try_acquire(usize::MAX)
+        .unwrap();
+    assert_eq!(check(&platform, &raw, Recheck, VERSION).code, 0);
 }
 
 #[tokio::test]
@@ -953,4 +992,426 @@ async fn should_refuse_a_split_batch_confirmation_of_a_legacy_proposal() {
     let [_, new] = replacement_mints(100, info.action_id);
     commit(&platforms, confirm(new).await.unwrap(), Some(40804));
     assert_eq!(pool_balance(&platforms[0], id), 0);
+}
+
+fn batch_version() -> PlatformVersion {
+    let mut version = TEST_PLATFORM_V8;
+    version.system_limits.max_transitions_in_documents_batch = 3;
+    version.system_limits.max_paid_rewinds_per_block = Some(1);
+    version
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .process_batch = Some(0);
+    version
+}
+
+async fn split_group_mint(
+    a: &Wallet,
+    id: Identifier,
+    contract: Identifier,
+    nonce: u64,
+) -> RawStateTransition {
+    build_split_token_mint_to_pool_transition(
+        id,
+        a.id,
+        contract,
+        0,
+        &wallet_address(),
+        100,
+        [1; 36],
+        None,
+        None,
+        Some(GroupStateTransitionInfoStatus::GroupStateTransitionInfoProposer(0)),
+        &a.key,
+        nonce,
+        0,
+        &a.signer,
+        &Prover,
+        VERSION,
+    )
+    .await
+    .unwrap()
+}
+
+async fn group_mints(
+    a: &Wallet,
+    id: Identifier,
+    contract: Identifier,
+    nonce: u64,
+) -> (RawStateTransition, StateTransition) {
+    let split = split_group_mint(a, id, contract, nonce).await;
+    let legacy = build_token_mint_to_pool_transition(
+        id,
+        a.id,
+        contract,
+        0,
+        &wallet_address(),
+        100,
+        [1; 36],
+        None,
+        None,
+        Some(GroupStateTransitionInfoStatus::GroupStateTransitionInfoProposer(0)),
+        &a.key,
+        nonce,
+        0,
+        &a.signer,
+        &Prover,
+        PlatformVersion::latest(),
+    )
+    .await
+    .unwrap();
+    (split, legacy)
+}
+
+fn append_member(mut first: StateTransition, next: StateTransition) -> StateTransition {
+    let (
+        StateTransition::Batch(BatchTransition::V1(batch)),
+        StateTransition::Batch(BatchTransition::V1(member)),
+    ) = (&mut first, next)
+    else {
+        panic!("expected V1 batches")
+    };
+    batch.transitions.extend(member.transitions);
+    first
+}
+
+fn run_batch(
+    platform: &Platform,
+    raw: &[u8],
+    phase: BatchPhase,
+) -> (Vec<StateTransitionExecutionResult>, [u8; 32]) {
+    let version = batch_version();
+    let state = state_at(platform, version.protocol_version);
+    BUNDLE_CHECKS.set(0);
+    PUBLIC_INPUT_MEMBER.set(None);
+    let tx = platform.drive.grove.start_transaction();
+    let result = platform
+        .process_raw_state_transitions(
+            phase.block(&[raw.to_vec()]),
+            &state,
+            &BlockInfo::default(),
+            &tx,
+            &version,
+            phase.proposing(),
+            None,
+        )
+        .unwrap();
+    let root = platform
+        .drive
+        .grove
+        .root_hash(Some(&tx), &version.drive.grove_version)
+        .unwrap()
+        .unwrap();
+    (result.into_execution_results(), root)
+}
+
+#[tokio::test]
+async fn should_attach_a_group_digest_before_any_early_refusal() {
+    // The contract has no group zero. Its mint transforms into a nonce bump.
+    let ([platform, _], a, b, id, contract) = pool(false);
+    let version = batch_version();
+    let (split, legacy) = group_mints(&a, id, contract, 2).await;
+    let next = BatchTransition::new_token_transfer_transition(
+        id,
+        a.id,
+        contract,
+        0,
+        1,
+        b.id,
+        None,
+        None,
+        None,
+        &a.key,
+        3,
+        0,
+        &a.signer,
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+    .unwrap();
+    let legacy = signed_with(append_member(legacy, next.clone()), &a.signer, &a.key).await;
+    let bytes = legacy.serialize_to_bytes().unwrap();
+    let assert_bump = |results: &[StateTransitionExecutionResult]| {
+        assert!(
+            matches!(
+                results,
+                [StateTransitionExecutionResult::PaidConsensusError {
+                    item_index: Some(0),
+                    error: ConsensusError::StateError(StateError::InvalidGroupPositionError(_)),
+                    ..
+                }]
+            ),
+            "{results:?}"
+        );
+    };
+    assert!(
+        ExecutionInput::from_legacy_form(&legacy, bytes.len() as u64, &version)
+            .unwrap()
+            .group_actions_digests()
+            .contains_key(&0)
+    );
+    assert_bump(&run_batch(&platform, &bytes, false.into()).0);
+    let mint = decode(&split).transition;
+    let joined = sign(append_member(mint, next), &a.signer, &a.key).await;
+    let raw = RawStateTransition::split(&joined, None, &version).unwrap();
+    assert!(ExecutionInput::from_split_form(&decode(&raw), &version)
+        .unwrap()
+        .group_actions_digests()
+        .contains_key(&0));
+    let witnesses = [raw.witness.unwrap()];
+    let paid = run_batch(
+        &platform,
+        &raw.transaction,
+        BatchPhase::ProcessProposal(&witnesses),
+    );
+    assert_bump(&paid.0);
+    assert_eq!(BUNDLE_CHECKS.get(), 1);
+    assert_eq!(
+        paid,
+        run_batch(&platform, &raw.transaction, BatchPhase::FinalizeBlock(&[]))
+    );
+}
+
+#[tokio::test]
+async fn should_authorize_every_witness_before_the_first_paid_outcome() {
+    let ([platform, _], a, _, id, contract) = pool(false);
+    let version = batch_version();
+    // The missing group produces a nonce bump at item zero. A later invalid
+    // witness must still prevent settlement of that refusal.
+    let mint = BatchTransition::new_token_mint_transition(
+        id,
+        a.id,
+        contract,
+        0,
+        1,
+        Some(a.id),
+        None,
+        Some(GroupStateTransitionInfoStatus::GroupStateTransitionInfoProposer(0)),
+        &a.key,
+        2,
+        0,
+        &a.signer,
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut later = decode(&split_group_mint(&a, id, contract, 3).await).transition;
+    let valid = sign(
+        append_member(mint.clone(), later.clone()),
+        &a.signer,
+        &a.key,
+    )
+    .await;
+    let raw = RawStateTransition::split(&valid, None, &version).unwrap();
+    let (control, _) = run_batch(
+        &platform,
+        &raw.transaction,
+        BatchPhase::ProcessProposal(&[raw.witness.unwrap()]),
+    );
+    assert!(
+        matches!(
+            control.as_slice(),
+            [StateTransitionExecutionResult::PaidConsensusError {
+                item_index: Some(0),
+                error: ConsensusError::StateError(StateError::InvalidGroupPositionError(_)),
+                ..
+            }]
+        ),
+        "{control:?}"
+    );
+    let TokenTransition::MintToPool(TokenMintToPoolTransition::V0(inner)) = token(&mut later)
+    else {
+        panic!("expected mint")
+    };
+    inner.binding_signature[0] ^= 1;
+    let bad = sign(append_member(mint, later), &a.signer, &a.key).await;
+    let raw = RawStateTransition::split(&bad, None, &version).unwrap();
+    let witnesses = [raw.witness.unwrap()];
+    let before = platform
+        .drive
+        .grove
+        .root_hash(None, &version.drive.grove_version)
+        .unwrap()
+        .unwrap();
+    for phase in [
+        BatchPhase::PrepareProposal(&witnesses),
+        BatchPhase::ProcessProposal(&witnesses),
+    ] {
+        let (results, root) = run_batch(&platform, &raw.transaction, phase);
+        assert!(
+            matches!(
+                results.as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
+                )]
+            ),
+            "{results:?}"
+        );
+        assert_eq!(root, before);
+        assert_eq!(BUNDLE_CHECKS.get(), 1);
+        assert_eq!(PUBLIC_INPUT_MEMBER.get(), None);
+    }
+}
+
+#[tokio::test]
+async fn should_process_batch_and_find_a_bundle_and_a_group_digest_by_the_items_position() {
+    let ([platform, _], a, b, id, contract) = pool(true);
+    let version = batch_version();
+    let (split, legacy) = group_mints(&a, id, contract, 3).await;
+    let prefix = BatchTransition::new_token_transfer_transition(
+        id,
+        a.id,
+        contract,
+        0,
+        1,
+        b.id,
+        None,
+        None,
+        None,
+        &a.key,
+        2,
+        0,
+        &a.signer,
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+    .unwrap();
+    // A whole-batch transform sorts the lower-id document before both tokens.
+    let notes = setup_contract(
+        &platform.drive,
+        "tests/supporting_files/contract/note/note-contract-keep-history.json",
+        Some([1; 32]),
+        Some(a.id.to_buffer()),
+        None::<fn(&mut DataContract)>,
+        None,
+        None,
+    );
+    assert!(contract > notes.id());
+    let note = note_create(&notes, a.id, &a.key, &a.signer, 1, 72).await;
+    let pair = |group| append_member(append_member(prefix.clone(), group), note.clone());
+    let run = |raw: &[u8], phase: BatchPhase| run_batch(&platform, raw, phase);
+    let legacy = signed_with(pair(legacy), &a.signer, &a.key).await;
+    let (results, _) = run(&legacy.serialize_to_bytes().unwrap(), false.into());
+    assert!(
+        matches!(
+            results.as_slice(),
+            [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+        ),
+        "{results:?}"
+    );
+    let joined = sign(pair(decode(&split).transition), &a.signer, &a.key).await;
+    let raw = RawStateTransition::split(&joined, None, &version).unwrap();
+    let input = ExecutionInput::from_split_form(&decode(&raw), &version).unwrap();
+    let StateTransition::Batch(content) = input.state_transition() else {
+        panic!("expected a batch")
+    };
+    let mismatch = content.authorize_batch_shielded_bundle(BatchBundleToCheck {
+        index: 1,
+        actions: &[],
+        flags: 0,
+        value_balance: 0,
+        anchor: &[0; 32],
+        proof_len: 0,
+        extra_sighash_data: &[],
+    });
+    assert!(matches!(
+        mismatch,
+        Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
+    ));
+    let witnesses = [raw.witness.unwrap()];
+    let mut expected = None;
+    for (phase, checks) in [
+        (BatchPhase::PrepareProposal(&witnesses), 1),
+        (BatchPhase::ProcessProposal(&witnesses), 1),
+        (BatchPhase::ProcessProposalWithoutWitnesses, 0),
+        (BatchPhase::FinalizeBlock(&witnesses), 0),
+        (BatchPhase::FinalizeBlock(&[]), 0),
+    ] {
+        let outcome = run(&raw.transaction, phase);
+        assert!(
+            matches!(
+                outcome.0.as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            ),
+            "{:?}",
+            outcome.0
+        );
+        assert_eq!(BUNDLE_CHECKS.get(), checks);
+        assert_eq!(PUBLIC_INPUT_MEMBER.get(), Some(1));
+        if let Some(control) = &expected {
+            assert_eq!(control, &outcome);
+        }
+        expected = Some(outcome);
+    }
+
+    // A signature over a malformed bundle is valid, but the bundle is not.
+    let mut bad = decode(&split).transition;
+    let TokenTransition::MintToPool(TokenMintToPoolTransition::V0(mint)) = token(&mut bad) else {
+        panic!("expected mint")
+    };
+    mint.binding_signature[0] ^= 1;
+    let bad = sign(pair(bad), &a.signer, &a.key).await;
+    let raw = RawStateTransition::split(&bad, None, &version).unwrap();
+    let (results, _) = run(
+        &raw.transaction,
+        BatchPhase::ProcessProposal(&[raw.witness.unwrap()]),
+    );
+    assert!(
+        matches!(
+            results.as_slice(),
+            [StateTransitionExecutionResult::UnpaidConsensusError(_)]
+        ),
+        "{results:?}"
+    );
+    assert_eq!(BUNDLE_CHECKS.get(), 1);
+    assert_eq!(PUBLIC_INPUT_MEMBER.get(), None);
+
+    // A missing first contract refuses before the bundle verifier is reached.
+    let missing = Identifier::from([90; 32]);
+    let missing_token = Identifier::from(dpp::tokens::calculate_token_id(missing.as_bytes(), 0));
+    let mut first = BatchTransition::new_token_transfer_transition(
+        missing_token,
+        a.id,
+        missing,
+        0,
+        1,
+        b.id,
+        None,
+        None,
+        None,
+        &a.key,
+        2,
+        0,
+        &a.signer,
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+    .unwrap();
+    let (
+        StateTransition::Batch(BatchTransition::V1(batch)),
+        StateTransition::Batch(BatchTransition::V1(group)),
+    ) = (&mut first, decode(&split).transition)
+    else {
+        panic!("expected batches")
+    };
+    batch.transitions.extend(group.transitions);
+    let raw =
+        RawStateTransition::split(&sign(first, &a.signer, &a.key).await, None, &version).unwrap();
+    let (results, _) = run(
+        &raw.transaction,
+        BatchPhase::PrepareProposal(&[raw.witness.unwrap()]),
+    );
+    assert!(
+        matches!(
+            results.as_slice(),
+            [StateTransitionExecutionResult::UnpaidConsensusError(_)]
+        ),
+        "{results:?}"
+    );
+    assert_eq!(BUNDLE_CHECKS.get(), 0);
 }

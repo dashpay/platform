@@ -1,0 +1,414 @@
+import Foundation
+
+// MARK: - Intent
+
+/// A batch that was signed: its attempts and what proofs established about
+/// it, as Rust reports it beside a failure (and, from the wallet, beside a
+/// success).
+///
+/// While `state` is `.unresolved` the batch may still execute, after a
+/// timeout or a lost connection as much as after a refusal: its nonces stay
+/// reserved, and its items must not be signed again, together or one by one.
+/// Only a proof resolves it, unless `neverSent` holds: a batch that never
+/// left the wallet cannot execute. `mayStillExecute` reads both.
+public struct BatchIntent: Sendable, Equatable {
+    /// The id of the first attempt, which names the intent.
+    public let intentId: Data
+    /// Every attempt signed for this intent, in signing order.
+    public let attempts: [Attempt]
+    public let state: State
+    /// The wallet's own record beside the signed batch; `nil` from
+    /// `SDK.executeBatch`, which keeps none.
+    public let wallet: WalletRecord?
+    /// Whether Rust established that no attempt ever left the wallet
+    /// (`BatchError.signedNotSent`), so that the batch cannot execute
+    /// whatever `state` says. `false` whenever that is not established,
+    /// which is read as possibly sent.
+    public let neverSent: Bool
+
+    /// One signed attempt of the batch.
+    public struct Attempt: Sendable, Equatable {
+        /// The transition id: the SHA-256 of the transaction bytes.
+        public let id: Data
+        public let form: Form
+
+        public init(id: Data, form: Form) {
+            self.id = id
+            self.form = form
+        }
+    }
+
+    /// The form an attempt was signed in.
+    public enum Form: Sendable, Equatable {
+        case split
+        case legacy
+        /// A form this SDK version does not know, by the name it came with.
+        case other(String)
+    }
+
+    /// What proofs established about the batch.
+    public enum State: Sendable, Equatable {
+        /// Nothing proves what became of the batch: it may still execute.
+        case unresolved
+        /// A block holds the attempt `attemptId`, with the result `receipt`
+        /// proves: code 0 executed, any other code a paid refusal.
+        case included(attemptId: Data, receipt: VerifiedTransactionReceipt)
+        /// The batch's first nonce is proved consumed elsewhere, so no attempt
+        /// can be included any more.
+        case firstNonceConsumed
+        /// A state this SDK version does not model.
+        case other(BatchOtherValue)
+    }
+
+    /// The nonces the wallet reserved for a batch, and what it knows of them.
+    public struct WalletRecord: Sendable, Equatable {
+        /// The identity that signed the batch.
+        public let identityId: Identifier
+        /// Every nonce range the batch reserved.
+        public let nonces: [NonceRange]
+        /// The ranges the wallet still holds for it.
+        public let heldNonces: [NonceRange]
+        /// The nonces proved consumed.
+        public let consumedNonces: [ConsumedNonce]
+        /// Notes of the batch's bundle proved spent by another transaction.
+        public let notesSpentElsewhere: [Data]
+    }
+
+    /// The consecutive nonces `first...last` of one contract.
+    public struct NonceRange: Sendable, Equatable {
+        public let contractId: Identifier
+        public let first: UInt64
+        public let last: UInt64
+    }
+
+    public struct ConsumedNonce: Sendable, Equatable {
+        public let contractId: Identifier
+        public let nonce: UInt64
+    }
+
+    public init(
+        intentId: Data, attempts: [Attempt], state: State, wallet: WalletRecord? = nil, neverSent: Bool = false
+    ) {
+        self.intentId = intentId
+        self.attempts = attempts
+        self.state = state
+        self.wallet = wallet
+        self.neverSent = neverSent
+    }
+
+    /// Whether the batch may still execute: it may have been sent (not
+    /// `neverSent`) and its state is `.unresolved`, or a state this SDK
+    /// version does not know, which is read the same way so that it never
+    /// invites signing the items again.
+    public var mayStillExecute: Bool {
+        if neverSent { return false }
+        switch state {
+        case .unresolved, .other: return true
+        case .included, .firstNonceConsumed: return false
+        }
+    }
+}
+
+// MARK: - Refusal
+
+/// Platform refused the batch. What the receipt proves and what is only the
+/// node's word are kept apart.
+public struct BatchRefusal: Sendable, Equatable {
+    /// The proof that a block holds the refused batch, with its non-zero
+    /// code; `nil` for a refusal no block holds (an unpaid refusal), which
+    /// proves nothing.
+    public let receipt: VerifiedTransactionReceipt?
+    /// Whether the receipt proves the refusal was included and paid for.
+    public let provedIncludedPaid: Bool
+    /// Why the batch was refused and at which item. No proof covers it, with
+    /// or without a receipt.
+    public let hint: NodeHint
+
+    /// The unproved account of a refusal: the node's report, or the SDK's own
+    /// check when it refused the batch before sending it.
+    public struct NodeHint: Sendable, Equatable {
+        /// The rs-dpp consensus error code of the refusal.
+        public let consensusCode: UInt32
+        /// The code's family (`"basic"`, `"signature"`, `"fee"`, `"state"`),
+        /// or `nil` when the node gave none this SDK names.
+        public let consensusKind: String?
+        public let message: String
+        /// The refused item's position in the batch as signed; `nil` for a
+        /// refusal of the batch as a whole.
+        public let itemIndex: UInt32?
+
+        public init(consensusCode: UInt32, consensusKind: String?, message: String, itemIndex: UInt32?) {
+            self.consensusCode = consensusCode
+            self.consensusKind = consensusKind
+            self.message = message
+            self.itemIndex = itemIndex
+        }
+    }
+
+    public init(receipt: VerifiedTransactionReceipt?, provedIncludedPaid: Bool, hint: NodeHint) {
+        self.receipt = receipt
+        self.provedIncludedPaid = provedIncludedPaid
+        self.hint = hint
+    }
+}
+
+// MARK: - Error
+
+/// Why a batch call returned no outcome.
+///
+/// Whether the items may be signed again is `mayStillExecute`'s to say,
+/// never whether there is an `intent`. While it holds, the batch may have
+/// been sent and may still execute, so its items must not be signed again
+/// until a proof resolves it. That includes `.unreadableOutcome`, which
+/// carries no intent because its output could not be read. `intent` is the
+/// signed batch whenever this SDK read one, also for `.signedNotSent`,
+/// whose batch never left the wallet and cannot execute. Nothing here
+/// retries, and nothing sends the items separately: that would drop the
+/// batch's all-or-nothing execution.
+public enum BatchError: Error, Sendable, Equatable {
+    /// The signer's balance is below what the batch requires: found before
+    /// sending (below the floor, `intent` is `nil`) or by the node's
+    /// admission (below the reserve, `intent` is the signed batch).
+    case insufficientBalance(required: UInt64, found: UInt64, intent: BatchIntent?)
+    /// The batch was refused: by the node, or by the SDK's own check of the
+    /// protocol's rules before sending (then `intent` is `nil`).
+    case refused(BatchRefusal, intent: BatchIntent?)
+    /// Platform refused the batch with `code`, without a consensus error this
+    /// SDK could read. `message` and `itemIndex` are the node's unverified
+    /// hint; `receipt` and `provedIncludedPaid` are proved.
+    case missingDetail(
+        code: UInt32,
+        message: String,
+        itemIndex: UInt32?,
+        receipt: VerifiedTransactionReceipt?,
+        provedIncludedPaid: Bool,
+        intent: BatchIntent?
+    )
+    /// The call promised proved execution, which a batch's proof does not
+    /// give.
+    case executionNotProved(message: String, intent: BatchIntent?)
+    /// The batch was signed, then the call failed without a typed refusal (a
+    /// timeout, a lost connection, an answer that could not be verified). The
+    /// batch may still execute: do not sign its items again.
+    case unresolvedAfterSigning(underlyingMessage: String, intent: BatchIntent)
+    /// The wallet signed the batch, then could not keep its record, so it
+    /// sent nothing: Rust classified the failure as not sent. The batch
+    /// cannot execute. `isRetryable` is whether the wallet allows signing its
+    /// items again, under new nonces.
+    case signedNotSent(underlyingMessage: String, intent: BatchIntent, isRetryable: Bool)
+    /// The call failed before the batch was sent (an input refused, Platform
+    /// could not be read, no key could sign): no item can execute.
+    case sdkError(String)
+    /// The native call returned output this SDK could not read. The batch may
+    /// have executed: do not sign its items again until its state is read.
+    case unreadableOutcome(String)
+
+    /// The signed batch, when this SDK read one. `nil` does not prove that
+    /// nothing was sent: `.unreadableOutcome` has no intent and may still
+    /// execute. Read `mayStillExecute` before signing the items again.
+    public var intent: BatchIntent? {
+        switch self {
+        case .insufficientBalance(_, _, let intent),
+             .refused(_, let intent),
+             .missingDetail(_, _, _, _, _, let intent),
+             .executionNotProved(_, let intent):
+            return intent
+        case .unresolvedAfterSigning(_, let intent),
+             .signedNotSent(_, let intent, _):
+            return intent
+        case .sdkError, .unreadableOutcome:
+            return nil
+        }
+    }
+
+    /// Whether the batch may still execute, so that its items must not be
+    /// signed again: a signed batch that may have been sent and that no proof
+    /// resolved, or an output this SDK could not read.
+    public var mayStillExecute: Bool {
+        switch self {
+        case .unreadableOutcome: return true
+        case .signedNotSent: return false
+        default: return intent?.mayStillExecute ?? false
+        }
+    }
+}
+
+extension BatchError: LocalizedError {
+    public var errorDescription: String? {
+        let detail: String
+        switch self {
+        case let .insufficientBalance(required, found, _):
+            detail = "Insufficient balance for the batch: required \(required) credits, found \(found)."
+        case let .refused(refusal, _):
+            let item = refusal.hint.itemIndex.map { " at item \($0)" } ?? ""
+            let proved = refusal.provedIncludedPaid
+                ? " The receipt proves it was included and paid (code \(refusal.receipt?.code ?? 0))."
+                : ""
+            detail = "Batch refused\(item) (unproved: \(refusal.hint.message), code \(refusal.hint.consensusCode)).\(proved)"
+        case let .missingDetail(code, message, itemIndex, _, provedIncludedPaid, _):
+            let item = itemIndex.map { " at item \($0)" } ?? ""
+            let proved = provedIncludedPaid ? " The receipt proves it was included and paid." : ""
+            detail = "Batch refused with code \(code)\(item) (node's report, unverified: \(message)).\(proved)"
+        case let .executionNotProved(message, _):
+            detail = "A batch's proof shows its affected state, not its execution: \(message)"
+        case let .unresolvedAfterSigning(message, _):
+            detail = "The batch was signed, then the call failed: \(message)"
+        case let .signedNotSent(message, _, isRetryable):
+            let again = isRetryable ? " Its items may be signed again." : ""
+            detail = "The batch was signed but never sent, so it cannot execute: \(message)\(again)"
+        case .sdkError(let message):
+            detail = "The batch was not sent: \(message)"
+        case .unreadableOutcome(let message):
+            detail = "The batch's outcome could not be read and it may have executed: \(message)"
+        }
+        guard mayStillExecute else { return detail }
+        return detail + " It may still execute: do not sign its items again."
+    }
+}
+
+// MARK: - Reading the native JSON
+
+extension BatchIntent {
+    /// A signed batch as both native calls write it: `{"intent_id",
+    /// "attempts", "state"}`, with the wallet's fields beside them when the
+    /// wallet wrote it. `requiringWalletRecord` refuses a record without the
+    /// wallet's fields.
+    init(_ o: BatchJSONObject, requiringWalletRecord: Bool = false) throws {
+        let state = try readState(o.value("state"), path: "\(o.path).state")
+        let wallet: WalletRecord? = requiringWalletRecord || !o.isNull("identity_id") ? try WalletRecord(o) : nil
+        self.init(
+            intentId: try o.hex("intent_id"),
+            attempts: try o.objects("attempts").map { attempt in
+                let form: Form
+                switch try attempt.string("form") {
+                case "split": form = .split
+                case "legacy": form = .legacy
+                case let name: form = .other(name)
+                }
+                return Attempt(id: try attempt.hex("id"), form: form)
+            },
+            state: state,
+            wallet: wallet)
+    }
+}
+
+private func readState(_ value: BatchJSONValue, path: String) throws -> BatchIntent.State {
+    let o = try BatchJSONObject(value, path: path)
+    let type = try o.string("type")
+    let tag = try o.uint16("tag")
+    switch (tag, type) {
+    case (0, "unresolved"):
+        return .unresolved
+    case (1, "included"):
+        return .included(
+            attemptId: try o.hex("attempt_id"),
+            receipt: try VerifiedTransactionReceipt(o.object("receipt")))
+    case (2, "first_nonce_consumed"):
+        return .firstNonceConsumed
+    default:
+        return .other(BatchOtherValue(o, type: type, tag: tag))
+    }
+}
+
+extension BatchIntent.WalletRecord {
+    init(_ o: BatchJSONObject) throws {
+        func ranges(_ key: String) throws -> [BatchIntent.NonceRange] {
+            try o.objects(key).map {
+                BatchIntent.NonceRange(
+                    contractId: try $0.identifier("contract_id"),
+                    first: try $0.uint64("first"),
+                    last: try $0.uint64("last"))
+            }
+        }
+        self.init(
+            identityId: try o.identifier("identity_id"),
+            nonces: try ranges("nonces"),
+            heldNonces: try ranges("held_nonces"),
+            consumedNonces: try o.objects("consumed_nonces").map {
+                BatchIntent.ConsumedNonce(contractId: try $0.identifier("contract_id"), nonce: try $0.uint64("nonce"))
+            },
+            notesSpentElsewhere: try o.array("notes_spent_elsewhere").enumerated().map { index, note in
+                guard case .string(let text) = note, let bytes = Data(hexString: text) else {
+                    throw BatchJSONShapeError(description: "\(o.path).notes_spent_elsewhere[\(index)]: expected hex bytes")
+                }
+                return bytes
+            })
+    }
+}
+
+extension BatchError {
+    /// The error of a failed native call: from its envelope `{"error",
+    /// "intent"}` when it wrote one, otherwise from its error message alone.
+    ///
+    /// Both envelope keys must be present, each possibly null; an envelope
+    /// missing one is unreadable, since it cannot show that nothing was
+    /// signed. A typed refusal keeps its type. An envelope with no typed
+    /// refusal (or one this SDK does not know) but a signed batch is
+    /// `.signedNotSent`, its intent marked `neverSent`, when `payment`,
+    /// Rust's class of the failure, says nothing was sent, and
+    /// `.unresolvedAfterSigning` otherwise, also when there is no class. No
+    /// envelope means nothing was sent.
+    init(nativeMessage: String, envelopeJSON: String?, payment: PlatformPaymentClass? = nil) {
+        guard let envelopeJSON else {
+            self = .sdkError(nativeMessage)
+            return
+        }
+        do {
+            self = try Self.read(envelopeJSON, nativeMessage: nativeMessage, payment: payment)
+        } catch {
+            self = .unreadableOutcome("\(nativeMessage) (error report unreadable: \(error))")
+        }
+    }
+
+    private static func read(_ json: String, nativeMessage: String, payment: PlatformPaymentClass?) throws -> BatchError {
+        let envelope = try BatchJSONObject(BatchJSONValue(json: json), path: "$")
+        try envelope.requirePresent("error", "intent")
+        let intent = try envelope.optionalObject("intent").map { try BatchIntent($0) }
+        let typed: BatchError? = try envelope.optionalObject("error").flatMap { e in
+            try typedError(e, intent: intent)
+        }
+        if let typed { return typed }
+        guard let intent else { return .sdkError(nativeMessage) }
+        if let payment, payment.delivery == .notSent {
+            let neverSent = BatchIntent(
+                intentId: intent.intentId, attempts: intent.attempts, state: intent.state, wallet: intent.wallet,
+                neverSent: true)
+            return .signedNotSent(underlyingMessage: nativeMessage, intent: neverSent, isRetryable: payment.isRetryable)
+        }
+        return .unresolvedAfterSigning(underlyingMessage: nativeMessage, intent: intent)
+    }
+
+    /// The typed refusal `e` names, or `nil` for a type this SDK does not
+    /// know.
+    private static func typedError(_ e: BatchJSONObject, intent: BatchIntent?) throws -> BatchError? {
+        switch (try e.uint16("tag"), try e.string("type")) {
+        case (0, "insufficient_balance"):
+            return .insufficientBalance(
+                required: try e.uint64("required"),
+                found: try e.uint64("found"),
+                intent: intent)
+        case (1, "refused"):
+            let refusal = BatchRefusal(
+                receipt: try e.optionalObject("receipt").map(VerifiedTransactionReceipt.init),
+                provedIncludedPaid: try e.bool("proved_included_paid"),
+                hint: BatchRefusal.NodeHint(
+                    consensusCode: try e.uint32("consensus_code"),
+                    consensusKind: try e.optionalString("consensus_kind"),
+                    message: try e.string("message"),
+                    itemIndex: try e.optionalUInt32("item_index")))
+            return .refused(refusal, intent: intent)
+        case (2, "missing_detail"):
+            return .missingDetail(
+                code: try e.uint32("code"),
+                message: try e.string("message"),
+                itemIndex: try e.optionalUInt32("item_index"),
+                receipt: try e.optionalObject("receipt").map(VerifiedTransactionReceipt.init),
+                provedIncludedPaid: try e.bool("proved_included_paid"),
+                intent: intent)
+        case (3, "execution_not_proved"):
+            return .executionNotProved(message: try e.string("message"), intent: intent)
+        default:
+            return nil
+        }
+    }
+}
