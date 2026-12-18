@@ -12,6 +12,8 @@ pub use load::{restore_account_address_pools, AddressPoolRestoreStats};
 mod persistence_load;
 pub mod platform_address_sync;
 #[cfg(feature = "shielded")]
+mod shielded_spend;
+#[cfg(feature = "shielded")]
 pub mod shielded_sync;
 #[cfg(feature = "shielded")]
 pub mod shielded_tip;
@@ -57,6 +59,8 @@ use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use crate::outbox::Outbox;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
 use crate::wallet::core::{BalanceUpdateHandler, SpendObservationHandler};
@@ -321,6 +325,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     #[cfg(any(test, feature = "shielded"))]
     pub(super) event_manager: Arc<PlatformEventManager>,
     pub(super) persister: Arc<P>,
+    /// The operations this manager's wallets sent and do not know the
+    /// outcome of. A removed wallet's records are purged from it.
+    pub(super) outbox: Arc<Outbox>,
     pub(crate) tracked_masternodes:
         std::sync::Arc<crate::masternode::tracked::TrackedMasternodeRegistry>,
     pub(super) event_adapter_cancel: CancellationToken,
@@ -373,6 +380,34 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         sdk: Arc<dash_sdk::Sdk>,
         persister: Arc<P>,
         app_handler: Arc<dyn PlatformEventHandler>,
+    ) -> Self {
+        Self::with_pending_operation_store(
+            sdk,
+            persister,
+            app_handler,
+            Arc::new(InMemoryOutboxStore::new()),
+        )
+    }
+
+    /// [`Self::new`], keeping the operations whose outcome is not known yet
+    /// in `pending_operations`.
+    ///
+    /// They are still known after a restart only if that store keeps them
+    /// durably, in the host's own database ([`OutboxStore`]);
+    /// [`InMemoryOutboxStore`], which [`Self::new`] uses, does not.
+    ///
+    /// The store is the manager's from here on: a removed wallet's records
+    /// are purged from it, and a removal whose purge fails is refused, with
+    /// or without records. So the store has to answer for as long as the
+    /// manager lives. The SQLite store answers only while the
+    /// `SqlitePersister` it came from does: take it from the persister
+    /// passed here (`SqlitePersister::pending_operation_store`), which the
+    /// manager keeps, or keep its own persister alive.
+    pub fn with_pending_operation_store(
+        sdk: Arc<dash_sdk::Sdk>,
+        persister: Arc<P>,
+        app_handler: Arc<dyn PlatformEventHandler>,
+        pending_operations: Arc<dyn OutboxStore>,
     ) -> Self {
         let mut wallet_manager_inner = WalletManager::new(sdk.network);
         let event_receiver = wallet_manager_inner
@@ -478,6 +513,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(any(test, feature = "shielded"))]
             event_manager,
             persister,
+            outbox: Arc::new(Outbox::new(pending_operations)),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),
@@ -688,6 +724,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
         *slot = Some(Arc::clone(&coordinator));
         drop(slot);
+        // The store was registered with the SDK when the coordinator was built; read it now,
+        // before any wallet signs. A failed read is read again before each identity-contract
+        // nonce the SDK hands out, which waits for it.
+        if let Err(error) = self.sdk.restore_persisted_batch_nonces().await {
+            tracing::warn!(
+                %error,
+                "the batches the shielded store keeps were not read; they are read before the \
+                 next identity-contract nonce is handed out"
+            );
+        }
         self.restore_private_contact_payment_holds(&coordinator)
             .await;
         Ok(())

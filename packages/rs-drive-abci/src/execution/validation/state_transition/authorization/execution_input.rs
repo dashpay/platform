@@ -16,18 +16,32 @@ use dpp::consensus::signature::InvalidStateTransitionSignatureError;
 use dpp::consensus::ConsensusError;
 use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::serialization::Signable;
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-use dpp::state_transition::split_form::SplitStateTransitionV0;
+use dpp::state_transition::split_form::{DeclaredWitnessBytes, SplitStateTransitionV0};
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq)]
+enum ExecutionForm {
+    Legacy {
+        tx_bytes: u64,
+    },
+    Split {
+        signed_part: Vec<u8>,
+        transaction_len: usize,
+        /// Lengths fixed by the declarations before resolving the signing key.
+        declared_witness_bytes: DeclaredWitnessBytes,
+    },
+}
 
 /// A state transition as the execution step reads it: without the bytes that only authorize
 /// it.
@@ -55,16 +69,39 @@ use std::collections::BTreeMap;
 /// declarations such as P2SH check bounds that the joined transition cannot express.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ExecutionInput {
-    form: TransitionForm,
+    form: ExecutionForm,
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
     signable_bytes_hash: Option<Bytes32>,
-    split_transaction_len: Option<usize>,
-    split_signed_part: Option<Vec<u8>>,
     group_actions_digests: BTreeMap<usize, [u8; 32]>,
 }
 
 impl ExecutionInput {
+    /// Slice content only. The signed part and original member positions belong
+    /// to the entire transition, which remains the authorization input.
+    pub(in crate::execution) fn batch_item(
+        &self,
+        position: usize,
+    ) -> Result<StateTransition, Error> {
+        let StateTransition::Batch(BatchTransition::V1(batch)) = &self.state_transition else {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "expected a V1 batch",
+            )));
+        };
+        let member = batch.transitions.get(position).ok_or(Error::Execution(
+            ExecutionError::CorruptedCodeExecution("missing batch member"),
+        ))?;
+        Ok(StateTransition::Batch(BatchTransition::V1(
+            BatchTransitionV1 {
+                owner_id: batch.owner_id,
+                transitions: vec![member.clone()],
+                user_fee_increase: batch.user_fee_increase,
+                signature_public_key_id: batch.signature_public_key_id,
+                signature: BinaryData::default(),
+            },
+        )))
+    }
+
     /// The execution input of a transition in the legacy form, which carries its witness: a
     /// copy of it in which:
     /// - its own signature is emptied when the authorization step verifies it;
@@ -73,6 +110,7 @@ impl ExecutionInput {
     /// - the witness of each shielded bundle it carries is reduced to its shape.
     pub(crate) fn from_legacy_form(
         state_transition: &StateTransition,
+        tx_bytes: u64,
         platform_version: &PlatformVersion,
     ) -> Result<Self, Error> {
         let address_input_declarations =
@@ -149,12 +187,10 @@ impl ExecutionInput {
         }
         take_out_shielded_bundle_witnesses(&mut state_transition);
         Ok(ExecutionInput {
-            form: TransitionForm::Legacy,
+            form: ExecutionForm::Legacy { tx_bytes },
             state_transition,
             address_input_declarations,
             signable_bytes_hash,
-            split_transaction_len: None,
-            split_signed_part: None,
             group_actions_digests,
         })
     }
@@ -262,28 +298,39 @@ impl ExecutionInput {
             _ => BTreeMap::new(),
         };
         Ok(Self {
-            form: TransitionForm::Split,
+            form: ExecutionForm::Split {
+                signed_part: split.signed_part.clone(),
+                transaction_len: split.transaction_len(),
+                declared_witness_bytes: split.declared_witness_bytes(platform_version)?,
+            },
             state_transition,
             address_input_declarations,
-            split_signed_part: Some(split.signed_part.clone()),
             signable_bytes_hash,
-            split_transaction_len: Some(split.transaction_len()),
             group_actions_digests,
         })
     }
 
     pub(crate) fn split_signed_part(&self) -> Result<&[u8], Error> {
-        self.split_signed_part.as_deref().ok_or(Error::Execution(
-            ExecutionError::CorruptedCodeExecution("missing signed part of split execution input"),
-        ))
+        match &self.form {
+            ExecutionForm::Split { signed_part, .. } => Ok(signed_part),
+            ExecutionForm::Legacy { .. } => Err(Error::Execution(
+                ExecutionError::CorruptedCodeExecution("legacy execution has no split signed part"),
+            )),
+        }
     }
 
     /// Hashing fees include the witness commitment, which signatures omit.
     pub(crate) fn split_transaction_len(&self) -> Result<usize, Error> {
-        self.split_transaction_len
-            .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "missing transaction length of split execution input",
-            )))
+        match self.form {
+            ExecutionForm::Split {
+                transaction_len, ..
+            } => Ok(transaction_len),
+            ExecutionForm::Legacy { .. } => {
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "legacy execution has no split transaction length",
+                )))
+            }
+        }
     }
 
     /// Split asset locks use one tag for replay checks and authorization.
@@ -300,12 +347,35 @@ impl ExecutionInput {
     }
 
     pub(crate) fn has_split_batch_bundles(&self) -> bool {
-        self.form == TransitionForm::Split
+        self.form() == TransitionForm::Split
             && matches!(&self.state_transition, StateTransition::Batch(batch) if has_batch_bundles(batch))
     }
 
+    /// Transaction length before authorization stripped the witness.
+    pub(crate) fn tx_bytes(&self) -> u64 {
+        match self.form {
+            ExecutionForm::Legacy { tx_bytes } => tx_bytes,
+            ExecutionForm::Split {
+                transaction_len, ..
+            } => transaction_len as u64,
+        }
+    }
+
+    pub(crate) fn declared_witness_bytes(&self) -> DeclaredWitnessBytes {
+        match self.form {
+            ExecutionForm::Legacy { .. } => DeclaredWitnessBytes::default(),
+            ExecutionForm::Split {
+                declared_witness_bytes,
+                ..
+            } => declared_witness_bytes,
+        }
+    }
+
     pub(crate) fn form(&self) -> TransitionForm {
-        self.form
+        match self.form {
+            ExecutionForm::Legacy { .. } => TransitionForm::Legacy,
+            ExecutionForm::Split { .. } => TransitionForm::Split,
+        }
     }
 
     /// The transition without its authorizing bytes, which every execution check reads.

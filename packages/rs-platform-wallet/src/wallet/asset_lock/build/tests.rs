@@ -667,6 +667,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
                                 proof: entry.proof.clone(),
                                 shielded_recipient: entry.shielded_recipient,
                                 identity_recipient: entry.identity_recipient,
+                                minimum_recipient_credits: entry.minimum_recipient_credits,
                             },
                         );
                 }
@@ -738,6 +739,7 @@ async fn should_notify_speculation_before_network_acceptance() {
         let funding = if drain {
             manager.begin_wallet_drain(&operation).await.unwrap();
             AssetLockFunding::DrainWalletBalance {
+                minimum_recipient_credits: None,
                 account_index: 0,
                 minimum_lock_duffs: Some(1),
                 operation: operation.clone(),
@@ -6046,6 +6048,10 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
             .funding_type,
         AssetLockFundingType::AssetLockShieldedAddressTopUp
     );
+    manager
+        .sdk
+        .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
     let result = manager
         .resume_asset_lock(&outpoint, Some(Duration::ZERO))
         .await;
@@ -6482,6 +6488,10 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
             .unwrap();
         assert_eq!(durable.transaction, original_tx);
         assert_eq!(broadcaster.calls(), 0);
+        manager
+            .sdk
+            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
         let _ = manager
             .resume_asset_lock(&point, Some(Duration::ZERO))
             .await;

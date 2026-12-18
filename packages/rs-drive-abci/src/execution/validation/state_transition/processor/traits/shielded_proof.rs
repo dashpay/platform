@@ -21,6 +21,8 @@ use dpp::consensus::state::shielded::insufficient_shielded_fee_error::Insufficie
 use dpp::consensus::state::shielded::nullifier_already_spent_error::NullifierAlreadySpentError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
+use dpp::fee::Credits;
+use dpp::withdrawal::min_withdrawal_amount_with_core_fee;
 use dpp::serialization::{PlatformMessageSignable, Signable};
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -112,16 +114,16 @@ impl ShieldedProofAdmissionKey {
 
 /// A trait for checking whether a state transition requires shielded ZK proof validation.
 pub(crate) trait StateTransitionHasShieldedProofValidationV0 {
-    /// Returns true if this state transition has a ZK proof that must be verified
-    /// during validation.
+    /// Whether both forms use the processor's stateless shielded proof check.
+    /// A false result can mean the form or the funding path determines when to verify.
     fn has_shielded_proof_validation(&self) -> bool;
 
     /// Returns the number of Orchard actions whose proof work must be admitted.
     fn shielded_proof_action_count(&self) -> usize;
 
-    /// Returns the admission key that must not start repeated Orchard verification attempts
-    /// in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token shielded
-    /// transitions (identity contract nonce). Pool-paid shielded spends are already
+    /// Returns the admission key used to rate-limit repeated Orchard verification attempts
+    /// per nonce in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token
+    /// shielded transitions (identity contract nonce). Pool-paid shielded spends are already
     /// replay-protected by their nullifiers and return `None`.
     fn shielded_proof_identity_nonce_admission_key(&self) -> Option<ShieldedProofAdmissionKey>;
 
@@ -147,11 +149,15 @@ pub(crate) trait StateTransitionShieldedProofValidationV0 {
 
 impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
     fn has_shielded_proof_validation(&self) -> bool {
-        // ShieldFromAssetLock verifies the bundle after funding checks in the transform.
-        // Only legacy failures consume the lock. Legacy ShieldFromIdentity also verifies
-        // in the transform, with a nonce bump and penalty on failure. The processor
-        // explicitly includes split ShieldFromIdentity here so a failed bundle is unpaid
-        // before any nullifier refusal. CheckTx checks the legacy proof after fee admission.
+        // ShieldFromAssetLock waits for funding checks in the transform. A bad
+        // legacy proof must partially consume the lock so it cannot be retried
+        // for free. Split proof failures are unpaid. A legacy ShieldFromIdentity waits
+        // for the transform so a spent nullifier can be refused before proof work
+        // and an invalid proof can incur a nonce bump and penalty. CheckTx admits
+        // that proof work only after checking fees. Legacy batches verify per member.
+        // The processor separately selects split ShieldFromIdentity and shielded
+        // batches before any paid refusal, since the identity signature does not
+        // cover the bundle signatures.
         matches!(
             self,
             StateTransition::Shield(_)
@@ -339,6 +345,7 @@ impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
 pub(crate) trait StateTransitionShieldedMinimumFeeValidationV0 {
     fn validate_minimum_shielded_fee(
         &self,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
 }
@@ -397,6 +404,7 @@ enum ShieldedMinFeeKind {
 impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
     fn validate_minimum_shielded_fee(
         &self,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -404,7 +412,9 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
             .validation_and_processing
             .validate_minimum_shielded_fee
         {
-            0 => {
+            generation @ (0 | 1) => {
+                // Generation zero prices only the flat fee, even if passed a byte charge.
+                let archive_fee = if generation == 0 { 0 } else { archive_fee };
                 // Destructure per shielded transition type:
                 // - `validated_amount`: the amount field this type carries. For ShieldedTransfer
                 //   it IS the fee (`value_balance`); for Unshield/ShieldedWithdrawal it is the
@@ -468,7 +478,14 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                             (
                                 v0.unshielding_amount as i64,
                                 v0.actions.len(),
-                                platform_version.system_limits.min_withdrawal_amount,
+                                if generation == 1 {
+                                    min_withdrawal_amount_with_core_fee(
+                                        v0.core_fee_per_byte,
+                                        platform_version,
+                                    )
+                                } else {
+                                    platform_version.system_limits.min_withdrawal_amount
+                                },
                                 // In-place change to a shipped generation, inert: the maximum
                                 // is read through `max_withdrawal_amount_with_core_fee`, whose
                                 // gate is `None` at every protocol version up to 15, where it
@@ -677,6 +694,12 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                     )?,
                 };
 
+                let minimum_shielded_fee =
+                    minimum_shielded_fee
+                        .checked_add(archive_fee)
+                        .ok_or(Error::Execution(ExecutionError::Overflow(
+                            "shielded fee overflow",
+                        )))?;
                 if (validated_amount as u64) < minimum_shielded_fee {
                     return Ok(SimpleConsensusValidationResult::new_with_error(
                         StateError::InsufficientShieldedFeeError(
@@ -753,7 +776,7 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
             }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "StateTransition::validate_minimum_shielded_fee".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -821,7 +844,7 @@ pub(crate) fn validate_shielded_proof(
             // The legacy form is its own authorization, and execution reads it without the
             // witness of its bundles, as generation 1 of the processing does
             ShieldedProofToCheck::LegacyForm(state_transition) => validate_shielded_proof_v3(
-                &ExecutionInput::from_legacy_form(state_transition, platform_version)?,
+                &ExecutionInput::from_legacy_form(state_transition, 0, platform_version)?,
                 state_transition,
                 platform_version,
             ),
@@ -2465,7 +2488,7 @@ mod tests {
             let platform_version = &platform_version::version::v9::PLATFORM_V9;
             let st = make_data_contract_create_st();
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(result.is_valid());
         }
@@ -2483,7 +2506,7 @@ mod tests {
             // net = min_withdrawal_amount - 1 → just below the Core dust floor.
             let st = shielded_withdrawal_with_amount(min_fee + min_withdrawal - 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             assert!(
@@ -2511,7 +2534,7 @@ mod tests {
             // net = min_withdrawal_amount exactly → at the floor, accepted.
             let st = shielded_withdrawal_with_amount(min_fee + min_withdrawal);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(
                 result.is_valid(),
@@ -2532,7 +2555,7 @@ mod tests {
             // net = max_withdrawal_amount + 1 → just over the per-transition policy cap.
             let st = shielded_withdrawal_with_amount(min_fee + max + 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             // Must reject with the amount-RANGE error, not the below-min error — locks in the
@@ -2562,7 +2585,7 @@ mod tests {
             // net = max_withdrawal_amount exactly → at the cap, accepted.
             let st = shielded_withdrawal_with_amount(min_fee + max);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(
                 result.is_valid(),
@@ -2594,14 +2617,14 @@ mod tests {
                     min_fee + largest,
                     core_fee_per_byte
                 )
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error")
                 .is_valid());
                 let result = shielded_withdrawal_with_amount_at_rate(
                     min_fee + largest + 1,
                     core_fee_per_byte,
                 )
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
                 assert!(
                     matches!(
@@ -2624,7 +2647,7 @@ mod tests {
             // u64 and sailing past the min-fee check).
             let st = shielded_withdrawal_with_amount((i64::MAX as u64) + 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             assert!(
@@ -2706,7 +2729,7 @@ mod tests {
             .expect("fee");
             let st = identity_create_from_shielded_pool(min_fee - 1, num_actions, num_keys);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("no error");
             assert!(!result.is_valid());
             assert!(
@@ -2733,7 +2756,7 @@ mod tests {
             .expect("fee");
             let st = identity_create_from_shielded_pool(min_fee, num_actions, num_keys);
             assert!(
-                st.validate_minimum_shielded_fee(platform_version)
+                st.validate_minimum_shielded_fee(0, platform_version)
                     .expect("no error")
                     .is_valid(),
                 "a denomination equal to the min fee must be accepted"
@@ -2760,7 +2783,7 @@ mod tests {
             // A 1-key-sized denomination must be REJECTED for a 5-key identity (the fee scaled up).
             let st = identity_create_from_shielded_pool(one_key_fee, num_actions, 5);
             assert!(
-                !st.validate_minimum_shielded_fee(platform_version)
+                !st.validate_minimum_shielded_fee(0, platform_version)
                     .expect("no error")
                     .is_valid(),
                 "a 1-key-sized denomination must be rejected once the identity has 5 keys"
@@ -2768,7 +2791,7 @@ mod tests {
             // ...and accepted once the denomination covers the scaled fee.
             let st_ok = identity_create_from_shielded_pool(five_key_fee, num_actions, 5);
             assert!(st_ok
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("no error")
                 .is_valid());
         }

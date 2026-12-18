@@ -9,7 +9,6 @@ use crate::fee::Credits;
 use crate::shielded::compute_shielded_verification_fee;
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
-use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use crate::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
@@ -22,7 +21,6 @@ use crate::state_transition::{
 };
 use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use crate::tokens::token_payment_info::v0::v0_accessors::TokenPaymentInfoAccessorsV0;
-use crate::tokens::token_payment_info::v1::v1_accessors::TokenPaymentInfoAccessorsV1;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -166,18 +164,7 @@ impl BatchTransition {
     ) -> Result<Credits, ProtocolError> {
         let mut total: Credits = 0;
         for transition in self.transitions_iter() {
-            let actions = match transition {
-                BatchedTransitionRef::Token(token_transition) => {
-                    token_transition.shielded_pool_actions()
-                }
-                BatchedTransitionRef::Document(document_transition) => document_transition
-                    .base()
-                    .token_payment_info_ref()
-                    .as_ref()
-                    .and_then(|info| info.shielded_payment())
-                    .map(|payment| payment.actions.as_slice()),
-            };
-            let Some(actions) = actions else {
+            let Some(actions) = transition.shielded_actions() else {
                 continue;
             };
             total = total.saturating_add(compute_shielded_verification_fee(

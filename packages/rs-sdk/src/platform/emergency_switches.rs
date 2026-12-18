@@ -469,7 +469,8 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use super::*;
-    use crate::platform::transition::broadcast::WaitForOutcome;
+    use crate::platform::transition::broadcast::BroadcastStateTransition;
+    use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
     use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use crate::platform::transition::put_settings::PutSettings;
     use crate::SdkBuilder;
@@ -761,8 +762,9 @@ mod tests {
         assert!(sdk.stopped_key_types().is_empty());
 
         let failure = transition
-            .wait_for_outcome_with_metadata(
+            .wait_for_outcome(
                 &sdk,
+                StateTransitionProofGuarantee::AffectedState,
                 Some(PutSettings {
                     request_settings: RequestSettings {
                         retries: Some(0),

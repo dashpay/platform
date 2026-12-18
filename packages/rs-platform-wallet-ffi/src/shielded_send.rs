@@ -47,17 +47,14 @@ use std::os::raw::{c_char, c_void};
 
 use dpp::address_funds::{OrchardAddress, PlatformAddress};
 use dpp::prelude::Identifier;
-use dpp::shielded::{
-    compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee,
-    compute_shielded_identity_top_up_fee, compute_shielded_unshield_fee,
-    compute_shielded_withdrawal_fee, ShieldedMemo,
-};
+use dpp::shielded::ShieldedMemo;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::ProtocolError;
 use key_wallet::bip32::ChildIndex;
 use platform_wallet::wallet::asset_lock::AssetLockFunding;
 use platform_wallet::wallet::shielded::note_selection::{
-    compute_token_purchase_from_pool_fee, ShieldedSpendAmount, ShieldedSpendKind, ShieldedSpendPlan,
+    estimate_shield_from_identity_fee, ShieldedFeeKind, ShieldedSpendAmount, ShieldedSpendKind,
+    ShieldedSpendPlan,
 };
 use platform_wallet::wallet::shielded::operations::token_shielded_purchase_availability;
 use platform_wallet::wallet::shielded::{
@@ -176,28 +173,29 @@ pub unsafe extern "C" fn platform_wallet_shielded_prover_is_ready() -> bool {
 }
 
 /// Map a fee `kind` byte to its consensus fee formula, or `None` for an
-/// unknown kind. All three formulas share the `(num_actions, version) →
+/// unknown kind. All formulas share the `(num_actions, version) →
 /// credits` shape, so the selection is version-independent and testable
 /// against any explicit [`PlatformVersion`].
 #[allow(clippy::type_complexity)]
 fn shielded_fee_formula(
     kind: u8,
 ) -> Option<
-    fn(usize, &dpp::version::PlatformVersion) -> Result<dpp::fee::Credits, dpp::ProtocolError>,
+    fn(usize, &dpp::version::PlatformVersion) -> Result<dpp::fee::Credits, PlatformWalletError>,
 > {
     match kind {
-        0 => Some(compute_minimum_shielded_fee),
-        1 => Some(compute_shielded_unshield_fee),
-        2 => Some(compute_shielded_withdrawal_fee),
-        3 => Some(compute_shielded_identity_balance_write_fee),
-        4 => Some(compute_shielded_identity_top_up_fee),
-        5 => Some(compute_token_purchase_from_pool_fee),
+        0 => Some(|n, pv| ShieldedFeeKind::Base.estimate(n, pv)),
+        1 => Some(|n, pv| ShieldedFeeKind::Unshield.estimate(n, pv)),
+        2 => Some(|n, pv| ShieldedFeeKind::Withdrawal.estimate(n, pv)),
+        3 => Some(estimate_shield_from_identity_fee),
+        4 => Some(|n, pv| ShieldedFeeKind::IdentityTopUp.estimate(n, pv)),
+        5 => Some(|n, pv| ShieldedFeeKind::TokenPurchase.estimate(n, pv)),
         _ => None,
     }
 }
 
-/// Estimate the consensus-pinned flat shielded fee (in credits) for a
-/// pool-paid shielded transition.
+/// Estimate a shielded fee in credits from the action count. For pool spends
+/// with archive pricing, this reserves the largest encoded public fields.
+/// The wallet prices the actual fields when selecting notes.
 ///
 /// `kind` selects the transition's fee formula:
 /// - `0` → ShieldedTransfer / Shield (`compute_minimum_shielded_fee` — the
@@ -219,20 +217,18 @@ fn shielded_fee_formula(
 ///   `num_actions` actions in the credit pool fee bundle).
 ///
 /// `num_actions` is the Orchard action count of the bundle the host will
-/// build (a single-note spend with change is 2 actions). The fee is
-/// computed at `handle`'s manager's network-tracked platform version
-/// (`sdk.version()`) — the same version the shielded builders in
-/// `platform-wallet` resolve — so the estimate can't drift from the fee
-/// the builder carves and the consensus gate validates, even when the
-/// connected network hasn't activated the client's latest protocol
-/// version yet.
+/// build (a single-note spend with change is 2 actions). The manager's
+/// network-tracked platform version selects the schedule. If the public
+/// fields need fewer bytes, the actual fee can be lower.
+///
 ///
 /// No network round-trip and no wallet resolution — just the handle →
 /// version lookup and a pure computation. Writes the fee to `out_fee` and
 /// returns `ok()`. An unknown `kind` returns `ErrorInvalidParameter` (and
 /// is checked before the handle, so it fails the same way regardless of
 /// handle validity); an unknown `handle` returns `ErrorInvalidHandle`; a
-/// fee-formula overflow returns `ErrorArithmeticOverflow`.
+/// fee-formula overflow returns `ErrorArithmeticOverflow`. An excessive
+/// action count returns `ErrorShieldedSpendTooManyNotes`.
 ///
 /// # Safety
 /// `out_fee` must point to 8 writable bytes (a `u64`).
@@ -264,10 +260,13 @@ pub unsafe extern "C" fn platform_wallet_shielded_estimate_fee(
             *out_fee = credits;
             PlatformWalletFFIResult::ok()
         }
-        Err(e) => PlatformWalletFFIResult::err(
+        Err(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Overflow(
+            message,
+        )))) => PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorArithmeticOverflow,
-            format!("shielded fee estimation failed: {e}"),
+            message,
         ),
+        Err(e) => map_spend_result(Err(e), "shielded fee estimation"),
     }
 }
 
@@ -347,6 +346,9 @@ unsafe fn read_plan_digest(digest: *const u8) -> [u8; 32] {
 /// `ErrorWalletOperation`. Run the withdraw export with the same
 /// rate: another rate refuses with `ErrorShieldedPlanChanged`.
 ///
+/// A destination-free withdrawal assumes P2PKH. Use
+/// [`platform_wallet_manager_shielded_plan_withdrawal`] to confirm a P2SH withdrawal.
+///
 /// Writes the plan to `out_plan`. Run it with the spend's `_with_plan` export
 /// and the plan's `digest`, which refuses with `ErrorShieldedPlanChanged`
 /// when the notes moved since or the spend is priced at another protocol
@@ -385,6 +387,73 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_spend(
             format!("unknown shielded spend kind {kind} (expected 0/1/2/4)"),
         );
     };
+    plan_spend_inner(
+        handle,
+        wallet_id_bytes,
+        account,
+        kind,
+        amount,
+        sweep_all,
+        None,
+        out_plan,
+    )
+}
+
+/// Plan a withdrawal with the exact Core script used by
+/// [`platform_wallet_manager_shielded_withdraw_with_plan`]. A sweep takes amount zero.
+/// Writes no allocation, reserves no notes and needs no signer.
+///
+/// # Safety
+/// The wallet ID points to 32 readable bytes, the address to a NUL-terminated
+/// UTF-8 string, and `out_plan` to a writable `ShieldedSpendPlanFFI`.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_withdrawal(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    account: u32,
+    to_core_address_cstr: *const c_char,
+    amount: u64,
+    sweep_all: bool,
+    core_fee_per_byte: u32,
+    out_plan: *mut ShieldedSpendPlanFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_plan);
+    *out_plan = ShieldedSpendPlanFFI::default();
+    check_ptr!(wallet_id_bytes);
+    check_ptr!(to_core_address_cstr);
+    let address = match CStr::from_ptr(to_core_address_cstr).to_str() {
+        Ok(address) => address.to_owned(),
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+                format!("to_core_address is not valid UTF-8: {e}"),
+            )
+        }
+    };
+    plan_spend_inner(
+        handle,
+        wallet_id_bytes,
+        account,
+        ShieldedSpendKind::Withdrawal { core_fee_per_byte },
+        amount,
+        sweep_all,
+        Some(address),
+        out_plan,
+    )
+}
+
+/// Both planners check the wallet ID and reset the result before calling this helper.
+#[allow(clippy::too_many_arguments)]
+unsafe fn plan_spend_inner(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    account: u32,
+    kind: ShieldedSpendKind,
+    amount: u64,
+    sweep_all: bool,
+    address: Option<String>,
+    out_plan: *mut ShieldedSpendPlanFFI,
+) -> PlatformWalletFFIResult {
     let amount = match (sweep_all, amount) {
         (false, amount) => ShieldedSpendAmount::Exact(amount),
         (true, 0) => ShieldedSpendAmount::Sweep,
@@ -404,9 +473,24 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_plan_spend(
             Err(result) => return result,
         };
         let result = block_on_worker(async move {
-            wallet
-                .shielded_plan_spend(&coordinator, account, kind, amount)
-                .await
+            match (kind, address) {
+                (ShieldedSpendKind::Withdrawal { core_fee_per_byte }, Some(address)) => {
+                    wallet
+                        .shielded_plan_withdrawal(
+                            &coordinator,
+                            account,
+                            &address,
+                            amount,
+                            core_fee_per_byte,
+                        )
+                        .await
+                }
+                _ => {
+                    wallet
+                        .shielded_plan_spend(&coordinator, account, kind, amount)
+                        .await
+                }
+            }
         });
         match result {
             Ok(plan) => {
@@ -623,8 +707,9 @@ unsafe fn shielded_transfer_inner(
     map_spend_result(result, "shielded transfer")
 }
 
-/// Unshield: spend shielded notes and send `amount` credits to a
-/// platform address.
+/// Unshield to a Platform address. V0 signs `amount` plus the quoted fee.
+/// A fee change while queued changes the recipient credit because the
+/// execution block's fee is deducted from that signed total.
 ///
 /// `to_platform_addr_cstr` is the recipient as a NUL-terminated
 /// UTF-8 bech32m string (e.g. `"dash1..."` on mainnet,
@@ -1273,6 +1358,7 @@ fn map_asset_lock_funding_result(
         // A caller argument refused below the boundary (an amount below the
         // pool-fee floor) crosses as the boundary's own invalid-parameter code.
         PlatformWalletError::InvalidParameter(_)
+        | PlatformWalletError::NetworkProtocolVersionUnsupported { .. }
         | PlatformWalletError::AssetLockAlreadyConsumed(_) => e.into(),
         PlatformWalletError::AssetLockNotTracked(_)
         | PlatformWalletError::AssetLockFundingMismatch { .. }
@@ -2046,10 +2132,9 @@ unsafe fn shielded_shield_from_identity_to_recipient_inner(
 }
 
 /// Top up an existing Platform identity's balance from the wallet's shielded
-/// notes: the Type 22 `IdentityTopUpFromShieldedPool` transition. The identity
-/// receives `amount`; the flat pool-paid fee (`platform_wallet_shielded_estimate_fee`
-/// kind 4) is spent from the notes on top. The identity only has to exist on
-/// Platform; it does not have to be managed by this wallet.
+/// notes. V0 signs `amount` plus the quoted fee (kind 4). The identity receives
+/// that total less the execution block's fee, which can change while queued.
+/// The identity only has to exist on Platform and may belong to another wallet.
 ///
 /// `identity_id` is the 32-byte identity id. `mnemonic_resolver_handle`
 /// supplies the transient spend authority exactly as for
@@ -2965,18 +3050,15 @@ unsafe fn shielded_shield_to_recipient_inner(
 ///
 /// `recipient_raw_43` is the single Orchard recipient (same shape
 /// `platform_wallet_manager_shielded_default_address` returns); it
-/// receives the full `lock_value − pool_fee` credits.
+/// receives the largest shield amount the lock can fund after fees.
 ///
 /// `surplus_output_ptr` / `surplus_output_len` optionally supply a
 /// platform address (raw `PlatformAddress` storage bytes: the variant tag
 /// and the hash, 21 bytes for a P2PKH or P2SH address and 33 for a P2PQKH
-/// or P2PQSH one) to receive the asset-lock surplus
-/// (`lock_value − shield_amount − pool_fee`). Pass `null` / `0` for
-/// none. In this single-recipient "remainder" flow the wallet derives
-/// `shield_amount = lock_value − pool_fee`, so the surplus is always
-/// **zero** and a `null` surplus output is always valid; the parameter
-/// is plumbed for API completeness and forward-compatibility with
-/// multi-output / explicit-amount bundles.
+/// or P2PQSH one). Pass `null` / `0` for none. The wallet checks supplied
+/// addresses before funding. With archive pricing the single recipient
+/// receives the maximum shieldable amount and any encoding residual joins
+/// the fee within the implicit fee cap. There is no separate output.
 ///
 /// Multi-recipient with explicit per-recipient amounts is reserved
 /// for a future DPP-side Orchard multi-output bundle change; today
@@ -3153,11 +3235,10 @@ unsafe fn platform_wallet_manager_shielded_fund_from_asset_lock_inner(
 ///    `Σ inputs − L1 fee`, computed by the builder. There is no amount
 ///    parameter, and the mixed coins never hop through a transparent BIP44
 ///    address — this is the CoinJoin → Shielded migration path.
-/// 2. **No surplus output**: the single-recipient remainder flow pins the
-///    consensus surplus to zero (see the resume sibling's doc), so the
-///    parameter is omitted rather than plumbed.
+/// 2. **No surplus output**. Any residual at an amount encoding boundary
+///    joins the fee within the implicit fee cap.
 ///
-/// The recipient receives `lock_value − pool_fee` credits. A stuck lock is
+/// The recipient receives the lock value less the total fee. A stuck lock is
 /// resumable via
 /// [`platform_wallet_manager_shielded_resume_fund_from_asset_lock`] exactly
 /// like a BIP44-funded one. The preflight rejects a drain whose balance
@@ -3293,8 +3374,7 @@ unsafe fn shielded_fund_from_asset_lock_coinjoin_drain_inner(
                 vec![(recipient, None)],
                 &asset_lock_signer,
                 prover,
-                // Single-recipient remainder flow: surplus is structurally
-                // zero, so no surplus output.
+                // Fold any encoding residual into the fee.
                 None,
                 // Single real note, no anonymity-set fillers.
                 0,
@@ -3326,37 +3406,11 @@ unsafe fn shielded_fund_from_asset_lock_coinjoin_drain_inner(
 /// left the lock in storage at `Broadcast` / `InstantSendLocked` /
 /// `ChainLocked` but the shield ST never completed.
 ///
-/// ## Resume / surplus-output desync — why no extra persistence is needed
+/// ## Surplus on resume
 ///
-/// The surplus destination is **signed over** on-chain (it sits before
-/// the ECDSA `signature` in the signable bytes), so two resume attempts
-/// that disagreed on the surplus would produce two different
-/// transitions. We avoid that desync by construction rather than by
-/// persisting the address with the in-flight lock:
-///
-/// - The orchestrated single-recipient flow always sets
-///   `shield_amount = lock_value − pool_fee`, which pins the consensus
-///   surplus (`lock_value − shield_amount − pool_fee`) to exactly
-///   **zero** on every attempt — fresh build or resume.
-/// - `shield_amount` is re-derived deterministically from the on-chain
-///   lock value (read back from the tracked lock / IS proof) and the
-///   versioned fee constants, so it is identical across restarts and
-///   independent of any per-call input.
-/// - With a zero surplus the `surplus_output` has no on-chain effect
-///   (the action routes 0 credits to it), and `null` is always
-///   consensus-valid (`0 ≤ shielded_implicit_fee_cap`). Each resume
-///   re-signs a freshly-randomized bundle anyway (the Halo 2 proof draws
-///   `OsRng` per build), so there is no "original signed transition" to
-///   replay — only a stream of consensus-equivalent ones.
-///
-/// Net: a resume cannot strand or misdirect a surplus regardless of the
-/// `surplus_output` passed here, so the surplus address is *not*
-/// persisted on the `TrackedAssetLock`. The parameter is accepted for
-/// signature parity with the fresh-build entry point; pass the same
-/// value (typically `null`) on resume. If a future change introduces a
-/// non-zero residual (e.g. explicit recipient amounts), the surplus
-/// address would have to be persisted on the tracked lock and read back
-/// here instead of trusted from the resume call.
+/// No surplus destination needs to be reconstructed. With archive pricing,
+/// supplying or omitting it cannot change the shield amount or redirect
+/// residual credits. The wallet still checks a supplied address.
 ///
 /// # Safety
 /// - `wallet_id_bytes` must point to 32 readable bytes.
@@ -3883,6 +3937,9 @@ pub(crate) fn resolve_shielded_coordinator(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dpp::version::PlatformVersion;
+    use platform_wallet::wallet::shielded::ShieldedNote;
+    use std::ptr::{null, null_mut};
 
     /// The surplus and fallback parameters take an address of any type in
     /// its storage form with its length: 21 bytes for P2PKH and P2SH, 33 for
@@ -4735,9 +4792,17 @@ mod tests {
             0
         }
 
-        for (protocol_version, expected_transfer_fee) in
-            [(13u32, 162_851_200u64), (14, 114_140_000)]
-        {
+        for (protocol_version, expected_transfer_fee) in [
+            (13u32, 162_851_200u64),
+            (14, 114_140_000),
+            (15, 114_140_000),
+            (
+                PlatformVersion::latest().protocol_version,
+                ShieldedFeeKind::Base
+                    .estimate(2, PlatformVersion::latest())
+                    .unwrap(),
+            ),
+        ] {
             let version = dpp::version::PlatformVersion::get(protocol_version)
                 .expect("protocol version must exist");
             let sdk = dash_sdk::SdkBuilder::new_mock()
@@ -4787,6 +4852,18 @@ mod tests {
                 "2-action transfer fee quoted through a protocol-{protocol_version} manager"
             );
 
+            for (kind, actions) in [(0, 17), (1, 17), (2, 17), (3, 17), (4, 17), (5, 17), (5, 4)] {
+                if actions == 4 && protocol_version != 15 {
+                    continue;
+                }
+                let result = unsafe {
+                    platform_wallet_shielded_estimate_fee(handle, kind, actions, &mut fee)
+                };
+                assert_eq!(
+                    result.code,
+                    PlatformWalletFFIResultCode::ErrorShieldedSpendTooManyNotes
+                );
+            }
             let destroy = unsafe { crate::manager::platform_wallet_manager_destroy(handle) };
             assert_eq!(destroy.code, PlatformWalletFFIResultCode::Success);
         }
@@ -4816,6 +4893,29 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorInvalidHandle,
                 "a versionless fallback here would silently mis-quote — an \
                  unknown handle must be a hard error"
+            );
+        }
+    }
+
+    #[test]
+    fn should_limit_the_token_fee_bundle_to_the_wire_size() {
+        let estimate = shielded_fee_formula(5).unwrap();
+        let pv = dpp::version::PlatformVersion::get(15).unwrap();
+        assert!(estimate(3, pv).is_ok());
+        let error = estimate(4, pv).unwrap_err();
+        assert_eq!(map_spend_result(Err(error), "estimate").code as i32, 78);
+        assert!(estimate(4, PlatformVersion::latest()).is_ok());
+    }
+
+    #[test]
+    fn should_report_a_note_limit_before_dispatch_for_estimates_and_spends() {
+        for kind in 0..=5 {
+            let error =
+                shielded_fee_formula(kind).unwrap()(17, PlatformVersion::latest()).unwrap_err();
+            let result = map_spend_result(Err(error), "estimate");
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorShieldedSpendTooManyNotes
             );
         }
     }
@@ -4857,6 +4957,139 @@ mod tests {
                 PlatformWalletFFIResultCode::ErrorInvalidHandle
             );
             assert_eq!(out, ShieldedSpendPlanFFI::default(), "nothing written");
+        }
+    }
+
+    #[test]
+    fn should_check_withdrawal_plan_inputs_and_clear_stale_results() {
+        let wallet = [1; 32];
+        let id = wallet.as_ptr();
+        let addr = c"destination".as_ptr();
+        let call = |id, address, amount, sweep, out| unsafe {
+            platform_wallet_manager_shielded_plan_withdrawal(
+                0, id, 3, address, amount, sweep, 1, out,
+            )
+            .code
+        };
+        assert_eq!(
+            call(id, addr, 1, false, null_mut()),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        for (wallet, address, amount, sweep, code) in [
+            (
+                null(),
+                addr,
+                1,
+                false,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+            ),
+            (
+                id,
+                null(),
+                1,
+                false,
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+            ),
+            (
+                id,
+                c"\xff".as_ptr(),
+                1,
+                false,
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+            ),
+            (
+                id,
+                addr,
+                1,
+                true,
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            ),
+            (
+                id,
+                addr,
+                0,
+                true,
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+            ),
+            (
+                id,
+                addr,
+                1,
+                false,
+                PlatformWalletFFIResultCode::ErrorInvalidHandle,
+            ),
+        ] {
+            let mut out = ShieldedSpendPlanFFI {
+                digest: [7; 32],
+                fee: 10,
+                ..Default::default()
+            };
+            assert_eq!(call(wallet, address, amount, sweep, &mut out), code);
+            assert_eq!(out, ShieldedSpendPlanFFI::default());
+        }
+    }
+
+    #[test]
+    fn should_plan_exact_and_sweep_withdrawals_to_a_core_script_address() {
+        let fixture = IdentityShieldFixture::new(0);
+        let (wallet, coordinator) =
+            resolve_wallet_and_coordinator(fixture.handle, &fixture.wallet_id)
+                .unwrap_or_else(|_| panic!("bound wallet"));
+        let address = dashcore::Address::p2sh(
+            &dashcore::ScriptBuf::from(vec![0x51]),
+            dashcore::Network::Testnet,
+        )
+        .unwrap();
+        let address = address.to_string();
+        let destination = CString::new(address.as_str()).unwrap();
+        let id = SubwalletId::new(fixture.wallet_id, 0);
+        let note = ShieldedNote {
+            position: 0,
+            cmx: [1; 32],
+            nullifier: [2; 32],
+            block_height: 1,
+            is_spent: false,
+            value: 1_000_000_000_000,
+            note_data: vec![],
+        };
+        runtime().block_on(async {
+            coordinator
+                .store()
+                .write()
+                .await
+                .save_note(id, &note)
+                .unwrap()
+        });
+        for (amount, sweep, requested) in [
+            (
+                100_000_000_000,
+                false,
+                ShieldedSpendAmount::Exact(100_000_000_000),
+            ),
+            (0, true, ShieldedSpendAmount::Sweep),
+        ] {
+            let mut out = ShieldedSpendPlanFFI::default();
+            let result = unsafe {
+                platform_wallet_manager_shielded_plan_withdrawal(
+                    fixture.handle,
+                    fixture.wallet_id.as_ptr(),
+                    0,
+                    destination.as_ptr(),
+                    amount,
+                    sweep,
+                    1,
+                    &mut out,
+                )
+            };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            let planned = runtime()
+                .block_on(wallet.shielded_plan_withdrawal(&coordinator, 0, &address, requested, 1))
+                .unwrap();
+            assert_eq!(out, ShieldedSpendPlanFFI::from(&planned));
+            assert_eq!(
+                out.amount,
+                if sweep { note.value - out.fee } else { amount }
+            );
         }
     }
 
@@ -5080,6 +5313,20 @@ mod tests {
             assert!(message_of(&result).contains("protocol version 99"));
         }
         assert_eq!(PlatformWalletFFIResult::from(unsupported()).code as i32, 81);
+        for (error, delivery) in [
+            (unsupported(), PlatformWalletFFIPaymentDelivery::NotSent),
+            (
+                PlatformWalletError::PaymentAlreadyDispatched {
+                    held_lock: None,
+                    source: Box::new(unsupported()),
+                },
+                PlatformWalletFFIPaymentDelivery::MaybeSent,
+            ),
+        ] {
+            let result = map_asset_lock_funding_result(Err(error), "shielded fund-from-asset-lock");
+            assert_eq!(result.code as i32, 81);
+            assert_eq!(result.payment_delivery, delivery);
+        }
     }
 
     /// A panic while planning is caught and reported as a failed read: planning reserves and

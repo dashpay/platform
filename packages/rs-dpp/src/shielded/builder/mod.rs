@@ -32,6 +32,7 @@
 mod document_token_payment;
 mod identity_create_from_shielded_pool;
 mod identity_top_up_from_shielded_pool;
+pub mod pricing;
 mod private_document_create_from_shielded_pool;
 mod shield;
 mod shield_from_asset_lock;

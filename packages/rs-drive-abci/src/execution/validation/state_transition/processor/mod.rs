@@ -9,6 +9,7 @@ use crate::execution::types::execution_event::ExecutionEvent;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::StateTransition;
 
@@ -37,6 +38,7 @@ pub(in crate::execution) fn process_state_transition<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
     state_transition: StateTransition,
+    archive_bytes: ArchiveBytes,
     transaction: TransactionArg,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
     let platform_version = platform.state.current_platform_version()?;
@@ -49,6 +51,7 @@ pub(in crate::execution) fn process_state_transition<'a, C: CoreRPCLike>(
             platform,
             block_info,
             state_transition,
+            archive_bytes,
             transaction,
             platform_version,
         ),
@@ -56,6 +59,7 @@ pub(in crate::execution) fn process_state_transition<'a, C: CoreRPCLike>(
             platform,
             block_info,
             state_transition,
+            archive_bytes,
             transaction,
             platform_version,
         ),

@@ -1683,12 +1683,14 @@ pub(crate) fn payment_class(error: &PlatformWalletError) -> (PaymentDelivery, bo
 /// can never execute having paid nothing ([`PaymentDelivery::NotSent`]). A payment that may have been sent, or that
 /// holds its asset lock, "did not complete": a host shows this text, and
 /// "failed" would tell the user nothing happened.
+#[cfg(feature = "shielded")]
 pub(crate) fn outcome_message(operation: &str, error: &PlatformWalletError) -> String {
     outcome_message_of(error.payment_delivery(), operation, error)
 }
 
 /// [`outcome_message`] for an error read out of its payment-class wrapper:
 /// `delivery` is the wrapper's, the one the result carries.
+#[cfg(feature = "shielded")]
 pub(crate) fn outcome_message_of(
     delivery: PaymentDelivery,
     operation: &str,
@@ -1706,8 +1708,51 @@ pub(crate) fn outcome_message_of(
 /// (code 19): what a host can show the user, with the wallet's own
 /// diagnostic after it. Code 88 carries the wallet's diagnostic alone, which
 /// says how to get past it (for a token pool gap, a sync alone may not).
+#[cfg(feature = "shielded")]
 pub(crate) fn retry_after_sync_message(error: &PlatformWalletError) -> String {
     format!("Wallet is still syncing to a confirmed state — try again shortly. ({error})")
+}
+
+impl PlatformWalletFFIResult {
+    /// The result of a batch the SDK refused or could not finish. A typed refusal is
+    /// `ErrorWalletOperation`, with Platform's verdict stamped beside it when the node sent a
+    /// readable one; `execution_not_proved` is `ErrorInvalidParameter`; any other SDK failure
+    /// keeps the classification every SDK failure gets. The host reads the refusal itself
+    /// from the batch's error JSON. A batch that was signed may still execute (`MaybeSent`),
+    /// and is never retryable: running the call again would sign a second batch beside the
+    /// pending one. One refused before it was signed sent nothing.
+    pub(crate) fn from_batch_error(
+        error: dash_sdk::platform::transition::batch::BatchError,
+        signed: bool,
+    ) -> Self {
+        use dash_sdk::platform::transition::batch::BatchError;
+        let result = match error {
+            BatchError::Sdk(source) => match *source {
+                dash_sdk::Error::ExecutionNotProved(message) => Self::err(
+                    PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                    format!(
+                        "proof authenticates the transition's affected state only, not its \
+                         execution: {message}"
+                    ),
+                ),
+                source => Self::from_wallet_error_parts(PlatformWalletError::Sdk(source)),
+            },
+            BatchError::Refused(refusal) => Self::err(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                format!("batch refused: {}", refusal.error),
+            )
+            .with_consensus_error(&refusal.error),
+            error => Self::err(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                error.to_string(),
+            ),
+        };
+        result.with_payment_class(if signed {
+            (PaymentDelivery::MaybeSent, false)
+        } else {
+            (PaymentDelivery::NotSent, true)
+        })
+    }
 }
 
 impl From<PlatformWalletError> for PlatformWalletFFIResult {
@@ -2314,8 +2359,10 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ShieldedSyncFailed(..)
             | PlatformWalletError::ShieldedTreeUpdateFailed(..)
             | PlatformWalletError::ShieldedStoreError(..)
+            | PlatformWalletError::PendingOperationStore(..)
             | PlatformWalletError::ShieldedKeyDerivation(..)
             | PlatformWalletError::ShieldedNotBound
+            | PlatformWalletError::PendingBatchStoreUnavailable
             | PlatformWalletError::ShieldedTooManyNotes { .. }
             | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
             // Key exchanges: no C entry point writes one yet; the class

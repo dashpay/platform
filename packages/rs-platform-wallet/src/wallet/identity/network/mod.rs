@@ -11,6 +11,16 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
 mod balance;
+mod batch;
+#[cfg(feature = "shielded")]
+pub(crate) use batch::is_pool_deposit;
+pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
+pub use batch::{
+    BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
+    PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,
+    WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES, MAX_BATCH_ATTEMPTS,
+    MIN_BATCH_ITEMS,
+};
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
 mod contract_fee_claim;
@@ -64,7 +74,9 @@ pub use crate::wallet::asset_lock::min_top_up_duffs;
 mod state_transition_summary;
 mod top_up;
 mod top_up_from_addresses;
-pub(crate) use top_up_from_addresses::{top_up_fee_for_inputs, top_up_size_for_inputs, TopUpScope};
+pub(crate) use top_up_from_addresses::{
+    top_up_fee_for_selection, top_up_size_for_inputs, TopUpScope,
+};
 mod transfer;
 mod transfer_to_addresses;
 mod update;

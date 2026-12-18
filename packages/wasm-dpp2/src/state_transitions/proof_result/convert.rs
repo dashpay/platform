@@ -6,6 +6,7 @@ use super::address_funds::{
     VerifiedAddressInfosWasm, VerifiedIdentityFullWithAddressInfosWasm,
     VerifiedIdentityWithAddressInfosWasm,
 };
+use super::batch::VerifiedBatchFinalStateWasm;
 use super::data_contract::{
     VerifiedContractDocumentRemovalWasm, VerifiedContractFeeClaimWasm,
     VerifiedContractModerationListStatusesWasm, VerifiedContractTeamActionSignatureWasm,
@@ -36,7 +37,7 @@ use super::token::{
 };
 use super::voting::{VerifiedMasternodeVoteWasm, VerifiedNextDistributionWasm};
 use crate::IdentifierWasm;
-use crate::error::{WasmDppError, WasmDppResult};
+use crate::error::WasmDppResult;
 use crate::utils::JsMapExt;
 use dpp::data_contract::config::moderation::ContractModerationListStatus;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -61,6 +62,7 @@ export type StateTransitionProofResultType =
   | VerifiedTokenIdentitiesBalances
   | VerifiedPartialIdentity
   | VerifiedBalanceTransfer
+  | VerifiedBatchFinalState
   | VerifiedDocuments
   | VerifiedTokenActionWithDocument
   | VerifiedTokenGroupActionWithDocument
@@ -90,6 +92,7 @@ export type StateTransitionProofResultType =
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "StateTransitionProofResultType")]
+    #[derive(Clone)]
     pub type StateTransitionProofResultTypeJs;
 }
 
@@ -469,10 +472,8 @@ pub fn convert_proof_result(
             status,
         }
         .into(),
-        StateTransitionProofResult::VerifiedBatchFinalState(_) => {
-            return Err(WasmDppError::conversion(
-                "The single-transition result bindings cannot represent a batch snapshot",
-            ));
+        StateTransitionProofResult::VerifiedBatchFinalState(state) => {
+            VerifiedBatchFinalStateWasm::from(state).into()
         }
     };
 

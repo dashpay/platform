@@ -196,6 +196,7 @@ async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_pro
             pending_entry: Some(pending_row(&inputs)),
             selected_notes: &selected,
             reservation,
+            spend_context: test_document_context(&payment(&inputs)),
             state_transition: payment(&inputs),
             anchor: ANCHOR,
             anchor_height: 5,
@@ -246,6 +247,7 @@ async fn should_report_a_top_up_as_not_executed_when_its_row_already_reads_faile
         id,
         &Some(pending_row(&inputs)),
         &selected,
+        None,
         TOP_UP,
     )
     .await;
@@ -272,6 +274,7 @@ async fn should_confirm_a_top_up_at_once_when_nothing_proved_it_failed() {
         id,
         &Some(pending_row(&inputs)),
         &selected,
+        None,
         TOP_UP,
     )
     .await

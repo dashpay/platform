@@ -13,7 +13,7 @@ use refinery_core::error::WrapMigrationError;
 mod legacy_v008;
 mod v022;
 mod v024;
-mod v028;
+mod v030;
 
 #[cfg(any(test, feature = "__test-helpers"))]
 pub use v024::encode_legacy_contact_request;
@@ -59,7 +59,7 @@ fn run_with_runner(
         pool_sql: hook_sql(11),
         accounting_sql: hook_sql(22),
         contact_requests_sql: hook_sql(24),
-        verified_locks_sql: hook_sql(28),
+        verified_locks_sql: hook_sql(30),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -91,7 +91,7 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
         let mut count = 0;
         for query in queries {
             if query == self.verified_locks_sql {
-                v028::add_verified_column(&self.tx, query)?;
+                v030::add_verified_column(&self.tx, query)?;
                 count += 1;
                 continue;
             }
@@ -454,9 +454,9 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 /// over the current rows. That includes every request column of `contacts`
 /// (V024 and whatever later migration added one); the requests in them are
 /// lost, so only a database with no contact requests rewinds without loss.
-/// The `P2pqkh` addresses of V025 and the key exchange books of V026 are
-/// lost with their tables too, and V027's `asset_locks.identity_recipient`
-/// with its column.
+/// The `P2pqkh` addresses of V025, the key exchange books of V026 and the
+/// pending operations of V029 are lost with their tables too, along with the
+/// asset lock recipient and minimum payout columns.
 #[cfg(test)]
 pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
@@ -468,6 +468,7 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
         .collect();
     conn.execute_batch(&format!(
         "DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
+         ALTER TABLE asset_locks DROP COLUMN minimum_recipient_credits; \
          DROP TRIGGER asset_locks_identity_recipient_immutable; \
          ALTER TABLE asset_locks DROP COLUMN identity_recipient; \
          DROP TABLE core_locked_outpoints; \
@@ -477,6 +478,8 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
          DROP TABLE key_exchange_tag_keys; DROP TABLE exchange_document_cursors; \
          DROP TABLE key_exchange_read_heights; \
          DROP TABLE key_exchange_cursors; DROP TABLE key_exchanges; \
+         DROP TRIGGER cascade_outbox_on_wallet_delete; \
+         DROP TABLE outbox_attempts; DROP TABLE outbox_gates; DROP TABLE outbox_operations; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))
@@ -553,6 +556,31 @@ mod tests {
             "migration versions must be unique and contiguous from V001; \
              renumber the new migration to the highest version on the base branch + 1"
         );
+    }
+
+    #[test]
+    fn should_migrate_existing_asset_locks_without_a_recipient_minimum() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        runner()
+            .set_target(refinery::Target::Version(27))
+            .run(&mut conn)
+            .unwrap();
+        let wallet = [1u8; 32];
+        insert_test_wallet(&conn, &wallet, 0);
+        conn.execute(
+            "INSERT INTO asset_locks (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob)
+             VALUES (?1, zeroblob(36), 'built', 0, 0, 220112, X'CAFE')",
+            params![wallet.as_slice()],
+        ).unwrap();
+        run(&mut conn).unwrap();
+        let row: (Option<i64>, Vec<u8>) = conn
+            .query_row(
+                "SELECT minimum_recipient_credits, lifecycle_blob FROM asset_locks",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (None, vec![0xca, 0xfe]));
     }
 
     #[test]

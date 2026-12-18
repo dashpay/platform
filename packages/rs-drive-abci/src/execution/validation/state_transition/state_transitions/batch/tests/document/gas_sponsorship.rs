@@ -12,6 +12,11 @@ use super::*;
 pub(crate) mod gas_sponsorship_tests {
     use super::*;
     use crate::execution::check_tx::CheckTxLevel;
+    use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+    use crate::execution::validation::state_transition::{authorization::TransitionForm, batch::transform_batch, ValidationMode};
+    use dpp::version::DefaultForPlatformVersion;
+    use drive::state_transition_action::StateTransitionAction;
+    use platform_version::version::v15::PLATFORM_V15;
     use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
     use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
     use crate::platform_types::platform::PlatformRef;
@@ -98,6 +103,8 @@ pub(crate) mod gas_sponsorship_tests {
         pub(crate) user_signer: SimpleSigner,
         pub(crate) user_key: IdentityPublicKey,
     }
+
+    mod archive_settlement;
 
     impl Sponsorship {
         /// A card game whose `card` creation and replacement offer `offered` for the gas, a contract owner
@@ -917,6 +924,53 @@ pub(crate) mod gas_sponsorship_tests {
     }
 
     #[tokio::test]
+    async fn should_process_batch_with_opening_sponsor_balances_only_from_generation_three() {
+        let balance = dash_to_credits!(0.1);
+        for (version, expected) in [(&PLATFORM_V15, balance), (PlatformVersion::latest(), 123)] {
+            let setup = Sponsorship::build(
+                version,
+                GasFeesPaidBy::ContractOwner,
+                false,
+                balance,
+                balance,
+                15,
+                None,
+            );
+            let StateTransition::Batch(batch) =
+                setup.card_creation(GasFeesPaidBy::ContractOwner).await
+            else {
+                panic!("expected a batch");
+            };
+            let tx = setup.platform.drive.grove.start_transaction();
+            let platform = PlatformRef {
+                drive: &setup.platform.drive,
+                state: &setup.platform.state.load(),
+                config: &setup.platform.config,
+                core_rpc: &setup.platform.core_rpc,
+            };
+            let balances = BTreeMap::from([(setup.contract_owner.id(), 123)]);
+            let mut context =
+                StateTransitionExecutionContext::default_for_platform_version(version).unwrap();
+            let result = transform_batch(
+                &batch,
+                TransitionForm::Legacy,
+                &platform,
+                &BlockInfo::default(),
+                None,
+                Some(&balances),
+                ValidationMode::Validator,
+                &mut context,
+                Some(&tx),
+            )
+            .unwrap();
+            let StateTransitionAction::BatchAction(action) = result.into_data().unwrap() else {
+                panic!("expected a batch action");
+            };
+            assert_eq!(action.gas_sponsor().unwrap().balance, expected);
+        }
+    }
+
+    #[tokio::test]
     async fn should_charge_the_contract_owner_instead_of_an_unfunded_user() {
         let setup = Sponsorship::new(GasFeesPaidBy::ContractOwner, dash_to_credits!(0.1), 0, 15);
         let transition = setup.card_creation(GasFeesPaidBy::ContractOwner).await;
@@ -1380,7 +1434,8 @@ pub(crate) mod gas_sponsorship_tests {
         let (raised, owner_paid, user_paid) =
             sponsored_creation_with_fee_increase(UserFeeIncrease::MAX).await;
         assert_eq!(
-            owner_paid, owner_paid_unraised,
+            owner_paid,
+            owner_paid_unraised + 2 * 6_750, // The maximum bid needs two more bytes.
             "the contract owner pays the fee as if no increase was chosen"
         );
         assert_eq!(

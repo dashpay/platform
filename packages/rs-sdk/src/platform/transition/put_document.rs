@@ -3,7 +3,7 @@ use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
-    DocumentProofRequirement, Waitable,
+    Waitable,
 };
 use crate::platform::documents::contest_fund::with_contest_fund_to_join;
 use crate::platform::transition::put_settings::PutSettings;
@@ -22,6 +22,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::methods::DocumentWriteKind;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -193,7 +194,11 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document(sdk, settings, DocumentProofRequirement::AsVerified),
+            submission.wait_for_document(
+                sdk,
+                settings,
+                StateTransitionProofGuarantee::AffectedState,
+            ),
         )
         .await
     }
@@ -227,7 +232,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             submission.wait_for_document_with_metadata(
                 sdk,
                 settings,
-                DocumentProofRequirement::AsVerified,
+                StateTransitionProofGuarantee::AffectedState,
             ),
         )
         .await
@@ -263,7 +268,7 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
             submission.wait_for_document_with_metadata(
                 sdk,
                 settings,
-                DocumentProofRequirement::AsVerified,
+                StateTransitionProofGuarantee::AffectedState,
             ),
         )
         .await

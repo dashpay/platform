@@ -2,17 +2,16 @@ use crate::drive::credit_pools::epochs::paths::{decode_epoch_index_key, epoch_ke
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
-use dpp::block::epoch::{EpochIndex, EPOCH_KEY_OFFSET};
+use dpp::block::epoch::EpochIndex;
 use dpp::util::deserializer::ProtocolVersion;
-use dpp::ProtocolError;
 use grovedb::query_result_type::QueryResultType;
-use grovedb::{Element, PathQuery, Query, SizedQuery, TransactionArg};
+use grovedb::{Element, PathQuery, SizedQuery, TransactionArg};
 use std::collections::BTreeMap;
 
 use crate::drive::credit_pools::epochs::epoch_key_constants::KEY_PROTOCOL_VERSION;
 use crate::drive::credit_pools::pools_vec_path;
 use crate::error::query::QuerySyntaxError;
-use crate::query::QueryItem;
+use crate::util::common::epoch_queries::epochs_from;
 use dpp::version::PlatformVersion;
 
 impl Drive {
@@ -32,19 +31,7 @@ impl Drive {
                 ))));
             }
         }
-        let index_with_offset = start_epoch_index
-            .checked_add(EPOCH_KEY_OFFSET)
-            .ok_or(ProtocolError::Overflow("stored epoch index too high"))?;
-        let mut query = if ascending {
-            Query::new_single_query_item(QueryItem::RangeFrom(
-                index_with_offset.to_be_bytes().to_vec()..,
-            ))
-        } else {
-            Query::new_single_query_item(QueryItem::RangeToInclusive(
-                ..=index_with_offset.to_be_bytes().to_vec(),
-            ))
-        };
-        query.left_to_right = ascending;
+        let mut query = epochs_from(start_epoch_index, ascending)?;
         query.set_subquery_path(vec![KEY_PROTOCOL_VERSION.to_vec()]);
         let path_query = PathQuery::new(pools_vec_path(), SizedQuery::new(query, count, None));
 

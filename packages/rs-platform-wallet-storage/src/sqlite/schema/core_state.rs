@@ -2477,7 +2477,7 @@ mod tests {
         for reverified in [false, true] {
             let mut conn = Connection::open_in_memory().unwrap();
             migrations::runner()
-                .set_target(refinery::Target::Version(25))
+                .set_target(refinery::Target::Version(29))
                 .run(&mut conn)
                 .unwrap();
             insert_test_wallet(&conn, &w, 0);

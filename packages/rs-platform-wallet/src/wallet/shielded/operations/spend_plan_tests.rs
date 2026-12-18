@@ -161,7 +161,9 @@ async fn should_plan_five_notes_at_their_fee_without_reserving_them() {
     assert_eq!(plan.note_count(), 5);
     assert_eq!(
         plan.fee,
-        compute_minimum_shielded_fee(5, PlatformVersion::latest()).unwrap()
+        ShieldedFeeKind::Base
+            .estimate(5, PlatformVersion::latest())
+            .unwrap()
     );
     assert_eq!(unspent(&store).await, 6);
 }
@@ -377,7 +379,7 @@ async fn should_check_the_plan_at_the_spends_captured_protocol_version() {
 async fn should_refuse_a_plan_made_at_another_protocol_version_even_at_an_equal_fee() {
     let kind = ShieldedSpendKind::IdentityTopUp;
     let planned_at = PlatformVersion::get(14).unwrap();
-    let spent_at = PlatformVersion::latest();
+    let spent_at = PlatformVersion::get(15).unwrap();
     assert_ne!(planned_at.protocol_version, spent_at.protocol_version);
     let notes: Vec<ShieldedNote> = (0..3).map(|i| note(i, NOTE)).collect();
     let store = store_with(&notes).await;
@@ -400,8 +402,21 @@ async fn should_refuse_a_plan_made_at_another_protocol_version_even_at_an_equal_
         (plan.fee, &plan.nullifiers)
     );
 
-    let refused =
-        reserve_unspent_notes(&sdk(), &store, ID, NOTE, kind, Some(&plan.digest), spent_at).await;
+    let refused = reserve_unspent_notes(
+        &Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_version(spent_at)
+                .build()
+                .unwrap(),
+        ),
+        &store,
+        ID,
+        NOTE,
+        kind,
+        Some(&plan.digest),
+        spent_at,
+    )
+    .await;
 
     assert!(
         matches!(
@@ -635,13 +650,10 @@ fn assert_fee_moved_with_version(
     planned_fee: Credits,
     context: &str,
 ) {
-    match kind {
-        ShieldedSpendKind::IdentityTopUp => assert_eq!(
-            fee_at_newest, planned_fee,
-            "the fee holds from 14 ({context})"
-        ),
-        _ => assert_ne!(fee_at_newest, planned_fee, "the fee moved ({context})"),
-    }
+    assert_ne!(
+        fee_at_newest, planned_fee,
+        "the fee moved ({kind:?}, {context})"
+    );
 }
 
 /// A spend whose version check is the only thing in its way: one real note in a real
@@ -1129,10 +1141,14 @@ async fn assert_pinned_spend_refused(
     let info = case.sdk.protocol_version_info();
     assert_eq!(info.verified_version, Some(network), "{kind:?}");
     assert_eq!(case.sdk.protocol_version_number(), start_version(kind));
-    let at_network = kind
-        .fee_kind()
-        .compute(SPEND_MIN_ACTIONS, PlatformVersion::latest())
-        .unwrap();
+    let at_network = super::super::note_selection::plan_spend(
+        &[note(0, 10 * NOTE)],
+        kind,
+        ShieldedSpendAmount::Exact(NOTE),
+        PlatformVersion::latest(),
+    )
+    .unwrap()
+    .fee;
     assert_fee_moved_with_version(kind, at_network, case.plan.fee, &format!("{kind:?}"));
     match refused {
         Err(PlatformWalletError::ShieldedPlanChanged { fresh_selection }) => assert_eq!(
@@ -1511,5 +1527,105 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
             "planned={planned}: got {refused:?}"
         );
         let _ = std::fs::remove_file(&case.path);
+    }
+}
+
+#[tokio::test]
+async fn should_reserve_archive_p2sh_withdrawals_at_the_planned_fee() {
+    let pv = PlatformVersion::latest();
+    let sdk = sdk();
+    let kind = ShieldedSpendKind::Withdrawal {
+        core_fee_per_byte: 1,
+    };
+    let script = CoreScript::new_p2sh([3; 20]);
+    for amount in [ShieldedSpendAmount::Exact(NOTE), ShieldedSpendAmount::Sweep] {
+        let notes = [note(0, 10 * NOTE)];
+        let store = store_with(&notes).await;
+        let plan = note_selection::plan_withdrawal(&notes, &script, amount, 1, pv).unwrap();
+        let standard = note_selection::plan_spend(&notes, kind, amount, pv).unwrap();
+        assert_eq!(standard.fee, plan.fee + 13_500);
+        assert_ne!(standard.digest, plan.digest);
+        let (_, _, fee, reservation) = reserve_priced_spend(
+            &sdk,
+            &store,
+            ID,
+            plan.amount,
+            kind,
+            Some(note_selection::withdrawal_shape(&script, 1)),
+            Some(&plan.digest),
+            pv,
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan.fee, fee);
+        reservation.cancel().await;
+    }
+}
+
+#[tokio::test]
+async fn should_cancel_archive_document_creation_when_the_anchor_read_moves_the_version() {
+    let case = VersionMovesDuringAnchorFetch::serving(
+        ShieldedSpendKind::Transfer,
+        PlatformVersion::latest().protocol_version,
+    )
+    .await;
+    let error = private_document_create_from_pool_with_metadata(
+        &case.sdk,
+        &case.store,
+        None,
+        WALLET_ID,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        Identifier::default(),
+        "note",
+        None,
+        vec![BinaryData::from(vec![1; 1024])],
+        PrivateDocumentPurpose::Entry,
+        &PaymentStarted::default(),
+        &UnreachableProver,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        case.sdk.protocol_version_number(),
+        PlatformVersion::latest().protocol_version
+    );
+    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message) if message.contains("version moved"));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        case.store.read().await.get_unspent_notes(ID).unwrap().len(),
+        1
+    );
+    let _ = std::fs::remove_file(&case.path);
+}
+
+#[tokio::test]
+async fn should_cancel_a_confirmed_archive_plan_that_now_needs_seventeen_notes() {
+    let pv = PlatformVersion::latest();
+    let amount = 16 * NOTE;
+    let notes = (0..17).map(|i| note(i, NOTE)).collect::<Vec<_>>();
+    let store = store_with(&notes).await;
+    for kind in [
+        ShieldedSpendKind::Unshield,
+        ShieldedSpendKind::Withdrawal {
+            core_fee_per_byte: 1,
+        },
+    ] {
+        let plan = note_selection::plan_spend(
+            &[note(20, 20 * NOTE)],
+            kind,
+            ShieldedSpendAmount::Exact(amount),
+            pv,
+        )
+        .unwrap();
+        let result =
+            reserve_unspent_notes(&sdk(), &store, ID, amount, kind, Some(&plan.digest), pv).await;
+        assert_matches!(
+            result.map(|_| ()),
+            Err(PlatformWalletError::ShieldedPlanChanged {
+                fresh_selection: None
+            })
+        );
+        assert_eq!(unspent(&store).await, notes.len());
     }
 }

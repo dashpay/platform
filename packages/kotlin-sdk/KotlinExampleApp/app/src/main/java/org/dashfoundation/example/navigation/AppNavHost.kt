@@ -6,6 +6,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import org.dashfoundation.example.ui.tokens.BatchTransactionsScreen
 import org.dashfoundation.example.ui.contracts.ContractsHomeScreen
 import org.dashfoundation.example.ui.contracts.CountDocumentsScreen
 import org.dashfoundation.example.ui.contracts.CreateDocumentScreen
@@ -451,6 +452,9 @@ fun AppNavHost(
         // ── Tokens graph (hosted under the Contracts tab) ──────────────
 
         composable<TokensHome> { TokensScreen(navController) }
+        composable<BatchTransactions> { entry ->
+            BatchTransactionsScreen(entry.toRoute<BatchTransactions>(), navController)
+        }
 
         composable<TokenSearch> { TokenSearchScreen(navController) }
 

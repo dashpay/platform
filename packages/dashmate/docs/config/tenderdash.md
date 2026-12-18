@@ -240,5 +240,15 @@ The genesis configuration defines the initial state of the blockchain:
 | `platform.drive.tenderdash.genesis.genesis_time` | Block chain start time | ISO date string | `"2023-01-01T00:00:00Z"` |
 | `platform.drive.tenderdash.genesis.chain_id` | Unique chain identifier | String | `"dash-platform-testnet"` |
 | `platform.drive.tenderdash.genesis.validators` | Initial validator set | Array | See advanced docs |
+| `platform.drive.tenderdash.genesis.app_state` | Base64-encoded application state from the network's genesis | Generated for local and devnet if absent | See below |
+| `platform.drive.tenderdash.initialProtocolVersion` | Protocol version at genesis for local and devnet | `16` on the local preset | `12` |
 
-Genesis configuration is typically auto-generated based on other settings.
+On local networks and devnets, dashmate preserves a supplied `genesis.app_state` exactly, even
+when `initialProtocolVersion` differs. If the field is absent, dashmate encodes JSON such as
+`{"version":1,"initial_protocol_version":12}` using the first available value below.
+
+1. The configured `initialProtocolVersion`.
+2. A positive safe integer from the legacy `genesis.consensus_params.version.app_version`.
+3. The default for new chains, currently `16`.
+
+Mainnet and testnet always start at protocol version 1.

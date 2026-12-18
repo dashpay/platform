@@ -130,7 +130,7 @@ impl PlatformServiceImpl {
     }
 
     /// A service whose Tenderdash requests go to `url`, with no Drive behind it.
-    fn with_test_tenderdash(url: &str) -> Self {
+    pub(super) fn with_test_tenderdash(url: &str) -> Self {
         let mut service = Self::without_backends();
         service.tenderdash_client = Arc::new(TenderdashClient::with_test_base_url(url.to_owned()));
         service

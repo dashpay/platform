@@ -1162,12 +1162,38 @@ extension PlatformWalletManager {
     /// notes than one transition spends would cover the amount, and
     /// `networkProtocolVersionUnsupported` when the network runs a protocol
     /// version this SDK has no tables for, as the spends do.
+    ///
+    /// Withdrawal estimates assume P2PKH. Use `shieldedPlanWithdrawal` to
+    /// confirm a withdrawal to a destination with another script length.
     public func shieldedPlanSpend(
         walletId: Data,
         account: UInt32 = 0,
         kind: ShieldedSpendKind,
         amount: ShieldedSpendAmount,
         coreFeePerByte: UInt32? = nil
+    ) async throws -> ShieldedSpendPlan {
+        try await planShieldedSpend(
+            walletId: walletId, account: account, kind: kind, amount: amount,
+            coreFeePerByte: coreFeePerByte, toCoreAddress: nil)
+    }
+
+    /// Plan an exact or sweep withdrawal using the destination's Core script.
+    /// Use the same destination and fee rate when submitting the plan.
+    public func shieldedPlanWithdrawal(
+        walletId: Data,
+        account: UInt32 = 0,
+        toCoreAddress: String,
+        amount: ShieldedSpendAmount,
+        coreFeePerByte: UInt32
+    ) async throws -> ShieldedSpendPlan {
+        try await planShieldedSpend(
+            walletId: walletId, account: account, kind: .withdrawal, amount: amount,
+            coreFeePerByte: coreFeePerByte, toCoreAddress: toCoreAddress)
+    }
+
+    private func planShieldedSpend(
+        walletId: Data, account: UInt32, kind: ShieldedSpendKind,
+        amount: ShieldedSpendAmount, coreFeePerByte: UInt32?, toCoreAddress: String?
     ) async throws -> ShieldedSpendPlan {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
@@ -1193,8 +1219,9 @@ extension PlatformWalletManager {
         // Admitted through the call and the delivery of the plan, as in
         // `shieldedTransfer`. The plan reads the shielded store under its
         // lock: off the caller's actor.
-        let planSpend = nativeShieldedSpendCalls.planSpend
-        return try await withAdmittedNativeOperation("shieldedPlanSpend") {
+        let calls = nativeShieldedSpendCalls
+        let operation = toCoreAddress == nil ? "shieldedPlanSpend" : "shieldedPlanWithdrawal"
+        return try await withAdmittedNativeOperation(operation) {
             handle -> ShieldedSpendPlan in
             try walletId.withUnsafeBytes { widRaw in
                 guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
@@ -1203,10 +1230,19 @@ extension PlatformWalletManager {
                 }
                 // A plain value struct: nothing in it is allocated by Rust.
                 var out = ShieldedSpendPlanFFI()
-                try planSpend(
-                    handle, widPtr, account, kind.rawValue, credits, sweepAll,
-                    coreFeePerByte ?? 0, &out
-                ).check()
+                if let toCoreAddress {
+                    try toCoreAddress.withCString { address in
+                        try calls.planWithdrawal(
+                            handle, widPtr, account, address, credits, sweepAll,
+                            coreFeePerByte ?? 0, &out
+                        ).check()
+                    }
+                } else {
+                    try calls.planSpend(
+                        handle, widPtr, account, kind.rawValue, credits, sweepAll,
+                        coreFeePerByte ?? 0, &out
+                    ).check()
+                }
                 return try ShieldedSpendPlan(ffi: out)
             }
         }
@@ -3487,7 +3523,7 @@ extension PlatformWalletManager {
         )
     }
 
-    /// `shieldedWithdraw` against a plan from `shieldedPlanSpend`: the spend runs
+    /// `shieldedWithdraw` against a plan from `shieldedPlanWithdrawal` runs
     /// exactly that plan or throws `PlatformWalletError.shieldedPlanChanged`,
     /// with nothing reserved or sent, when the wallet's notes no longer
     /// select it. `coreFeePerByte` has no default here: pass the rate the

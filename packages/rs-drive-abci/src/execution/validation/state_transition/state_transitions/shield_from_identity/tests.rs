@@ -2,11 +2,13 @@
 #[allow(clippy::module_inception)]
 mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
+    use crate::error::execution::ExecutionError;
+    use crate::error::Error;
     use crate::execution::check_tx::CheckTxLevel;
     use crate::execution::validation::state_transition::state_transitions::shielded_common::compute_platform_sighash;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
         create_dummy_serialized_action, get_proving_key, process_transition,
-        serialize_authorized_bundle_with_flags, setup_platform,
+        serialize_authorized_bundle_with_flags, setup_platform, setup_platform_at_protocol_version,
     };
     use crate::execution::validation::state_transition::state_transitions::tests::process_state_transitions;
     use crate::platform_types::platform::PlatformRef;
@@ -20,7 +22,7 @@ mod tests {
     use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
     use dpp::dash_to_credits;
-    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
     use dpp::platform_value::BinaryData;
@@ -42,6 +44,7 @@ mod tests {
     use rand::SeedableRng;
     use simple_signer::signer::SimpleSigner;
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     // ==========================================
     // Helpers
@@ -96,8 +99,14 @@ mod tests {
     /// Adds the identity and books its balance into system credits so the fixture
     /// starts balanced (the block-end sum-tree check then asserts conservation).
     fn add_identity_to_drive(platform: &mut TempPlatform<MockCoreRPCLike>, identity: &Identity) {
-        let platform_version = PlatformVersion::latest();
+        add_identity_to_drive_at_version(platform, identity, PlatformVersion::latest());
+    }
 
+    fn add_identity_to_drive_at_version(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        identity: &Identity,
+        platform_version: &PlatformVersion,
+    ) {
         platform
             .drive
             .add_to_system_credits(identity.balance(), None, platform_version)
@@ -536,10 +545,133 @@ mod tests {
         );
         assert_matches!(
             second,
-            Err(crate::error::Error::Execution(
-                crate::error::execution::ExecutionError::CheckTxProofVerificationBusy
+            Err(Error::Execution(
+                ExecutionError::CheckTxIdentityNonceCooldown { .. }
             ))
         );
+    }
+
+    async fn assert_admits_valid_shield_from_identity_after_failed_attempt(
+        mut platform: TempPlatform<MockCoreRPCLike>,
+        platform_version: &PlatformVersion,
+        seed: u8,
+    ) {
+        let mut rng = StdRng::seed_from_u64(u64::from(seed));
+        let (identity, signer) = create_identity_with_transfer_key(
+            [seed; 32],
+            dash_to_credits!(1.0),
+            &mut rng,
+            platform_version,
+        );
+        add_identity_to_drive_at_version(&mut platform, &identity, platform_version);
+
+        let invalid = create_signed_transition(
+            &identity,
+            &signer,
+            dummy_bundle(),
+            1_000,
+            1,
+            0,
+            platform_version,
+        )
+        .await
+        .serialize_to_bytes()
+        .expect("invalid transition should serialize");
+
+        let valid_bundle = build_valid_bundle(1_000, &identity, platform_version);
+        let valid_amount = valid_bundle.amount;
+        let valid = create_signed_transition(
+            &identity,
+            &signer,
+            valid_bundle,
+            valid_amount,
+            1,
+            0,
+            platform_version,
+        )
+        .await
+        .serialize_to_bytes()
+        .expect("valid transition should serialize");
+
+        let platform_state = platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &platform.drive,
+            state: &platform_state,
+            config: &platform.config,
+            core_rpc: &platform.core_rpc,
+        };
+
+        let first = platform
+            .check_tx(
+                &invalid,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("first proof should be admitted");
+        assert_matches!(
+            first.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::InvalidShieldedProofError(_)
+            )]
+        );
+
+        let during_cooldown = platform.check_tx(
+            &valid,
+            CheckTxLevel::FirstTimeCheck,
+            &platform_ref,
+            platform_version,
+        );
+        assert_matches!(
+            during_cooldown,
+            Err(Error::Execution(
+                ExecutionError::CheckTxIdentityNonceCooldown {
+                    started: 1,
+                    previously_verified: false,
+                    ..
+                }
+            ))
+        );
+
+        platform
+            .check_tx_proof_verifier
+            .age_identity_nonce_attempts(Duration::from_secs(60));
+
+        let after_cooldown = platform
+            .check_tx(
+                &valid,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("valid transition must be admitted once cooldown passes");
+        assert!(
+            after_cooldown.errors.is_empty(),
+            "expected code 0 after cooldown, got errors: {:?}",
+            after_cooldown.errors
+        );
+    }
+
+    #[tokio::test]
+    async fn should_admit_a_valid_shield_from_identity_after_a_failed_one_at_the_same_nonce() {
+        assert_admits_valid_shield_from_identity_after_failed_attempt(
+            setup_platform(),
+            PlatformVersion::latest(),
+            34,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn should_admit_a_valid_shield_from_identity_after_a_failed_one_at_the_same_nonce_on_pv15(
+    ) {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        assert_admits_valid_shield_from_identity_after_failed_attempt(
+            setup_platform_at_protocol_version(15),
+            platform_version,
+            35,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -611,10 +743,10 @@ mod tests {
                 &platform_ref,
                 platform_version,
             ),
-            Err(crate::error::Error::Execution(
-                crate::error::execution::ExecutionError::CheckTxProofVerificationBusy
+            Err(Error::Execution(
+                ExecutionError::CheckTxIdentityNonceCooldown { .. }
             )),
-            "returning to an earlier still-valid nonce must not repeat proof work"
+            "returning to an earlier still-valid nonce within the cooldown must not repeat proof work"
         );
     }
 
@@ -1514,6 +1646,7 @@ mod tests {
                     let mut event = state_transition_to_execution_event_for_check_tx(
                         &platform_ref,
                         &st,
+                        Default::default(),
                         CheckTxLevel::FirstTimeCheck,
                         &platform.check_tx_proof_verifier,
                         platform_version,
@@ -1540,7 +1673,7 @@ mod tests {
                         }
                     }
                     assert_eq!(signatures, 1);
-                    let compute_fee = additional_fixed_fee_cost.expect("shield compute fee");
+                    assert!(additional_fixed_fee_cost.is_some());
                     let estimated = platform
                         .platform
                         .validate_fees_of_event(
@@ -1552,13 +1685,13 @@ mod tests {
                         .expect("estimate complete event")
                         .into_data()
                         .expect("funded estimate")
-                        .total_base_fee()
-                        + compute_fee;
+                        .total_base_fee();
                     let floor = dpp::shielded::compute_shielded_identity_balance_write_fee(
                         action_count,
                         platform_version,
                     )
-                    .expect("wallet estimate");
+                    .expect("wallet estimate")
+                        + st.serialize_to_bytes().unwrap().len() as u64 * 6_750;
                     eprintln!(
                         "actions={action_count} populated={populated} admission={estimated} floor={floor}"
                     );
@@ -1596,13 +1729,12 @@ mod tests {
                         populate_nullifier_tree(&platform, platform_version);
                     }
                     let mut rng = StdRng::seed_from_u64(88);
-                    let (identity, signer) = create_identity_with_transfer_key(
+                    let (mut identity, signer) = create_identity_with_transfer_key(
                         [88; 32],
                         bundle.amount + floor,
                         &mut rng,
                         platform_version,
                     );
-                    add_identity_to_drive(&mut platform, &identity);
                     let st = create_signed_transition(
                         &identity,
                         &signer,
@@ -1613,6 +1745,9 @@ mod tests {
                         platform_version,
                     )
                     .await;
+                    let floor = floor + st.serialize_to_bytes().unwrap().len() as u64 * 6_750;
+                    identity.set_balance(bundle.amount + floor);
+                    add_identity_to_drive(&mut platform, &identity);
                     assert!(
                         st.serialize_to_bytes().expect("serialize").len() as u64
                             <= platform_version.system_limits.max_state_transition_size
@@ -1657,6 +1792,7 @@ mod tests {
                 platform_version,
             )
             .await;
+            let archive = st.serialize_to_bytes().unwrap().len() as u64 * 6_750;
             let result = process_transition_and_commit(&platform, st, platform_version);
 
             let charged = match result.execution_results().as_slice() {
@@ -1677,7 +1813,8 @@ mod tests {
                 bundle.actions.len(),
                 platform_version,
             )
-            .expect("floor");
+            .expect("floor")
+                + archive;
             assert!(
                 charged <= floor,
                 "the charged fee ({charged}) must stay within the admission floor ({floor})"

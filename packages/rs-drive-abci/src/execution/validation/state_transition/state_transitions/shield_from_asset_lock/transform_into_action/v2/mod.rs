@@ -129,6 +129,7 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
         //
         //   pool_fee = compute_minimum_shielded_fee(num_actions)  [Halo2 proof + per-action]
         //            + albc                                        [asset-lock processing]
+        //            + archive_fee
         //
         // Set outside GroveDB; booked at the execution-event layer (PaidFromAssetLockToPool).
         let albc = required_balance;
@@ -137,12 +138,13 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
             ShieldFromAssetLockTransition::V1(v1) => v1.actions.len(),
         };
         let shielded_fee = compute_minimum_shielded_fee(num_actions, platform_version)?;
-        let pool_fee =
-            shielded_fee
-                .checked_add(albc)
-                .ok_or(Error::Execution(ExecutionError::Overflow(
-                    "shielded fee + asset_lock_base_cost overflow in shield_from_asset_lock",
-                )))?;
+        let archive_fee = execution_context.archive_fee(platform_version)?;
+        let pool_fee = shielded_fee
+            .checked_add(albc)
+            .and_then(|fee| fee.checked_add(archive_fee))
+            .ok_or(Error::Execution(ExecutionError::Overflow(
+                "pool fee overflow in shield_from_asset_lock",
+            )))?;
         // The asset lock must cover `shield_amount + pool_fee`, so the surplus is always >= 0.
         let required_lock_value = shield_amount.checked_add(pool_fee).ok_or(Error::Execution(
             ExecutionError::Overflow("shield_amount + pool_fee overflow in shield_from_asset_lock"),
@@ -269,6 +271,7 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
             ));
 
             let authorization_result = authorization.authorize_asset_lock_signature(
+                self.into(),
                 signable_bytes_hasher.hash_bytes().as_slice(),
                 public_key_hash,
                 platform_version,

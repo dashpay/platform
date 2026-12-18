@@ -18,7 +18,7 @@ use dash_sdk::dpp::state_transition::proof_result::{
 };
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::version::PlatformVersion;
-use dash_sdk::platform::transition::broadcast::{BroadcastStateTransition, WaitForOutcome};
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::ContextProvider;
 use dash_sdk::{error::ContextProviderError, Error as SdkError, SdkBuilder};
@@ -264,19 +264,24 @@ async fn assert_counts(setup: &Setup, broadcasts: usize, waits: usize) {
 async fn should_authenticate_wait_vectors_before_applying_a_guarantee_policy() {
     for execution in [false, true] {
         let setup = fixture(execution, Failure::None, |_| {});
-        let (outcome, metadata) = setup
+        let wait = setup
             .transition
-            .wait_for_outcome_with_metadata(setup.sdk.inner_sdk(), None)
+            .wait_for_outcome(
+                setup.sdk.inner_sdk(),
+                StateTransitionProofGuarantee::AffectedState,
+                None,
+            )
             .await
             .expect("GroveDB proof and quorum signature must authenticate");
         assert_eq!(
-            outcome.guarantee(),
+            wait.outcome.guarantee(),
             if execution {
                 StateTransitionProofGuarantee::ExecutionProved
             } else {
                 StateTransitionProofGuarantee::AffectedState
             }
         );
+        let metadata = wait.metadata;
         assert_eq!(metadata.height, 100);
         assert_eq!(metadata.height, vectors().inputs.height);
         assert_eq!(metadata.time_ms, vectors().inputs.time_ms);
@@ -289,24 +294,29 @@ async fn should_authenticate_wait_vectors_before_applying_a_guarantee_policy() {
 }
 
 #[tokio::test]
-async fn should_report_execution_not_proved_after_broadcast() {
-    let setup = fixture(false, Failure::None, |_| {});
-    let error = setup
-        .sdk
-        .broadcast_and_wait(&StateTransitionWasm::from(setup.transition.clone()), None)
-        .await
-        .err()
-        .expect("strict wait must refuse an authenticated snapshot");
-    assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
-    assert_eq!(error.code(), -1);
-    assert!(!error.is_retriable());
-    assert!(error.message().contains("waitForAffectedState"));
-    assert_counts(&setup, 1, 1).await;
-    assert!(
-        !error.message().contains("Failed to broadcast"),
-        "accepted submission must not be labelled a broadcast failure: {}",
-        error.message()
-    );
+async fn should_report_execution_not_proved_for_both_strict_snapshot_waits() {
+    for combined in [false, true] {
+        let setup = fixture(false, Failure::None, |_| {});
+        let transition = StateTransitionWasm::from(setup.transition.clone());
+        let result = if combined {
+            setup.sdk.broadcast_and_wait(&transition, None).await
+        } else {
+            setup.sdk.wait_for_response(&transition, None).await
+        };
+        let error = result
+            .err()
+            .expect("strict wait must refuse an authenticated snapshot");
+        assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
+        assert_eq!(error.code(), -1);
+        assert!(!error.is_retriable());
+        assert!(error.message().contains("waitForAffectedState"));
+        assert_counts(&setup, usize::from(combined), 1).await;
+        assert!(
+            !error.message().contains("Failed to broadcast"),
+            "a snapshot must not be labelled a broadcast failure: {}",
+            error.message()
+        );
+    }
 }
 
 #[tokio::test]
