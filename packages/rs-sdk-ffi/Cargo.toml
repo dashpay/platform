@@ -89,6 +89,9 @@ cbindgen = "0.27"
 
 [dev-dependencies]
 hex = "0.4"
+# `mock-versions` registers a test protocol version with the batch cap raised, so the batch
+# tests can sign a batch of several items: the SDK reads its version tables by number.
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 env_logger = "0.11"
 dotenvy = "0.15"
 envy = "0.4"

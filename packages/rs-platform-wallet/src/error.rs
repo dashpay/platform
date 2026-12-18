@@ -1408,6 +1408,17 @@ pub enum PlatformWalletError {
     #[error("Shielded sub-wallet not bound: call bind_shielded first")]
     ShieldedNotBound,
 
+    /// The wallet has no durable store for the batches it signs, so a signed batch would
+    /// leave nothing that outlives the process to hold its attempts and nonces until a proof
+    /// resolves it. Refused before anything is reserved or signed. A wallet bound to a
+    /// shielded store keeps its batches there; any other attaches a durable store first
+    /// (`PlatformWallet::set_pending_batch_store`).
+    #[error(
+        "Signing a batch needs a durable pending-batch store, so the signed batch outlives a \
+         restart: bind the wallet's shielded store or attach one"
+    )]
+    PendingBatchStoreUnavailable,
+
     /// A shielded spend would need more notes than one transition can spend while it still fits the
     /// protocol's size and action limits. Refused before anything was reserved or proved. Covering
     /// the amount takes fewer, larger notes: a shielded transfer to the wallet itself merges them.
@@ -2002,6 +2013,7 @@ impl PlatformWalletError {
             | Self::ShieldedNoRecordedAnchor(_)
             | Self::ShieldedKeyDerivation(_)
             | Self::ShieldedNotBound
+            | Self::PendingBatchStoreUnavailable
             | Self::IdentityUpdateKeysAlreadyHeld { .. } => NotSent,
             Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             Self::PrivateContactRequestNeedsPrivateReply(_)
@@ -2322,6 +2334,7 @@ impl PlatformWalletError {
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
+                | Self::PendingBatchStoreUnavailable
                 // An addition to plan again from the identity as it is now
                 | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)

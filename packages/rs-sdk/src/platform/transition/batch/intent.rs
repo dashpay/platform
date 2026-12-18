@@ -17,6 +17,7 @@ use dpp::state_transition::StateTransition;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::DapiClientError;
 use std::collections::BTreeMap;
+use std::future::Future;
 
 /// Pair-capable relay. Implementations submit exactly one transaction and its
 /// witness. Wrap a gRPC refusal in [Error::DapiClientError] to preserve
@@ -150,6 +151,27 @@ impl<'a> BatchIntent<'a> {
         bundle: Option<&dyn BatchBundleSigner>,
         relay: Option<&dyn SplitBatchTransport>,
     ) -> Result<(), BatchError> {
+        self.submit_with_before_fallback_send(signer, bundle, relay, |_| async { Ok(()) })
+            .await
+    }
+
+    /// [`Self::submit`], with `before_fallback_send` run on a newly signed legacy-form
+    /// fallback after it joins [`Self::attempts`] and before it is sent, so a caller can keep
+    /// it first. When the hook fails the fallback is not sent and its error is returned; the
+    /// fallback stays the latest attempt, and the next submit sends it without running the
+    /// hook again.
+    pub async fn submit_with_before_fallback_send<S, F, Fut>(
+        &mut self,
+        signer: &S,
+        bundle: Option<&dyn BatchBundleSigner>,
+        relay: Option<&dyn SplitBatchTransport>,
+        before_fallback_send: F,
+    ) -> Result<(), BatchError>
+    where
+        S: Signer<IdentityPublicKey>,
+        F: FnOnce(&BatchAttempt) -> Fut,
+        Fut: Future<Output = Result<(), BatchError>>,
+    {
         if self.is_resolved() {
             return Err(Error::InvalidRequest("batch already resolved".into()).into());
         }
@@ -173,6 +195,7 @@ impl<'a> BatchIntent<'a> {
                         .await?;
                     self.attempts.push(legacy);
                     self.fallback_signed = true;
+                    before_fallback_send(self.current_attempt()?).await?;
                 }
                 Err(error) => return Err(broadcast_error(error)),
             }

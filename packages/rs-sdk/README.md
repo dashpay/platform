@@ -51,7 +51,20 @@ Call `submit` again after a timeout or a top-up to resend the current signed byt
 without reserving new nonces. On `WitnessesForbidden`, the SDK can sign one legacy attempt
 and keeps using it for retries. A signer confirming a group pool mint or burn must keep the
 proposal's form. Persist both attempts' raw bytes, witnesses and IDs together if the wallet
-needs to recover across restarts.
+needs to recover across restarts: `submit_with_before_fallback_send` runs a hook on the
+legacy fallback after it is signed and before it is sent, and does not send it when the hook
+fails. Register where the batches are kept with `Sdk::register_persisted_batch_source`
+(a `PersistedBatchNonceSource`): the SDK reads it before it hands out the next
+identity-contract nonce, to a batch or to a single transition, and pins the nonces of every
+unresolved batch it keeps; until a read succeeds, every such allocation fails.
+`Sdk::pin_persisted_batch_nonces` pins one batch directly. Settle each with
+`Sdk::reconcile_persisted_batch_nonces`, by a proved inclusion or a proved consumed first
+nonce; a batch is settled once, so settling it again returns no nonce twice.
+
+To build items from the inputs of the single-item calls, as bindings do, describe them as
+`BatchItemRequest`s and call `ResolvedBatch::resolve`. It refuses a batch above the active
+item limit before reading anything, fetches and registers the contracts, reads the documents
+a change starts from and builds token items as the token builders do.
 
 Use `wait` for the latest attempt or `wait_for_attempt(index)` for a particular one.
 Both return `StateTransitionWaitResult` for one or many items, as do
