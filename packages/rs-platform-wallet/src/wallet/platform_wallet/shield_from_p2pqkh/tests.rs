@@ -412,6 +412,42 @@ fn should_never_shield_less_for_counting_post_quantum_addresses() {
 }
 
 #[test]
+fn should_shield_with_some_of_the_post_quantum_addresses_when_that_is_the_most() {
+    // Too little for any of them to pay the fee itself.
+    const CLASSICAL: Credits = 200_000_000;
+    const POST_QUANTUM: Credits = 300_000_000;
+    // The fee payer can keep the reserve for two post-quantum inputs and nothing more, or
+    // for one of them and fourteen classical ones, which hold more together.
+    let rest: Vec<(PlatformAddress, Credits)> = (2..=16u8)
+        .map(|index| (p2pkh(index), CLASSICAL))
+        .chain([(p2pqkh(1), POST_QUANTUM), (p2pqkh(2), POST_QUANTUM)])
+        .collect();
+    let with_both = [
+        (p2pkh(1), SMALL),
+        (p2pqkh(1), POST_QUANTUM),
+        (p2pqkh(2), POST_QUANTUM),
+    ];
+    let mut candidates = vec![(p2pkh(1), reserve_for(&with_both) + 1)];
+    candidates.extend(rest);
+
+    let mut mixed = vec![candidates[0], (p2pqkh(1), POST_QUANTUM)];
+    mixed.extend(candidates[1..15].iter().copied());
+    assert_eq!(mixed.len(), 16);
+    let most = mixed.iter().map(|(_, balance)| balance).sum::<u64>() - reserve_for(&mixed);
+    let classical_only: Vec<_> = candidates[..16].to_vec();
+    let both = [
+        candidates[0],
+        (p2pqkh(1), POST_QUANTUM),
+        (p2pqkh(2), POST_QUANTUM),
+    ];
+    for worse in [&classical_only[..], &both[..]] {
+        assert!(most > worse.iter().map(|(_, balance)| balance).sum::<u64>() - reserve_for(worse));
+    }
+
+    assert_eq!(plan(&candidates).preflight.max_shieldable_credits, most);
+}
+
+#[test]
 fn should_not_shield_when_no_address_can_keep_the_reserve() {
     let reserve = reserve_for(&[(p2pqkh(1), SMALL)]);
     let candidates = [(p2pqkh(1), reserve), (p2pqkh(2), reserve / 2)];

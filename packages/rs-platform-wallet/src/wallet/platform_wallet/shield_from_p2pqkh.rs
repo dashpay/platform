@@ -160,8 +160,9 @@ pub(super) fn shield_size_with_full_witnesses(
 /// keeps `limits.fee_reserve` and the archive fee of the shield from every input of the plan.
 /// A witness of a `P2pqkh` address is several kilobytes, so both the archive fee and the size
 /// of the transition depend on which addresses are spent, and the plan is the one that shields
-/// the most: every candidate able to pay the fee is tried as input 0, joined by the higher
-/// addresses, those that add the most after their own bytes first, that
+/// the most among those tried: every candidate able to pay the fee is tried as input 0, with
+/// none, one, two and so on of the higher `P2pqkh` addresses allowed, joined by the allowed
+/// higher addresses, those that add the most after their own bytes first, that
 /// - hold at least `limits.min_input_amount`,
 /// - hold more than the archive fee their own bytes add,
 /// - leave input 0 able to keep the reserve,
@@ -232,17 +233,27 @@ pub(super) fn plan_shield_inputs_of_sizes(
             (Reverse(balance.saturating_sub(its_bytes)), *address)
         });
 
-        // Among all the later addresses, and among the `P2pkh` ones alone: the bytes of a
-        // `P2pqkh` input taken first can cost the fee payer the reserve for several `P2pkh`
-        // ones, and counting more kinds of address must never shield less.
-        for with_p2pqkh in [true, false] {
+        // With none of the later `P2pqkh` addresses, with the best one, the best two and so
+        // on: the bytes of a `P2pqkh` input can cost the fee payer the reserve for several
+        // `P2pkh` ones, so the most is not always shielded with all of them, and counting
+        // more kinds of address must never shield less.
+        let p2pqkh_later = later
+            .iter()
+            .filter(|(address, _)| address.is_p2pqkh())
+            .count()
+            .min(limits.max_address_inputs);
+        for p2pqkh_allowed in 0..=p2pqkh_later {
             let mut size = size;
             let mut reserve = reserve;
             let mut inputs = vec![*first];
-            for input in later
-                .iter()
-                .filter(|(address, _)| with_p2pqkh || !address.is_p2pqkh())
-            {
+            let mut p2pqkh_seen = 0usize;
+            for input in later.iter().filter(|(address, _)| {
+                if !address.is_p2pqkh() {
+                    return true;
+                }
+                p2pqkh_seen += 1;
+                p2pqkh_seen <= p2pqkh_allowed
+            }) {
                 if inputs.len() >= limits.max_address_inputs {
                     break;
                 }

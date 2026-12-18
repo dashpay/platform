@@ -4657,27 +4657,36 @@ impl PlatformWallet {
         kinds: ShieldInputKinds,
         signs_for: Option<&(dyn Fn(&PlatformAddress) -> bool + Sync)>,
     ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
-        // Before the wallet manager's lock is taken: this may ask the network its version.
-        let spends_p2pqkh = match kinds {
-            ShieldInputKinds::P2pkhOnly => false,
-            ShieldInputKinds::WithHeldP2pqkh => self
-                .platform
-                .shield_spends_p2pqkh_addresses(payment_account)
-                .await
-                .map_err(PlatformWalletError::before_dispatch)?,
+        // Both kinds of balance are read under one hold of the wallet manager's lock, which
+        // a transition's reconciliation writes both under: a transfer between the wallet's
+        // own addresses of the two kinds is counted on one side only. Whether the network
+        // has the `P2pqkh` type may have to be asked of it, which is not done under the
+        // lock: when the account turns out to hold a funded `P2pqkh` address, the lock is
+        // given up, the question is asked once, and both kinds are read again.
+        let mut p2pqkh_active = match kinds {
+            ShieldInputKinds::P2pkhOnly => Some(false),
+            ShieldInputKinds::WithHeldP2pqkh => None,
         };
-        // Both kinds of balance are read under this one hold of the lock, which a
-        // transition's reconciliation writes both under: a transfer between the wallet's own
-        // addresses of the two kinds is counted on one side only.
-        let wallet_manager = self.wallet_manager.read().await;
-        let p2pqkh_candidates: Vec<_> = if spends_p2pqkh {
-            self.platform
-                .funded_p2pqkh_addresses(payment_account)
-                .into_iter()
-                .filter(|(address, _, _)| signs_for.is_none_or(|signs_for| signs_for(address)))
-                .collect()
-        } else {
-            Vec::new()
+        let (wallet_manager, p2pqkh_candidates) = loop {
+            let wallet_manager = self.wallet_manager.read().await;
+            let funded = match p2pqkh_active {
+                Some(false) => Vec::new(),
+                _ => self.platform.funded_p2pqkh_addresses(payment_account),
+            };
+            if funded.is_empty() || p2pqkh_active.is_some() {
+                let held: Vec<_> = funded
+                    .into_iter()
+                    .filter(|(address, _, _)| signs_for.is_none_or(|signs_for| signs_for(address)))
+                    .collect();
+                break (wallet_manager, held);
+            }
+            drop(wallet_manager);
+            p2pqkh_active = Some(
+                self.platform
+                    .p2pqkh_addresses_active()
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?,
+            );
         };
         let wallet_info = wallet_manager
             .get_wallet_info(&self.wallet_id)
