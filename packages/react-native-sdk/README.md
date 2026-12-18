@@ -72,9 +72,10 @@ try {
   if (isDashSdkError(error) && error.delivery === 'maybeSent') {
     // May still execute: show it as pending and never send it again.
   } else if (isDashSdkError(error) && error.domain === 'wallet' && error.code === 85) {
-    // shieldedTipPending: this call sent nothing, because an earlier payment
-    // to this recipient is unresolved. It may be this same tip. Do not offer
-    // the tip again until shieldedActivity shows that payment failed.
+    // shieldedTipPending: this call sent nothing. Another tip is being sent,
+    // or an earlier payment to this recipient may still execute; either may
+    // be this same tip. Do not offer it again until every earlier attempt of
+    // this app's to pay the recipient is known to have failed (see Errors).
   }
 }
 ```
