@@ -1634,7 +1634,12 @@ fn should_refuse_a_bundle_with_too_many_actions_before_proving() {
         &one_action,
     )
     .expect_err("a standalone bundle above the action limit");
-    assert!(error.to_string().contains("action count"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("too many actions for a shielded quote"),
+        "{error}"
+    );
 }
 
 #[test]

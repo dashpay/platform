@@ -5607,11 +5607,10 @@ mod tests {
         use crate::execution::validation::state_transition::processor::v1::tests::state_at;
         use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
         use dpp::tests::fixtures::instant_asset_lock_proof_transaction_fixture;
-        use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 
         #[tokio::test]
         async fn should_defer_archive_settlement_for_an_unknown_chain_lock_until_the_block() {
-            let pv = &TEST_PLATFORM_V9;
+            let pv = PlatformVersion::latest();
             let mut rng = StdRng::seed_from_u64(725);
             let (_, key) = ECDSA_SECP256K1
                 .random_public_and_private_key_data(&mut rng, pv)
@@ -9510,7 +9509,7 @@ mod tests {
 
             // Fees the engine books into the Pools sum tree at block end.
             let fees = processing_result.aggregated_fees();
-            let fees_to_pools = fees.storage_fee as i128 + fees.processing_fee as i128;
+            let fees_to_pools = fees.total_base_fee() as i128;
 
             let after = platform
                 .drive

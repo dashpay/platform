@@ -882,6 +882,7 @@ mod tests {
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
+                        minimum_recipient_credits: None,
                         out_point: tracked,
                         transaction: dashcore::Transaction {
                             version: 3,

@@ -58,7 +58,6 @@ mod action_fee_tests {
 
     use crate::platform_types::platform_state::PlatformStateV0Methods;
     use dpp::serialization::PlatformSerializable;
-    use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
     use std::sync::Arc;
 
     const IDENTITY_PUBLIC_KEY_BUDGET_EXCEEDED: u32 = 40218;
@@ -442,9 +441,11 @@ mod action_fee_tests {
         let principal = OWNER_PART + MODERATORS_PART;
         let setup_with_budget = |budget| {
             let mut setup = game(mode, "fixed", funds, funds, Some(budget));
-            setup.platform_version = &TEST_PLATFORM_V9;
+            setup.platform_version = PlatformVersion::latest();
             let mut state = setup.platform.state.load().as_ref().clone();
-            state.set_current_protocol_version_in_consensus(TEST_PLATFORM_V9.protocol_version);
+            state.set_current_protocol_version_in_consensus(
+                PlatformVersion::latest().protocol_version,
+            );
             setup.platform.state.store(Arc::new(state));
             setup
         };
@@ -472,7 +473,7 @@ mod action_fee_tests {
                     setup.user.id().to_buffer(),
                     setup.user_key.id(),
                     Some(&tx),
-                    &TEST_PLATFORM_V9
+                    PlatformVersion::latest()
                 )
                 .unwrap(),
             Some(funds - principal - fee.total_base_fee())

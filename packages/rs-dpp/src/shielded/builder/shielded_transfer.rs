@@ -363,7 +363,17 @@ mod tests {
         let min_fee = crate::shielded::compute_minimum_shielded_fee(2, platform_version)
             .expect("fee computation should not overflow");
         let transfer_amount = 10u64;
-        let note = test_spendable_note(transfer_amount + min_fee);
+        let fee = PoolSpend::Transfer
+            .quote(
+                2,
+                min_fee,
+                SpendAmount::Net(0),
+                StateTransitionForm::Legacy,
+                platform_version,
+            )
+            .unwrap()
+            .fee;
+        let note = test_spendable_note(transfer_amount + fee);
         let spends = vec![note];
 
         let sk = grovedb_commitment_tree::SpendingKey::from_bytes([42u8; 32]).expect("valid sk");

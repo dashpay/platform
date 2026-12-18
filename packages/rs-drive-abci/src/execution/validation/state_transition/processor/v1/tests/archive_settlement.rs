@@ -2,6 +2,8 @@ pub(in crate::execution::validation::state_transition) mod split;
 
 use super::super::shielded_tests::{notes, notes_of_value, shield_from_asset_lock};
 use super::*;
+use crate::execution::validation::state_transition::processor::process_state_transition;
+use crate::execution::validation::state_transition::check_tx_verification::state_transition_to_execution_event_for_check_tx;
 use crate::execution::check_tx::CheckTxResult;
 use crate::execution::platform_events::state_transition_processing::test_fault_injection::with_metered_overrun;
 use crate::execution::types::execution_event::ExecutionEvent;
@@ -69,6 +71,17 @@ const LOCK: Credits = 100_000_000_000;
 type TestPlatform = TempPlatform<MockCoreRPCLike>;
 type Outcome = StateTransitionExecutionResult;
 
+// Keep the PV16 wire format (including the longer Unshield address) while
+// comparing against the settlement generations that predate archive fees.
+fn without_archive_fee(version: &PlatformVersion) -> PlatformVersion {
+    let mut closed = version.clone();
+    closed.dpp.methods.archive_fee = None;
+    let methods = &mut closed.drive_abci.methods.state_transition_processing;
+    methods.validate_fees_of_event = 1;
+    methods.execute_event = 2;
+    closed
+}
+
 fn check(
     p: &TestPlatform,
     raw: &[u8],
@@ -97,6 +110,30 @@ fn check(
 }
 
 fn execute(p: &TestPlatform, raw: Vec<u8>, pv: &PlatformVersion) -> Outcome {
+    // The block dispatcher reads the canonical version back from the state.
+    // For the local closed-gate comparison supply a zero byte charge directly
+    // to the same validator and settlement path, keeping the PV16 wire format.
+    if pv.dpp.methods.archive_fee.is_none() && pv.protocol_version == 16 {
+        let state = state_at(p, pv.protocol_version);
+        let platform = PlatformRef {
+            drive: &p.drive,
+            state: &state,
+            config: &p.config,
+            core_rpc: &p.core_rpc,
+        };
+        let block = BlockInfo::default();
+        let tx = p.drive.grove.start_transaction();
+        let st = StateTransition::deserialize_from_bytes_untrusted(&raw).unwrap();
+        let name = st.name().to_string();
+        let validation =
+            process_state_transition(&platform, &block, st, ArchiveBytes::default(), Some(&tx))
+                .unwrap();
+        let result = p
+            .process_validation_result(&raw, &name, validation, &block, &tx, &mut 0, pv)
+            .unwrap();
+        p.drive.grove.commit_transaction(tx).unwrap().unwrap();
+        return result;
+    }
     process_block(p, &state_at(p, pv.protocol_version), &[raw], pv)
         .execution_results
         .remove(0)
@@ -107,7 +144,7 @@ pub(in crate::execution::validation::state_transition) fn balance(
     id: Identifier,
 ) -> Credits {
     p.drive
-        .fetch_identity_balance(id.to_buffer(), None, &TEST_PLATFORM_V9)
+        .fetch_identity_balance(id.to_buffer(), None, PlatformVersion::latest())
         .unwrap()
         .unwrap()
 }
@@ -153,9 +190,9 @@ async fn should_charge_bytes_once_independently_of_the_processing_bid() {
     let mut measurements = vec![];
     for (pv, increase) in [
         (PlatformVersion::get(15).unwrap(), 0),
+        (&without_archive_fee(PlatformVersion::latest()), 0),
         (PlatformVersion::latest(), 0),
-        (&TEST_PLATFORM_V9, 0),
-        (&TEST_PLATFORM_V9, 1000),
+        (PlatformVersion::latest(), 1000),
     ] {
         let mut p = platform();
         let (id, raw) = transfer_bytes(&mut p, LOCK, increase).await;
@@ -229,8 +266,8 @@ async fn bad_create(who: &Sender, pv: &PlatformVersion) -> Vec<u8> {
 async fn should_charge_a_large_wrong_contract_id_even_on_paid_refusal() {
     for pv in [
         PlatformVersion::get(15).unwrap(),
+        &without_archive_fee(PlatformVersion::latest()),
         PlatformVersion::latest(),
-        &TEST_PLATFORM_V9,
     ] {
         let mut p = platform();
         let who = sender(&mut p, 120, 2 * LOCK);
@@ -259,7 +296,7 @@ async fn should_charge_a_large_wrong_contract_id_even_on_paid_refusal() {
 fn indebted(net: Credits) -> (TestPlatform, Identifier, Vec<u8>) {
     let mut p = platform();
     let who = sender(&mut p, 116, 0);
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let op = p
         .drive
         .update_identity_negative_credit_operation(who.identity.id().to_buffer(), LOCK - net, pv)
@@ -276,9 +313,12 @@ fn indebted(net: Credits) -> (TestPlatform, Identifier, Vec<u8>) {
 
 #[test]
 fn should_refuse_grossly_funded_top_up_before_retiring_debt() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let (p, _, raw) = indebted(0);
-    for legacy in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
+    for legacy in [
+        &without_archive_fee(PlatformVersion::latest()),
+        &without_archive_fee(&TEST_PLATFORM_V7),
+    ] {
         let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, legacy).unwrap();
         assert_eq!(first.fee_result.unwrap().archive_fee, 0);
     }
@@ -296,11 +336,11 @@ fn should_refuse_grossly_funded_top_up_before_retiring_debt() {
 #[test]
 fn should_recheck_net_top_up_separately_from_the_lock_floor() {
     let (p, _, raw) = indebted(0);
-    assert!(check(&p, &raw, CheckTxLevel::Recheck, &TEST_PLATFORM_V9).is_err());
+    assert!(check(&p, &raw, CheckTxLevel::Recheck, PlatformVersion::latest()).is_err());
 }
 
 fn process(p: &TestPlatform, raw: &[Vec<u8>], proposing: bool) -> StateTransitionsProcessingResult {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let tx = p.drive.grove.start_transaction();
     let block_info = BlockInfo {
         height: 10,
@@ -332,7 +372,7 @@ fn process(p: &TestPlatform, raw: &[Vec<u8>], proposing: bool) -> StateTransitio
 
 #[tokio::test]
 async fn should_refuse_one_credit_short_without_changing_state() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let mut probe = platform();
     let (_, raw) = transfer_bytes(&mut probe, LOCK, 0).await;
     let fee = check(&probe, &raw, CheckTxLevel::FirstTimeCheck, pv)
@@ -349,7 +389,7 @@ async fn should_refuse_one_credit_short_without_changing_state() {
 
 #[test]
 fn should_require_the_entire_estimate_after_repayment_and_never_book_debt_as_archive() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let (probe, _, raw) = indebted(LOCK - 1);
     let estimate = check(&probe, &raw, CheckTxLevel::FirstTimeCheck, pv)
         .unwrap()
@@ -404,7 +444,7 @@ fn should_require_the_entire_estimate_after_repayment_and_never_book_debt_as_arc
 
 #[tokio::test]
 async fn should_allow_only_processing_debt_when_a_paid_transfer_exceeds_its_estimate() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let mut control = platform();
     let (id, raw) = transfer_bytes(&mut control, LOCK, 0).await;
     let archive = 6750 * raw.len() as u64;
@@ -440,7 +480,7 @@ async fn should_allow_only_processing_debt_when_a_paid_transfer_exceeds_its_esti
 
 #[tokio::test]
 async fn should_charge_seven_failed_updates_and_drop_the_remaining_thirteen() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let mut probe = platform();
     let mut who = sender(&mut probe, 211, LOCK);
     who.identity.set_revision(2);
@@ -499,7 +539,7 @@ async fn should_charge_seven_failed_updates_and_drop_the_remaining_thirteen() {
 
 fn address_balance(p: &TestPlatform, address: PlatformAddress) -> Credits {
     p.drive
-        .fetch_balance_and_nonce(&address, None, &TEST_PLATFORM_V9)
+        .fetch_balance_and_nonce(&address, None, PlatformVersion::latest())
         .unwrap()
         .unwrap_or_default()
         .1
@@ -507,7 +547,7 @@ fn address_balance(p: &TestPlatform, address: PlatformAddress) -> Credits {
 
 #[tokio::test]
 async fn should_charge_each_address_strategy_once_and_reject_uncovered_fees() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let mut signer = TestAddressSigner::new();
     let input = signer.add_p2pkh([32; 32]);
     let output = create_p2pqkh_address(44);
@@ -535,7 +575,7 @@ async fn should_charge_each_address_strategy_once_and_reject_uncovered_fees() {
         .unwrap();
         let raw = st.serialize_to_bytes().unwrap();
         let mut gas = vec![];
-        for version in [PlatformVersion::latest(), pv] {
+        for version in [&without_archive_fee(PlatformVersion::latest()), pv] {
             let mut p = platform();
             setup_address_with_balance_and_system_credits(&mut p, input, 0, spend + extra);
             let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, version);
@@ -576,7 +616,10 @@ async fn should_charge_the_identity_funded_by_the_lock_and_advertise_the_same_ar
     let create = identity_create(510, KeyType::ML_DSA_65_HASH256).await;
     for creating in [true, false] {
         let mut gas = vec![];
-        for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+        for pv in [
+            &without_archive_fee(PlatformVersion::latest()),
+            PlatformVersion::latest(),
+        ] {
             let mut p = platform();
             let (id, st) = if creating {
                 (
@@ -635,7 +678,7 @@ fn proof_of(st: &StateTransition) -> &AssetLockProof {
 }
 
 fn record_lock(p: &TestPlatform, st: &StateTransition, remaining: Credits, attempts: u8) {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let proof = proof_of(st);
     let AssetLockProof::Instant(instant) = proof else {
         panic!("expected instant proof")
@@ -655,13 +698,17 @@ fn record_lock(p: &TestPlatform, st: &StateTransition, remaining: Credits, attem
 fn lock_state(p: &TestPlatform, st: &StateTransition) -> StoredAssetLockInfo {
     let point = proof_of(st).out_point().unwrap();
     p.drive
-        .fetch_asset_lock_outpoint_info(&Bytes36::new(point.into()), None, &TEST_PLATFORM_V9.drive)
+        .fetch_asset_lock_outpoint_info(
+            &Bytes36::new(point.into()),
+            None,
+            &PlatformVersion::latest().drive,
+        )
         .unwrap()
 }
 
 #[tokio::test]
 async fn should_charge_archive_before_clamping_the_lock_penalty() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let st = identity_create_with_lock(
         601,
         KeyType::ECDSA_SECP256K1,
@@ -710,7 +757,7 @@ async fn should_charge_archive_before_clamping_the_lock_penalty() {
 
 #[tokio::test]
 async fn should_enforce_the_lock_floor_without_adding_archive_to_it() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let mut rich = platform();
     let who = sender(&mut rich, 613, LOCK);
     for st in [
@@ -747,7 +794,13 @@ async fn should_enforce_the_lock_floor_without_adding_archive_to_it() {
         if stored {
             record_lock(&p, &st, minimum, 1);
         }
-        assert!(check(&p, &raw, CheckTxLevel::Recheck, PlatformVersion::latest()).is_ok());
+        assert!(check(
+            &p,
+            &raw,
+            CheckTxLevel::Recheck,
+            &without_archive_fee(PlatformVersion::latest())
+        )
+        .is_ok());
         assert!(check(&p, &raw, CheckTxLevel::Recheck, pv).is_err());
     }
 }
@@ -755,7 +808,10 @@ async fn should_enforce_the_lock_floor_without_adding_archive_to_it() {
 #[tokio::test]
 async fn should_keep_the_fixed_vote_fee_unchanged() {
     let mut fees = vec![];
-    for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+    for pv in [
+        &without_archive_fee(PlatformVersion::latest()),
+        PlatformVersion::latest(),
+    ] {
         let mut p = platform();
         let v = voter(&mut p).await;
         let raw = serialized_dpns_name_vote(
@@ -802,7 +858,7 @@ async fn funding_with_input(
             strategy,
             &signer,
             0,
-            &TEST_PLATFORM_V9,
+            PlatformVersion::latest(),
         )
         .await
         .unwrap();
@@ -811,7 +867,7 @@ async fn funding_with_input(
 
 #[tokio::test]
 async fn should_mint_only_the_uncovered_part_of_a_funding_penalty_and_record_each_attempt() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     for (funds, attempts, short) in [
         (LOCK, 0, false),
         (1_000_000, 0, false),
@@ -876,7 +932,11 @@ async fn should_mint_only_the_uncovered_part_of_a_funding_penalty_and_record_eac
         }
         let Outcome::PaidConsensusError {
             actual_fees: old, ..
-        } = execute(&closed, raw.clone(), PlatformVersion::latest())
+        } = execute(
+            &closed,
+            raw.clone(),
+            &without_archive_fee(PlatformVersion::latest()),
+        )
         else {
             panic!("expected the original penalty")
         };
@@ -918,7 +978,7 @@ async fn should_mint_only_the_uncovered_part_of_a_funding_penalty_and_record_eac
 
 #[tokio::test]
 async fn should_recheck_address_inputs_even_when_the_chain_lock_value_is_unknown() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let (proof, key) = asset_lock(622);
     let proof = AssetLockProof::Chain(ChainAssetLockProof::new(
         100,
@@ -956,7 +1016,7 @@ async fn should_recheck_address_inputs_even_when_the_chain_lock_value_is_unknown
 
 #[tokio::test]
 async fn should_recheck_funding_principal_and_only_the_archive_part_of_the_fee() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let spend = LOCK / 10;
     for (step, extra, excess, keep) in [
         (ReduceOutput(0), 0, 0, true),
@@ -1008,7 +1068,10 @@ async fn should_meter_shielded_identity_creation_in_check_and_execution() {
         .serialize_to_bytes()
         .unwrap();
     let mut gas = vec![];
-    for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+    for pv in [
+        &without_archive_fee(PlatformVersion::latest()),
+        PlatformVersion::latest(),
+    ] {
         let p = platform();
         notes.record_in(&p);
         let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
@@ -1027,7 +1090,7 @@ async fn should_meter_shielded_identity_creation_in_check_and_execution() {
 
 #[test]
 fn should_recheck_shield_principal_compute_and_archive_together() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let st = shield_from_asset_lock(3401).0;
     let raw = st.serialize_to_bytes().unwrap();
     let StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(shield)) = &st
@@ -1060,7 +1123,7 @@ async fn should_keep_zero_remainder_indices_in_check_recheck_and_both_processors
                     .await;
             let raw = st.serialize_to_bytes().unwrap();
             let payable = index == u16::from(remainder < explicit);
-            for pv in [&TEST_PLATFORM_V9, &TEST_PLATFORM_V10] {
+            for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
                 let mut p = platform();
                 setup_address_with_balance_and_system_credits(&mut p, input, 0, spend);
                 let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv);
@@ -1090,27 +1153,33 @@ async fn should_keep_zero_remainder_indices_in_check_recheck_and_both_processors
 #[test]
 fn should_evict_shielded_transfer_when_archive_pricing_changes() {
     let notes = notes(1);
-    let raw = notes.transfer(0).serialize_to_bytes().unwrap();
+    let closed = PlatformVersion::get(15).unwrap();
+    let raw = notes.transfer_at(0, closed).serialize_to_bytes().unwrap();
     let p = platform();
     notes.record_in(&p);
-    let closed = PlatformVersion::get(15).unwrap();
     let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, closed).unwrap();
     assert_eq!(first.gas_wanted, 0);
     check(&p, &raw, CheckTxLevel::Recheck, closed).unwrap();
-    let errors = check(&p, &raw, CheckTxLevel::Recheck, &TEST_PLATFORM_V9).expect_err("old fee");
+    let errors =
+        check(&p, &raw, CheckTxLevel::Recheck, PlatformVersion::latest()).expect_err("old fee");
     assert_matches!(
         errors[0],
         ConsensusError::StateError(StateError::InsufficientShieldedFeeError(_))
     );
 }
 
-fn exact_amount(st: &mut StateTransition) -> &mut Credits {
+pub(in crate::execution::validation::state_transition::processor::v1) fn exact_amount(
+    st: &mut StateTransition,
+) -> &mut Credits {
     match st {
         StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(t)) => {
             &mut t.value_balance
         }
         StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V0(t),
+        ) => &mut t.value_balance,
+        StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(t),
         ) => &mut t.value_balance,
         StateTransition::TokenShieldedTransferWithShieldedFee(
             TokenShieldedTransferWithShieldedFeeTransition::V0(t),
@@ -1123,6 +1192,46 @@ fn exact_amount(st: &mut StateTransition) -> &mut Credits {
         ) => &mut t.credit_amount,
         _ => panic!("expected an exact-fee transition"),
     }
+}
+
+fn pool_gas_wanted(p: &TestPlatform, st: &StateTransition, pv: &PlatformVersion) -> Credits {
+    if pv.dpp.methods.archive_fee.is_some() || pv.protocol_version != 16 {
+        return check(
+            p,
+            &st.serialize_to_bytes().unwrap(),
+            CheckTxLevel::FirstTimeCheck,
+            pv,
+        )
+        .unwrap()
+        .gas_wanted;
+    }
+    // Pool transforms resolve the canonical version from state. Use the
+    // closed schedule and a zero byte count for this local comparison.
+    let state = state_at(p, pv.protocol_version);
+    let platform = PlatformRef {
+        drive: &p.drive,
+        state: &state,
+        config: &p.config,
+        core_rpc: &p.core_rpc,
+    };
+    let checked = state_transition_to_execution_event_for_check_tx(
+        &platform,
+        st,
+        ArchiveBytes::default(),
+        CheckTxLevel::FirstTimeCheck,
+        &p.check_tx_proof_verifier,
+        pv,
+    )
+    .unwrap()
+    .into_data()
+    .unwrap()
+    .unwrap();
+    assert!(checked.reserved_bounds.is_empty());
+    p.validate_fees_of_event(&checked.event, &BlockInfo::default(), None, pv)
+        .unwrap()
+        .into_data()
+        .unwrap()
+        .total_base_fee()
 }
 
 pub(in crate::execution::validation::state_transition) fn assert_pool_spend(
@@ -1176,22 +1285,23 @@ pub(in crate::execution::validation::state_transition) fn assert_pool_spend(
             }
             assert_eq!(pool(), before);
         }
+        *exact_amount(&mut st) = fee + recipient;
     }
-    let first = check(p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+    let gas_wanted = pool_gas_wanted(p, &st, pv);
     let enabled = pv.dpp.methods.archive_fee.is_some();
     match &st {
         StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(t))
             if t.actions.len() == 2 =>
         {
-            assert_eq!(first.gas_wanted, if enabled { 169_415_750 } else { 0 });
+            assert_eq!(gas_wanted, if enabled { 169_415_750 } else { 0 });
         }
         StateTransition::Unshield(UnshieldTransition::V0(t)) if t.actions.len() == 2 => {
-            assert_eq!(first.gas_wanted, if enabled { 176_378_900 } else { 0 });
+            assert_eq!(gas_wanted, if enabled { 176_378_900 } else { 0 });
         }
         _ => {}
     }
-    assert_eq!(first.gas_wanted, if archive == 0 { 0 } else { fee });
-    assert!(first.gas_wanted <= 57_631_392_000);
+    assert_eq!(gas_wanted, if enabled { fee } else { 0 });
+    assert!(gas_wanted <= 57_631_392_000);
     let paid = successful(execute(p, raw, pv), pv);
     assert_eq!(paid.archive_fee, archive);
     assert_eq!(paid.storage_fee + paid.processing_fee, flat);
@@ -1200,7 +1310,10 @@ pub(in crate::execution::validation::state_transition) fn assert_pool_spend(
 
 #[test]
 fn should_settle_shielded_archive_fees_and_pay_the_exact_net() {
-    for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+    for pv in [
+        &without_archive_fee(PlatformVersion::latest()),
+        PlatformVersion::latest(),
+    ] {
         for count in [2, max_shielded_actions_per_transition(pv) as usize] {
             if count > 2 && pv.dpp.methods.archive_fee.is_none() {
                 continue;
@@ -1322,7 +1435,12 @@ fn should_refuse_a_shielded_lock_fee_below_the_archive_charge() {
         execution_operations: vec![],
     };
     let result = platform()
-        .validate_fees_of_event(&event, &BlockInfo::default(), None, &TEST_PLATFORM_V9)
+        .validate_fees_of_event(
+            &event,
+            &BlockInfo::default(),
+            None,
+            PlatformVersion::latest(),
+        )
         .expect("a shortfall is a consensus refusal");
     let (offered, errors) = result.into_data_and_errors().unwrap();
     assert_eq!(offered.total_base_fee(), 99);
@@ -1336,7 +1454,7 @@ fn should_refuse_a_shielded_lock_fee_below_the_archive_charge() {
 
 #[test]
 fn should_price_shielded_lock_surplus_separately_from_archive_storage() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let flat = compute_minimum_shielded_fee(2, pv).unwrap() + 50_000_000;
     let (proof, key) = padded_lock(8690, 100_000_000, 0);
     let x = 80_000_000_000;
@@ -1390,11 +1508,19 @@ fn should_price_shielded_lock_surplus_separately_from_archive_storage() {
     }
     let surplus = shield(x, Some(address));
     for (version, st, paid) in [
-        (PlatformVersion::latest(), &folded, LOCK - x),
+        (
+            &without_archive_fee(PlatformVersion::latest()),
+            &folded,
+            LOCK - x,
+        ),
         (pv, &folded, LOCK - x),
         (pv, &matched, LOCK - x + archive),
         (pv, &at_cap, flat + archive + cap),
-        (PlatformVersion::latest(), &surplus, flat),
+        (
+            &without_archive_fee(PlatformVersion::latest()),
+            &surplus,
+            flat,
+        ),
         (
             pv,
             &surplus,
@@ -1403,8 +1529,7 @@ fn should_price_shielded_lock_surplus_separately_from_archive_storage() {
     ] {
         let p = platform();
         let raw = st.serialize_to_bytes().unwrap();
-        let first = check(&p, &raw, CheckTxLevel::FirstTimeCheck, version).unwrap();
-        assert_eq!(first.gas_wanted, paid);
+        assert_eq!(pool_gas_wanted(&p, st, version), paid);
         let expected = if version.dpp.methods.archive_fee.is_some() {
             6750 * raw.len() as u64
         } else {
@@ -1421,7 +1546,7 @@ fn should_price_shielded_lock_surplus_separately_from_archive_storage() {
 
 #[tokio::test]
 async fn should_include_fixed_shield_from_identity_fee_once_after_the_processing_bid() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let mut fees = vec![];
     for bid in [0, 100] {
         let mut p = platform();
@@ -1453,7 +1578,7 @@ async fn should_include_fixed_shield_from_identity_fee_once_after_the_processing
             &p,
             &raw,
             CheckTxLevel::FirstTimeCheck,
-            PlatformVersion::latest(),
+            &without_archive_fee(PlatformVersion::latest()),
         )
         .unwrap()
         .fee_result
@@ -1484,7 +1609,7 @@ async fn should_include_fixed_shield_from_identity_fee_once_after_the_processing
 
 #[tokio::test]
 async fn should_meter_shielded_identity_after_the_denomination_floor() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     for n in [2, max_shielded_actions_per_transition(pv) as usize] {
         let inputs = notes(n as u8);
         let p = platform();
@@ -1576,7 +1701,10 @@ fn assert_withdrawal(
         config: &p.config,
     };
     let mut context = StateTransitionExecutionContext::default_for_platform_version(pv).unwrap();
-    context.set_archive_bytes(bytes);
+    // This transform resolves PV16 from persisted state even for the local closed schedule.
+    if pv.dpp.methods.archive_fee.is_some() {
+        context.set_archive_bytes(bytes);
+    }
     let action = withdrawal
         .transform_into_action_for_shielded_withdrawal_transition(
             &platform,
@@ -1605,8 +1733,8 @@ fn assert_withdrawal(
 fn should_enforce_shielded_net_bounds_and_spend_whole_notes() {
     for pv in [
         PlatformVersion::get(15).unwrap(),
+        &without_archive_fee(PlatformVersion::latest()),
         PlatformVersion::latest(),
-        &TEST_PLATFORM_V9,
     ] {
         let inputs = notes_of_value(1, (1 << 32) + 1);
         let change = inputs.change_address();
@@ -1740,7 +1868,15 @@ fn should_enforce_shielded_net_bounds_and_spend_whole_notes() {
                         );
                     }
                 }
-                check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+                let gas = pool_gas_wanted(&p, &st, pv);
+                assert_eq!(
+                    gas,
+                    if pv.dpp.methods.archive_fee.is_some() {
+                        fee
+                    } else {
+                        0
+                    }
+                );
                 let paid = successful(execute(&p, raw, pv), pv);
                 assert_eq!(paid.total_base_fee(), fee);
                 if kind == 0 {
@@ -1756,7 +1892,7 @@ fn should_enforce_shielded_net_bounds_and_spend_whole_notes() {
 
 #[test]
 fn should_accept_the_repriced_shielded_chain_lock_at_both_height_widths() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let (instant, key) = padded_lock(8770, 220_112, 0);
     let out_point = instant.out_point().unwrap();
     let build = |amount, proof| {

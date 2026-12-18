@@ -22,9 +22,9 @@ use dpp::state_transition::identity_key_limits_update_transition::{
     v0::IdentityKeyLimitsUpdateTransitionV0, IdentityKeyLimitsUpdateTransition,
 };
 use dpp::state_transition::split_form::{RawStateTransition, SlotDeclaration};
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 
-const VERSION: &PlatformVersion = &TEST_PLATFORM_V11;
+const VERSION: &PlatformVersion = &TEST_PLATFORM_V8;
 
 fn bytes(raw: &RawStateTransition) -> ArchiveBytes {
     ArchiveBytes {

@@ -11,7 +11,6 @@ use crate::rpc::core::MockCoreRPCLike;
 use crate::test::fixture::abci::complete_consensus_params;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use dpp::dashcore::Network;
-use dpp::version::mocks::v11_test::TEST_PLATFORM_V11;
 use dpp::version::mocks::v7_test::TEST_PLATFORM_V7;
 use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
 use dpp::version::{ConsensusBlockParams, PLATFORM_VERSIONS};
@@ -184,7 +183,7 @@ fn should_keep_pre_activation_updates_legacy() {
     inactive.drive_abci.methods.engine.consensus_params_update = 3;
     for next in PLATFORM_VERSIONS
         .iter()
-        .chain([&TEST_PLATFORM_V7, &TEST_PLATFORM_V11, &inactive])
+        .chain([&TEST_PLATFORM_V7, &inactive])
     {
         let update = platform
             .consensus_params_update(PlatformVersion::first(), &mut context, &tx, next)

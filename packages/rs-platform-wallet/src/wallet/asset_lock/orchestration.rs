@@ -18,6 +18,7 @@ use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use dash_sdk::platform::transition::asset_lock_submission::chain_lock_proof_covers_archive_shortfall;
 pub(crate) use dash_sdk::platform::transition::asset_lock_submission::{
     needs_chain_lock_proof, submit_with_cl_height_retry,
 };
@@ -82,6 +83,8 @@ pub enum AssetLockFunding {
     DrainWalletBalance {
         account_index: u32,
         minimum_lock_duffs: Option<u64>,
+        /// Minimum net payout confirmed by the caller, in credits after all shield fees.
+        minimum_recipient_credits: Option<u64>,
         operation: Arc<AssetLockOperationContext>,
     },
 
@@ -776,7 +779,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let (result, effective_proof) =
             match submit_with_cl_height_retry(settings, |s| attempt(proof.clone(), s)).await {
                 Ok(submitted) => (Ok(submitted), proof),
-                Err(e) if needs_chain_lock_proof(&e, &proof) => {
+                Err(e)
+                    if needs_chain_lock_proof(&e, &proof)
+                        || chain_lock_proof_covers_archive_shortfall(
+                            &e,
+                            &proof,
+                            self.sdk.version(),
+                        ) =>
+                {
                     tracing::warn!(
                         "IS-lock proof unusable for {} (tx {}): {}; retrying with ChainLock proof",
                         flow,
@@ -1003,6 +1013,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             AssetLockFunding::DrainWalletBalance {
                 account_index,
                 minimum_lock_duffs,
+                minimum_recipient_credits,
                 operation,
             } => {
                 if funding_type != AssetLockFundingType::AssetLockShieldedAddressTopUp {
@@ -1014,6 +1025,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .create_wallet_drain_asset_lock_proof(
                         account_index,
                         minimum_lock_duffs,
+                        minimum_recipient_credits,
                         funding_type,
                         destination_index,
                         recipient,

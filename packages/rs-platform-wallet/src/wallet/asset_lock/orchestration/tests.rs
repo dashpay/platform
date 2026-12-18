@@ -289,6 +289,7 @@ fn should_resume_a_top_up_fallback_only_to_the_recorded_identity() {
         identity_index: 0,
         status,
         identity_recipient,
+        minimum_recipient_credits: None,
         shielded_recipient: None,
         built_here_for_no_wallet_drain: false,
     };
@@ -452,6 +453,7 @@ fn should_admit_a_shielded_remainder_only_on_a_row_built_here_for_no_wallet_drai
             operation_id,
             shielded_recipient,
             identity_recipient: None,
+            minimum_recipient_credits: None,
             out_point: OutPoint::null(),
             transaction: dashcore::Transaction {
                 version: 3,
@@ -648,6 +650,7 @@ impl TrackedLockContext {
                     operation_id: None,
                     shielded_recipient: None,
                     identity_recipient: None,
+                    minimum_recipient_credits: None,
                     out_point,
                     transaction,
                     account_index: 0,
@@ -905,6 +908,7 @@ async fn instant_reconciliation_context_with(
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction: transaction.clone(),
                 account_index: 0,

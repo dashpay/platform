@@ -541,7 +541,7 @@ fn should_commit_split_shield_from_asset_lock_after_a_paid_legacy_bundle_failure
         assert_eq!(lock.used_tags_ref(), &[legacy_tag]);
         assert_eq!(
             lock.initial_credit_value() - lock.remaining_credit_value(),
-            result.1.processing_fee
+            result.1.total_base_fee()
         );
         assert_eq!(pool(p), 0);
         result
@@ -590,7 +590,7 @@ fn commit_asset_lock(
     assert_eq!(action.signable_bytes_hasher(), &tag.0);
     assert_eq!(action.surplus_output(), &surplus);
     assert_eq!(action.surplus_amount() > 0, surplus.is_some());
-    commit_mixed(platforms, complete, pruned, true, VERSION);
+    let fees = commit_mixed(platforms, complete, pruned, true, VERSION);
     for p in platforms {
         if let Some(address) = surplus {
             assert_eq!(
@@ -599,7 +599,7 @@ fn commit_asset_lock(
                     .unwrap()
                     .unwrap()
                     .1,
-                action.surplus_amount()
+                action.surplus_amount() - fees.archive_fee
             );
         }
         assert_eq!(pool(p), amount);

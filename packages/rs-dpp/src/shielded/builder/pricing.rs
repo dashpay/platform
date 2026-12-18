@@ -293,11 +293,10 @@ mod tests {
     use super::*;
     use crate::shielded::archive_fee::private_document_create_fee;
     use crate::shielded::compute_private_document_create_from_shielded_pool_fee;
-    use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
 
     #[test]
     fn should_price_the_bucket_only_when_the_document_names_one() {
-        let pv = &TEST_PLATFORM_V9;
+        let pv = PlatformVersion::latest();
         let entries = [BinaryData::new(vec![1; 1024])];
         let flat = compute_private_document_create_from_shielded_pool_fee(2, 1, 1024, pv).unwrap();
         let quote = |bucket| {

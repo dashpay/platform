@@ -10,10 +10,12 @@ use dpp::consensus::ConsensusError;
 use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
 use dpp::fee::Credits;
 use dpp::identity::core_script::CoreScript;
+use dpp::identity::KeyType;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::archive_fee::private_document_create_fee;
 use dpp::shielded::builder::pricing::{PoolSpend, SpendAmount};
+use dpp::shielded::shielded_transition_archive_fee;
 use dpp::shielded::{
     compute_minimum_shielded_fee, compute_private_document_create_from_shielded_pool_fee,
     compute_shielded_identity_balance_write_fee, compute_shielded_identity_create_fee,
@@ -23,6 +25,7 @@ use dpp::shielded::{
     compute_token_unshield_with_shielded_fee_fee, is_allowed_identity_create_denomination,
     max_shielded_actions_per_transition, SerializedAction,
 };
+use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
 use dpp::state_transition::split_form::StateTransitionForm;
 use dpp::state_transition::state_transitions::shielded::common_validation::ENCRYPTED_NOTE_SIZE;
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
@@ -33,6 +36,7 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::methods:
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::v0::TokenUnshieldWithShieldedFeeTransitionV0;
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::{validate_state_transition_size, StateTransition, StateTransitionType};
+use dpp::util::witness_signature::identity_entry_len;
 use dpp::version::PlatformVersion;
 use dpp::withdrawal::Pooling;
 use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, preflight_shielded_withdrawal};
@@ -370,8 +374,33 @@ pub fn estimate_shield_from_identity_fee(
     pv: &PlatformVersion,
 ) -> Result<Credits, PlatformWalletError> {
     ensure_estimate_fits(n, max_notes_per_transition(pv))?;
-    compute_shielded_identity_balance_write_fee(n, pv)
-        .map_err(|error| PlatformWalletError::Sdk(dash_sdk::Error::Protocol(error)))
+    let protocol_error = |error| PlatformWalletError::Sdk(dash_sdk::Error::Protocol(error));
+    let flat = compute_shielded_identity_balance_write_fee(n, pv).map_err(protocol_error)?;
+    if pv.dpp.methods.archive_fee.is_none() {
+        return Ok(flat);
+    }
+    // An action-count estimate has neither the funding key nor the final nonce.
+    let signature_len = KeyType::PRIVATE_KEY_SIGNING_TYPES
+        .into_iter()
+        .filter_map(identity_entry_len)
+        .max()
+        .unwrap_or_default();
+    let template = ShieldFromIdentityTransitionV0 {
+        identity_id: Identifier::default(),
+        amount: i64::MAX as u64,
+        actions: vec![largest_action(); n],
+        anchor: [0; 32],
+        proof: vec![],
+        binding_signature: [0; 64],
+        nonce: u64::MAX,
+        user_fee_increase: 0,
+        signature_public_key_id: u32::MAX,
+        signature: vec![0; signature_len].into(),
+    };
+    let archive =
+        shielded_transition_archive_fee(&template.into(), StateTransitionForm::Legacy, pv)
+            .map_err(protocol_error)?;
+    Ok(flat.saturating_add(archive))
 }
 
 impl ShieldedFeeKind {

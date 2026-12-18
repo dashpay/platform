@@ -31,8 +31,8 @@ pub enum WalletDrainPreviewStatus {
 
 /// Optimistic preview: the account reservation sets are private to key-wallet, so other operations'
 /// reserved inputs may be counted. It never reserves, signs or consumes a change/funding address. A
-/// caller that passes `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
-/// refused before broadcast rather than one that delivers less.
+/// caller confirms both `estimated_lock_duffs` and `estimated_recipient_credits` as minima.
+/// A smaller lock or a lower payout after repricing is refused before Core broadcast.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletDrainPreview {
     pub status: WalletDrainPreviewStatus,

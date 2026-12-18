@@ -22,7 +22,7 @@ mod tests {
     use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
     use dpp::dash_to_credits;
-    use dpp::identity::accessors::IdentityGettersV0;
+    use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
     use dpp::platform_value::BinaryData;
@@ -1673,7 +1673,7 @@ mod tests {
                         }
                     }
                     assert_eq!(signatures, 1);
-                    let compute_fee = additional_fixed_fee_cost.expect("shield compute fee");
+                    assert!(additional_fixed_fee_cost.is_some());
                     let estimated = platform
                         .platform
                         .validate_fees_of_event(
@@ -1685,13 +1685,13 @@ mod tests {
                         .expect("estimate complete event")
                         .into_data()
                         .expect("funded estimate")
-                        .total_base_fee()
-                        + compute_fee;
+                        .total_base_fee();
                     let floor = dpp::shielded::compute_shielded_identity_balance_write_fee(
                         action_count,
                         platform_version,
                     )
-                    .expect("wallet estimate");
+                    .expect("wallet estimate")
+                        + st.serialize_to_bytes().unwrap().len() as u64 * 6_750;
                     eprintln!(
                         "actions={action_count} populated={populated} admission={estimated} floor={floor}"
                     );
@@ -1729,13 +1729,12 @@ mod tests {
                         populate_nullifier_tree(&platform, platform_version);
                     }
                     let mut rng = StdRng::seed_from_u64(88);
-                    let (identity, signer) = create_identity_with_transfer_key(
+                    let (mut identity, signer) = create_identity_with_transfer_key(
                         [88; 32],
                         bundle.amount + floor,
                         &mut rng,
                         platform_version,
                     );
-                    add_identity_to_drive(&mut platform, &identity);
                     let st = create_signed_transition(
                         &identity,
                         &signer,
@@ -1746,6 +1745,9 @@ mod tests {
                         platform_version,
                     )
                     .await;
+                    let floor = floor + st.serialize_to_bytes().unwrap().len() as u64 * 6_750;
+                    identity.set_balance(bundle.amount + floor);
+                    add_identity_to_drive(&mut platform, &identity);
                     assert!(
                         st.serialize_to_bytes().expect("serialize").len() as u64
                             <= platform_version.system_limits.max_state_transition_size
@@ -1790,6 +1792,7 @@ mod tests {
                 platform_version,
             )
             .await;
+            let archive = st.serialize_to_bytes().unwrap().len() as u64 * 6_750;
             let result = process_transition_and_commit(&platform, st, platform_version);
 
             let charged = match result.execution_results().as_slice() {
@@ -1810,7 +1813,8 @@ mod tests {
                 bundle.actions.len(),
                 platform_version,
             )
-            .expect("floor");
+            .expect("floor")
+                + archive;
             assert!(
                 charged <= floor,
                 "the charged fee ({charged}) must stay within the admission floor ({floor})"
