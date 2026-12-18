@@ -692,6 +692,7 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
         Arc::new(Notify::new()),
         Arc::new(SpvBroadcaster::from_channel(channel.clone())),
         identity.persister.clone(),
+        Arc::clone(identity.asset_locks.core.generation()),
     ));
 
     let identity_signer = RecordingKeylessSigner::default();

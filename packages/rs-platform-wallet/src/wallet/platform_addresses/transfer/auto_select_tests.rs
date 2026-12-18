@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::fixtures;
+use crate::wallet::core::WalletGeneration;
 use dpp::{
     address_funds::AddressWitness,
     state_transition::{
@@ -678,6 +679,8 @@ fn build_short_circuit_wallet() -> crate::wallet::platform_addresses::PlatformAd
         Arc::new(Notify::new()),
         broadcaster,
         persister.clone(),
+        // No wallet is registered under this id; nothing builds here.
+        Arc::new(WalletGeneration::new()),
     ));
     PlatformAddressWallet::new_unbound(sdk, wallet_manager, [0u8; 32], asset_locks, persister)
 }

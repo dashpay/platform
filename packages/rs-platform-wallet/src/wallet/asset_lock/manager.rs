@@ -11,6 +11,8 @@ use tokio::sync::RwLock;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::changeset::AssetLockChangeSet;
 use crate::wallet::core::CoreWallet;
+#[cfg(test)]
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::persister::WalletPersister;
 #[cfg(test)]
 use crate::wallet::platform_wallet::PlatformWalletInfo;
@@ -35,7 +37,13 @@ pub(super) struct AssetLockOperations {
     /// Serialize funding index allocation through pool persistence. Reordered snapshots could
     /// reuse an exported voucher key after restart. Take before the manager lock; release before
     /// broadcast or proof waits.
-    pub(super) build_persist_serial: tokio::sync::Mutex<()>,
+    pub(super) build_persist_serial: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes recipient assignments
+    /// ([`assign_identity_top_up_recipient`](AssetLockManager::assign_identity_top_up_recipient))
+    /// from the check through the backend's assignment and the in-memory
+    /// publication, so two assignments of one lock cannot interleave their
+    /// publications. Taken after the generation's lifecycle gate and never
+    /// while holding the wallet manager's lock.
     pub(super) recipient_assignment_serial: tokio::sync::Mutex<()>,
     pub(super) resume_dispatch_claims: std::sync::Mutex<BTreeMap<OutPoint, usize>>,
     pub(super) drain_operations:
@@ -73,13 +81,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         lock_notify: Arc<Notify>,
         broadcaster: Arc<B>,
         persister: WalletPersister,
+        generation: Arc<WalletGeneration>,
     ) -> Self {
-        let generation = wallet_manager
-            .try_read()
-            .expect("test wallet manager unlocked during setup")
-            .get_wallet_info(&wallet_id)
-            .map(|info| Arc::clone(&info.generation))
-            .unwrap_or_default();
         let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, generation);
         Self::for_core(Arc::new(core), lock_notify, persister)
     }
