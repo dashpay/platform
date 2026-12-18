@@ -17,7 +17,6 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 
 use crate::framework::prelude::*;
-use crate::framework::signer::fresh_identity_keys;
 use crate::framework::wait::{
     wait_for_address_balance_chain_confirmed_n, CHAIN_CONFIRMED_CONSECUTIVE_SUCCESSES,
 };
@@ -58,11 +57,12 @@ async fn id_001_register_identity_from_addresses() {
     // The bank funds `REGISTRATION_FUNDING` plus the estimated chain-time
     // IdentityCreateFromAddresses fee of the keys the network admits; the
     // address receives exactly this, so it is also the funding floor.
-    let funding_credits = s
+    let registration = s
         .test_wallet
-        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .prepare_identity_registration(REGISTRATION_FUNDING, 0)
         .await
         .expect("registration funding");
+    let funding_credits = registration.credits;
 
     let funding_addr = s
         .test_wallet
@@ -96,7 +96,7 @@ async fn id_001_register_identity_from_addresses() {
 
     let registered = s
         .test_wallet
-        .register_identity_from_addresses(funding_addr, REGISTRATION_FUNDING, 0)
+        .register_identity_from_addresses(funding_addr, &registration)
         .await
         .expect("register_identity_from_addresses");
 
@@ -118,12 +118,9 @@ async fn id_001_register_identity_from_addresses() {
         registered.id,
         "fetched identity id must match the registered id"
     );
-    let submitted = fresh_identity_keys(s.ctx.sdk(), &s.test_wallet.seed_bytes(), 0)
-        .await
-        .expect("the keys the helper registers");
     assert_eq!(
         on_chain.public_keys(),
-        &submitted.keys,
+        &registration.keys.keys,
         "registered identity must carry exactly the keys the network admits for a new identity"
     );
     assert!(

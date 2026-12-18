@@ -100,7 +100,7 @@ async fn tk_001c_token_transfer_after_key_rotation() {
         .expect("contract not found on chain");
     let data_contract = Arc::new(data_contract);
 
-    // --- transfer #1 (pre-rotation, signed by slot-3 CRITICAL) -------
+    // --- transfer #1 (pre-rotation, signed by the original CRITICAL key) ---
     {
         let owner = &two.setup.owner;
         two.setup

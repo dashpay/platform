@@ -58,11 +58,12 @@ async fn dpns_001_register_and_resolve_name() {
     //    estimated chain-time IdentityCreateFromAddresses fee, which the
     //    chain takes from the address residual. Option C
     //    (DeductFromInput) delivers exactly `funding_credits`.
-    let funding_credits = s
+    let registration = s
         .test_wallet
-        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .prepare_identity_registration(REGISTRATION_FUNDING, 0)
         .await
         .expect("registration funding");
+    let funding_credits = registration.credits;
     let funding_addr = s
         .test_wallet
         .next_unused_address()
@@ -95,7 +96,7 @@ async fn dpns_001_register_and_resolve_name() {
     //    placeholder identity + key derivation + on-chain wait).
     let identity = s
         .test_wallet
-        .register_identity_from_addresses(funding_addr, REGISTRATION_FUNDING, 0)
+        .register_identity_from_addresses(funding_addr, &registration)
         .await
         .expect("register_identity_from_addresses");
 

@@ -24,10 +24,13 @@ use dpp::identity::signer::Signer;
 use dpp::prelude::Identifier;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::version::PlatformVersion;
+use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::managed_account::address_pool::DIP17_GAP_LIMIT;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::wallet::managed_wallet_info::fee::estimate_tx_size;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use key_wallet::Network;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::{ChildIndex, Network};
 use platform_wallet::wallet::platform_addresses::InputSelection;
 use platform_wallet::{PlatformWallet, PlatformWalletError, PlatformWalletManager};
 use simple_signer::signer::SimpleSigner;
@@ -36,7 +39,7 @@ use super::signer_derivation::from_seed_for_platform_addresses;
 
 use super::signer::SeedBackedIdentitySigner;
 
-use super::bank::{core_send, BankWallet};
+use super::bank::{core_fee, core_send, BankWallet};
 use super::bank_identity::BankIdentity;
 use super::registry::{EntryStatus, PersistentTestWalletRegistry, RegistryEntry, WalletSeedHash};
 use super::wallet_factory::{TestWallet, DEFAULT_ACCOUNT_INDEX_PUB, DEFAULT_KEY_CLASS_PUB};
@@ -114,15 +117,20 @@ pub struct SweepReport {
     /// process-shared bank wallet under parallel execution.
     /// (QA-V39-001.)
     pub swept_identity_credits: Credits,
+    /// Funds the sweep found but could not recover yet: Core coins
+    /// that are not final, or Platform credits on post-quantum
+    /// addresses the harness does not spend. Each keeps the registry
+    /// entry, like a broadcast failure.
+    pub unrecovered: Vec<String>,
 }
 
 impl SweepReport {
     /// Did any sub-sweep attempt a broadcast that the SDK / chain
-    /// rejected? Used to decide whether the registry entry should
-    /// be removed (clean) or transitioned to `Failed` (retry next
-    /// run).
+    /// rejected, or leave funds it could not recover yet? Used to
+    /// decide whether the registry entry should be removed (clean) or
+    /// transitioned to `Failed` (retry next run).
     pub fn has_failures(&self) -> bool {
-        !self.broadcast_failures.is_empty()
+        !self.broadcast_failures.is_empty() || !self.unrecovered.is_empty()
     }
 }
 
@@ -198,7 +206,8 @@ pub async fn sweep_orphans(
                     wallet_id = %hex::encode(hash),
                     failure_count = report.broadcast_failures.len(),
                     failures = ?report.broadcast_failures,
-                    "orphan sweep had broadcast failures; flipping registry entry to \
+                    unrecovered = ?report.unrecovered,
+                    "orphan sweep had broadcast failures or unrecovered funds; flipping registry entry to \
                      Failed for next-run retry — funds remain stranded on this seed"
                 );
                 if let Err(err) = registry.set_status(&hash, EntryStatus::Failed) {
@@ -332,9 +341,17 @@ async fn sweep_one(
 
     let platform_version = wallet.sdk().version();
     let dust_gate = min_input_amount(platform_version);
-    let total = wallet.platform().total_credits().await;
+    let total: Credits = wallet
+        .platform()
+        .addresses_with_balances()
+        .await
+        .iter()
+        .map(|(_, credits)| credits)
+        .sum();
+    let disposition =
+        platform_disposition(total, wallet.platform().p2pqkh_balance().proven, dust_gate);
     let mut report = SweepReport::default();
-    if total >= dust_gate {
+    if disposition.sweep {
         sweep_platform_addresses(
             &wallet,
             &signer,
@@ -342,7 +359,7 @@ async fn sweep_one(
             &mut report,
         )
         .await?;
-    } else if total > 0 {
+    } else if disposition.dust > 0 {
         // Accept-dust policy (V27-004): residual is below
         // `min_input_amount`, so no transition we could build would
         // satisfy the protocol's per-input floor. Tracking the
@@ -353,12 +370,12 @@ async fn sweep_one(
         tracing::info!(
             target: "platform_wallet::e2e::cleanup",
             wallet_id = %hex::encode(hash),
-            dust = total,
+            dust = disposition.dust,
             min_input = dust_gate,
             "orphan platform residual below sweep-fee minimum; abandoning dust"
         );
-        report.dust_abandoned = report.dust_abandoned.saturating_add(total);
-        super::funding_ledger::record_dust_abandoned(total);
+        report.dust_abandoned = report.dust_abandoned.saturating_add(disposition.dust);
+        super::funding_ledger::record_dust_abandoned(disposition.dust);
     } else {
         tracing::debug!(
             wallet_id = %hex::encode(hash),
@@ -367,6 +384,7 @@ async fn sweep_one(
             "orphan platform total is zero; skipping"
         );
     }
+    disposition.retain_unrecovered(hash, &mut report);
     sweep_identities_with_seed(
         &wallet,
         &seed_bytes,
@@ -432,8 +450,17 @@ pub async fn teardown_one(
         .addresses_with_balances()
         .await;
     let total: Credits = candidates.iter().map(|(_, v)| *v).sum();
+    let disposition = platform_disposition(
+        total,
+        test_wallet
+            .platform_wallet()
+            .platform()
+            .p2pqkh_balance()
+            .proven,
+        dust_gate,
+    );
     let mut report = SweepReport::default();
-    if total >= dust_gate {
+    if disposition.sweep {
         sweep_platform_addresses_with_candidates(
             candidates,
             test_wallet.platform_wallet(),
@@ -442,7 +469,7 @@ pub async fn teardown_one(
             &mut report,
         )
         .await?;
-    } else if total > 0 {
+    } else if disposition.dust > 0 {
         // Accept-dust policy (V27-004): see the matching arm in
         // [`sweep_one`]. Residual under `min_input_amount` is
         // unrecoverable without a bank top-up, so we abandon it
@@ -450,12 +477,12 @@ pub async fn teardown_one(
         tracing::info!(
             target: "platform_wallet::e2e::cleanup",
             wallet_id = %hex::encode(test_wallet.id()),
-            dust = total,
+            dust = disposition.dust,
             min_input = dust_gate,
             "test wallet residual below sweep-fee minimum; abandoning dust"
         );
-        report.dust_abandoned = report.dust_abandoned.saturating_add(total);
-        super::funding_ledger::record_dust_abandoned(total);
+        report.dust_abandoned = report.dust_abandoned.saturating_add(disposition.dust);
+        super::funding_ledger::record_dust_abandoned(disposition.dust);
     } else {
         tracing::debug!(
             wallet_id = %hex::encode(test_wallet.id()),
@@ -464,6 +491,7 @@ pub async fn teardown_one(
             "test wallet total is zero; skipping platform sweep"
         );
     }
+    disposition.retain_unrecovered(&test_wallet.id(), &mut report);
     sweep_identities_with_seed(
         test_wallet.platform_wallet(),
         &test_wallet.seed_bytes(),
@@ -489,7 +517,8 @@ pub async fn teardown_one(
             wallet_id = %hex::encode(test_wallet.id()),
             failure_count = report.broadcast_failures.len(),
             failures = ?report.broadcast_failures,
-            "teardown had broadcast failures; flipping registry entry to Failed for \
+            unrecovered = ?report.unrecovered,
+            "teardown had broadcast failures or unrecovered funds; flipping registry entry to Failed for \
              next-run sweep_orphans retry — funds remain stranded on this seed"
         );
         if let Err(err) = registry.set_status(&test_wallet.id(), EntryStatus::Failed) {
@@ -545,6 +574,56 @@ fn parse_seed_hex(hex_str: &str) -> FrameworkResult<[u8; 64]> {
 
 fn wallet_err(err: PlatformWalletError) -> FrameworkError {
     FrameworkError::Wallet(err.to_string())
+}
+
+/// What a sweep does with a wallet's Platform credits.
+#[derive(Debug, PartialEq, Eq)]
+struct PlatformDisposition {
+    /// The `P2pkh` credits reach the sweep gate: sweep them.
+    sweep: bool,
+    /// `P2pkh` credits below the gate, abandoned as dust.
+    dust: Credits,
+    /// Proven `P2pqkh` credits, which the harness does not spend: they
+    /// keep the registry entry.
+    unrecovered: Credits,
+}
+
+/// The disposition of `p2pkh_total` credits on a wallet's `P2pkh`
+/// addresses, swept once they reach `dust_gate`, and of `p2pqkh_proven`
+/// on its post-quantum addresses, which the harness does not spend.
+fn platform_disposition(
+    p2pkh_total: Credits,
+    p2pqkh_proven: Credits,
+    dust_gate: Credits,
+) -> PlatformDisposition {
+    let sweep = p2pkh_total >= dust_gate;
+    PlatformDisposition {
+        sweep,
+        dust: if sweep { 0 } else { p2pkh_total },
+        unrecovered: p2pqkh_proven,
+    }
+}
+
+impl PlatformDisposition {
+    /// Keep the entry of the wallet `wallet_id` on `report` while it
+    /// holds post-quantum credits the harness does not sweep.
+    fn retain_unrecovered(&self, wallet_id: &WalletSeedHash, report: &mut SweepReport) {
+        if self.unrecovered == 0 {
+            return;
+        }
+        tracing::warn!(
+            target: "platform_wallet::e2e::cleanup",
+            wallet_id = %hex::encode(wallet_id),
+            credits = self.unrecovered,
+            "platform sweep: credits on post-quantum addresses the harness does not \
+             sweep; entry retained"
+        );
+        report.unrecovered.push(format!(
+            "platform[{}]: {} credits on post-quantum addresses the harness does not sweep",
+            hex::encode(wallet_id),
+            self.unrecovered
+        ));
+    }
 }
 
 /// Drain every recoverable platform address back to `bank_addr` in a
@@ -985,14 +1064,75 @@ pub const IDENTITY_SWEEP_FEE_RESERVE: Credits = 30_000_000;
 /// fee-tick noise yet small enough to flag suspicious gaps.
 const IDENTITY_BALANCE_REFRESH_LOG_THRESHOLD: Credits = 100_000_000;
 
-/// Drain Core (Layer-1) UTXOs to the bank's primary BIP-44 receive
-/// address. No-op when the wallet's confirmed Core balance is at or
-/// below [`CORE_SWEEP_DUST_FLOOR`], or when no final coin of BIP-44
-/// account 0 pays for its own spend ([`core_sweep_amount`]).
+/// The standard Core accounts the harness funds and spends from, each at
+/// index 0: BIP-44, which every test uses, and the legacy BIP-32 account
+/// CR-004 exercises.
+const SWEPT_CORE_ACCOUNTS: [(StandardAccountType, AccountTypePreference); 2] = [
+    (
+        StandardAccountType::BIP44Account,
+        AccountTypePreference::BIP44,
+    ),
+    (
+        StandardAccountType::BIP32Account,
+        AccountTypePreference::BIP32,
+    ),
+];
+
+/// What a Core sweep of a wallet's [`SWEPT_CORE_ACCOUNTS`] does.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct CoreSweepPlan {
+    /// Per account, what its final coins send to one output net of the
+    /// wallet's fee ([`core_sweep_amount`]); accounts with nothing to
+    /// send are left out.
+    pub(crate) sends: Vec<(StandardAccountType, u64)>,
+    /// Per account, the coins worth spending that are not final yet
+    /// ([`core_pending_value`]); they keep the registry entry.
+    pub(crate) pending: Vec<(StandardAccountType, u64)>,
+}
+
+impl CoreSweepPlan {
+    /// The plan for `wallet`'s coins now.
+    pub(crate) async fn of(wallet: &Arc<PlatformWallet>) -> FrameworkResult<Self> {
+        let mut plan = Self::default();
+        for (account_type, preference) in SWEPT_CORE_ACCOUNTS {
+            let amount = core_sweep_amount(wallet, preference).await?;
+            if amount > 0 {
+                plan.sends.push((account_type, amount));
+            }
+            let pending = core_pending_value(wallet, account_type).await;
+            if pending > 0 {
+                plan.pending.push((account_type, pending));
+            }
+        }
+        Ok(plan)
+    }
+
+    /// Keep the entry of `wallet_id` on `report` while coins are pending.
+    fn retain_pending(&self, wallet_id: &WalletSeedHash, report: &mut SweepReport) {
+        for (account_type, duffs) in &self.pending {
+            tracing::warn!(
+                target: "platform_wallet::e2e::cleanup",
+                wallet_id = %hex::encode(wallet_id),
+                ?account_type,
+                duffs,
+                "core sweep: coins not final yet; entry retained for a later sweep"
+            );
+            report.unrecovered.push(format!(
+                "core[{}] {account_type:?} 0: {duffs} duffs in coins not final yet",
+                hex::encode(wallet_id)
+            ));
+        }
+    }
+}
+
+/// Drain the final Core coins of the wallet's [`SWEPT_CORE_ACCOUNTS`] to
+/// the bank's primary BIP-44 receive address, one transaction per
+/// account ([`CoreSweepPlan`]). Coins not final yet keep the registry
+/// entry for a later sweep.
 ///
 /// Best-effort: a failed send is logged at WARN and recorded on
 /// `report`, so the registry entry is kept for a later retry, unless
-/// a fresh look finds nothing left to send
+/// a fresh look finds nothing left to send from that account
 /// ([`core_sweep_failure_keeps_entry`]).
 async fn sweep_core_addresses(
     wallet: &Arc<PlatformWallet>,
@@ -1000,25 +1140,13 @@ async fn sweep_core_addresses(
     bank: &BankWallet,
     report: &mut SweepReport,
 ) -> FrameworkResult<()> {
-    let confirmed = wallet.balance().confirmed();
-    if confirmed <= CORE_SWEEP_DUST_FLOOR {
+    let plan = CoreSweepPlan::of(wallet).await?;
+    plan.retain_pending(&wallet.wallet_id(), report);
+    if plan.sends.is_empty() {
         tracing::debug!(
             target: "platform_wallet::e2e::cleanup",
             wallet_id = %hex::encode(wallet.wallet_id()),
-            confirmed,
-            floor = CORE_SWEEP_DUST_FLOOR,
-            "core sweep: balance at or below dust floor; nothing to sweep"
-        );
-        return Ok(());
-    }
-
-    let amount = core_sweep_amount(wallet).await?;
-    if amount == 0 {
-        tracing::debug!(
-            target: "platform_wallet::e2e::cleanup",
-            wallet_id = %hex::encode(wallet.wallet_id()),
-            confirmed,
-            "core sweep: no final BIP-44 coin pays for its own spend; skipping"
+            "core sweep: no final coin pays for its own spend; nothing to send"
         );
         return Ok(());
     }
@@ -1029,67 +1157,115 @@ async fn sweep_core_addresses(
     let bank_core_addr = bank.primary_core_receive_address().await?;
 
     report.had_funds_to_recover = true;
-    match core_send(wallet, seed, &bank_core_addr, amount).await {
-        Ok(txid) => {
-            tracing::info!(
-                target: "platform_wallet::e2e::cleanup",
-                wallet_id = %hex::encode(wallet.wallet_id()),
-                %txid,
-                amount,
-                bank_core_addr = %bank_core_addr,
-                "core sweep: drained Core duffs to bank"
-            );
-            report.broadcasts_succeeded = report.broadcasts_succeeded.saturating_add(1);
-            super::funding_ledger::record_core_recovered(amount);
-            Ok(())
+    for (account_type, amount) in plan.sends {
+        match core_send(wallet, seed, account_type, &bank_core_addr, amount).await {
+            Ok(txid) => {
+                tracing::info!(
+                    target: "platform_wallet::e2e::cleanup",
+                    wallet_id = %hex::encode(wallet.wallet_id()),
+                    ?account_type,
+                    %txid,
+                    amount,
+                    bank_core_addr = %bank_core_addr,
+                    "core sweep: drained Core duffs to bank"
+                );
+                report.broadcasts_succeeded = report.broadcasts_succeeded.saturating_add(1);
+                super::funding_ledger::record_core_recovered(amount);
+            }
+            // A drain-class error is benign only when a sibling step or run
+            // has spent the coins since the amount was worked out: a fresh
+            // look must find nothing left to send. Otherwise the registry
+            // keeps the entry so a later run recovers the funds.
+            Err(err)
+                if !core_sweep_failure_keeps_entry(
+                    &err,
+                    core_sweep_amount(wallet, account_preference(account_type))
+                        .await
+                        .unwrap_or(amount),
+                ) =>
+            {
+                tracing::warn!(
+                    target: "platform_wallet::e2e::cleanup",
+                    wallet_id = %hex::encode(wallet.wallet_id()),
+                    ?account_type,
+                    amount,
+                    error = %err,
+                    "core sweep: the coins were spent elsewhere; nothing left to send"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "platform_wallet::e2e::cleanup",
+                    wallet_id = %hex::encode(wallet.wallet_id()),
+                    ?account_type,
+                    amount,
+                    error = %err,
+                    "core sweep: broadcast failed with non-drain error; entry retained"
+                );
+                report.broadcast_failures.push(format!(
+                    "core[{}] {account_type:?} 0: {}",
+                    hex::encode(wallet.wallet_id()),
+                    err
+                ));
+            }
         }
-        // A drain-class error is benign only when a sibling step or run
-        // has spent the coins since the amount was worked out: a fresh
-        // look must find nothing left to send. Otherwise the registry
-        // keeps the entry so a later run recovers the funds.
-        Err(err)
-            if !core_sweep_failure_keeps_entry(
-                &err,
-                core_sweep_amount(wallet).await.unwrap_or(amount),
-            ) =>
-        {
-            tracing::warn!(
-                target: "platform_wallet::e2e::cleanup",
-                wallet_id = %hex::encode(wallet.wallet_id()),
-                confirmed,
-                amount,
-                error = %err,
-                "core sweep: the coins were spent elsewhere; nothing left to send"
-            );
-            Ok(())
-        }
-        Err(err) => {
-            tracing::warn!(
-                target: "platform_wallet::e2e::cleanup",
-                wallet_id = %hex::encode(wallet.wallet_id()),
-                amount,
-                error = %err,
-                "core sweep: broadcast failed with non-drain error; entry retained"
-            );
-            report.broadcast_failures.push(format!(
-                "core[{}]: {}",
-                hex::encode(wallet.wallet_id()),
-                err
-            ));
-            Ok(())
-        }
+    }
+    Ok(())
+}
+
+/// The transaction-building preference that funds from `account_type`.
+fn account_preference(account_type: StandardAccountType) -> AccountTypePreference {
+    match account_type {
+        StandardAccountType::BIP44Account => AccountTypePreference::BIP44,
+        StandardAccountType::BIP32Account => AccountTypePreference::BIP32,
     }
 }
 
-/// What the bank can recover from `wallet`'s BIP-44 account 0, the
-/// account [`core_send`] spends: the wallet's own figure for sending
-/// its final coins to one output, net of the fee spending them costs.
-pub(crate) async fn core_sweep_amount(wallet: &Arc<PlatformWallet>) -> FrameworkResult<u64> {
+/// What the bank can recover from `wallet`'s `preference` account 0, the
+/// account [`core_send`] spends: the wallet's own figure for sending its
+/// final coins to one output, net of the fee spending them costs.
+pub(crate) async fn core_sweep_amount(
+    wallet: &Arc<PlatformWallet>,
+    preference: AccountTypePreference,
+) -> FrameworkResult<u64> {
     wallet
         .core()
-        .pooled_max_sendable(&[AccountTypePreference::BIP44], 0, None)
+        .pooled_max_sendable(&[preference], 0, None)
         .await
         .map_err(wallet_err)
+}
+
+/// Duffs in `wallet`'s `account_type` account 0 coins that pay for their
+/// own spend but are not final yet (neither confirmed nor InstantSend
+/// locked), so no sweep can spend them now.
+pub(crate) async fn core_pending_value(
+    wallet: &PlatformWallet,
+    account_type: StandardAccountType,
+) -> u64 {
+    let input_cost = core_fee(estimate_tx_size(1, 1, false) - estimate_tx_size(0, 1, false));
+    let wm = wallet.wallet_manager().read().await;
+    let Some(info) = wm.get_wallet_info(&wallet.wallet_id()) else {
+        return 0;
+    };
+    let height = info.core_wallet.last_processed_height();
+    let accounts = &info.core_wallet.accounts;
+    let account = match account_type {
+        StandardAccountType::BIP44Account => {
+            accounts.standard_bip44_accounts.get(&ChildIndex::ZERO)
+        }
+        StandardAccountType::BIP32Account => {
+            accounts.standard_bip32_accounts.get(&ChildIndex::ZERO)
+        }
+    };
+    account.map_or(0, |account| {
+        account
+            .spendable_utxos(height)
+            .iter()
+            .filter(|utxo| !(utxo.is_confirmed || utxo.is_instantlocked))
+            .map(|utxo| utxo.value())
+            .filter(|value| *value > input_cost)
+            .sum()
+    })
 }
 
 /// Whether a failed Core sweep keeps the wallet's registry entry: every
@@ -1119,11 +1295,6 @@ fn is_core_drain_class(err: &FrameworkError) -> bool {
         || s.contains("Insufficient funds")
         || s.contains("Coin selection error")
 }
-
-/// Below this confirmed balance the Core sweep does not run: a balance
-/// of a few spend fees would mostly burn as fee, and the recovered
-/// amount is meaningless.
-const CORE_SWEEP_DUST_FLOOR: u64 = 100_000;
 
 /// Consume unspent asset-lock outputs and refund their credits to the
 /// bank. Noop until the asset-lock harness is wired up.
@@ -1284,7 +1455,9 @@ mod tests {
         let fee = platform_wallet::core_fee_for_size(estimate_tx_size(1, 1, false) as u64)
             .expect("a fee");
 
-        let amount = core_sweep_amount(&wallet).await.expect("a sweep amount");
+        let amount = core_sweep_amount(&wallet, AccountTypePreference::BIP44)
+            .await
+            .expect("a sweep amount");
         assert_eq!(amount, COIN - fee);
 
         let bank = wallet
@@ -1313,11 +1486,125 @@ mod tests {
             "{}",
             short.expect_err("the flat reserve falls short")
         ));
-        let sendable_now = core_sweep_amount(&wallet).await.expect("a sweep amount");
+        let sendable_now = core_sweep_amount(&wallet, AccountTypePreference::BIP44)
+            .await
+            .expect("a sweep amount");
         assert!(core_sweep_failure_keeps_entry(&shortfall, sendable_now));
 
         let shutdown = manager.shutdown().await;
         assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
+    }
+
+    /// CR-004 leaves its change on the legacy BIP-32 account 0 and
+    /// nothing on BIP-44. The sweep plan, which teardown and the orphan
+    /// sweep both run, sends final change from BIP-32 at an amount that
+    /// builds there, and change not final yet keeps the entry.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_sweep_final_bip32_change_and_keep_the_entry_for_pending_change() {
+        use super::super::offline_core::{funded_wallet, OfflineCoin, OFFLINE_SEED};
+        use super::super::signer::SeedBackedCoreSigner;
+
+        const CHANGE: u64 = 1_440_000;
+        let change = |is_final| OfflineCoin {
+            account: StandardAccountType::BIP32Account,
+            value: CHANGE,
+            is_final,
+        };
+        let fee = core_fee(estimate_tx_size(1, 1, false));
+
+        let (manager, wallet) = funded_wallet(&[change(true)]).await;
+        let plan = CoreSweepPlan::of(&wallet).await.expect("a sweep plan");
+        assert_eq!(
+            plan,
+            CoreSweepPlan {
+                sends: vec![(StandardAccountType::BIP32Account, CHANGE - fee)],
+                pending: vec![],
+            }
+        );
+        let bank = wallet
+            .core()
+            .next_receive_address_for_account(0)
+            .await
+            .expect("an address to sweep to");
+        let signer = SeedBackedCoreSigner::new(OFFLINE_SEED, Network::Testnet);
+        let built = wallet
+            .core()
+            .finalize_transaction(
+                platform_wallet::core_transaction_builder().add_output(&bank, CHANGE - fee),
+                &[AccountTypePreference::BIP32],
+                0,
+                &signer,
+            )
+            .await
+            .expect("the BIP-32 sweep builds");
+        assert_eq!(built.transaction().output.len(), 1);
+        wallet.core().abandon_transaction(&built).await;
+        let mut report = SweepReport::default();
+        plan.retain_pending(&wallet.wallet_id(), &mut report);
+        assert!(!report.has_failures(), "{report:?}");
+        let shutdown = manager.shutdown().await;
+        assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
+
+        let (manager, wallet) = funded_wallet(&[change(false)]).await;
+        let plan = CoreSweepPlan::of(&wallet).await.expect("a sweep plan");
+        assert_eq!(
+            plan,
+            CoreSweepPlan {
+                sends: vec![],
+                pending: vec![(StandardAccountType::BIP32Account, CHANGE)],
+            }
+        );
+        let mut report = SweepReport::default();
+        plan.retain_pending(&wallet.wallet_id(), &mut report);
+        assert!(report.has_failures(), "pending change keeps the entry");
+        let shutdown = manager.shutdown().await;
+        assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
+    }
+
+    /// Proven post-quantum credits, which the harness does not spend,
+    /// keep the entry alone or beside `P2pkh` credits; the sweep gate
+    /// judges the `P2pkh` credits alone.
+    #[test]
+    fn should_keep_the_entry_for_post_quantum_credits_alone_or_mixed() {
+        const GATE: Credits = 100_000;
+        const PQ: Credits = 500_000_000;
+        assert_eq!(
+            platform_disposition(0, PQ, GATE),
+            PlatformDisposition {
+                sweep: false,
+                dust: 0,
+                unrecovered: PQ,
+            }
+        );
+        assert_eq!(
+            platform_disposition(200_000_000, PQ, GATE),
+            PlatformDisposition {
+                sweep: true,
+                dust: 0,
+                unrecovered: PQ,
+            }
+        );
+        assert_eq!(
+            platform_disposition(1_000, 0, GATE),
+            PlatformDisposition {
+                sweep: false,
+                dust: 1_000,
+                unrecovered: 0,
+            }
+        );
+        for (p2pkh, p2pqkh, kept) in [
+            (0, PQ, true),
+            (200_000_000, PQ, true),
+            (200_000_000, 0, false),
+        ] {
+            let mut report = SweepReport::default();
+            platform_disposition(p2pkh, p2pqkh, GATE).retain_unrecovered(&[7; 32], &mut report);
+            assert_eq!(
+                report.has_failures(),
+                kept,
+                "{p2pkh} P2pkh + {p2pqkh} P2pqkh"
+            );
+        }
     }
 
     /// Pin the "had_funds_to_recover vs broadcasts_succeeded"

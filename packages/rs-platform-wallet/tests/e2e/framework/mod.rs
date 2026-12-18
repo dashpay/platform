@@ -434,14 +434,15 @@ async fn setup_with_per_identity_funding_inner(
     // the address residual after registration consumes `funding_per`.
     // The fee grows with the keys the network's protocol version admits,
     // so each address gets `funding_per` plus dpp's estimate of that fee
-    // (`identity_registration_credits`), which errs high.
+    // (`prepare_identity_registration`), which errs high.
     for (identity_index, &funding_per) in funding_per_identity.iter().enumerate() {
         let identity_index = identity_index as u32;
         let funding_addr = base.test_wallet.next_unused_address().await?;
-        let bank_amount = base
+        let registration = base
             .test_wallet
-            .identity_registration_credits(funding_per, identity_index)
+            .prepare_identity_registration(funding_per, identity_index)
             .await?;
+        let bank_amount = registration.credits;
         base.ctx
             .bank()
             .fund_address(&funding_addr, bank_amount)
@@ -480,7 +481,7 @@ async fn setup_with_per_identity_funding_inner(
 
         let registered = base
             .test_wallet
-            .register_identity_from_addresses(funding_addr, funding_per, identity_index)
+            .register_identity_from_addresses(funding_addr, &registration)
             .await?;
 
         // QA-805 — registration returned `Ok` on whichever DAPI node served

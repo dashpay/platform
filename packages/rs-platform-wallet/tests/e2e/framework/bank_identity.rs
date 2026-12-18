@@ -28,7 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dash_sdk::platform::identity_keys::{look_up_identity_index, master_key_hashes};
+use dash_sdk::platform::identity_keys::{
+    look_up_identity_index, master_key_hashes, IdentityIndexLookup,
+};
 use dash_sdk::Sdk;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -244,12 +246,7 @@ pub async fn resolve_bank_identity(
 /// new identity registers and the secp256k1 one every identity registered
 /// before protocol version 16 carries (the SDK's `master_key_hashes`).
 ///
-/// Returns `Ok(Some(id))` when Drive already has an identity there
-/// (the workdir-wipe-after-prior-run case), `Ok(None)` when every hash
-/// was answered and none found one. An unanswered hash surfaces as
-/// [`FrameworkError::Bank`] — we cannot safely fall through to a fresh
-/// registration because the collision-on-register would then panic the
-/// whole suite (QA-100).
+/// Returns what [`recovered_bank_identity`] makes of the answers.
 async fn try_recover_on_chain(
     sdk: &Sdk,
     seed: &[u8; 64],
@@ -260,16 +257,24 @@ async fn try_recover_on_chain(
             "deriving the bank identity's MASTER key hashes for recovery: {err}"
         ))
     })?;
-    let lookup = look_up_identity_index(sdk, &hashes).await;
-    if let Some(found) = lookup.found.first() {
-        return Ok(Some(found.identity.id()));
-    }
-    match lookup.unanswered.first() {
-        None => Ok(None),
-        Some((key_type, err)) => Err(FrameworkError::Bank(format!(
+    recovered_bank_identity(&look_up_identity_index(sdk, &hashes).await)
+}
+
+/// The bank identity `lookup` recovers once every hash was answered: the
+/// first one found, in the SDK's order of the hashes, which puts the type a
+/// new identity registers first (the workdir-wipe-after-prior-run case), or
+/// `None` when none found one. An unanswered hash is a
+/// [`FrameworkError::Bank`] even beside a match, since it may hold the
+/// identity the SDK prefers; nor can it fall through to a fresh
+/// registration, whose collision-on-register would panic the whole suite
+/// (QA-100).
+fn recovered_bank_identity(lookup: &IdentityIndexLookup) -> FrameworkResult<Option<Identifier>> {
+    if let Some((key_type, err)) = lookup.unanswered.first() {
+        return Err(FrameworkError::Bank(format!(
             "looking up the bank identity by its {key_type} MASTER key hash for recovery: {err}"
-        ))),
+        )));
     }
+    Ok(lookup.found.first().map(|found| found.identity.id()))
 }
 
 /// Register a fresh bank identity from the bank's primary receive
@@ -595,6 +600,57 @@ pub fn persisted_path(workdir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lookup of the bank's identity index recovers its identity only once every hash was
+    /// answered: the first found, in the SDK's order, or none on a complete miss.
+    #[test]
+    fn should_recover_the_bank_identity_only_from_a_complete_lookup() {
+        use dash_sdk::platform::identity_keys::IdentityFoundByMasterKey;
+        use dpp::identity::KeyType;
+
+        let found = |key_type, id: u8| IdentityFoundByMasterKey {
+            key_type,
+            identity: Identity::V0(IdentityV0 {
+                id: Identifier::from([id; 32]),
+                public_keys: BTreeMap::new(),
+                balance: 0,
+                revision: 0,
+            }),
+            metadata: Default::default(),
+        };
+        let unanswered = || {
+            vec![(
+                KeyType::ML_DSA_65_ECDSA_P384,
+                dash_sdk::Error::Generic("no answer".into()),
+            )]
+        };
+        let lookup = |found, unanswered| IdentityIndexLookup { found, unanswered };
+
+        let partial = lookup(vec![found(KeyType::ECDSA_SECP256K1, 2)], unanswered());
+        assert!(matches!(
+            recovered_bank_identity(&partial),
+            Err(FrameworkError::Bank(_))
+        ));
+        assert!(matches!(
+            recovered_bank_identity(&lookup(vec![], unanswered())),
+            Err(FrameworkError::Bank(_))
+        ));
+        assert_eq!(
+            recovered_bank_identity(&lookup(vec![], vec![])).expect("a complete miss"),
+            None
+        );
+        let both = lookup(
+            vec![
+                found(KeyType::ML_DSA_65_ECDSA_P384, 1),
+                found(KeyType::ECDSA_SECP256K1, 2),
+            ],
+            vec![],
+        );
+        assert_eq!(
+            recovered_bank_identity(&both).expect("complete matches"),
+            Some(Identifier::from([1; 32]))
+        );
+    }
 
     #[test]
     fn self_fund_triggers_only_strictly_below_floor() {

@@ -112,11 +112,12 @@ async fn id_002b_asset_lock_funded_top_up() {
     // doesn't care HOW the identity was created — only that there is
     // one to top up. Address-funded is faster and cheaper than asset
     // lock for this purpose, and is what `id_002` already uses.
-    let registration_funding_credits = s
+    let registration = s
         .test_wallet
-        .identity_registration_credits(REGISTRATION_FUNDING, IDENTITY_INDEX)
+        .prepare_identity_registration(REGISTRATION_FUNDING, IDENTITY_INDEX)
         .await
         .expect("registration funding");
+    let registration_funding_credits = registration.credits;
     let register_addr = s
         .test_wallet
         .next_unused_address()
@@ -147,7 +148,7 @@ async fn id_002b_asset_lock_funded_top_up() {
 
     let registered = s
         .test_wallet
-        .register_identity_from_addresses(register_addr, REGISTRATION_FUNDING, IDENTITY_INDEX)
+        .register_identity_from_addresses(register_addr, &registration)
         .await
         .expect("register_identity_from_addresses");
     let identity_id = registered.id;

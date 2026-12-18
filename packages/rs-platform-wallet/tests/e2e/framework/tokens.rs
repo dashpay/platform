@@ -18,7 +18,9 @@
 //!
 //! Editorial notes:
 //! - `register_token_contract_via_sdk` signs with the
-//!   [`RegisteredIdentity::high_key`] (HIGH, KeyID 1).
+//!   [`RegisteredIdentity::high_key`] (AUTHENTICATION + HIGH, picked by
+//!   role: its key id differs between the classical and the
+//!   post-quantum key set, chosen by the network's protocol version).
 //!   `DataContractCreateTransitionV0::security_level_requirement`
 //!   accepts only CRITICAL or HIGH (see
 //!   `rs-dpp/.../data_contract_create_transition/v0/identity_signed.rs`),
@@ -26,8 +28,9 @@
 //!   `InvalidSignaturePublicKeySecurityLevelError` at chain validation.
 //! - All token-batch state transitions (`mint_to` and the per-case
 //!   `token_*` calls in TK-NNN) MUST sign with
-//!   [`RegisteredIdentity::critical_key`] (AUTHENTICATION + CRITICAL,
-//!   KeyID 3). `TokenBaseTransition`'s
+//!   [`RegisteredIdentity::critical_key`] (AUTHENTICATION + CRITICAL, no
+//!   contract bounds, picked by role, never the TRANSFER key, which is
+//!   CRITICAL too). `TokenBaseTransition`'s
 //!   `IdentitySignedV0::security_level_requirement` returns only
 //!   `vec![SecurityLevel::CRITICAL]`; HIGH or MASTER yields
 //!   `InvalidSignaturePublicKeySecurityLevelError` at chain validation.
@@ -1110,9 +1113,10 @@ pub async fn register_extra_identity(
     // already consumed. Slot collisions would surface at registration.
     let next_index = setup.setup_guard.identities.len() as u32;
 
-    let funding_credits = test_wallet
-        .identity_registration_credits(funding, next_index)
+    let registration = test_wallet
+        .prepare_identity_registration(funding, next_index)
         .await?;
+    let funding_credits = registration.credits;
     let funding_addr = test_wallet.next_unused_address().await?;
     ctx.bank()
         .fund_address(&funding_addr, funding_credits)
@@ -1126,7 +1130,7 @@ pub async fn register_extra_identity(
     .await?;
 
     let registered = test_wallet
-        .register_identity_from_addresses(funding_addr, funding, next_index)
+        .register_identity_from_addresses(funding_addr, &registration)
         .await?;
 
     // Keep wallet caches consistent — `register_from_addresses`

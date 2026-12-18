@@ -57,11 +57,12 @@ async fn id_005_identity_to_addresses_transfer() {
 
     // Bank-funded credits: REGISTRATION_FUNDING plus the estimated
     // chain-time IdentityCreateFromAddresses fee.
-    let funding_credits = s
+    let registration = s
         .test_wallet
-        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .prepare_identity_registration(REGISTRATION_FUNDING, 0)
         .await
         .expect("registration funding");
+    let funding_credits = registration.credits;
     let funding_addr = s
         .test_wallet
         .next_unused_address()
@@ -102,7 +103,7 @@ async fn id_005_identity_to_addresses_transfer() {
 
     let registered = s
         .test_wallet
-        .register_identity_from_addresses(funding_addr, REGISTRATION_FUNDING, 0)
+        .register_identity_from_addresses(funding_addr, &registration)
         .await
         .expect("register_identity_from_addresses");
 

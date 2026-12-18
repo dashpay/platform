@@ -46,10 +46,15 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{Identity, Purpose, SecurityLevel};
 use dpp::version::PlatformVersion;
 use key_wallet::wallet::managed_wallet_info::fee::estimate_tx_size;
-use key_wallet::wallet::managed_wallet_info::transaction_builder::MAX_STANDARD_ASSET_LOCK_SIZE;
+use key_wallet::wallet::managed_wallet_info::transaction_builder::{
+    MAX_STANDARD_ASSET_LOCK_INPUTS, MAX_STANDARD_ASSET_LOCK_SIZE,
+};
+use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::ChildIndex;
 use platform_wallet::{PlatformWallet, ASSET_LOCK_FUNDING_SOURCES};
 
-use super::bank::{core_fee, core_top_up, BankWallet};
+use super::bank::{core_fee, BankWallet};
 use super::bank_identity::BankIdentity;
 use super::config::Config;
 use super::signer::{added_identity_key, SeedBackedCoreSigner};
@@ -854,17 +859,65 @@ pub(crate) async fn asset_lock_top_up(
     wallet: &PlatformWallet,
     lock_duff: u64,
 ) -> FrameworkResult<Option<u64>> {
-    let sendable = wallet
-        .core()
-        .pooled_max_sendable(&ASSET_LOCK_FUNDING_SOURCES, DEFAULT_ACCOUNT_INDEX_PUB, None)
-        .await
-        .map_err(|err| FrameworkError::Wallet(err.to_string()))?;
-    let lock_overhead = asset_lock_fee(0, false) - core_fee(estimate_tx_size(0, 1, false));
-    Ok(core_top_up(
-        sendable.saturating_sub(lock_overhead),
+    Ok(asset_lock_coin_top_up(
+        &asset_lock_coin_values(wallet).await?,
         lock_duff,
-        asset_lock_fee(1, false),
     ))
+}
+
+/// The values of `wallet`'s final coins an asset lock may spend, largest
+/// first: those of [`ASSET_LOCK_FUNDING_SOURCES`] worth more than the fee
+/// of spending them, as the wallet's `pooled_max_sendable` counts them.
+async fn asset_lock_coin_values(wallet: &PlatformWallet) -> FrameworkResult<Vec<u64>> {
+    let input_cost = asset_lock_fee(1, false) - asset_lock_fee(0, false);
+    let index = ChildIndex::new(DEFAULT_ACCOUNT_INDEX_PUB)
+        .map_err(|err| FrameworkError::Wallet(format!("asset-lock funding account: {err}")))?;
+    let wm = wallet.wallet_manager().read().await;
+    let info = wm.get_wallet_info(&wallet.wallet_id()).ok_or_else(|| {
+        FrameworkError::Wallet("wallet missing from manager for asset-lock funding".into())
+    })?;
+    let height = info.core_wallet.last_processed_height();
+    let accounts = &info.core_wallet.accounts;
+    let funding = ASSET_LOCK_FUNDING_SOURCES
+        .iter()
+        .filter_map(|source| source.account_type(index))
+        .filter_map(|account_type| accounts.funds_account(&account_type))
+        .chain(
+            ASSET_LOCK_FUNDING_SOURCES
+                .contains(&AccountTypePreference::AllDashpayReceivingFunds)
+                .then(|| accounts.dashpay_receival_accounts.values())
+                .into_iter()
+                .flatten(),
+        );
+    let mut values: Vec<u64> = funding
+        .flat_map(|account| account.spendable_utxos(height))
+        .filter(|utxo| utxo.is_confirmed || utxo.is_instantlocked)
+        .map(|utxo| utxo.value())
+        .filter(|value| *value > input_cost)
+        .collect();
+    values.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(values)
+}
+
+/// The smallest single coin that lets coins of `values` (largest first)
+/// fund an asset lock of `lock_duff` without change, within key-wallet's
+/// [`MAX_STANDARD_ASSET_LOCK_INPUTS`]: the lock and the fee of the largest
+/// coins the cap admits, less what those coins bring, plus the fee of the
+/// new coin, plus the net value of the smallest of them when the new coin
+/// takes its place under a full cap. `None` when the coins already can.
+fn asset_lock_coin_top_up(values: &[u64], lock_duff: u64) -> Option<u64> {
+    let base_fee = asset_lock_fee(0, false);
+    let input_cost = asset_lock_fee(1, false) - base_fee;
+    let used = &values[..values.len().min(MAX_STANDARD_ASSET_LOCK_INPUTS)];
+    let net: u64 = used.iter().map(|value| value - input_cost).sum();
+    if net.saturating_sub(base_fee) >= lock_duff {
+        return None;
+    }
+    let displaced = match used.last() {
+        Some(smallest) if used.len() == MAX_STANDARD_ASSET_LOCK_INPUTS => smallest - input_cost,
+        _ => 0,
+    };
+    Some(lock_duff + base_fee + input_cost + displaced - net)
 }
 
 /// The most Core duffs the asset lock `tx` of `lock_duff` takes from the
@@ -968,6 +1021,51 @@ async fn shielded_is_ready(_bank: &BankWallet) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// key-wallet builds an asset lock from at most 100 inputs. With 100 or 101 equal final
+    /// coins that only past the cap would cover the lock, the preflight reports a top-up, the
+    /// reported coin builds the lock, and one duff less does not.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_size_the_asset_lock_top_up_within_the_input_cap() {
+        use super::super::offline_core::{funded_bip44_wallet, OFFLINE_SEED};
+        use key_wallet::Network;
+        use platform_wallet::AssetLockFundingType;
+
+        const COIN: u64 = 24_800;
+        const LOCK: u64 = 1_000_000;
+        /// The preflight's top-up for `coins`, and whether the lock builds from them.
+        async fn lock_from(coins: &[u64]) -> (Option<u64>, bool) {
+            let (manager, wallet) = funded_bip44_wallet(coins).await;
+            let top_up = asset_lock_top_up(&wallet, LOCK).await.expect("a top-up");
+            let signer = SeedBackedCoreSigner::new(OFFLINE_SEED, Network::Testnet);
+            let built = wallet
+                .asset_locks()
+                .build_asset_lock_transaction(
+                    LOCK,
+                    0,
+                    AssetLockFundingType::AssetLockAddressTopUp,
+                    0,
+                    &signer,
+                )
+                .await;
+            let shutdown = manager.shutdown().await;
+            assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
+            (top_up, built.is_ok())
+        }
+
+        for count in [100, 101] {
+            let coins = vec![COIN; count];
+            let (Some(top_up), false) = lock_from(&coins).await else {
+                panic!("{count} coins of {COIN} duffs cannot fund the lock within the cap");
+            };
+            let (None, true) = lock_from(&[coins.clone(), vec![top_up]].concat()).await else {
+                panic!("the reported {top_up}-duff coin funds the lock beside {count} coins");
+            };
+            let (Some(_), false) = lock_from(&[coins, vec![top_up - 1]].concat()).await else {
+                panic!("one duff less than the reported coin does not fund the lock");
+            };
+        }
+    }
 
     /// Pin the CREDITS_PER_DUFF constant — getting this wrong silently
     /// converts 1 DASH into either 1000 DASH or 0.001 DASH downstream.

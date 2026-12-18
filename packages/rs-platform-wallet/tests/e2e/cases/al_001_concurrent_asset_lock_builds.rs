@@ -239,11 +239,12 @@ async fn al_001_concurrent_asset_lock_builds() {
     let mut pre_balances: Vec<u64> = Vec::with_capacity(N);
     for i in 0..N {
         let identity_index = i as u32;
-        let registration_funding_credits = s
+        let registration = s
             .test_wallet
-            .identity_registration_credits(REGISTRATION_FUNDING, identity_index)
+            .prepare_identity_registration(REGISTRATION_FUNDING, identity_index)
             .await
             .expect("registration funding");
+        let registration_funding_credits = registration.credits;
         let funding_addr = s
             .test_wallet
             .next_unused_address()
@@ -275,7 +276,7 @@ async fn al_001_concurrent_asset_lock_builds() {
 
         let registered = s
             .test_wallet
-            .register_identity_from_addresses(funding_addr, REGISTRATION_FUNDING, identity_index)
+            .register_identity_from_addresses(funding_addr, &registration)
             .await
             .expect("register_identity_from_addresses");
 

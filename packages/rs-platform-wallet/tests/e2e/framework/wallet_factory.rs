@@ -18,6 +18,7 @@ use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, Identifier};
 use dpp::version::PlatformVersion;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
+use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::{
     PlatformPaymentAccountSpec, WalletAccountCreationOptions,
@@ -34,7 +35,7 @@ use simple_signer::signer::SimpleSigner;
 
 use super::harness::E2eContext;
 use super::registry::{EntryStatus, PersistentTestWalletRegistry, RegistryEntry, WalletSeedHash};
-use super::signer::{fresh_identity_keys, SeedBackedIdentitySigner};
+use super::signer::{fresh_identity_keys, FreshIdentityKeys, SeedBackedIdentitySigner};
 use super::wait::wait_for_identity_balance;
 use super::wait_hub::WaitEventHub;
 use super::{make_platform_signer, FrameworkError, FrameworkResult};
@@ -221,7 +222,14 @@ impl TestWallet {
         target: &dashcore::Address,
         amount: u64,
     ) -> FrameworkResult<dashcore::Txid> {
-        super::bank::core_send(&self.wallet, &self.seed_bytes, target, amount).await
+        super::bank::core_send(
+            &self.wallet,
+            &self.seed_bytes,
+            StandardAccountType::BIP44Account,
+            target,
+            amount,
+        )
+        .await
     }
 
     /// Transfer credits to one or more outputs. Auto-selects inputs
@@ -408,21 +416,26 @@ impl TestWallet {
         self.wallet.sdk().network
     }
 
-    /// Credits to fund an address with so that registering identity
-    /// `identity_index` from it with `funding` also clears the create's
-    /// fee, which the network charges to the address's residual: the fee
-    /// of the keys [`Self::register_identity_from_addresses`] registers at
-    /// the network's protocol version
+    /// Price the registration of identity `identity_index` with `funding`
+    /// before its funding address is funded: the keys the base wallet
+    /// gives a new identity at the network's protocol version
+    /// ([`fresh_identity_keys`]: classical below 16, post-quantum from
+    /// 16) and the credits that also clear the create's fee, which the
+    /// network charges to the address's residual
     /// ([`super::signer::FreshIdentityKeys::address_registration_fee`]).
-    pub async fn identity_registration_credits(
+    pub async fn prepare_identity_registration(
         &self,
         funding: Credits,
         identity_index: u32,
-    ) -> FrameworkResult<Credits> {
-        let fee = fresh_identity_keys(self.wallet.sdk(), &self.seed_bytes, identity_index)
-            .await?
-            .address_registration_fee()?;
-        Ok(funding.saturating_add(fee))
+    ) -> FrameworkResult<IdentityRegistration> {
+        let keys = fresh_identity_keys(self.wallet.sdk(), &self.seed_bytes, identity_index).await?;
+        let credits = funding.saturating_add(keys.address_registration_fee()?);
+        Ok(IdentityRegistration {
+            identity_index,
+            funding,
+            keys,
+            credits,
+        })
     }
 
     /// Register a new identity, funded entirely from this wallet's
@@ -430,14 +443,16 @@ impl TestWallet {
     ///
     /// The helper:
     /// 1. Accepts a caller-provided `funding_address` (the caller is
-    ///    responsible for funding it — typically via
-    ///    `bank.fund_address` + [`super::wait::wait_for_balance`]
-    ///    before this call). No pre-check is performed; passing an
-    ///    under-funded address surfaces as a registration failure
-    ///    downstream rather than a clear error here.
-    /// 2. Takes the keys the base wallet gives a new identity at the
-    ///    network's protocol version ([`fresh_identity_keys`]: classical
-    ///    below 16, post-quantum from 16) and picks the four roles the
+    ///    responsible for funding it with `registration.credits` —
+    ///    typically via `bank.fund_address` +
+    ///    [`super::wait::wait_for_balance`] before this call). No
+    ///    balance pre-check is performed; passing an under-funded
+    ///    address surfaces as a registration failure downstream rather
+    ///    than a clear error here.
+    /// 2. Refuses the registration when the network's protocol version
+    ///    is no longer the one `registration` was priced at, since its
+    ///    keys and fee would no longer be the network's. Otherwise it
+    ///    submits `registration.keys` and picks the four roles the
     ///    tests sign with by purpose and security level: MASTER, HIGH,
     ///    TRANSFER (DPP requires it for credit transfers; without it
     ///    id_003 / id_005 / id-sweep fail with "no transfer public key")
@@ -454,9 +469,29 @@ impl TestWallet {
     pub async fn register_identity_from_addresses(
         &self,
         funding_address: PlatformAddress,
-        funding: Credits,
-        identity_index: u32,
+        registration: &IdentityRegistration,
     ) -> FrameworkResult<RegisteredIdentity> {
+        let IdentityRegistration {
+            identity_index,
+            funding,
+            keys: ref fresh,
+            ..
+        } = *registration;
+        let network_version = self
+            .wallet
+            .sdk()
+            .network_protocol_version_now()
+            .await
+            .map_err(|err| {
+                FrameworkError::Wallet(format!("the network's protocol version: {err}"))
+            })?;
+        if network_version != fresh.network_version {
+            return Err(FrameworkError::Wallet(format!(
+                "the network moved from protocol version {} to {network_version} after identity \
+                 index {identity_index} was priced for registration: prepare and fund it again",
+                fresh.network_version
+            )));
+        }
         let network = self.network();
         let identity_signer = Arc::new(SeedBackedIdentitySigner::new(
             &self.seed_bytes,
@@ -464,8 +499,6 @@ impl TestWallet {
             identity_index,
         )?);
 
-        let fresh =
-            fresh_identity_keys(self.wallet.sdk(), &self.seed_bytes, identity_index).await?;
         let master_key = fresh.role(Purpose::AUTHENTICATION, SecurityLevel::MASTER)?;
         let high_key = fresh.role(Purpose::AUTHENTICATION, SecurityLevel::HIGH)?;
         let transfer_key = fresh.role(Purpose::TRANSFER, SecurityLevel::CRITICAL)?;
@@ -476,7 +509,7 @@ impl TestWallet {
         // it to `Identifier::default()` per the wallet API contract.
         let placeholder = Identity::V0(IdentityV0 {
             id: Identifier::default(),
-            public_keys: fresh.keys,
+            public_keys: fresh.keys.clone(),
             balance: 0,
             revision: 0,
         });
@@ -677,6 +710,22 @@ const DEFAULT_IDENTITY_VISIBILITY_TIMEOUT: Duration = Duration::from_secs(30);
 /// `Elapsed`. The dropped sweep registers as a best-effort failure;
 /// next-run [`super::cleanup::sweep_orphans`] retries.
 const DROP_SWEEP_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// An identity registration priced before its funding address is funded
+/// ([`TestWallet::prepare_identity_registration`]).
+#[derive(Clone, Debug)]
+pub struct IdentityRegistration {
+    /// The DIP-9 identity index the keys are derived at.
+    pub identity_index: u32,
+    /// Credits the identity is created with.
+    pub funding: Credits,
+    /// The keys the registration submits, picked at the network's
+    /// protocol version when it was priced.
+    pub keys: FreshIdentityKeys,
+    /// Credits to fund the address with: `funding` plus the create's
+    /// estimated fee for [`Self::keys`].
+    pub credits: Credits,
+}
 
 /// A registered identity returned by
 /// [`TestWallet::register_identity_from_addresses`].
@@ -1219,6 +1268,54 @@ async fn consume_platform_address_index_zero(wallet: &Arc<PlatformWallet>) -> Fr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A registration priced at one protocol version submits the keys and covers the fee of
+    /// that version only: once the network moves on, registering it is refused before
+    /// anything is signed or sent.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_refuse_a_registration_priced_before_the_network_moved() {
+        use super::super::offline_core::offline_manager;
+        use dpp::version::PlatformVersion;
+
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::get(16).expect("a known version"))
+            .build()
+            .expect("a mock SDK");
+        sdk.mock_verified_protocol_version(15)
+            .expect("a mock network version");
+        let manager = Arc::new(offline_manager(sdk.clone()));
+        let test_wallet = TestWallet::create(
+            &manager,
+            [43u8; 64],
+            Network::Testnet,
+            Arc::new(WaitEventHub::new()),
+        )
+        .await
+        .expect("an offline test wallet");
+        let registration = test_wallet
+            .prepare_identity_registration(100_000_000, 0)
+            .await
+            .expect("a registration priced at 15");
+        assert_eq!(registration.keys.network_version, 15);
+
+        sdk.mock_verified_protocol_version(16)
+            .expect("the network moves to 16");
+        let Err(refused) = test_wallet
+            .register_identity_from_addresses(PlatformAddress::P2pkh([9; 20]), &registration)
+            .await
+        else {
+            panic!("a registration priced at 15 is refused at 16");
+        };
+        assert!(
+            refused
+                .to_string()
+                .contains("moved from protocol version 15 to 16"),
+            "{refused}"
+        );
+        let shutdown = manager.shutdown().await;
+        assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
+    }
 
     /// Drift guard: our pinned defaults must match `PlatformPaymentAccountSpec::default()`.
     /// If `key_wallet` ever changes its canonical defaults, this test fires.

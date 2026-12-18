@@ -17,7 +17,7 @@
 //!
 //! Editorial note: the owner mint and both transfers sign with
 //! [`RegisteredIdentity::critical_key`] (AUTHENTICATION + CRITICAL,
-//! KeyID 3), matching `tokens::mint_to`. `TokenBaseTransition`'s
+//! picked by role), matching `tokens::mint_to`. `TokenBaseTransition`'s
 //! `IdentitySignedV0::security_level_requirement` returns only
 //! `vec![SecurityLevel::CRITICAL]`; signing with HIGH yields
 //! `InvalidSignaturePublicKeySecurityLevelError` at chain validation.

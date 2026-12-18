@@ -924,7 +924,14 @@ impl BankWallet {
             )));
         }
 
-        let txid = core_send(&self.wallet, &self.seed_bytes, target, duffs).await?;
+        let txid = core_send(
+            &self.wallet,
+            &self.seed_bytes,
+            StandardAccountType::BIP44Account,
+            target,
+            duffs,
+        )
+        .await?;
         tracing::info!(
             target: "platform_wallet::e2e::bank",
             %txid,
@@ -1022,7 +1029,7 @@ fn is_nonce_class_error(err: &PlatformWalletError) -> bool {
 }
 
 /// Build, sign, and broadcast a Core (Layer-1) transaction sending
-/// `duffs` from `wallet`'s BIP-44 account 0 to `target`.
+/// `duffs` from `wallet`'s `account_type` account 0 to `target`.
 ///
 /// Free function so both [`BankWallet::send_core_to`] and the
 /// `cleanup::sweep_core_addresses` test-wallet sweep can share the
@@ -1034,20 +1041,15 @@ fn is_nonce_class_error(err: &PlatformWalletError) -> bool {
 pub(super) async fn core_send(
     wallet: &Arc<PlatformWallet>,
     seed: &[u8; 64],
+    account_type: StandardAccountType,
     target: &dashcore::Address,
     duffs: u64,
 ) -> FrameworkResult<dashcore::Txid> {
     let outputs = vec![(target.clone(), duffs)];
     let signer = super::signer::SeedBackedCoreSigner::new(*seed, wallet.core().network());
-    let tx = core_send_from_account(
-        wallet,
-        StandardAccountType::BIP44Account,
-        0,
-        outputs,
-        &signer,
-    )
-    .await
-    .map_err(wallet_err)?;
+    let tx = core_send_from_account(wallet, account_type, 0, outputs, &signer)
+        .await
+        .map_err(wallet_err)?;
     Ok(tx.txid())
 }
 

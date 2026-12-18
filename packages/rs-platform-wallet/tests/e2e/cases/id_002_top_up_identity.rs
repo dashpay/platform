@@ -33,7 +33,7 @@ use crate::framework::wait::{
 // sweep transfer fee (~6.5M per `state_transition_min_fees`).
 // The register address gets REGISTRATION_FUNDING plus the estimated
 // chain-time IdentityCreateFromAddresses fee
-// (`identity_registration_credits`).
+// (`prepare_identity_registration`).
 const REGISTRATION_FUNDING: u64 = 100_000_000;
 
 // TOP_UP_FUNDING_CREDITS: TOP_UP_AMOUNT + 15M headroom — the
@@ -66,11 +66,12 @@ async fn id_002_top_up_identity_from_addresses() {
 
     let s = setup().await.expect("e2e setup failed");
 
-    let register_funding_credits = s
+    let registration = s
         .test_wallet
-        .identity_registration_credits(REGISTRATION_FUNDING, 0)
+        .prepare_identity_registration(REGISTRATION_FUNDING, 0)
         .await
         .expect("registration funding");
+    let register_funding_credits = registration.credits;
     let register_addr = s
         .test_wallet
         .next_unused_address()
@@ -105,7 +106,7 @@ async fn id_002_top_up_identity_from_addresses() {
 
     let registered = s
         .test_wallet
-        .register_identity_from_addresses(register_addr, REGISTRATION_FUNDING, 0)
+        .register_identity_from_addresses(register_addr, &registration)
         .await
         .expect("register_identity_from_addresses");
 
