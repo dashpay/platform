@@ -1092,10 +1092,11 @@ public enum PlatformWalletError: LocalizedError {
     /// Code 93: an asset lock was built but its row could not be stored, so it
     /// was removed with its inputs released before anything was sent. Nothing
     /// was paid, and a new call cannot pay twice; `payment?.isRetryable` says
-    /// whether the store's failure was transient or a permanent refusal. The
-    /// external identity top-up reports no outpoint for it, but an outpoint an
-    /// operation already reported (a build callback, as the CoinJoin drain's)
-    /// names the abandoned lock: never resume it.
+    /// whether the store's failure was transient or a permanent refusal. An
+    /// outpoint an operation already reported at build time (the external
+    /// identity top-up's `onAssetLockBuilt`, the CoinJoin drain's build
+    /// callback) names the abandoned lock: drop the record and never resume
+    /// it. The external top-up reports no outpoint for it after the call.
     case assetLockAbandonedBeforeSend(String, payment: PlatformPaymentClass? = nil)
     /// The asset lock cannot be used yet: its transaction has not reached the
     /// queried node, or it needs a ChainLock proof and is not chain-locked
