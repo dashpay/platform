@@ -288,6 +288,7 @@ describe('Verified state transition waits', () => {
           try {
             expect(error.message.startsWith('Failed to wait for state transition result:'))
               .to.equal(method === 'broadcastAndWait');
+            expect(error.isRetriable).to.equal(false);
             if (paid) {
               expect(error.kind).to.equal(sdk.WasmSdkErrorKind.StateTransitionBroadcastError);
               expect(error.code).to.equal(10431);

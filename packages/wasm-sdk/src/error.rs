@@ -91,8 +91,7 @@ impl WasmSdkError {
     pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
         let cause = match error {
             SdkError::StateTransitionResultUnconfirmed(cause) => *cause,
-            error @ (SdkError::StateTransitionBroadcastError(_)
-            | SdkError::ExecutionNotProved(_)) => error,
+            error @ SdkError::StateTransitionBroadcastError(_) => error,
             error => return Self::with_context("Failed to broadcast", error),
         };
         let mut error = Self::with_context(

@@ -427,10 +427,10 @@ impl BroadcastStateTransition for StateTransition {
             .wait_verified(sdk, settings, policy)
             .await
             .map_err(|error| {
-                // A strict V1 wait only reports a refusal after verifying its receipt.
-                // Keep transport, proof and unsigned V0 failures unconfirmed.
+                // Only a verified paid refusal settles a failed strict V1 wait.
+                // Missing execution evidence leaves the submission unconfirmed.
                 match error {
-                    Error::StateTransitionBroadcastError(_) | Error::ExecutionNotProved(_)
+                    Error::StateTransitionBroadcastError(_)
                         if policy.v1 && require == ExecutionProved =>
                     {
                         error
@@ -717,20 +717,30 @@ impl MockDashPlatformSdk {
         snapshot: Option<StateTransitionProofOutcome>,
     ) -> Result<(), Error> {
         let submission = TransitionSubmission::for_legacy_wait(transition)?;
-        let metadata = match &response.version {
-            Some(wait_for_state_transition_result_response::Version::V1(wait)) => {
-                wait.metadata.clone()
+        let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &response.version
+        else {
+            return Err(Error::Config("expected a V1 batch wait response".into()));
+        };
+        let snapshot = match (snapshot, &wait.metadata) {
+            (snapshot, Some(metadata)) => snapshot.map(|state| (state, metadata.clone())),
+            (None, None)
+                if matches!(
+                    wait.result,
+                    Some(wait_for_state_transition_result_response_v1::Result::Error(
+                        _
+                    ))
+                ) =>
+            {
+                None
             }
-            _ => None,
-        }
-        .ok_or_else(|| Error::Config("expected V1 batch snapshot metadata".into()))?;
+            _ => return Err(Error::Config("expected V1 batch snapshot metadata".into())),
+        };
         self.expect_request(submission.request(), BroadcastStateTransitionResponse {})
             .await?;
         self.expect_request(&submission.wait_request_v1(), response)
             .await?;
         if let Some(snapshot) = snapshot {
-            self.batch_snapshots
-                .insert(submission.id(), (snapshot, metadata));
+            self.batch_snapshots.insert(submission.id(), snapshot);
         }
         Ok(())
     }

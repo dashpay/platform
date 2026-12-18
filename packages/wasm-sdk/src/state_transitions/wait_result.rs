@@ -216,6 +216,7 @@ mod tests {
         BatchItemKind, BatchItemResult, BatchRefusal, CellState, StateCell, StateKey, StateValue,
         VerifiedBatchFinalState,
     };
+    use dash_sdk::Error as SdkError;
     use wasm_dpp2::state_transitions::proof_result::BatchItemResultWasm;
 
     #[cfg(target_arch = "wasm32")]
@@ -319,7 +320,12 @@ mod tests {
     fn should_keep_strict_wait_errors_typed_after_broadcast() {
         for evidence in [None, Some(receipt(10431))] {
             let error = batch_wait(evidence).require_execution_proved().unwrap_err();
-            let error = WasmSdkError::broadcast_and_wait(error);
+            let error = WasmSdkError::broadcast_and_wait(
+                SdkError::StateTransitionResultUnconfirmed(Box::new(error)),
+            );
+            assert!(error
+                .message()
+                .starts_with("Failed to wait for state transition result:"));
             assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
             assert_eq!(error.code(), -1);
             assert!(!error.is_retriable());

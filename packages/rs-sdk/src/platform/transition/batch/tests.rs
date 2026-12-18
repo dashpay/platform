@@ -457,6 +457,22 @@ async fn should_price_the_chosen_form() {
     );
 }
 
+fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {
+    assert_eq!(
+        error.is_state_transition_result_unconfirmed(),
+        combined,
+        "{error:?}"
+    );
+    let cause = match error {
+        Error::StateTransitionResultUnconfirmed(inner) => inner.as_ref(),
+        error => error,
+    };
+    let Error::ExecutionNotProved(message) = cause else {
+        panic!("expected missing execution evidence, got {cause:?}");
+    };
+    message
+}
+
 #[test_case::test_case(true; "verified paid refusal")]
 #[test_case::test_case(false; "unverified node hint")]
 #[tokio::test]
@@ -493,11 +509,9 @@ async fn should_require_a_paid_receipt_for_refusal_from_both_strict_batch_waits(
                 Some(&BatchDocumentEraseError::new(1).into())
             );
         } else {
-            assert!(
-                matches!(&error, Error::ExecutionNotProved(message)
-                if message.contains("10431") && message.contains("unverified node hint: node hint")),
-                "{error:?}"
-            );
+            let message = assert_execution_not_proved(&error, combined);
+            assert!(message.contains("10431"));
+            assert!(message.contains("unverified node hint: node hint"));
             assert!(error.consensus_error().is_none());
         }
         assert_eq!(
@@ -1228,6 +1242,44 @@ async fn wait_for_snapshot(
 }
 
 #[tokio::test]
+async fn should_allow_missing_batch_metadata_only_for_errors_without_a_snapshot() {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let version = version();
+    let mut intent = two(u64::MAX)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let attempt = &intent.attempts()[0];
+    let st = attempt.transition();
+    let error = refusal(attempt, true);
+    assert!(error.metadata.is_none());
+    let proof = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitResult::Proof(Default::default())),
+        ..Default::default()
+    };
+    let outcome = StateTransitionProofOutcome::affected_state(
+        StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
+    );
+    let mut mock_sdk = sdk.clone();
+    let mut mock = mock_sdk.mock();
+    assert!(matches!(
+        mock.expect_batch_wait(st, proof.into(), None).await,
+        Err(Error::Config(_))
+    ));
+    assert!(matches!(
+        mock.expect_batch_wait(st, error.clone().into(), Some(outcome))
+            .await,
+        Err(Error::Config(_))
+    ));
+    mock.expect_batch_wait(st, error.into(), None)
+        .await
+        .unwrap();
+    drop(mock);
+    assert!(matches!(intent.wait().await, Err(BatchError::Refused(r)) if r.proved_included_paid()));
+}
+
+#[tokio::test]
 async fn should_return_a_single_item_outcome_from_the_latest_attempt() {
     let sdk = sdk(0).await;
     let (key, signer) = signer();
@@ -1319,7 +1371,7 @@ async fn should_require_a_verified_success_receipt_for_a_strict_batch_snapshot()
                     StateTransitionProofResult::VerifiedBatchFinalState(snapshot())
                 );
             } else {
-                assert!(matches!(result, Err(Error::ExecutionNotProved(_))));
+                assert_execution_not_proved(&result.unwrap_err(), combined);
             }
         }
     }
