@@ -16,65 +16,108 @@ class ErrorInfoTest {
     @Test
     fun shouldPassAWalletErrorOnAsRustReportedIt() {
         val maybeSent = wallet(18, "spend unconfirmed", delivery = MAYBE_SENT, retryable = false)
-        assertEquals(ErrorInfo("wallet", 18, "maybeSent", false, "spend unconfirmed"), ErrorInfo.of(maybeSent))
+        assertEquals(
+            ErrorInfo("wallet", 18, null, null, "maybeSent", false, "spend unconfirmed"),
+            ErrorInfo.of(maybeSent),
+        )
 
         val notSent = wallet(85, "tip pending", delivery = NOT_SENT, retryable = true)
-        assertEquals(ErrorInfo("wallet", 85, "notSent", true, "tip pending"), ErrorInfo.of(notSent))
+        assertEquals(ErrorInfo("wallet", 85, null, null, "notSent", true, "tip pending"), ErrorInfo.of(notSent))
 
         val lockHeld = wallet(20, "lock held", delivery = LOCK_HELD, retryable = false)
         assertEquals("lockHeld", ErrorInfo.of(lockHeld).delivery)
 
         val unclassified = wallet(6, "operation failed", delivery = UNKNOWN, retryable = false)
-        assertEquals(ErrorInfo("wallet", 6, null, false, "operation failed"), ErrorInfo.of(unclassified))
+        assertEquals(
+            ErrorInfo("wallet", 6, null, null, null, false, "operation failed"),
+            ErrorInfo.of(unclassified),
+        )
+
+        // Wallet codes 7 and 8 map to the SDK's top-level NotFound; the code
+        // still crosses as the wallet's.
+        assertEquals("wallet" to 7, ErrorInfo.of(wallet(7, "no identity", UNKNOWN, false)).let { it.domain to it.code })
     }
 
     /** An rs-sdk-ffi code crosses as it is, with the retry the SDK states for its type. */
     @Test
     fun shouldPassAnSdkErrorOnAsTheSdkReportedIt() {
         val network = DashSdkError.fromNative(DashSDKException(3, "unreachable"))
-        assertEquals(ErrorInfo("sdk", 3, null, network.isRetryable, "unreachable"), ErrorInfo.of(network))
+        assertEquals(
+            ErrorInfo("sdk", 3, null, null, null, network.isRetryable, "unreachable"),
+            ErrorInfo.of(network),
+        )
         val internal = DashSdkError.fromNative(DashSDKException(99, "internal"))
-        assertEquals(ErrorInfo("sdk", 99, null, false, "internal"), ErrorInfo.of(internal))
+        assertEquals(ErrorInfo("sdk", 99, null, null, null, false, "internal"), ErrorInfo.of(internal))
+    }
+
+    /** A consensus rejection crosses with its code and family, from either Rust enum. */
+    @Test
+    fun shouldPassTheConsensusRejectionOn() {
+        val families = mapOf(1 to "basic", 2 to "signature", 3 to "fee", 4 to "state", 9 to "unknown")
+        for ((kind, name) in families) {
+            val sdk = DashSdkError.fromNative(DashSDKException(5, "refused", 40722, kind))
+            val info = ErrorInfo.of(sdk)
+            assertEquals(40722, info.consensusCode)
+            assertEquals(name, info.consensusKind)
+        }
+        val walletRefusal = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 10411, 2, NOT_SENT, false),
+        )
+        assertEquals(
+            ErrorInfo("wallet", 6, 10411, "signature", "notSent", false, "refused"),
+            ErrorInfo.of(walletRefusal),
+        )
     }
 
     /**
      * A native exception the SDK did not map (the manager's constructor
-     * throws the native refusal of a second manager on one SDK as it is)
-     * goes through the SDK's own mapping first.
+     * throws a native refusal as it is) goes through the SDK's own mapping
+     * first.
      */
     @Test
     fun shouldMapANativeExceptionThroughTheSdk() {
         val refusal = "another SPV client already serves this SDK's quorum keys"
         val raw = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 2, refusal)
-        assertEquals(ErrorInfo("wallet", 2, null, false, refusal), ErrorInfo.of(raw))
+        assertEquals(ErrorInfo("wallet", 2, null, null, null, false, refusal), ErrorInfo.of(raw))
+    }
+
+    /** An error the Kotlin SDK raised itself keeps its family's domain and has no code. */
+    @Test
+    fun shouldReportAnErrorTheKotlinSdkRaisedWithoutACode() {
+        assertEquals(
+            ErrorInfo("sdk", null, null, null, null, false, "Unknown shielded tip recipient change 9"),
+            ErrorInfo.of(DashSdkError.SerializationError("Unknown shielded tip recipient change 9")),
+        )
+        val walletRaised = DashSdkError.PlatformWallet.WalletOperation("decoded nothing")
+        assertEquals(
+            ErrorInfo("wallet", null, null, null, null, false, "decoded nothing"),
+            ErrorInfo.of(walletRaised),
+        )
     }
 
     @Test
     fun shouldReportKeystoreErrorsInTheKeystoreDomain() {
         val locked = KeystoreDeviceLockedException("master", "createWallet", DeviceLockState(true, true))
-        val info = ErrorInfo.of(locked)
-        assertEquals("keystore", info.domain)
-        assertEquals(null, info.code)
-        assertFalse(info.retryable)
-        assertEquals(locked.message, info.message)
-
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, locked.message.orEmpty()),
+            ErrorInfo.of(locked),
+        )
         val unavailable = KeySecurityPolicyUnavailableException("no secure lock screen")
-        assertEquals(ErrorInfo("keystore", null, null, false, "no secure lock screen"), ErrorInfo.of(unavailable))
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, "no secure lock screen"),
+            ErrorInfo.of(unavailable),
+        )
     }
 
-    /** An error with no Rust code behind it is a bridge error: one Kotlin raised, an SDK precondition, the glue's own. */
+    /** An SDK precondition and the glue's own refusals are bridge errors, never retryable. */
     @Test
-    fun shouldReportErrorsWithoutARustCodeInTheBridgeDomain() {
+    fun shouldReportPreconditionsAndTheGluesRefusalsInTheBridgeDomain() {
         assertEquals(
-            ErrorInfo("bridge", null, null, false, "Unknown shielded tip recipient change 9"),
-            ErrorInfo.of(DashSdkError.SerializationError("Unknown shielded tip recipient change 9")),
-        )
-        assertEquals(
-            ErrorInfo("bridge", null, null, false, "amount must be positive, got 0"),
+            ErrorInfo("bridge", null, null, null, null, false, "amount must be positive, got 0"),
             ErrorInfo.of(IllegalArgumentException("amount must be positive, got 0")),
         )
         assertEquals(
-            ErrorInfo("bridge", null, null, false, "Unknown manager id 'x'"),
+            ErrorInfo("bridge", null, null, null, null, false, "Unknown manager id 'x'"),
             ErrorInfo.of(BridgeException("Unknown manager id 'x'")),
         )
         assertEquals("java.lang.IllegalStateException", ErrorInfo.of(IllegalStateException()).message)
@@ -92,7 +135,10 @@ class ErrorInfoTest {
             cause = IllegalStateException("room"),
         )
         val map = ErrorInfo.of(rollback).toMap()
-        assertEquals(setOf("domain", "code", "delivery", "retryable", "message"), map.keys)
+        assertEquals(
+            setOf("domain", "code", "consensusCode", "consensusKind", "delivery", "retryable", "message"),
+            map.keys,
+        )
         assertFalse(map.values.any { it.toString().contains("abandon") })
     }
 

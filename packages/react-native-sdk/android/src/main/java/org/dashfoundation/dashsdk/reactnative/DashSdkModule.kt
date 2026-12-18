@@ -348,6 +348,31 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         Marshal.decimal(balance)
     }
 
+    // ── DashPay sync ───────────────────────────────────────────────────
+
+    /** `PlatformWalletManager.startDashPaySync()`. The module never starts it by itself. */
+    override fun startDashPaySync(managerId: String, promise: Promise) = call(promise) {
+        manager(managerId).startDashPaySync()
+        null
+    }
+
+    /** `PlatformWalletManager.stopDashPaySync()`. */
+    override fun stopDashPaySync(managerId: String, promise: Promise) = call(promise) {
+        manager(managerId).stopDashPaySync()
+        null
+    }
+
+    /** `PlatformWalletManager.setDashPaySyncInterval(seconds)`. */
+    override fun setDashPaySyncInterval(managerId: String, seconds: String, promise: Promise) = call(promise) {
+        manager(managerId).setDashPaySyncInterval(Marshal.long(seconds, "seconds"))
+        null
+    }
+
+    /** `PlatformWalletManager.dashPaySyncNow()`. */
+    override fun dashPaySyncNow(managerId: String, promise: Promise) = call(promise) {
+        map(Results.dashPaySyncSummary(manager(managerId).dashPaySyncNow()))
+    }
+
     // ── Contacts ───────────────────────────────────────────────────────
 
     /** `dashpay.sendContactRequest(sender, recipient, signerHandle, mnemonicResolverHandle, accountLabel, autoAcceptProof)`. */

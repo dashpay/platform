@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.NativeResultCode
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
@@ -14,6 +15,8 @@ import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
 internal data class ErrorInfo(
     val domain: String,
     val code: Int?,
+    val consensusCode: Int?,
+    val consensusKind: String?,
     val delivery: String?,
     val retryable: Boolean,
     val message: String,
@@ -22,6 +25,8 @@ internal data class ErrorInfo(
     fun toMap(): Map<String, Any?> = mapOf(
         "domain" to domain,
         "code" to code,
+        "consensusCode" to consensusCode,
+        "consensusKind" to consensusKind,
         "delivery" to delivery,
         "retryable" to retryable,
         "message" to message,
@@ -34,18 +39,21 @@ internal data class ErrorInfo(
         /**
          * The fields of [error]:
          *
-         * - a [DashSdkError] with a Rust result behind it: `wallet` or `sdk`
-         *   and the Rust code ([DashSdkError.nativeResultCode]), its
-         *   [DashSdkError.delivery] and [DashSdkError.isRetryable], and its
+         * - a [DashSdkError]: `wallet` or `sdk` and the Rust code
+         *   ([DashSdkError.nativeResultCode]); for one the Kotlin SDK raised
+         *   itself, without a Rust result, `wallet` for a
+         *   [DashSdkError.PlatformWallet] and `sdk` for any other, with no
+         *   code. Its consensus rejection ([DashSdkError.consensusError]),
+         *   [DashSdkError.delivery], [DashSdkError.isRetryable], and its
          *   [DashSdkError.userMessage], the SDK's text for people;
          * - a [DashSDKException] that escaped the SDK's mapping: the same,
          *   after the SDK's own [DashSdkError.fromNative];
          * - [KeystoreDeviceLockedException] or
-         *   [KeySecurityPolicyUnavailableException]: `keystore`. The Kotlin
-         *   SDK states no retry flag for them, so `retryable` is false;
-         * - anything else, a [DashSdkError] Kotlin raised without a Rust
-         *   result, an SDK precondition (`IllegalArgumentException`) or a
-         *   [BridgeException] of this module included: `bridge`.
+         *   [KeySecurityPolicyUnavailableException]: `keystore`, not
+         *   retryable;
+         * - anything else, an SDK precondition (`IllegalArgumentException`,
+         *   `IllegalStateException`) or a [BridgeException] of this module:
+         *   `bridge`, not retryable.
          *
          * Only the message of an exception crosses, never its fields: a
          * `WalletCreateRollbackException` can carry the mnemonic in a field,
@@ -56,19 +64,29 @@ internal data class ErrorInfo(
             is DashSDKException -> ofSdkError(DashSdkError.fromNative(error))
             is KeystoreDeviceLockedException,
             is KeySecurityPolicyUnavailableException,
-            -> ErrorInfo("keystore", null, null, false, messageOf(error))
-            else -> ErrorInfo("bridge", null, null, false, messageOf(error))
+            -> plain("keystore", error)
+            else -> plain("bridge", error)
         }
 
         private fun ofSdkError(error: DashSdkError): ErrorInfo {
             val result = error.nativeResultCode
+            val consensus = error.consensusError
             return ErrorInfo(
                 domain = when (result?.family) {
                     NativeResultCode.Family.PLATFORM_WALLET -> "wallet"
                     NativeResultCode.Family.SDK -> "sdk"
-                    null -> "bridge"
+                    null -> if (error is DashSdkError.PlatformWallet) "wallet" else "sdk"
                 },
                 code = result?.value,
+                consensusCode = consensus?.code,
+                consensusKind = when (consensus?.kind) {
+                    ConsensusErrorKind.BASIC -> "basic"
+                    ConsensusErrorKind.SIGNATURE -> "signature"
+                    ConsensusErrorKind.FEE -> "fee"
+                    ConsensusErrorKind.STATE -> "state"
+                    ConsensusErrorKind.UNKNOWN -> "unknown"
+                    null -> null
+                },
                 delivery = when (error.delivery) {
                     PaymentDelivery.NOT_SENT -> "notSent"
                     PaymentDelivery.MAYBE_SENT -> "maybeSent"
@@ -79,6 +97,9 @@ internal data class ErrorInfo(
                 message = error.userMessage.ifEmpty { messageOf(error) },
             )
         }
+
+        private fun plain(domain: String, error: Throwable) =
+            ErrorInfo(domain, null, null, null, null, false, messageOf(error))
 
         private fun messageOf(error: Throwable): String =
             error.message?.takeIf { it.isNotEmpty() } ?: error.javaClass.name

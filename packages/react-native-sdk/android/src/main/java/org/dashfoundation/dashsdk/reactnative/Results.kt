@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.reactnative
 
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceSource
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
@@ -39,17 +40,29 @@ internal object Results {
         }
     }
 
-    /** `NativeDpnsSearchResult[]` from the JSON array of `Dashpay.searchDpnsNames`. */
+    /**
+     * `NativeDpnsSearchResult[]` from the JSON array of
+     * `Dashpay.searchDpnsNames`, in its order. Its `label` key holds the full
+     * name (`alice.dash`), which the contract calls `fullName`; the value is
+     * not changed.
+     */
     fun searchResults(json: String): List<Map<String, Any?>> {
         val array = JSONArray(json)
         return (0 until array.length()).map { index ->
             val row = array.getJSONObject(index)
             mapOf(
-                "label" to row.getString("label"),
+                "fullName" to row.getString("label"),
                 "identityId" to row.getString("identityId"),
             )
         }
     }
+
+    /** `NativeDashPaySyncSummary`. */
+    fun dashPaySyncSummary(summary: DashPaySyncSummary): Map<String, Any?> = mapOf(
+        "success" to summary.success,
+        "errors" to summary.errors,
+        "syncUnixSeconds" to Marshal.decimal(summary.syncUnixSeconds),
+    )
 
     /** `NativeShieldedBalanceUpdate`. */
     fun shieldedBalanceUpdate(update: ShieldedBalanceUpdate): Map<String, Any?> = mapOf(

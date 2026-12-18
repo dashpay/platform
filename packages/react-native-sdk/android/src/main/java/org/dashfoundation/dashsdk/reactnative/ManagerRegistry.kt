@@ -106,13 +106,11 @@ internal class ManagerEntry(
  * module while the old one's managers are still closing, and the new
  * module's `openManager` waits for that teardown under the same lock.
  *
- * One SDK per network is shared by the managers of that network, so opening
- * a network that already has a manager builds the second manager on the
- * same SDK, and the Kotlin SDK's own refusal of a second manager on one SDK
- * reaches the caller ("another SPV client already serves this SDK's quorum
- * keys" for the adaptive context provider). The SDK is closed with the last
- * manager on it. A second open does not apply its own `contextProvider`:
- * the network's SDK already exists.
+ * One manager per network: each open creates its own SDK, and the Kotlin SDK
+ * refuses a second manager only on the same SDK, so two managers of one
+ * network would both run over the one Room database and secrets store. A
+ * second open of a network that has an open manager is refused before
+ * anything is created. Each manager's SDK is closed with it.
  *
  * The Room database and each `WalletStorage` are built once per process and
  * shared, as KotlinExampleApp's container shares them across its
@@ -122,15 +120,12 @@ internal class ManagerEntry(
 internal object ManagerRegistry {
     private const val TAG = "DashSdkReactNative"
 
-    private class SharedSdk(val sdk: Sdk) {
-        var managers = 0
-    }
-
     private val lock = Mutex()
+
+    // Written under [lock]; read without it by the module's calls.
     private val entries = ConcurrentHashMap<String, ManagerEntry>()
 
     // Read and written under [lock].
-    private val sdks = HashMap<Network, SharedSdk>()
     private var database: DashDatabase? = null
     private val storages = HashMap<KeySecurityPolicy?, WalletStorage>()
 
@@ -147,40 +142,44 @@ internal object ManagerRegistry {
         entries[managerId] ?: throw BridgeException("Unknown manager id '$managerId'")
 
     /**
-     * Builds the SDK (or takes the network's), the manager and its event
-     * collection, and returns the new manager's id. Not cancellable once
-     * started: a cancellation part way would leave native objects no entry
-     * holds. If [owner] was torn down meanwhile, the manager is closed again
-     * and this throws.
+     * Builds the SDK, the manager and its event collection, and returns the
+     * new manager's id. Refused, before anything is created, for a network
+     * that already has an open manager. Not cancellable once started: a
+     * cancellation part way would leave native objects no entry holds. If
+     * [owner] was torn down meanwhile, the manager is closed again and this
+     * throws.
      */
     suspend fun open(context: Context, options: OpenOptions, owner: ManagerOwner): String =
         withContext(NonCancellable) {
             lock.withLock {
+                val open = entries.values.firstOrNull { it.network == options.network }
+                if (open != null) {
+                    throw BridgeException(
+                        "${options.network.networkName} already has an open manager (${open.id}); " +
+                            "close it before opening another",
+                    )
+                }
                 val database = database ?: DashDatabase.create(context).also { database = it }
                 val walletStorage = storages.getOrPut(options.keySecurityPolicy) {
                     val policy = options.keySecurityPolicy
                     if (policy == null) WalletStorage(context) else WalletStorage(context, policy)
                 }
-                val shared = sdks[options.network] ?: SharedSdk(createSdk(options)).also {
-                    sdks[options.network] = it
-                }
+                val sdk = createSdk(options)
                 val manager = try {
-                    PlatformWalletManager(shared.sdk, options.network, database, walletStorage)
+                    PlatformWalletManager(sdk, options.network, database, walletStorage)
                 } catch (error: Throwable) {
-                    releaseSdk(options.network, shared.sdk, managerClosed = false)
+                    runCatching { sdk.closeSuspending() }
                     throw error
                 }
-                shared.managers++
                 if (owner.isTornDown) {
-                    manager.closeSuspending()
-                    releaseSdk(options.network, shared.sdk, managerClosed = true)
+                    closeManagerAndSdk(manager, sdk)
                     throw BridgeException("The React Native module was torn down while the manager opened")
                 }
                 val id = UUID.randomUUID().toString()
                 entries[id] = ManagerEntry(
                     id = id,
                     network = options.network,
-                    sdk = shared.sdk,
+                    sdk = sdk,
                     database = database,
                     walletStorage = walletStorage,
                     manager = manager,
@@ -193,20 +192,17 @@ internal object ManagerRegistry {
 
     /**
      * Stops the manager's events, closes the manager with
-     * `closeSuspending()`, and closes its SDK when no other manager uses it.
-     * The id is unknown from the moment this starts. Not cancellable once
-     * started, as the SDK's own teardown is not.
+     * `closeSuspending()`, then its SDK. The network can be opened again once
+     * this returns. Not cancellable once started, as the SDK's own teardown
+     * is not.
      */
     suspend fun close(managerId: String) {
-        val entry = entries.remove(managerId) ?: throw BridgeException("Unknown manager id '$managerId'")
         withContext(NonCancellable) {
             lock.withLock {
-                try {
-                    entry.events.cancelAndJoin()
-                    entry.manager.closeSuspending()
-                } finally {
-                    releaseSdk(entry.network, entry.sdk, managerClosed = true)
-                }
+                val entry = entries.remove(managerId)
+                    ?: throw BridgeException("Unknown manager id '$managerId'")
+                entry.events.cancelAndJoin()
+                closeManagerAndSdk(entry.manager, entry.sdk)
             }
         }
     }
@@ -233,17 +229,11 @@ internal object ManagerRegistry {
         }
     }
 
-    /**
-     * Counts a manager off [sdk] when [managerClosed] (one was opened on it
-     * and is now closed), and closes the SDK and forgets it once no manager
-     * uses it. Runs under [lock].
-     */
-    private suspend fun releaseSdk(network: Network, sdk: Sdk, managerClosed: Boolean) {
-        val shared = sdks[network]
-        if (shared == null || shared.sdk !== sdk) return
-        if (managerClosed) shared.managers--
-        if (shared.managers <= 0) {
-            sdks.remove(network)
+    /** The manager first, as it serves the SDK, then the SDK, even when the manager's teardown threw. */
+    private suspend fun closeManagerAndSdk(manager: PlatformWalletManager, sdk: Sdk) {
+        try {
+            manager.closeSuspending()
+        } finally {
             sdk.closeSuspending()
         }
     }

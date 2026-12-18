@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.reactnative
 
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceSource
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
 import org.dashfoundation.dashsdk.wallet.ShieldedIdentityBalance
@@ -43,17 +44,31 @@ class ResultsTest {
         assertEquals(8, profile.size)
     }
 
+    /** The SDK's `label` holds the full name; it crosses as `fullName`, unchanged, in the SDK's order. */
     @Test
     fun shouldReadSearchResultsInTheirOrder() {
-        val json = """[{"label":"Alice","identityId":"${"bb".repeat(32)}"},{"label":"alicia","identityId":"${"cc".repeat(32)}"}]"""
+        val json = """[{"label":"Alice.dash","identityId":"${"bb".repeat(32)}"},""" +
+            """{"label":"alicia.dash","identityId":"${"cc".repeat(32)}"}]"""
         assertEquals(
             listOf(
-                mapOf("label" to "Alice", "identityId" to "bb".repeat(32)),
-                mapOf("label" to "alicia", "identityId" to "cc".repeat(32)),
+                mapOf("fullName" to "Alice.dash", "identityId" to "bb".repeat(32)),
+                mapOf("fullName" to "alicia.dash", "identityId" to "cc".repeat(32)),
             ),
             Results.searchResults(json),
         )
         assertEquals(emptyList<Any>(), Results.searchResults("[]"))
+    }
+
+    @Test
+    fun shouldWriteTheDashPaySyncSummary() {
+        assertEquals(
+            mapOf("success" to 2, "errors" to 1, "syncUnixSeconds" to "1766000000"),
+            Results.dashPaySyncSummary(DashPaySyncSummary(2, 1, 1_766_000_000)),
+        )
+        assertEquals(
+            mapOf("success" to 0, "errors" to 0, "syncUnixSeconds" to "0"),
+            Results.dashPaySyncSummary(DashPaySyncSummary(0, 0, 0)),
+        )
     }
 
     /** Accounts keep the order Rust sent them in; 64-bit values are unsigned decimal strings. */
