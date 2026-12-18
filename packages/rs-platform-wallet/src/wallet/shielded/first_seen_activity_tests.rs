@@ -264,6 +264,39 @@ async fn should_forget_the_sightings_of_a_purged_store() {
 }
 
 #[tokio::test]
+async fn should_keep_the_sightings_of_a_wallet_whose_unregister_purge_fails() {
+    let keys = viewing_keys();
+    let path = tree_path();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let coordinator =
+        coordinator_at(sdk, &path, &keys, Arc::new(RecordingPersistence::default())).await;
+    let sub = SubwalletId::new(WALLET, 0);
+    let pass = MultiSyncNotesResult {
+        start_watermarks: [(sub, 5)].into(),
+        per_subwallet_new_notes: [(sub, 1)].into(),
+        committed_at_ms: 1,
+        ..Default::default()
+    };
+    coordinator.record_sightings(&pass, &[sub].into(), &coordinator.watch_store_epoch());
+
+    // The purge fails, so the store state the sightings date stays, and
+    // they stay with it.
+    let db = rusqlite::Connection::open(&path).expect("open the store file");
+    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
+        .expect("break the purge");
+    coordinator.unregister_wallet(WALLET).await;
+    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
+        .expect("repair");
+    assert!(coordinator
+        .record_sightings(
+            &MultiSyncNotesResult::default(),
+            &BTreeSet::new(),
+            &coordinator.watch_store_epoch()
+        )
+        .contains_key(&sub));
+}
+
+#[tokio::test]
 async fn should_forget_the_sightings_of_a_re_keyed_account() {
     let keys = viewing_keys();
     let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
@@ -389,4 +422,35 @@ async fn should_keep_a_scanned_subwallet_resumed_after_a_failed_clear_forgets_it
         "the failed Clear forgot the coverage"
     );
     assert!(store.has_completed_a_scan(sub));
+}
+
+#[tokio::test]
+async fn should_keep_an_empty_pool_scan_s_evidence_after_a_failed_clear() {
+    use super::store::ShieldedStore;
+
+    let keys = viewing_keys();
+    let path = tree_path();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let coordinator =
+        coordinator_at(sdk, &path, &keys, Arc::new(RecordingPersistence::default())).await;
+    let sub = SubwalletId::new(WALLET, 0);
+    coordinator.sync(true, &CancellationToken::new()).await;
+    assert_eq!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .last_synced_note_index(sub)
+            .expect("watermark"),
+        0,
+        "an empty pool leaves the watermark at 0"
+    );
+
+    let db = rusqlite::Connection::open(&path).expect("open the store file");
+    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
+        .expect("break the purge");
+    assert!(coordinator.clear().await.is_err());
+    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
+        .expect("repair");
+    assert!(coordinator.store().read().await.has_completed_a_scan(sub));
 }

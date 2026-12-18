@@ -799,6 +799,120 @@ async fn should_confirm_a_pending_spend_whose_own_change_the_scan_found() {
 }
 
 #[tokio::test]
+async fn should_hold_back_a_stored_row_holding_an_unretired_debits_output() {
+    let dir = temp_dir("guard_clear_fails_stored_row");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let keys = coordinator.accounts.read().await[&id].clone();
+    let (guard, cmxs) = identity_guard(&keys);
+    let subwallets = vec![(id, keys)];
+    // A Pending row under another id than the debit's holds one of its
+    // outputs: the scan's cluster confirms it.
+    let other = ShieldedActivityEntry {
+        id: [0x77; 32],
+        kind: ShieldedActivityKind::ShieldFromIdentity {
+            identity_id: [0x42; 32],
+        },
+        direction: ShieldedDirection::In,
+        amount: 1_000,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Pending,
+        created_at_ms: 1,
+        min_note_position: None,
+        note_cmxs: vec![cmxs[0]],
+        spent_nullifiers: Vec::new(),
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        store.arm_redrive(id, guard.clone()).unwrap();
+        store.save_activity(id, &other).unwrap();
+        for (position, cmx) in cmxs.iter().enumerate() {
+            let mut note = test_note([position as u8 + 1; 32], position as u64, false);
+            note.cmx = *cmx;
+            store.save_note(id, &note).unwrap();
+        }
+    }
+    let db = rusqlite::Connection::open(&coordinator.db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_guard_clear BEFORE DELETE ON shielded_pending_spends \
+         BEGIN SELECT RAISE(FAIL, 'injected delete failure'); END;",
+    )
+    .unwrap();
+
+    // The debit's guard is not retired: the row holding its output is
+    // neither confirmed nor sent to the host, and the subwallet waits.
+    let mut changeset = ShieldedChangeSet::default();
+    let saved = coordinator
+        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
+        .await;
+    assert!(!saved.contains(&id));
+    assert_eq!(
+        row_status(&coordinator, id, &other.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    assert!(changeset
+        .activity_entries
+        .get(&id)
+        .is_none_or(|entries| entries.iter().all(|entry| entry.id != other.id)));
+
+    // Once the guard is retired, the next pass confirms it.
+    db.execute_batch("DROP TRIGGER reject_guard_clear").unwrap();
+    coordinator
+        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
+        .await;
+    assert_eq!(
+        row_status(&coordinator, id, &other.id).await,
+        ShieldedActivityStatus::Confirmed
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_not_report_a_subwallet_saved_when_retiring_a_confirmed_entrys_redrive_fails() {
+    let dir = temp_dir("confirmed_redrive_clear_fails");
+    let (coordinator, id, keys, row) = coordinator_with_pending_purchase(&dir).await;
+    {
+        let mut store = coordinator.store().write().await;
+        store.mark_spent(id, &PURCHASE_INPUT_NF).unwrap();
+        let mut change = test_note([0xC2; 32], 1, false);
+        change.cmx = PURCHASE_CHANGE_CMX;
+        change.value = 0;
+        store.save_note(id, &change).unwrap();
+        store
+            .arm_redrive(
+                id,
+                fixtures::redrive(row.id, [1; 32], vec![[0xB1; 32]], vec![1]),
+            )
+            .unwrap();
+    }
+    let db = rusqlite::Connection::open(&coordinator.db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_redrive_clear BEFORE DELETE ON shielded_pending_spends \
+         BEGIN SELECT RAISE(FAIL, 'injected delete failure'); END;",
+    )
+    .unwrap();
+
+    let saved = coordinator
+        .derive_activity_into_changeset(
+            &[(id, keys)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
+        .await;
+    // The confirmation waits for a later pass, so the subwallet is not
+    // done and keeps its sightings.
+    assert!(!saved.contains(&id));
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change() {
     let dir = temp_dir("change_a_pass_later");
     let coordinator = coordinator_with_one_wallet(&dir).await;

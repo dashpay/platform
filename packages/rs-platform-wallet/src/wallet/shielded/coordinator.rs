@@ -943,14 +943,16 @@ impl NetworkShieldedCoordinator {
         let mut store = self.store.write().await;
         self.store_epoch.bump_wallet(&mut store, wallet_id);
         self.store_epoch.bump_purged(&mut store, removed);
-        if let Err(e) = store.purge_wallet(wallet_id) {
-            tracing::warn!(
+        // The sightings go with the store state they date: a failed purge
+        // keeps both, for a re-register in this session.
+        match store.purge_wallet(wallet_id) {
+            Ok(()) => self.forget_sightings(|id| id.wallet_id == wallet_id),
+            Err(e) => tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
                 "Failed to purge per-subwallet store state on unregister"
-            );
+            ),
         }
-        self.forget_sightings(|id| id.wallet_id == wallet_id);
     }
 
     /// Watch the shielded pool of the token at `token_contract_position` of
@@ -1756,17 +1758,7 @@ impl NetworkShieldedCoordinator {
         let saved = self
             .derive_activity_into_changeset(&subwallets, &first_seen, &mut notes.changeset)
             .await;
-        {
-            let mut sightings = self
-                .undated_sightings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (id, _) in &subwallets {
-                if saved.contains(id) {
-                    sightings.remove(id);
-                }
-            }
-        }
+        self.forget_sightings(|id| saved.contains(id));
 
         let wallet_ids: HashSet<WalletId> = subwallets.iter().map(|(id, _)| id.wallet_id).collect();
         for wallet_id in wallet_ids {
@@ -2342,7 +2334,8 @@ impl NetworkShieldedCoordinator {
 
     /// Drop the sightings of the subwallets `purged` selects: they belong to
     /// the store state a Clear, an unregister or a dropped or re-keyed
-    /// account just removed. Called after the purge's epoch bump.
+    /// account just removed (called after the purge's epoch bump), or a
+    /// derivation saved in full.
     pub(super) fn forget_sightings(&self, purged: impl Fn(&SubwalletId) -> bool) {
         self.undated_sightings
             .lock()
@@ -2610,15 +2603,22 @@ impl NetworkShieldedCoordinator {
             changeset.record_activity_entry(*id, entry);
         }
         for (entry_id, height) in confirmations {
-            if unretired_debits.contains(&entry_id) {
-                unsaved = true;
-                continue;
-            }
             let stored = store
                 .get_activity_by_entry_id(*id, &entry_id)
                 .map_err(|e| {
                     crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
                 })?;
+            if unretired_debits.contains(&entry_id)
+                || stored.as_ref().is_some_and(|stored| {
+                    stored
+                        .note_cmxs
+                        .iter()
+                        .any(|cmx| unretired_outputs.contains(cmx))
+                })
+            {
+                unsaved = true;
+                continue;
+            }
             let Some(stored) = stored else { continue };
             // Chain evidence can upgrade a failed live row and supply its missing height.
             // A scan-derived row a pass dated by its sighting
@@ -2652,6 +2652,7 @@ impl NetworkShieldedCoordinator {
                 .try_for_each(|owner| store.clear_redrive(owner, &entry_id))
             {
                 tracing::warn!(error = %e, "Retiring a confirmed entry's redrive failed; retried next pass");
+                unsaved = true;
                 continue;
             }
             store.save_activity(*id, &upgraded).map_err(|e| {
