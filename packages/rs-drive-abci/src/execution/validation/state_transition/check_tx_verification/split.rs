@@ -15,7 +15,7 @@ use crate::execution::validation::state_transition::authorization::{
     AssetLockTransitionRef, ExecutionInput, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::batch::{
-    validate_batch_state, BatchTransitionCheckTxStateValidatingTransformer,
+    prepare_batch_action, validate_batch_state, BatchTransitionCheckTxStateValidatingTransformer,
 };
 use crate::execution::validation::state_transition::common::validate_identity_public_key_ids_exist_in_state::validate_identity_public_key_ids_exist_in_state;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
@@ -333,9 +333,11 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
+        let positions = prepare_batch_action(batch, execution_input, Some(&mut action))?;
         let result = validate_batch_state(
             batch,
-            execution_input,
+            execution_input.form(),
+            &positions,
             authorization,
             Some(action),
             &platform.into(),

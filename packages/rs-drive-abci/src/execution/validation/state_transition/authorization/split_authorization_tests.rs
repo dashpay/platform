@@ -125,7 +125,7 @@ fn pair(transition: &StateTransition) -> (SplitStateTransitionV0, SplitStateTran
     (complete, pruned)
 }
 
-pub(in crate::execution::validation::state_transition) async fn sign(
+pub(in crate::execution) async fn sign(
     mut st: StateTransition,
     signer: &SimpleSigner,
     key: &IdentityPublicKey,

@@ -1,10 +1,9 @@
-//! The block transaction is rewound to a savepoint in two places only: a genesis re-proposal
-//! (`init_chain` sets the savepoint, and each proposal round at the genesis height rewinds to
-//! it), and a proposer dropping from the block it builds a transition that ended as an
-//! internal error or an unpaid consensus error (`process_raw_state_transitions`).
+//! The block transaction is rewound in three places only. Genesis re-proposals and
+//! proposer drops of ordinary transitions use native savepoints. Multi-item batches
+//! use the undo journal for the item prefix and the proposer's outer scope.
 //!
-//! Nothing else rewinds it. In particular, a write that validation admitted and Drive cannot
-//! apply stays an internal error: it is not rolled back and executed again as a paid refusal.
+//! A write that validation admitted and Drive cannot apply stays an internal error.
+//! It is never rolled back and executed again as a paid refusal.
 //! The check that would have refused it belongs in validation (see "Where a check belongs" in
 //! `book/src/contributing/coding-conventions.md`).
 //!
@@ -23,7 +22,9 @@ const ROLLBACK_TO_SAVEPOINT: &str = "rollback_to_savepoint(";
 
 /// The sources of `drive` and `drive-abci` that name those calls, from `packages/`, each with
 /// how many times it names the first and the second, comments included.
-const SOURCES_USING_SAVEPOINTS: [(&str, usize, usize); 7] = [
+const SOURCES_USING_SAVEPOINTS: [(&str, usize, usize); 8] = [
+    // The batch journal shares one pair of calls between the inner and outer scopes.
+    ("rs-drive-abci/src/execution/platform_events/state_transition_processing/process_batch/v0/scopes.rs", 1, 1),
     // The genesis re-proposal.
     ("rs-drive-abci/src/abci/handler/init_chain.rs", 1, 0),
     ("rs-drive-abci/src/abci/handler/prepare_proposal.rs", 1, 1),
@@ -68,8 +69,9 @@ fn collect_sources_using_savepoints(
         let source = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("expected to read {}: {error}", path.display()));
         let calls = (
-            source.matches(SET_SAVEPOINT).count(),
-            source.matches(ROLLBACK_TO_SAVEPOINT).count(),
+            source.matches(SET_SAVEPOINT).count() + source.matches("begin_undo_scope(").count(),
+            source.matches(ROLLBACK_TO_SAVEPOINT).count()
+                + source.matches("rollback_undo_scope(").count(),
         );
         if calls != (0, 0) {
             let relative = path

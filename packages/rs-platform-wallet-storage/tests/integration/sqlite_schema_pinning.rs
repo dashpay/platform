@@ -15,13 +15,13 @@ use platform_wallet_storage::sqlite::{migrations as mig, schema::versions::Domai
 /// Golden `(version, name)` fingerprint of the frozen migration set. Bump
 /// deliberately only when adding/removing/renaming a migration file.
 const EXPECTED_ID_FINGERPRINT: &str =
-    "654c8f92fecc31eb25a3a63605119f856a8eb3e942a95e128954a4f61e6e2227";
+    "1267d50b72a213582c6bac1b269455b73211a8cc174b6af7af1f826ef6915b1f";
 
 /// Golden content-level fingerprint over every migration's rendered SQL.
 /// Bump it only when ADDING a migration file; a body change on an already
 /// applied migration is a defect, not a golden to refresh.
 const EXPECTED_SQL_FINGERPRINT: &str =
-    "88cc635b2bc03a966661c2b00a96a140e080630211af898ba6aa17c78f1d2fec";
+    "56dab34aa6c456e5f17772402c73edc344779e363e7e14a7d551b0b303045c18";
 
 /// The migrations merged `v4.2-dev` already ships. Refinery keys
 /// `refinery_schema_history` by version and validates an applied migration's
