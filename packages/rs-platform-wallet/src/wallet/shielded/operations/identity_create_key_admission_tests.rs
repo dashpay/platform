@@ -519,6 +519,7 @@ async fn should_cancel_identity_creation_ahead_of_the_verified_version_before_th
     };
     assert!(unreached.is_some(), "the keys were checked");
     assert_version_moved(&error, latest, 15);
+    assert_eq!(sdk.mock_network_version_reads().unwrap(), 0);
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
@@ -532,17 +533,17 @@ async fn should_cancel_identity_creation_behind_the_verified_version_before_the_
         .build()
         .unwrap();
     sdk.mock_verified_protocol_version(latest).unwrap();
+    let sdk = Arc::new(sdk);
     let store = store_with_a_note();
 
     let key = master_key(
         KeyType::ML_DSA_65,
         ml_dsa_65::public_key_from_seed(&[3; 32]),
     );
-    let error = create_master_only(&Arc::new(sdk), &store, key)
-        .await
-        .unwrap_err();
+    let error = create_master_only(&sdk, &store, key).await.unwrap_err();
 
     assert_version_moved(&error, 15, latest);
+    assert_eq!(sdk.mock_network_version_reads().unwrap(), 0);
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
