@@ -666,9 +666,16 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * the identity that owns it, against Platform with proof
      * (wallet-scoped). Returns null when the name is unregistered; a network
      * or proof failure throws. Blocking network call; runs on IO.
+     *
+     * Counted by the teardown gate although it borrows no handle teardown
+     * frees: the native call holds the wallet registry's read lock for the
+     * whole network round trip, so a close that destroyed the wallet
+     * meanwhile would wait on that lock and hold up every other registry
+     * reader. Under the gate the close waits for the resolve first, holding
+     * no lock, and a resolve started during a close fails fast.
      * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
      */
-    suspend fun resolveDpnsName(name: String): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun resolveDpnsName(name: String): ByteArray? = gate.op {
         mapNativeErrors { DashpayNative.resolveDpnsName(walletHandle, name) }
     }
 
