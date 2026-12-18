@@ -64,8 +64,9 @@ pays are its children, as P2PKH.
 
 The byte-level recipe, with the checks the network makes, is in
 [DashPay Contact Requests](../evo-sdk/dashpay-contact-requests.md). Two details break
-interoperability when they are wrong: the plaintext is the 69-byte compact form and not a
-78-byte BIP32 serialization, and the two key ids must name keys of the right purpose.
+interoperability when they are wrong: the plaintext is the 69-byte compact form and not
+the key's full serialization (107 bytes in the DIP-14 form this key takes), and the two key
+ids must name keys of the right purpose.
 
 ### Paying a contact
 
@@ -125,8 +126,11 @@ wallet, over `dash_sdk::platform::dashpay`.
 The JavaScript SDK has the pieces and no contact flow: `wallet.deriveKeyFromSeedWithExtendedPath`
 derives the extended public key a request carries, at the path above,
 `sdk.encryptedFor` encrypts and decrypts the fields, `sdk.documents` writes and queries
-the documents, and `sdk.privateDocuments` seals and scans private requests. A JavaScript
-wallet that wants contacts keeps the contact list, the address indexes and the gap itself.
+the documents, and `sdk.privateDocuments` seals and scans private requests. Publishing a
+sealed private request is a transition paid from the shielded pool, which needs the Orchard
+prover the JavaScript SDK does not have: a JavaScript wallet appends the sealed entry
+through a native module on the Swift or Kotlin SDK, or the C interface. A JavaScript wallet
+that wants contacts keeps the contact list, the address indexes and the gap itself.
 
 `wallet.deriveDashpayContactKey` derives one payment key below that path (its
 `addressIndex` is the last segment). Its `xpub` is one level too deep for a request: a

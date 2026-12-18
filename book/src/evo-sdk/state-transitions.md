@@ -114,6 +114,7 @@ identity at 1,000 credits per duff.
 ```typescript
 // Fund an asset lock in Dash Core, then:
 const identity = await sdk.identities.fetch(identityId);
+if (identity === undefined) throw new Error('no such identity');
 
 const balance = await sdk.identities.topUp({ identity, assetLockProof, assetLockPrivateKey });
 // balance: the identity's new balance, in credits
@@ -243,23 +244,21 @@ await sdk.tokens.transfer({
 
 ```typescript
 const identity = await sdk.identities.fetch(identityId);
-
-// An enabled AUTHENTICATION key of level HIGH or CRITICAL, not bound to a contract, whose
-// private key the signer holds. Documents cannot be signed with the MASTER key.
-const identityKey = identity.publicKeys.find((key) =>
-  key.purpose === 'AUTHENTICATION'
-  && (key.securityLevel === 'HIGH' || key.securityLevel === 'CRITICAL')
-  && key.disabledAt === undefined
-  && key.contractBounds === undefined);
-if (identityKey === undefined) throw new Error('the identity has no key that can sign a name');
+if (identity === undefined) throw new Error('no such identity');
 
 const result = await sdk.dpns.registerName({
   label: 'alice', // without .dash
   identity,
-  identityKey,
+  identityKey, // see below
   signer, // holds the private key of identityKey
 });
 ```
+
+`identityKey` is one of `identity.publicKeys` that can sign a document: purpose
+`AUTHENTICATION`, level `HIGH` or `CRITICAL` (never the `MASTER` key), enabled, not bound to
+another contract, and, for a key with a budget or an expiry, with budget left and not
+expired. Pick it from the keys whose private keys the wallet's signer holds; the wallet that
+created the identity knows which those are.
 
 For a contested name, pass `contestFund`: the most, in credits, the registration may pay into
 the contest (see [Giving Your Users a Username](../dashpay/receiving.md#contested-names)).

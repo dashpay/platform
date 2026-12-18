@@ -39,7 +39,7 @@ if (identityId === undefined) {
 | SDK | Call |
 |---|---|
 | JavaScript | `sdk.dpns.resolveName(name)` returns the identity id in Base58, or `undefined` |
-| Swift | `ManagedPlatformWallet.resolveDpnsName(_:)` returns an `Identifier?`. Without a wallet, `SDK.dpnsResolve(name:)` returns the id as a hex string and throws `notFound` for an unregistered name |
+| Swift | `ManagedPlatformWallet.resolveDpnsName(_:)` returns an `Identifier?`. Without a wallet, `SDK.dpnsResolve(name:)` returns the id as a hex string, and throws `SDKError.internalError` for an unregistered name, the same error as a failed request |
 | Kotlin | `sdk.dpns.resolve(name)` returns JSON, `{"identityId": "<Base58 id>"}`, and throws for an unregistered name |
 | Rust | `Sdk::resolve_dpns_name(name)` returns `Option<Identifier>` |
 

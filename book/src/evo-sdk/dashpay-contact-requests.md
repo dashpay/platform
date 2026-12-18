@@ -34,12 +34,14 @@ The current DashPay contract schema requires the system field
 - 80 bytes: AES-CBC ciphertext for the sender's 69-byte compact contact xpub
 
 The compact xpub is the parent fingerprint (4 bytes), chain code (32 bytes)
-and public key (33 bytes), without the version, depth and child number of a
-full 78-byte BIP32 serialization. Receivers, including the reference mobile
-wallets and the Rust, Swift and Kotlin SDKs, refuse any other plaintext
-length. Both 69 and 78 bytes pad to the same 80-byte ciphertext, so the
-contract cannot catch the mistake: a request that encrypts the full 78 bytes
-is stored on chain, and the recipient's wallet then drops it.
+and public key (33 bytes), without the version, depth and child number of the
+full serialization. The contact xpub's last path segment is a 256-bit
+identity id, so its full serialization is the 107-byte DIP-14 form, not the
+78-byte BIP32 one. Receivers, including the reference mobile wallets and the
+Rust, Swift and Kotlin SDKs, refuse any plaintext but the 69 bytes. A 78-byte
+plaintext pads to the same 80-byte ciphertext, so the contract cannot catch
+that mistake: such a request is stored on chain, and the recipient's wallet
+then drops it.
 
 The sender derives the contact xpub from the sender identity, recipient
 identity and account; the recipient pays the xpub's non-hardened children, one
@@ -152,14 +154,16 @@ function deriveSharedKey({
 function compactXpubPayload(xpub: string): Buffer {
   const payload = dashcore.encoding.Base58Check.decode(xpub);
 
-  if (payload.length !== 78) {
+  // The contact xpub's last path segment is a 256-bit identity id, so it is
+  // serialized in the DIP-14 form: version(4) depth(1) parentFingerprint(4)
+  // hardened(1) childNumber(32) chainCode(32) publicKey(33), 107 bytes.
+  if (payload.length !== 107) {
     throw new Error(`Invalid DashPay contact xpub length: ${payload.length}`);
   }
 
-  // BIP32 layout: version(4) depth(1) parentFingerprint(4) childNumber(4)
-  // chainCode(32) publicKey(33). DIP-15 encrypts only the parent
-  // fingerprint, chain code and public key: 69 bytes.
-  return Buffer.concat([payload.subarray(5, 9), payload.subarray(13, 78)]);
+  // DIP-15 encrypts only the parent fingerprint, chain code and public key:
+  // 69 bytes.
+  return Buffer.concat([payload.subarray(5, 9), payload.subarray(42, 107)]);
 }
 
 function encryptContactXpub({

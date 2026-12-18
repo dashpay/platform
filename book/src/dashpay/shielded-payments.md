@@ -113,9 +113,12 @@ Swift and Kotlin SDKs:
 `shieldedFundFromAssetLock` takes the address to credit. Pointing it at the wallet's own
 address fills the wallet's shielded balance, from which later payments are fully private.
 Pointing it at a recipient's address pays them in one step from Core funds, with no shielded
-balance and no shielded sync on the payer's side. The recipient receives the lock's value
-less the shielding fee, so lock the amount to pay plus the fee from the current quote, and
-show the user both: what the recipient gets and what leaves the wallet. That one-step
+balance and no shielded sync on the payer's side. The call takes the lock's value, not
+the amount the recipient gets: the recipient receives the value less the shielding fee,
+priced when the funds are shielded. Lock the amount to pay plus the fee from the current
+quote, and show the user what leaves the wallet and what the recipient should get. The
+second is an estimate: if the network moves to a new fee schedule while the lock confirms,
+the SDK prices the fee again and the recipient's amount moves with it. That one-step
 payment hides the recipient and nothing else: the asset lock is a Core transaction, so its
 amount and the coins that funded it are public. The review and the pending-payment checks above belong to the tip
 calls, so a wallet that pays this way resolves, checks and compares the recipient itself.
@@ -131,7 +134,9 @@ To be paid this way, the wallet's user publishes a shielded address in their pro
 - **Use an address kept for this purpose.** The contract asks for a dedicated account. The
   reference wallets derive one shielded account per identity and publish its default
   address: `prepareShieldedIdentityAddress` returns the 43 bytes to publish and adds the
-  account to the wallet's scan. In Kotlin it is
+  account to the wallet's scan. A wallet that only receives still sets up its shielded
+  wallet first (`configureShielded`, then `bindShielded`); without that the call refuses
+  with `ShieldedNotBound`. In Kotlin it is
   `prepareShieldedIdentityAddress(walletId, identityId)`, and in Swift
   `prepareShieldedIdentityAddress(walletId:identityId:resolver:)`, with the `resolver` that
   gives the call the wallet's seed. Any valid Orchard address the wallet
