@@ -1,7 +1,7 @@
 mod cleanup_recent_block_storage_address_balances;
 mod decode_raw_state_transitions;
 mod execute_event;
-mod process_batch;
+pub(crate) mod process_batch;
 mod process_raw_state_transitions;
 mod process_validation_result;
 

@@ -1,6 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use dpp::fee::Credits;
+use dpp::fee::{archive_fee::ArchiveBytes, Credits};
 use dpp::identity::PartialIdentity;
 use dpp::state_transition::{StateTransition, StateTransitionIdentityEstimatedFeeValidation};
 use dpp::validation::SimpleConsensusValidationResult;
@@ -9,23 +9,11 @@ use drive::state_transition_action::StateTransitionAction;
 
 /// A trait for validating state transitions within a blockchain.
 pub(crate) trait StateTransitionIdentityBalanceValidationV0 {
-    /// Validates the state transition by analyzing the changes in the platform state after applying the transaction.
-    ///
-    /// # Arguments
-    ///
-    /// * `platform` - A reference to the platform containing the state data.
-    /// * `tx` - The transaction argument to be applied.
-    ///
-    /// # Type Parameters
-    ///
-    /// * `C: CoreRPCLike` - A type constraint indicating that C should implement `CoreRPCLike`.
-    ///
-    /// # Returns
-    ///
-    /// * `Result<ConsensusValidationResult<StateTransitionAction>, Error>` - A result with either a ConsensusValidationResult containing a StateTransitionAction or an Error.
+    /// Check the signer floor using the transaction and declared witness lengths.
     fn validate_identity_minimum_balance_pre_check(
         &self,
         identity: &PartialIdentity,
+        bytes: ArchiveBytes,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
 
@@ -70,6 +58,7 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
     fn validate_identity_minimum_balance_pre_check(
         &self,
         identity: &PartialIdentity,
+        bytes: ArchiveBytes,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let balance =
@@ -114,10 +103,8 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
                 1 => st
                     .validate_estimated_fee_with_shielded_compute(balance, platform_version)
                     .map_err(Error::Protocol),
-                // The ordinary processor reaches this check only for a single item.
-                // The executor supplies the complete envelope for multi-item batches.
                 2 => st
-                    .validate_batch_fee_floor_v2(balance, Default::default(), platform_version)
+                    .validate_batch_fee_floor_v2(balance, bytes, platform_version)
                     .map_err(Error::Protocol),
                 version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                     method: "documents batch transition: identity minimum balance pre check"
@@ -425,8 +412,11 @@ mod tests {
                 IdentityCreditTransferTransitionV0::default(),
             ));
             let platform_version = &platform_version::version::v1::PLATFORM_V1;
-            let result =
-                st.validate_identity_minimum_balance_pre_check(&identity, platform_version);
+            let result = st.validate_identity_minimum_balance_pre_check(
+                &identity,
+                Default::default(),
+                platform_version,
+            );
             assert!(result.is_err(), "expected error when balance is None");
         }
 
@@ -585,6 +575,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(balance),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -599,6 +590,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(shielded_fee + flat_minimum - 1),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -609,6 +601,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(shielded_fee + flat_minimum),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -640,6 +633,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(shielded_fee + flat_minimum - 1),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -651,6 +645,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(shielded_fee + flat_minimum),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -673,6 +668,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(0),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -744,6 +740,7 @@ mod tests {
                 batch_of_with_fee_increase(vec![claim_to_pool(actions)], 0)
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(exactly_enough),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error")
@@ -754,6 +751,7 @@ mod tests {
                 !batch_of_with_fee_increase(vec![claim_to_pool(actions)], 50)
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(exactly_enough),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error")
@@ -789,6 +787,7 @@ mod tests {
             assert!(
                 !st.validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(compute_fee),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error")
@@ -798,6 +797,7 @@ mod tests {
             assert!(
                 st.validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(compute_fee + flat_minimum),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error")
@@ -832,6 +832,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(floor - 1),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -843,6 +844,7 @@ mod tests {
             let result = st
                 .validate_identity_minimum_balance_pre_check(
                     &identity_with_balance(floor),
+                    Default::default(),
                     platform_version,
                 )
                 .expect("pre check should not error");
@@ -870,6 +872,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(flat_minimum),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -881,6 +884,7 @@ mod tests {
                 let result = st
                     .validate_identity_minimum_balance_pre_check(
                         &identity_with_balance(flat_minimum - 1),
+                        Default::default(),
                         platform_version,
                     )
                     .expect("pre check should not error");
@@ -905,7 +909,11 @@ mod tests {
             ));
             let platform_version = &platform_version::version::v1::PLATFORM_V1;
             let result = st
-                .validate_identity_minimum_balance_pre_check(&identity, platform_version)
+                .validate_identity_minimum_balance_pre_check(
+                    &identity,
+                    Default::default(),
+                    platform_version,
+                )
                 .expect("should not error");
             assert!(result.is_valid());
         }

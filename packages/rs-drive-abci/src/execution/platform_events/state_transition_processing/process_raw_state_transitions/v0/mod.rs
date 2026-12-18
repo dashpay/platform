@@ -1,4 +1,4 @@
-use super::super::process_batch::{eligible, BatchRewinds};
+use super::super::process_batch::{eligible, enabled, BatchRewinds};
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::platform_types::platform::{Platform, PlatformRef};
@@ -264,42 +264,32 @@ where
                     ExecutionError::CorruptedCodeExecution("missing raw transition"),
                 )?;
                 let mut split = None;
-                let decoded_state_transition = if raw.first() == Some(&ENVELOPE_MARKER)
-                    && platform_version
-                        .drive_abci
-                        .methods
-                        .state_transition_processing
-                        .process_batch
-                        .is_some()
-                    && platform_version
-                        .system_limits
-                        .max_transitions_in_documents_batch
-                        > 1
-                {
-                    let pair = RawStateTransition {
-                        transaction: raw.clone(),
-                        witness: phase.witness(position),
-                    };
-                    let started = Instant::now();
-                    match pair.decode(None, platform_version) {
-                        Ok(DecodedForm::Split(SplitStateTransition::V0(pair)))
-                            if eligible(&pair.transition, platform_version) =>
-                        {
-                            let decoded = pair.transition.clone();
-                            split = Some(pair);
-                            DecodedStateTransition::SuccessfullyDecoded(
-                                SuccessfullyDecodedStateTransition {
-                                    decoded,
-                                    raw,
-                                    elapsed_time: started.elapsed(),
-                                },
-                            )
+                let decoded_state_transition =
+                    if raw.first() == Some(&ENVELOPE_MARKER) && enabled(platform_version) {
+                        let pair = RawStateTransition {
+                            transaction: raw.clone(),
+                            witness: phase.witness(position),
+                        };
+                        let started = Instant::now();
+                        match pair.decode(None, platform_version) {
+                            Ok(DecodedForm::Split(SplitStateTransition::V0(pair)))
+                                if eligible(&pair.transition, platform_version) =>
+                            {
+                                let decoded = pair.transition.clone();
+                                split = Some(pair);
+                                DecodedStateTransition::SuccessfullyDecoded(
+                                    SuccessfullyDecodedStateTransition {
+                                        decoded,
+                                        raw,
+                                        elapsed_time: started.elapsed(),
+                                    },
+                                )
+                            }
+                            _ => decoded_state_transition,
                         }
-                        _ => decoded_state_transition,
-                    }
-                } else {
-                    decoded_state_transition
-                };
+                    } else {
+                        decoded_state_transition
+                    };
                 match decoded_state_transition {
                     DecodedStateTransition::SuccessfullyDecoded(
                         SuccessfullyDecodedStateTransition {
