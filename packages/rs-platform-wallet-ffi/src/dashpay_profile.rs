@@ -958,6 +958,8 @@ mod tests {
         owner: Identifier,
         stored: Option<dpp::document::Document>,
     ) -> Handle {
+        use crate::runtime::runtime;
+        use crate::test_fixtures::{mock_manager_over, noop_persister};
         use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
         use dash_sdk::platform::DocumentQuery;
         use dash_sdk::query_types::Documents;
@@ -992,7 +994,7 @@ mod tests {
             .with_version(PlatformVersion::latest())
             .build()
             .expect("mock sdk");
-        crate::runtime::runtime().block_on(async {
+        runtime().block_on(async {
             sdk.mock()
                 .expect_fetch_many::<Identifier, dpp::document::Document, _, Documents>(
                     query,
@@ -1001,10 +1003,7 @@ mod tests {
                 .await
                 .expect("the profile expectation");
         });
-        PLATFORM_WALLET_MANAGER_STORAGE.insert(crate::test_fixtures::mock_manager_over(
-            sdk,
-            crate::test_fixtures::noop_persister(),
-        ))
+        PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager_over(sdk, noop_persister()))
     }
 
     /// The network read of any identity's profile hands it over as the

@@ -25,6 +25,7 @@ use crate::support::{
     guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
     throw_pwffi_result, throw_sdk_exception, JCStringError,
 };
+use crate::tokens::profile_to_json;
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{
     jboolean, jbooleanArray, jbyteArray, jint, jlong, jlongArray, jobject, jstring, JNI_FALSE,
@@ -209,7 +210,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_getCont
         if !has_profile {
             return ptr::null_mut();
         }
-        let json = crate::tokens::profile_to_json(&profile);
+        let json = profile_to_json(&profile);
         unsafe {
             platform_wallet_ffi::dashpay_profile_ffi_free(&mut profile as *mut DashPayProfileFFI)
         };
@@ -245,7 +246,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_walletM
                 &mut has_profile as *mut bool,
             )
         };
-        let json = has_profile.then(|| crate::tokens::profile_to_json(&profile));
+        let json = has_profile.then(|| profile_to_json(&profile));
         // The FFI publishes the empty profile before any fallible step, so
         // the free is safe on every path, the error ones included.
         unsafe {
@@ -910,7 +911,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
             // so nothing was allocated on the error path.
             return ptr::null_mut();
         }
-        let json = crate::tokens::profile_to_json(&profile);
+        let json = profile_to_json(&profile);
         unsafe {
             platform_wallet_ffi::dashpay_profile_ffi_free(&mut profile as *mut DashPayProfileFFI)
         };
