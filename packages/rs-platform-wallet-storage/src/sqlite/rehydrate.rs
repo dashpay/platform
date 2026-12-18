@@ -105,6 +105,10 @@ fn ecdsa_accounts(
 /// stays marked is left so, and a pool used up that way refuses the next
 /// lock rather than build it past the addresses a recovery from scratch
 /// scans, where it could not be found again.
+///
+/// [`core_pool::restore_pools`]: crate::sqlite::schema::core_pool::restore_pools
+/// [`core_pool::insert_derived_funding_address`]: crate::sqlite::schema::core_pool::insert_derived_funding_address
+/// [`core_pool::release_unsent_address`]: crate::sqlite::schema::core_pool::release_unsent_address
 pub(crate) fn extend_funding_pools_past_locks_on_chain(
     wallet: &Wallet,
     wallet_info: &mut ManagedWalletInfo,
