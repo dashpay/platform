@@ -9,9 +9,10 @@
 //! key exchanges there.
 
 use std::collections::BTreeMap;
+use std::future::Future;
 
 use dash_sdk::platform::identity_keys::{
-    check_identity_create_keys, check_identity_create_keys_now, has_key_exchange_contract,
+    check_identity_create_keys, has_key_exchange_contract, identity_create_keys_time_ms,
     IdentityCreateKeysCheck, IdentityCreateKeysError,
 };
 use dash_sdk::Sdk;
@@ -94,23 +95,29 @@ pub(crate) fn refuse_classical_dashpay_keys<'a>(
     .before_dispatch())
 }
 
-/// [`refuse_classical_dashpay_keys`] at the protocol version the network runs as of this call
-/// (`Sdk::network_protocol_version_now`, one proved query), for a create whose other checks
-/// are made elsewhere (an invitation claim, which the SDK checks against Platform's rules).
-/// Keys without the pair are let through with no query. Refused, as made before anything was
-/// dispatched, when the pair is among them and the version cannot be proved: whether the
-/// network has key exchanges is then not known.
-pub(crate) async fn refuse_classical_dashpay_keys_now<'a>(
+/// The keys of a new identity an invitation claim registers, checked before the voucher is
+/// read at the one protocol version `network_version` proves
+/// (`Sdk::network_protocol_version_now`): [`refuse_classical_dashpay_keys`] first, then
+/// [`refuse_new_identity_keys_at`]. Refused, as made before anything was dispatched, when the
+/// version cannot be proved. Returns that version.
+pub(crate) async fn refuse_claimed_identity_keys(
     sdk: &Sdk,
-    keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
-) -> Result<(), PlatformWalletError> {
-    if !keys.clone().into_iter().any(is_classical_dashpay_key) {
-        return Ok(());
-    }
-    let network_version = sdk.network_protocol_version_now().await.map_err(|error| {
+    keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    policy: &CreationKeyPolicy,
+    network_version: impl Future<Output = Result<u32, dash_sdk::Error>>,
+) -> Result<u32, PlatformWalletError> {
+    let network_version = proved_network_version(network_version).await?;
+    refuse_classical_dashpay_keys(network_version, keys.values())?;
+    refuse_new_identity_keys_at(sdk, keys, policy, network_version)?;
+    Ok(network_version)
+}
+
+async fn proved_network_version(
+    network_version: impl Future<Output = Result<u32, dash_sdk::Error>>,
+) -> Result<u32, PlatformWalletError> {
+    network_version.await.map_err(|error| {
         identity_create_keys_refusal(IdentityCreateKeysError::NetworkVersion(Box::new(error)))
-    })?;
-    refuse_classical_dashpay_keys(network_version, keys)
+    })
 }
 
 pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> PlatformWalletError {
@@ -204,27 +211,48 @@ pub(crate) fn refuse_keys_the_sdk_cannot_build<'a>(
     .before_dispatch())
 }
 
-/// Refuses the keys of a new identity before a registration funds or submits anything: the
-/// SDK's check at the protocol version the network proves as of this call
-/// (`check_identity_create_keys_now`, one proved query) and at the SDK's own version, with the
-/// MASTER key asked for at id 0, by which the wallet finds the identity again; then the wallet's
-/// own rule for a new identity's keys at that version ([`refuse_classical_dashpay_keys`]); then
-/// `policy`. Expiry is judged against the time of the latest block a verified answer showed,
-/// which that query has just updated, and against the device clock only when no block time is
-/// known. For a new identity's keys only: every create the wallet funds or submits checks them
-/// here. Returns the network's version the keys were checked at: the one this call proved, never
-/// one a concurrent answer proved since.
+/// Refuses the keys of a new identity before a registration funds or submits anything:
+/// [`refuse_new_identity_keys_at`] at the protocol version the network proves as of this call
+/// (`Sdk::network_protocol_version_now`, one proved query). For a new identity's keys only:
+/// every create the wallet funds or submits checks them here. Returns the network's version the
+/// keys were checked at: the one this call proved, never one a concurrent answer proved since.
 pub(crate) async fn refuse_new_identity_keys(
     sdk: &Sdk,
     keys: &BTreeMap<KeyID, IdentityPublicKey>,
     policy: &CreationKeyPolicy,
 ) -> Result<u32, PlatformWalletError> {
-    let check = check_identity_create_keys_now(sdk, keys, true)
-        .await
-        .map_err(identity_create_keys_refusal)?;
-    refuse_classical_dashpay_keys(check.network_version, keys.values())?;
-    refuse_keys_outside_policy(keys, policy, check.now_ms)?;
-    Ok(check.network_version)
+    let network_version = proved_network_version(sdk.network_protocol_version_now()).await?;
+    refuse_new_identity_keys_at(sdk, keys, policy, network_version)?;
+    Ok(network_version)
+}
+
+/// The SDK's check of the keys of a new identity at `network_version`
+/// (`check_identity_create_keys`), with the MASTER key asked for at id 0, by which the wallet
+/// finds the identity again; then the wallet's own rule at that version
+/// ([`refuse_classical_dashpay_keys`]); then [`refuse_keys_the_sdk_cannot_build`] at the SDK's
+/// version; then `policy`. Expiry is judged against the time of the latest block a verified
+/// answer showed, and against the device clock only when no block time is known.
+fn refuse_new_identity_keys_at(
+    sdk: &Sdk,
+    keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    policy: &CreationKeyPolicy,
+    network_version: u32,
+) -> Result<(), PlatformWalletError> {
+    let now_ms = identity_create_keys_time_ms(sdk);
+    let check = IdentityCreateKeysCheck {
+        network_version,
+        sdk_version: network_version,
+        now_ms,
+        require_master_at_zero: true,
+    };
+    check_identity_create_keys(keys, check).map_err(identity_create_keys_refusal)?;
+    refuse_classical_dashpay_keys(network_version, keys.values())?;
+    refuse_keys_the_sdk_cannot_build(
+        sdk.version().protocol_version,
+        network_version,
+        keys.values(),
+    )?;
+    refuse_keys_outside_policy(keys, policy, now_ms)
 }
 
 #[cfg(test)]

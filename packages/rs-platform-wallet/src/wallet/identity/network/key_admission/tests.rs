@@ -4,6 +4,7 @@ use crate::wallet::identity::network::new_identity_takes_classical_dashpay_keys;
 use crate::{error::PaymentDelivery, test_support::prelude::*};
 use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
 use dpp::util::{ecdsa_p384, ml_dsa_65};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn key(
     id: u32,
@@ -390,8 +391,8 @@ fn should_refuse_only_the_classical_dashpay_pair() {
 
 /// The check every create of the wallet makes before funding applies the rule at the
 /// network's version: a post-quantum identity with the pair is refused at the latest, a
-/// classical one with the pair passes before key exchanges. The check a claim makes asks for
-/// the network's version only when the pair is there, and refuses when it cannot be proved.
+/// classical one with the pair passes before key exchanges. The check a claim makes does the
+/// same at the version it is given, and refuses when that cannot be proved.
 #[tokio::test]
 async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
     let latest = PlatformVersion::latest().protocol_version;
@@ -422,23 +423,29 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
         before
     );
 
+    let claim = |keys: &[IdentityPublicKey], version: Result<u32, dash_sdk::Error>| {
+        let keys = self::keys(&keys.iter().collect::<Vec<_>>());
+        async move {
+            refuse_claimed_identity_keys(&sdk_at(latest, None), &keys, &master_only(), async {
+                version
+            })
+            .await
+        }
+    };
     assert_refuses_the_pair(
-        refuse_classical_dashpay_keys_now(&sdk_at(latest, Some(latest)), &post_quantum).await,
+        claim(&post_quantum, Ok(latest)).await.map(|_| ()),
         &[4, 5],
         latest,
     );
-    assert!(
-        refuse_classical_dashpay_keys_now(&sdk_at(latest, Some(before)), &classical)
-            .await
-            .is_ok()
+    assert_eq!(
+        claim(&classical, Ok(before)).await.expect("admitted"),
+        before
     );
-    // No version is proved: the keys without the pair pass with no query, the pair does not.
-    assert!(
-        refuse_classical_dashpay_keys_now(&sdk_at(latest, None), [&ml_dsa_65_master()])
-            .await
-            .is_ok()
-    );
-    let refused = refuse_classical_dashpay_keys_now(&sdk_at(latest, None), &post_quantum).await;
+    let refused = claim(
+        &post_quantum,
+        Err(dash_sdk::Error::Config("no answer".to_string())),
+    )
+    .await;
     assert!(
         matches!(
             &refused,
@@ -446,6 +453,76 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
         ),
         "{refused:?}"
     );
+    assert_refused_before_dispatch(refused);
+}
+
+/// A claim proves the network's version once, with the pair or without it, and checks the pair
+/// before the rest: here before the policy, which refuses a MASTER key alone.
+#[tokio::test]
+async fn should_check_a_claims_keys_at_one_proved_version_the_pair_first() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let before = before_key_exchanges();
+    let [encryption, decryption] = classical_dashpay_pair();
+    // The SDK proves no version: a second probe through it would fail the claim.
+    let sdk = sdk_at(latest, None);
+    let probes = AtomicUsize::new(0);
+    let probe = |version: u32| {
+        let probes = &probes;
+        async move {
+            probes.fetch_add(1, Ordering::Relaxed);
+            Ok(version)
+        }
+    };
+
+    let with_the_pair = keys(&[&secp256k1_master(), &encryption, &decryption]);
+    for keys in [with_the_pair, keys(&[&secp256k1_master()])] {
+        let admitted =
+            refuse_claimed_identity_keys(&sdk, &keys, &master_only(), probe(before)).await;
+        assert_eq!(admitted.expect("admitted"), before);
+    }
+    let refused = refuse_claimed_identity_keys(
+        &sdk,
+        &keys(&[&ml_dsa_65_master(), &encryption, &decryption]),
+        &CreationKeyPolicy::default(),
+        probe(latest),
+    )
+    .await;
+    assert_refuses_the_pair(refused.map(|_| ()), &[4, 5], latest);
+    assert_eq!(probes.load(Ordering::Relaxed), 3);
+}
+
+/// An SDK pinned below the version the keys need refuses the classical DashPay pair first,
+/// naming its keys, where the network has key exchanges; keys without the pair get the pin's
+/// refusal.
+#[tokio::test]
+async fn should_refuse_the_classical_dashpay_pair_before_the_sdks_pin() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let [encryption, decryption] = classical_dashpay_pair();
+    let pinned = sdk_at(15, Some(latest));
+
+    assert_refuses_the_pair(
+        refuse_new_identity_keys(
+            &pinned,
+            &keys(&[&ml_dsa_65_master(), &encryption, &decryption]),
+            &master_only(),
+        )
+        .await
+        .map(|_| ()),
+        &[4, 5],
+        latest,
+    );
+    let refused =
+        refuse_new_identity_keys(&pinned, &keys(&[&ml_dsa_65_master()]), &master_only()).await;
+    assert_matches!(
+    &refused,
+    Err(error) if matches!(
+        error.dispatched_source(),
+        PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
+            sdk_version: 15,
+            network_version,
+            active_from: 16,
+        } if *network_version == latest
+    ));
     assert_refused_before_dispatch(refused);
 }
 

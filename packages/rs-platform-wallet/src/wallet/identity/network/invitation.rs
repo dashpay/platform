@@ -28,7 +28,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
-use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
+use crate::wallet::identity::network::key_admission::refuse_claimed_identity_keys;
 use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::wallet::persister::NotDurable;
@@ -431,10 +431,10 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        refuse_classical_dashpay_keys_now(&self.sdk, keys_map.values()).await?;
         // The keys and `policy` before the voucher is read; the claim checks the keys again at
         // the network's version its own lookups prove.
-        refuse_new_identity_keys(&self.sdk, &keys_map, &policy).await?;
+        let network_version = self.sdk.network_protocol_version_now();
+        refuse_claimed_identity_keys(&self.sdk, &keys_map, &policy, network_version).await?;
         let identity = match self
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)
