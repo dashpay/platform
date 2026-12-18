@@ -98,6 +98,7 @@ impl IdentityWallet {
             &managed.identity,
             &[],
             disable_public_keys,
+            self.sdk.protocol_version_info().verified_version,
             self.sdk.version(),
         ))
     }
@@ -151,6 +152,7 @@ impl IdentityWallet {
             &identity,
             &add_public_keys,
             &disable_public_keys,
+            self.sdk.protocol_version_info().verified_version,
             self.sdk.version(),
         )?;
 
@@ -393,6 +395,7 @@ impl IdentityWallet {
             identity,
             &add_public_keys,
             &disable_public_keys,
+            self.sdk.protocol_version_info().verified_version,
             self.sdk.version(),
         )?;
 
@@ -982,6 +985,55 @@ mod tests {
         );
         assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(next_nonce_without_bump(&wallet).await, 0);
+    }
+
+    /// The same pinned SDK lets one of two held ML_DSA_65 TRANSFER keys go once it verified a
+    /// protocol version 16 network: the cached check allows it and both update paths pass the
+    /// check and reach signing.
+    #[tokio::test]
+    async fn should_allow_disabling_one_of_two_post_quantum_transfer_keys_on_an_sdk_pinned_below_a_verified_network(
+    ) {
+        let mut identity = identity();
+        identity.add_public_key(post_quantum_transfer_key(3));
+        identity.add_public_key(post_quantum_transfer_key(4));
+        let (_manager, wallet) = manager_answering_at(&identity, Some(15), Some(16)).await;
+        assert_eq!(wallet.identity().sdk.version().protocol_version, 15);
+
+        assert_eq!(
+            wallet
+                .identity()
+                .check_keys_can_be_disabled(&identity.id(), &[3])
+                .await
+                .expect("the identity is loaded"),
+            Ok(())
+        );
+        let signer = CountsSigning::default();
+        let managed = wallet
+            .identity()
+            .update_identity_with_external_signer(&identity.id(), vec![], vec![3], &signer, None)
+            .await;
+        assert!(
+            !matches!(managed, Err(PlatformWalletError::LastEnabledKey(_))),
+            "{managed:?}"
+        );
+        assert!(
+            signer.0.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "{managed:?}"
+        );
+
+        let signer = CountsSigning::default();
+        let supplied = wallet
+            .identity()
+            .update_identity_with_signer(&identity, &0, vec![], vec![3], &signer, None)
+            .await;
+        assert!(
+            !matches!(supplied, Err(PlatformWalletError::LastEnabledKey(_))),
+            "{supplied:?}"
+        );
+        assert!(
+            signer.0.load(std::sync::atomic::Ordering::SeqCst) > 0,
+            "{supplied:?}"
+        );
     }
 
     /// The supplied-identity update refuses the same disable of a protocol version 16

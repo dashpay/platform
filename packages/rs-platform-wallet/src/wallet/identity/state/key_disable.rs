@@ -59,27 +59,25 @@ fn signs_withdrawals_and_transfers(key: &IdentityPublicKey) -> bool {
     key.security_level() == SecurityLevel::CRITICAL && key.key_type().can_sign_state_transitions()
 }
 
-/// Whether identity-signed validation at `platform_version` lets `key` sign a
+/// Whether identity-signed validation at `protocol_version` lets `key` sign a
 /// credit withdrawal or transfer: [`signs_withdrawals_and_transfers`], with a
 /// type the version supports.
-fn can_sign_withdrawals_and_transfers(
-    key: &IdentityPublicKey,
-    platform_version: &PlatformVersion,
-) -> bool {
+fn can_sign_withdrawals_and_transfers(key: &IdentityPublicKey, protocol_version: u32) -> bool {
     signs_withdrawals_and_transfers(key)
-        && key.key_type().initial_protocol_version() <= platform_version.protocol_version
+        && key.key_type().initial_protocol_version() <= protocol_version
 }
 
 /// Whether an identity update that adds `add_public_keys` and disables
 /// `disable_public_keys` is one this wallet lets through: DIP-11 first (see
 /// [`dpp_check_keys_can_be_disabled`] for what counts as a valid
 /// authentication key), then the last enabled TRANSFER key able to sign. A
-/// TRANSFER key counts as remaining only when it can sign at
+/// TRANSFER key the identity holds counts as remaining when it can sign at
+/// `platform_version`, or at `verified_network_version` when a verified answer
+/// showed the network newer; one added in the same update only at
 /// `platform_version`. One disabled is protected whenever its type signs at
 /// some version, since the identity may come from a network newer than
 /// `platform_version` (an SDK pinned below it, or not yet told the network's
-/// version); one that never signs is not: disabling it costs no ability. A key
-/// added in the same update counts as remaining for both.
+/// version); one that never signs is not: disabling it costs no ability.
 ///
 /// No clock, exactly like dpp's identity update builder: an authentication
 /// key with any expiry does not count as remaining. So for the same keys, the
@@ -88,6 +86,7 @@ pub fn check_keys_can_be_disabled(
     identity: &Identity,
     add_public_keys: &[IdentityPublicKey],
     disable_public_keys: &[KeyID],
+    verified_network_version: Option<u32>,
     platform_version: &PlatformVersion,
 ) -> Result<(), KeyDisableRefusal> {
     dpp_check_keys_can_be_disabled(
@@ -98,6 +97,9 @@ pub fn check_keys_can_be_disabled(
         platform_version,
     )?;
 
+    let held_keys_version = verified_network_version
+        .unwrap_or_default()
+        .max(platform_version.protocol_version);
     for key_id in disable_public_keys {
         let Some(key) = identity.public_keys().get(key_id) else {
             continue;
@@ -113,11 +115,16 @@ pub fn check_keys_can_be_disabled(
             .public_keys()
             .values()
             .filter(|remaining| !disable_public_keys.contains(&remaining.id()))
-            .chain(add_public_keys)
-            .any(|remaining| {
+            .map(|held| (held, held_keys_version))
+            .chain(
+                add_public_keys
+                    .iter()
+                    .map(|added| (added, platform_version.protocol_version)),
+            )
+            .any(|(remaining, protocol_version)| {
                 remaining.purpose() == purpose
                     && remaining.disabled_at().is_none()
-                    && can_sign_withdrawals_and_transfers(remaining, platform_version)
+                    && can_sign_withdrawals_and_transfers(remaining, protocol_version)
             });
         if !another_remains {
             return Err(LastEnabledKeyError {
@@ -178,6 +185,7 @@ mod tests {
                 &identity_with(vec![]),
                 &[],
                 &[3],
+                None,
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
@@ -195,6 +203,7 @@ mod tests {
                 &identity_with(vec![second.clone()]),
                 &[],
                 &[3],
+                None,
                 PlatformVersion::latest()
             ),
             Ok(())
@@ -205,6 +214,7 @@ mod tests {
                 &identity_with(vec![]),
                 &[second],
                 &[3],
+                None,
                 PlatformVersion::latest()
             ),
             Ok(())
@@ -220,6 +230,7 @@ mod tests {
                 &identity_with(vec![disabled]),
                 &[],
                 &[3],
+                None,
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
@@ -231,6 +242,7 @@ mod tests {
                 &identity_with(vec![second]),
                 &[],
                 &[3, 4],
+                None,
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
@@ -268,6 +280,7 @@ mod tests {
                     &identity_with(vec![unusable.clone()]),
                     &[],
                     &[3],
+                    None,
                     PlatformVersion::latest()
                 ),
                 refused,
@@ -278,6 +291,7 @@ mod tests {
                     &identity_with(vec![]),
                     &[unusable],
                     &[3],
+                    None,
                     PlatformVersion::latest()
                 ),
                 refused,
@@ -308,6 +322,7 @@ mod tests {
                         &identity_with(vec![candidate.clone()]),
                         &[],
                         &[3],
+                        None,
                         platform_version
                     ),
                     expected,
@@ -318,6 +333,7 @@ mod tests {
                         &identity_with(vec![]),
                         std::slice::from_ref(&candidate),
                         &[3],
+                        None,
                         platform_version
                     ),
                     expected,
@@ -347,12 +363,49 @@ mod tests {
                     &sole,
                     &[],
                     &[3],
+                    None,
                     PlatformVersion::get(version).unwrap()
                 ),
                 refused,
                 "version {version}"
             );
         }
+    }
+
+    /// A TRANSFER key the identity holds replaces a disabled one when the network's verified
+    /// version activates its type, even on an SDK pinned below that version. Unverified, or
+    /// added in the same update, it counts only from the version judged by.
+    #[test]
+    fn should_count_a_held_transfer_key_at_the_verified_network_version() {
+        let refused = Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
+            key_id: 3,
+            purpose: Purpose::TRANSFER,
+        }));
+        let post_quantum = |id| transfer_key(id, KeyType::ML_DSA_65, SecurityLevel::CRITICAL);
+        let pinned = PlatformVersion::get(15).unwrap();
+        let both_held = identity_with(vec![post_quantum(3), post_quantum(4)]);
+        for (verified, expected) in [
+            (Some(16), Ok(())),
+            (Some(15), refused.clone()),
+            (None, refused.clone()),
+        ] {
+            assert_eq!(
+                check_keys_can_be_disabled(&both_held, &[], &[3], verified, pinned),
+                expected,
+                "held replacement, verified network version {verified:?}"
+            );
+        }
+        assert_eq!(
+            check_keys_can_be_disabled(
+                &identity_with(vec![post_quantum(3)]),
+                &[post_quantum(4)],
+                &[3],
+                Some(16),
+                pinned
+            ),
+            refused,
+            "added replacement on a verified version 16 network"
+        );
     }
 
     #[test]
@@ -363,6 +416,7 @@ mod tests {
                 &identity_with(vec![high]),
                 &[],
                 &[3],
+                None,
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
@@ -377,6 +431,7 @@ mod tests {
                 &identity_with(vec![hash160.clone()]),
                 &[],
                 &[3],
+                None,
                 PlatformVersion::latest()
             ),
             Ok(())
@@ -388,6 +443,7 @@ mod tests {
                 &identity_with(vec![only_hash160]),
                 &[],
                 &[3],
+                None,
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
@@ -404,6 +460,7 @@ mod tests {
                 &identity_with(vec![only_unusable]),
                 &[],
                 &[3],
+                None,
                 PlatformVersion::latest()
             ),
             Ok(())
@@ -417,6 +474,7 @@ mod tests {
             &identity_with(vec![unusable]),
             &[],
             &[3],
+            None,
             PlatformVersion::latest(),
         )
         .expect_err("an unusable key does not replace the last one that can sign");
@@ -434,6 +492,7 @@ mod tests {
                 &identity_with(vec![]),
                 &[],
                 &[1],
+                None,
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastAuthenticationKey(
@@ -453,6 +512,7 @@ mod tests {
                 &identity_with(vec![encryption]),
                 &[],
                 &[5],
+                None,
                 PlatformVersion::latest()
             ),
             Ok(())
