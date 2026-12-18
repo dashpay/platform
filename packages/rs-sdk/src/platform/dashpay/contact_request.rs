@@ -1395,7 +1395,8 @@ mod tests {
         .0
     }
 
-    /// [`send_reporting`] to `recipient` as given, also returning the signatures made; with
+    /// [`send_reporting`] to `recipient` as given, also returning the signatures made and how
+    /// many times Platform was asked for each identity of `answers`, in their order; with
     /// `via_submit` the request is prepared and then submitted rather than sent in one step.
     #[cfg(feature = "mocks")]
     async fn deliver_reporting(
@@ -1404,15 +1405,19 @@ mod tests {
         answers: &[(Identifier, Option<Identity>)],
         sdk_side: bool,
         via_submit: bool,
-    ) -> (Error, usize) {
+    ) -> (Error, usize, Vec<usize>) {
+        use crate::platform::types::identity::IdentityRequest;
+        use crate::platform::Query;
         use crate::sdk::put_test_support::CountingSigner;
         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
         let mut sdk = sdk_holding_dashpay();
+        let mut identity_requests: Vec<IdentityRequest> = Vec::with_capacity(answers.len());
         for (id, answer) in answers {
             sdk.mock()
                 .expect_fetch(*id, answer.clone())
                 .await
                 .expect("identity expectation");
+            identity_requests.push(id.query(&sdk.query_settings()).expect("identity request"));
         }
         let signer = Arc::new(CountingSigner::default());
         let identity_public_key = sender.public_keys()[&0].clone();
@@ -1470,9 +1475,15 @@ mod tests {
                 None => sdk.send_contact_request(input, ecdh, xpub).await,
             }
         };
+        let dapi = sdk.mock_dapi().lock().await;
+        let reads = identity_requests
+            .iter()
+            .map(|request| dapi.request_count(request))
+            .collect();
         (
             sent.expect_err("the send must fail"),
             signer.0.load(std::sync::atomic::Ordering::SeqCst),
+            reads,
         )
     }
 
@@ -1773,7 +1784,7 @@ mod tests {
                 .map(|identity| (identity.id(), Some(identity.clone())))
                 .collect();
             for sdk_side in [false, true] {
-                let (error, signatures) = deliver_reporting(
+                let (error, signatures, _) = deliver_reporting(
                     sender.clone(),
                     recipient_as.clone(),
                     &answers,
@@ -1827,7 +1838,7 @@ mod tests {
                 format!("ECDH reached with {}", key_of(&recipient_on_platform)),
             ),
         ] {
-            let (error, _) = deliver_reporting(
+            let (error, _, _) = deliver_reporting(
                 sender_snapshot.clone(),
                 RecipientIdentity::Identity(recipient_snapshot.clone()),
                 &answers,
@@ -1836,6 +1847,32 @@ mod tests {
             )
             .await;
             assert!(error.to_string().contains(&reached), "{error}");
+        }
+    }
+
+    /// A send, and a submission of a prepared request, of enabled keys read the sender and the
+    /// recipient from Platform once each before reaching ECDH.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_read_each_identity_from_platform_once_per_send_or_submission() {
+        let sender = identity_with_key(Purpose::ENCRYPTION, None);
+        let recipient = with_id(identity_with_key(Purpose::DECRYPTION, None), 3);
+        let answers = [
+            (sender.id(), Some(sender.clone())),
+            (recipient.id(), Some(recipient.clone())),
+        ];
+
+        for via_submit in [false, true] {
+            let (error, _, reads) = deliver_reporting(
+                sender.clone(),
+                RecipientIdentity::Identity(recipient.clone()),
+                &answers,
+                false,
+                via_submit,
+            )
+            .await;
+            assert!(error.to_string().contains("ECDH reached"), "{error}");
+            assert_eq!(reads, [1, 1], "via_submit {via_submit}");
         }
     }
 
