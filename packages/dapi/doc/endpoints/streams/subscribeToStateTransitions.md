@@ -29,6 +29,13 @@ filters, block by block, from a chosen height onward.
     (an address it names as an output or change output; it is credited what execution leaves
     for it, which can be nothing: a shield from an asset lock names where its surplus goes and
     may leave none)
+  - `identities`: up to 64 identity ids (32 bytes each) and a `role`, which must be
+    `RECIPIENT` (other roles are refused). The recipient filter matches exactly these
+    transitions: `IdentityCreditTransfer` (to `recipient_id`), `IdentityTopUp`,
+    `IdentityTopUpFromAddresses`, `IdentityTopUpFromShieldedPool` (to their `identity_id`).
+    Any other change to an identity's balance (for example moderator-pot payouts, storage
+    refunds, sale proceeds paid to a seller or contract owner, an identity's starting
+    balance) is not reported.
 - `fromBlockHeight`: first height to scan (inclusive); unset to start after the current tip.
   At most 50,000 blocks behind or 1,000 ahead of the node's tip. A node asked for a height
   above the block after its tip scans from that block: a checkpoint says every height up to it
@@ -94,6 +101,17 @@ Filters are evaluated against what a transition itself names, so:
   known, so a query's result set cannot be maintained from transitions alone: track the ids of
   matching documents and subscribe to them by `$id`;
 - shielded senders and recipients are not public;
+- the identity recipient filter matches exactly the transitions listed above; any other change
+  to an identity's balance is not reported. A credit transfer carries its exact amount. An
+  address-funded top-up credits the sum of its input amounts minus its optional output amount.
+  A shielded-pool top-up credits `top_up_amount` minus the fee set by its action count and the
+  block's protocol version (`dpp::shielded::compute_shielded_identity_top_up_fee`, with the
+  `PlatformVersion` of the delivered `protocolVersion`), and from protocol version 16 also
+  minus the archive fee Drive charges for the delivered `stateTransition` bytes as they are
+  (their length, not the length of the transition re-serialized:
+  `dpp::fee::archive_fee::archive_fee` over `ArchiveBytes::legacy(length)`). An asset-lock
+  top-up does not establish the exact credited amount from the transition: it carries neither
+  its fee nor what is left of the lock;
 - a transition that failed is never delivered, even one that was charged for. Such a transition
   can still change the balance of an address it names: the fee taken from an address input, or
   the address credited when an identity cannot be created from the shielded pool. A wallet
