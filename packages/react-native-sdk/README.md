@@ -16,10 +16,10 @@ JavaScript unchanged.
 
 ## Status
 
-This version holds the TypeScript API, the codegen spec and the packaging. The
-iOS and Android modules that implement the spec come in the next pull
-requests; until then the module is not registered and importing the package
-throws.
+This version holds the TypeScript API, the codegen spec, the packaging and
+the iOS module (`ios/`). The Android module comes in its own pull request;
+until then the module is not registered on Android and importing the package
+there throws.
 
 Each call needs an SDK call on each platform. Where one is missing:
 
@@ -27,7 +27,7 @@ Each call needs an SDK call on each platform. Where one is missing:
 |---|---|---|
 | `resolveName` | Ready | Waits on the SDK pull request that binds the wallet-scoped resolve |
 | `reserveContactPaymentAddress` | Ready | Waits on the SDK pull request that binds it |
-| `fetchProfile` | Waits on the SDK pull request that adds a typed, proved profile read | Same |
+| `fetchProfile` | Rejects with a `bridge` error until the Swift SDK has `PlatformWalletManager.fetchDashPayProfile(identityId:)` ([#7149](https://github.com/dashpay/platform/pull/7149)) | Waits on the SDK pull request that adds a typed, proved profile read |
 | Every other call | Ready | Ready |
 
 **The Android library cannot be resolved by a host yet.** It depends on
@@ -279,6 +279,28 @@ field that is missing, `null` or of the wrong type, a number that is not a
 whole number in range, a value that is not hex of the length its type has or
 not a decimal number, and `acceptContactRequest` when the wallet holds no
 incoming request from that sender.
+
+On iOS:
+
+- The module also rejects with `bridge` for a wallet id its manager has not
+  loaded (`loadWallets` or `createWallet`), in a call made on the wallet, and
+  for a number that is not an unsigned 32-bit integer. It reads and checks
+  every argument, and every field of an object argument, before any lookup or
+  SDK call, so a bad value always gives the same error, and its message names
+  the argument and field, never the value. Wallet and identity ids are 32
+  bytes, a shielded address 43.
+- `code` is the code of the Swift error's case, which is not always the
+  number Rust sent: an error the Swift SDK raised itself, or a case it chose
+  after a Rust failure, carries the code of its case; a wallet `unknown`
+  carries 99 also for a Rust code newer than the Swift SDK; and an `sdk` error
+  carrying Platform's verdict, or a Rust code the Swift SDK has no case for,
+  carries `null`.
+- `consensusKind` is never `unknown`: the Swift SDK drops a consensus verdict
+  of a family it does not name, code and all, so both fields are `null`.
+- If `createWallet` cannot store the mnemonic and the wallet cannot be
+  removed again either (the Swift SDK refuses the removal while another of
+  the manager's calls is running), the rejection is the storage error and its
+  `message` says the wallet may remain.
 
 ## Left out of this version
 

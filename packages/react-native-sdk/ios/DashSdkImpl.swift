@@ -1,0 +1,857 @@
+import Foundation
+import SwiftData
+
+/// A promise's resolve block, as the React Native module passes it.
+public typealias DashSdkResolve = @Sendable (Any?) -> Void
+/// A promise's reject block, as the React Native module passes it.
+public typealias DashSdkReject = @Sendable (String, String, NSError) -> Void
+
+/// The Swift half of the React Native module `DashSdk`, for its
+/// Objective-C++ class only (`ios/DashSdk.mm`); hosts call the Swift SDK
+/// directly.
+///
+/// Each method takes the values of one method of `src/NativeDashSdk.ts`
+/// exactly as React Native passed them (`Any?`: React Native does not check
+/// their types). It first reads and converts every one of them
+/// (`DashSdkArguments`, then `DashSdkMarshal` for the SDK's types) and
+/// rejects with a `bridge` error if one does not convert, before any lookup
+/// or SDK call. Then, on the main actor, where `PlatformWalletManager` lives,
+/// it looks up the manager and wallet, makes the SDK call, and resolves with
+/// the result converted back or rejects as `DashSdkErrors` describes. It
+/// decides nothing: no validation the SDK does, no defaults, no retries, no
+/// caching.
+@objc(DashSdkImpl)
+public final class DashSdkImpl: NSObject, Sendable {
+    /// The managers this module instance opened.
+    private let registry: DashSdkRegistry
+
+    /// `emit` delivers one `NativeEvent` to this instance's JavaScript.
+    @objc public init(emit: @escaping @Sendable (NSDictionary) -> Void) {
+        registry = DashSdkRegistry(emit: emit)
+        super.init()
+    }
+
+    /// The module is going away: shut this instance's managers down.
+    @objc public func invalidate() {
+        let registry = self.registry
+        Task { @MainActor in
+            registry.invalidate()
+        }
+    }
+
+    /// Reads a method's arguments; on a value that does not convert, rejects
+    /// and returns `nil`.
+    private func read<Input>(_ reject: DashSdkReject, _ body: () throws -> Input) -> Input? {
+        do {
+            return try body()
+        } catch {
+            DashSdkErrors.reject(error, with: reject)
+            return nil
+        }
+    }
+
+    /// Runs `body` on the main actor and settles the promise with its result
+    /// (`nil` resolves `undefined`, `NSNull` resolves `null`) or its error.
+    private func run(
+        _ resolve: @escaping DashSdkResolve,
+        _ reject: @escaping DashSdkReject,
+        _ body: @escaping @Sendable @MainActor (DashSdkRegistry) async throws -> Any?
+    ) {
+        let registry = self.registry
+        Task { @MainActor in
+            do {
+                resolve(try await body(registry))
+            } catch {
+                DashSdkErrors.reject(error, with: reject)
+            }
+        }
+    }
+
+    // MARK: - Setup
+
+    @objc(openManager:resolve:reject:)
+    public func openManager(_ options: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let input = read(reject, {
+            let given = try DashSdkArguments.object(options, "options")
+            // Android only; checked for its type, not used on iOS.
+            _ = try given.optionalString("androidKeySecurityPolicy")
+            return (
+                network: try DashSdkMarshal.network(try given.string("network"), "options.network"),
+                provider: try DashSdkMarshal.contextProvider(
+                    try given.optionalString("contextProvider"), "options.contextProvider"),
+                storePath: try given.optionalString("iosStorePath"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            try await registry.open(
+                network: input.network, contextProvider: input.provider, storePath: input.storePath)
+        }
+    }
+
+    @objc(closeManager:resolve:reject:)
+    public func closeManager(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        run(resolve, reject) { registry in
+            try await registry.close(manager)
+            return nil
+        }
+    }
+
+    @objc(configureShielded:dbPath:resolve:reject:)
+    public func configureShielded(
+        _ managerId: Any?, dbPath: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             dbPath: try DashSdkArguments.string(dbPath, "dbPath"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            try registry.entry(input.manager).manager.configureShielded(dbPath: input.dbPath)
+            return nil
+        }
+    }
+
+    @objc(loadWallets:resolve:reject:)
+    public func loadWallets(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        run(resolve, reject) { registry in
+            let wallets = try await registry.entry(manager).manager.loadFromPersistor()
+            return DashSdkMarshal.hexList(wallets.map(\.walletId))
+        }
+    }
+
+    @objc(createWallet:options:resolve:reject:)
+    public func createWallet(
+        _ managerId: Any?, options: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let given = try DashSdkArguments.object(options, "options")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                mnemonic: try given.string("mnemonic"),
+                name: try given.optionalString("name"),
+                birthHeight: try given.optionalNumber("birthHeight"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let entry = try registry.entry(input.manager)
+            let wallet = try await entry.manager.createWallet(
+                mnemonic: input.mnemonic, network: entry.network, name: input.name, birthHeight: input.birthHeight)
+            do {
+                try Self.storeWalletMnemonic(input.mnemonic, for: wallet.walletId)
+            } catch {
+                // A wallet that cannot sign is not left behind. The removal
+                // is the SDK's synchronous `deleteWallet`, which refuses to
+                // run beside another native operation in flight; when it
+                // fails, the caller is told the wallet may remain.
+                do {
+                    try entry.manager.deleteWallet(walletId: wallet.walletId)
+                } catch let removalError {
+                    throw DashSdkWalletRemovalFailed(storageError: error, removalError: removalError)
+                }
+                throw error
+            }
+            return DashSdkMarshal.hex(wallet.walletId)
+        }
+    }
+
+    /// Stores the mnemonic of a wallet `createWallet` just created in the
+    /// Keychain under its wallet id. The Swift SDK's `createWallet` does not
+    /// keep it, and every later call that derives from the seed (signing,
+    /// the first shielded bind, contact request crypto) reads it back through
+    /// `MnemonicResolver`. The SDK's `deleteWallet` removes it with the
+    /// wallet.
+    ///
+    /// This follows the Swift SDK's current host contract. Whether the SDK
+    /// should instead take the mnemonic from the host for each operation is
+    /// an open question for the maintainers; this is the one place the module
+    /// stores it.
+    private static func storeWalletMnemonic(_ mnemonic: String, for walletId: Data) throws {
+        try WalletStorage().storeMnemonic(mnemonic, for: walletId)
+    }
+
+    @objc(deleteWallet:walletId:resolve:reject:)
+    public func deleteWallet(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             wallet: try DashSdkArguments.id(try DashSdkArguments.string(walletId, "walletId"), "walletId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            try registry.entry(input.manager).manager.deleteWallet(walletId: input.wallet)
+            return nil
+        }
+    }
+
+    @objc(walletIdentityIds:walletId:resolve:reject:)
+    public func walletIdentityIds(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        run(resolve, reject) { registry in
+            let entry = try registry.entry(input.manager)
+            // Every manager the module opens has a model container, so it
+            // always has a persistence handler.
+            guard let persistence = entry.manager.persistence else {
+                throw DashSdkBridgeError("manager \(input.manager) has no persistence handler")
+            }
+            return DashSdkMarshal.hexList(try persistence.identityIdsForWallet(walletId: input.wallet))
+        }
+    }
+
+    @objc(discoverIdentities:walletId:options:resolve:reject:)
+    public func discoverIdentities(
+        _ managerId: Any?,
+        walletId: Any?,
+        options: Any?,
+        resolve: @escaping DashSdkResolve,
+        reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            let given = try DashSdkArguments.object(options, "options")
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                startIndex: try given.optionalNumber("startIndex"),
+                gapLimit: try given.optionalNumber("gapLimit"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let found = try await wallet.discoverIdentities(startIndex: input.startIndex, gapLimit: input.gapLimit)
+            return DashSdkMarshal.hexList(found)
+        }
+    }
+
+    /// The manager id and wallet id most methods start with.
+    private static func managerAndWallet(_ managerId: Any?, _ walletId: Any?) throws -> (manager: String, wallet: Data) {
+        (manager: try DashSdkArguments.string(managerId, "managerId"),
+         wallet: try DashSdkArguments.id(try DashSdkArguments.string(walletId, "walletId"), "walletId"))
+    }
+
+    /// A required 32-byte id argument, as hex.
+    private static func id(_ value: Any?, _ name: String) throws -> Data {
+        try DashSdkArguments.id(try DashSdkArguments.string(value, name), name)
+    }
+
+    // MARK: - Names
+
+    @objc(resolveName:walletId:name:resolve:reject:)
+    public func resolveName(
+        _ managerId: Any?, walletId: Any?, name: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, name: try DashSdkArguments.string(name, "name"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let identityId = try await wallet.resolveDpnsName(input.name)
+            return DashSdkMarshal.orNull(identityId.map(DashSdkMarshal.hex))
+        }
+    }
+
+    @objc(searchNames:walletId:prefix:limit:resolve:reject:)
+    public func searchNames(
+        _ managerId: Any?, walletId: Any?, prefix: Any?, limit: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                prefix: try DashSdkArguments.string(prefix, "prefix"),
+                limit: try DashSdkArguments.number(limit, "limit"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let results = try await wallet.searchDpnsNames(prefix: input.prefix, limit: input.limit)
+            return results.map { result -> [String: Any] in
+                ["fullName": result.fullName, "identityId": DashSdkMarshal.hex(result.identityId)]
+            }
+        }
+    }
+
+    // MARK: - Profiles
+
+    @objc(getOwnProfile:walletId:identityId:resolve:reject:)
+    public func getOwnProfile(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try Self.id(identityId, "identityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let profile = try wallet.getDashPayProfile(identityId: input.identity)
+            return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
+        }
+    }
+
+    @objc(getContactProfile:walletId:ownerIdentityId:contactIdentityId:resolve:reject:)
+    public func getContactProfile(
+        _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, contactIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                owner: try Self.id(ownerIdentityId, "ownerIdentityId"),
+                contact: try Self.id(contactIdentityId, "contactIdentityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let profile = try wallet.getContactProfile(ownerIdentityId: input.owner, contactIdentityId: input.contact)
+            return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
+        }
+    }
+
+    /// Not available in this version. Once the Swift SDK has the typed,
+    /// proved profile read (dashpay/platform#7149), this forwards to
+    /// `PlatformWalletManager.fetchDashPayProfile(identityId:)`:
+    ///
+    ///     let profile = try await registry.entry(input.manager).manager.fetchDashPayProfile(
+    ///         identityId: input.identity)
+    ///     return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
+    @objc(fetchProfile:identityId:resolve:reject:)
+    public func fetchProfile(
+        _ managerId: Any?, identityId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             identity: try Self.id(identityId, "identityId"))
+        }) != nil else { return }
+        run(resolve, reject) { _ in
+            throw DashSdkBridgeError(
+                "fetchProfile is not available in this version: the Swift SDK has no "
+                    + "PlatformWalletManager.fetchDashPayProfile(identityId:) yet")
+        }
+    }
+
+    @objc(paymentAddressString:bytes:network:resolve:reject:)
+    public func paymentAddressString(
+        _ kind: Any?, bytes: Any?, network: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            (kind: try DashSdkMarshal.paymentAddressKind(try DashSdkArguments.string(kind, "kind"), "kind"),
+             bytes: try DashSdkArguments.bytes(try DashSdkArguments.string(bytes, "bytes"), "bytes"),
+             network: try DashSdkMarshal.network(try DashSdkArguments.string(network, "network"), "network"))
+        }) else { return }
+        run(resolve, reject) { _ in
+            DashSdkMarshal.orNull(DashPayProfile.paymentAddressString(
+                kind: input.kind, bytes: input.bytes, network: input.network))
+        }
+    }
+
+    // MARK: - Shielded pool
+
+    @objc(bindShielded:walletId:accounts:resolve:reject:)
+    public func bindShielded(
+        _ managerId: Any?, walletId: Any?, accounts: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet,
+                    accounts: try DashSdkArguments.numbers(accounts, "accounts"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            try registry.entry(input.manager).manager.bindShielded(
+                walletId: input.wallet, resolver: MnemonicResolver(), accounts: input.accounts)
+            return nil
+        }
+    }
+
+    @objc(startShieldedSync:resolve:reject:)
+    public func startShieldedSync(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        run(resolve, reject) { registry in
+            try registry.entry(manager).manager.startShieldedSync()
+            return nil
+        }
+    }
+
+    @objc(stopShieldedSync:resolve:reject:)
+    public func stopShieldedSync(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        run(resolve, reject) { registry in
+            // The async overload: it waits for the pass to drain off the
+            // main thread.
+            try await registry.entry(manager).manager.stopShieldedSync()
+            return nil
+        }
+    }
+
+    @objc(setShieldedSyncInterval:seconds:resolve:reject:)
+    public func setShieldedSyncInterval(
+        _ managerId: Any?, seconds: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             seconds: try DashSdkArguments.uint64(try DashSdkArguments.string(seconds, "seconds"), "seconds"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            try registry.entry(input.manager).manager.setShieldedSyncInterval(seconds: input.seconds)
+            return nil
+        }
+    }
+
+    @objc(syncShieldedNow:resolve:reject:)
+    public func syncShieldedNow(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        run(resolve, reject) { registry in
+            try await registry.entry(manager).manager.syncShieldedNow()
+            return nil
+        }
+    }
+
+    @objc(shieldedBalance:walletId:resolve:reject:)
+    public func shieldedBalance(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        run(resolve, reject) { registry in
+            let update = try registry.entry(input.manager).manager.shieldedBalances[input.wallet]
+            return DashSdkMarshal.orNull(update.map(DashSdkMarshal.balanceUpdate))
+        }
+    }
+
+    /// The wallet's `PersistentShieldedActivity` rows, read from the
+    /// manager's SwiftData container through the model's public members, in
+    /// the order the store gives them and unfiltered beyond the wallet.
+    @objc(shieldedActivity:walletId:resolve:reject:)
+    public func shieldedActivity(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        run(resolve, reject) { registry in
+            let walletBytes = input.wallet
+            let context = ModelContext(try registry.entry(input.manager).modelContainer)
+            let rows = try context.fetch(FetchDescriptor<PersistentShieldedActivity>(
+                predicate: #Predicate { $0.walletId == walletBytes }))
+            return rows.map(DashSdkMarshal.activityEntry)
+        }
+    }
+
+    @objc(shieldedDefaultAddress:walletId:account:resolve:reject:)
+    public func shieldedDefaultAddress(
+        _ managerId: Any?, walletId: Any?, account: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, account: try DashSdkArguments.number(account, "account"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let address = try registry.entry(input.manager).manager.shieldedDefaultAddress(
+                walletId: input.wallet, account: input.account)
+            return DashSdkMarshal.orNull(address.map(DashSdkMarshal.hex))
+        }
+    }
+
+    @objc(prepareShieldedIdentityAddress:walletId:identityId:resolve:reject:)
+    public func prepareShieldedIdentityAddress(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try Self.id(identityId, "identityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let address = try await registry.entry(input.manager).manager.prepareShieldedIdentityAddress(
+                walletId: input.wallet, identityId: input.identity, resolver: MnemonicResolver())
+            return DashSdkMarshal.hex(address)
+        }
+    }
+
+    @objc(shieldedIdentityBalance:walletId:identityId:resolve:reject:)
+    public func shieldedIdentityBalance(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try Self.id(identityId, "identityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let balance = try await registry.entry(input.manager).manager.shieldedIdentityBalance(
+                walletId: input.wallet, identityId: input.identity)
+            return DashSdkMarshal.identityBalance(balance)
+        }
+    }
+
+    /// The Swift SDK's parser is static; the manager id is checked for its
+    /// type and not used on iOS.
+    @objc(parseShieldedTipAmount:text:resolve:reject:)
+    public func parseShieldedTipAmount(
+        _ managerId: Any?, text: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             text: try DashSdkArguments.string(text, "text"))
+        }) else { return }
+        run(resolve, reject) { _ in
+            DashSdkMarshal.decimal(try PlatformWalletManager.parseShieldedTipAmount(input.text))
+        }
+    }
+
+    @objc(reviewShieldedTip:walletId:username:contactIdentityId:resolve:reject:)
+    public func reviewShieldedTip(
+        _ managerId: Any?, walletId: Any?, username: Any?, contactIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                username: try DashSdkArguments.string(username, "username"),
+                contact: try DashSdkArguments.optionalString(contactIdentityId, "contactIdentityId")
+                    .map { try DashSdkArguments.id($0, "contactIdentityId") })
+        }) else { return }
+        run(resolve, reject) { registry in
+            let review = try await registry.entry(input.manager).manager.reviewShieldedTip(
+                walletId: input.wallet, username: input.username, contactIdentityId: input.contact)
+            return DashSdkMarshal.tipReview(review)
+        }
+    }
+
+    @objc(sendShieldedTip:args:resolve:reject:)
+    public func sendShieldedTip(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let given = try DashSdkArguments.object(args, "args")
+            let recipient = try given.object("expectedRecipient")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                wallet: try given.id("walletId"),
+                source: try DashSdkMarshal.tipSource(try given.object("source")),
+                username: try given.string("username"),
+                recipient: ShieldedTipRecipient(
+                    identityId: try recipient.id("identityId"), address: try recipient.shieldedAddress("address")),
+                contact: try given.optionalId("contactIdentityId"),
+                amount: try given.uint64("amount"),
+                memo: try given.optionalString("memo"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            try await registry.entry(input.manager).manager.sendShieldedTip(
+                walletId: input.wallet,
+                source: input.source,
+                username: input.username,
+                expectedRecipient: input.recipient,
+                contactIdentityId: input.contact,
+                amount: input.amount,
+                memo: input.memo,
+                resolver: MnemonicResolver())
+            return nil
+        }
+    }
+
+    @objc(shieldedTransfer:args:resolve:reject:)
+    public func shieldedTransfer(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let given = try DashSdkArguments.object(args, "args")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                wallet: try given.id("walletId"),
+                account: try given.number("account"),
+                recipient: try given.shieldedAddress("recipient"),
+                amount: try given.uint64("amount"),
+                memo: try given.optionalString("memo"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            try await registry.entry(input.manager).manager.shieldedTransfer(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                recipientRaw43: input.recipient,
+                amount: input.amount,
+                memo: input.memo)
+            return nil
+        }
+    }
+
+    @objc(shieldFromPlatformAddress:args:resolve:reject:)
+    public func shieldFromPlatformAddress(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let given = try DashSdkArguments.object(args, "args")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                wallet: try given.id("walletId"),
+                shieldedAccount: try given.number("shieldedAccount"),
+                paymentAccount: try given.number("paymentAccount"),
+                amount: try given.uint64("amount"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let entry = try registry.entry(input.manager)
+            try await entry.manager.shieldedShield(
+                walletId: input.wallet,
+                shieldedAccount: input.shieldedAccount,
+                paymentAccount: input.paymentAccount,
+                amount: input.amount,
+                addressSigner: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+            return nil
+        }
+    }
+
+    @objc(shieldFromIdentity:args:resolve:reject:)
+    public func shieldFromIdentity(
+        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let given = try DashSdkArguments.object(args, "args")
+            return (
+                manager: try DashSdkArguments.string(managerId, "managerId"),
+                wallet: try given.id("walletId"),
+                shieldedAccount: try given.number("shieldedAccount"),
+                identity: try given.id("identityId"),
+                amount: try given.uint64("amount"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let entry = try registry.entry(input.manager)
+            let balance = try await entry.manager.shieldedShieldFromIdentity(
+                walletId: input.wallet,
+                shieldedAccount: input.shieldedAccount,
+                identityId: input.identity,
+                amount: input.amount,
+                identitySigner: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+            return DashSdkMarshal.decimal(balance)
+        }
+    }
+
+    // MARK: - DashPay sync
+
+    /// Starts the recurring DashPay sync with the SDK's interval. The module
+    /// never starts it by itself.
+    @objc(startDashPaySync:resolve:reject:)
+    public func startDashPaySync(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        run(resolve, reject) { registry in
+            try registry.entry(manager).manager.startDashPaySync()
+            return nil
+        }
+    }
+
+    @objc(stopDashPaySync:resolve:reject:)
+    public func stopDashPaySync(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        run(resolve, reject) { registry in
+            try registry.entry(manager).manager.stopDashPaySync()
+            return nil
+        }
+    }
+
+    @objc(setDashPaySyncInterval:seconds:resolve:reject:)
+    public func setDashPaySyncInterval(
+        _ managerId: Any?, seconds: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            (manager: try DashSdkArguments.string(managerId, "managerId"),
+             seconds: try DashSdkArguments.uint64(try DashSdkArguments.string(seconds, "seconds"), "seconds"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            try registry.entry(input.manager).manager.setDashPaySyncInterval(seconds: input.seconds)
+            return nil
+        }
+    }
+
+    @objc(dashPaySyncNow:resolve:reject:)
+    public func dashPaySyncNow(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
+        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        run(resolve, reject) { registry in
+            let summary = try await registry.entry(manager).manager.dashPaySyncNow()
+            return DashSdkMarshal.dashPaySyncSummary(summary)
+        }
+    }
+
+    // MARK: - Contacts
+
+    @objc(sendContactRequest:walletId:args:resolve:reject:)
+    public func sendContactRequest(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            let given = try DashSdkArguments.object(args, "args")
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                sender: try given.id("senderId"),
+                recipient: try given.id("recipientId"),
+                label: try given.optionalString("accountLabel"),
+                proof: try given.optionalBytes("autoAcceptProof"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let entry = try registry.entry(input.manager)
+            let wallet = try registry.wallet(entry, input.wallet)
+            _ = try await wallet.sendContactRequest(
+                senderIdentityId: input.sender,
+                recipientIdentityId: input.recipient,
+                accountLabel: input.label,
+                autoAcceptProof: input.proof,
+                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+            return nil
+        }
+    }
+
+    @objc(sendPrivateContactRequest:walletId:args:resolve:reject:)
+    public func sendPrivateContactRequest(
+        _ managerId: Any?, walletId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            let given = try DashSdkArguments.object(args, "args")
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                account: try given.number("account"),
+                sender: try given.id("senderId"),
+                recipient: try given.id("recipientId"),
+                label: try given.optionalString("accountLabel"),
+                proof: try given.optionalBytes("autoAcceptProof"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let entry = try registry.entry(input.manager)
+            _ = try await entry.manager.sendPrivateContactRequest(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                senderIdentityId: input.sender,
+                recipientIdentityId: input.recipient,
+                accountLabel: input.label,
+                autoAcceptProof: input.proof,
+                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+            return nil
+        }
+    }
+
+    @objc(syncContactRequests:walletId:resolve:reject:)
+    public func syncContactRequests(
+        _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            _ = try await wallet.syncContactRequests()
+            return nil
+        }
+    }
+
+    @objc(syncPrivateContactRequests:walletId:maxPages:resolve:reject:)
+    public func syncPrivateContactRequests(
+        _ managerId: Any?, walletId: Any?, maxPages: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet,
+                    maxPages: try DashSdkArguments.optionalNumber(maxPages, "maxPages"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let result: PrivateContactSyncResult
+            if let pages = input.maxPages {
+                result = try await wallet.syncPrivateContactRequests(maxPages: pages)
+            } else {
+                result = try await wallet.syncPrivateContactRequests()
+            }
+            return DashSdkMarshal.privateSyncReport(result)
+        }
+    }
+
+    @objc(contactLists:walletId:identityId:resolve:reject:)
+    public func contactLists(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try Self.id(identityId, "identityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let identity = try wallet.managedIdentity(identityId: input.identity)
+            return [
+                "incoming": DashSdkMarshal.hexList(try identity.getIncomingContactRequestIds()),
+                "outgoing": DashSdkMarshal.hexList(try identity.getSentContactRequestIds()),
+                "established": DashSdkMarshal.hexList(try identity.getEstablishedContactIds()),
+            ]
+        }
+    }
+
+    @objc(acceptContactRequest:walletId:ourIdentityId:senderIdentityId:account:resolve:reject:)
+    public func acceptContactRequest(
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                ours: try Self.id(ourIdentityId, "ourIdentityId"),
+                sender: try Self.id(senderIdentityId, "senderIdentityId"),
+                account: try DashSdkArguments.number(account, "account"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let entry = try registry.entry(input.manager)
+            let wallet = try registry.wallet(entry, input.wallet)
+            guard let request = try wallet.managedIdentity(identityId: input.ours)
+                .getIncomingContactRequest(senderId: input.sender)
+            else {
+                throw DashSdkBridgeError(
+                    "the wallet holds no incoming contact request from senderIdentityId to ourIdentityId")
+            }
+            _ = try await entry.manager.acceptContactRequestReplyingInKind(
+                walletId: input.wallet,
+                resolver: MnemonicResolver(),
+                account: input.account,
+                request: request,
+                signer: KeychainSigner(modelContainer: entry.modelContainer, network: entry.network))
+            return nil
+        }
+    }
+
+    @objc(privateContact:walletId:ourIdentityId:contactIdentityId:resolve:reject:)
+    public func privateContact(
+        _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, contactIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                ours: try Self.id(ourIdentityId, "ourIdentityId"),
+                contact: try Self.id(contactIdentityId, "contactIdentityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let info = try wallet.managedIdentity(identityId: input.ours).privateContact(contactId: input.contact)
+            return DashSdkMarshal.orNull(info.map(DashSdkMarshal.privateContact))
+        }
+    }
+
+    @objc(reserveContactPaymentAddress:walletId:fromIdentityId:toContactIdentityId:resolve:reject:)
+    public func reserveContactPaymentAddress(
+        _ managerId: Any?, walletId: Any?, fromIdentityId: Any?, toContactIdentityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = read(reject, {
+            let ids = try Self.managerAndWallet(managerId, walletId)
+            return (
+                manager: ids.manager, wallet: ids.wallet,
+                from: try Self.id(fromIdentityId, "fromIdentityId"),
+                to: try Self.id(toContactIdentityId, "toContactIdentityId"))
+        }) else { return }
+        run(resolve, reject) { registry in
+            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            return try await wallet.reserveDashPayPaymentAddress(fromIdentityId: input.from, toContactIdentityId: input.to)
+        }
+    }
+}
