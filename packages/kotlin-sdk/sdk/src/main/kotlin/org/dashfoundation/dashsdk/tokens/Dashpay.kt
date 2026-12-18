@@ -731,6 +731,21 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * The smallest amount, in duffs, [createInvitation] funds a voucher with
+     * from this wallet, for a screen to show and check first. Rust's figure:
+     * what a claim needs to register a new identity's keys at the protocol
+     * version the network proves now, or at the latest this build knows when
+     * that costs more. Needs no seed. Asks the network; runs on IO.
+     * ← Swift `ManagedPlatformWallet.invitationMinimumDuffs()`.
+     *
+     * Throws `DashSdkError` when the network's protocol version cannot be
+     * proved or is one this build does not know. Nothing is sent.
+     */
+    suspend fun invitationMinimumDuffs(): Long = gate.op {
+        mapNativeErrors { DashpayNative.invitationMinimumDuffs(walletHandle) }
+    }
+
+    /**
      * Create a DashPay invitation voucher and return the shareable
      * `dashpay://invite` link. Blocking (builds + broadcasts an L1 asset
      * lock at the DIP-13 invitation path and waits for its InstantSend
@@ -740,9 +755,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * ← Swift `ManagedPlatformWallet.createInvitation`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift).
      *
-     * Amount bounds ([minInvitationDuffs], [maxInvitationDuffs]) are
-     * enforced in Rust — a voucher below the floor could fund neither a
-     * claim nor a reclaim.
+     * Amount bounds ([invitationMinimumDuffs], [maxInvitationDuffs]) are
+     * enforced in Rust: a smaller voucher is refused with
+     * `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum` before
+     * anything is funded.
      *
      * Pass a non-null [inviterIdentityId] (32 bytes) + [inviterUsername]
      * to opt into the contact-bootstrap (the link then carries the
@@ -920,9 +936,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
         val maxInvitationDuffs: Long get() = DashpayNative.invitationMaxDuffs()
 
         /**
-         * Lower bound, in duffs, on the amount an invitation voucher may
-         * lock — the Rust-enforced floor [createInvitation] rejects below
-         * (a smaller voucher can fund neither a claim nor a reclaim).
+         * Fixed floor, in duffs, under every invitation voucher. Not the
+         * minimum a new one needs, which depends on the network: ask
+         * [invitationMinimumDuffs] for the amount [createInvitation] takes.
          * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
          */
         val minInvitationDuffs: Long get() = DashpayNative.invitationMinDuffs()

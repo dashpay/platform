@@ -53,8 +53,8 @@ pub use kv::{KvError, KvStore, ObjectId};
 pub use sqlite::{
     default_auto_backup_dir, prune_backups_in, AutoBackupOperation, CommitReport,
     DeleteWalletReport, FlushMode, JournalMode, LoadCtx, LoadDegradation, LoadPolicy, LoadSite,
-    OwningAccount, PruneReport, RetentionPolicy, SqlitePersister, SqlitePersisterConfig,
-    Synchronous, WalletStorageError,
+    OwningAccount, PruneReport, RetentionPolicy, SqliteOutboxStore, SqlitePersister,
+    SqlitePersisterConfig, Synchronous, WalletStorageError,
 };
 
 // Compile-time assertions: `Send + Sync` and `PlatformWalletPersistence`
@@ -65,6 +65,7 @@ const fn _send_sync_check<T: Send + Sync>() {}
 #[cfg(feature = "sqlite")]
 const _: () = {
     _send_sync_check::<SqlitePersister>();
+    _send_sync_check::<SqliteOutboxStore>();
     _send_sync_check::<WalletStorageError>();
 };
 

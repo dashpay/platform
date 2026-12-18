@@ -5,6 +5,7 @@ use dpp::shielded::SerializedAction;
 /// Builds the action from its transition
 pub mod transformer;
 mod v0;
+mod v1;
 
 pub use v0::*;
 

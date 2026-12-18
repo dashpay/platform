@@ -235,7 +235,7 @@ public final class PersistentAssetLock {
     ///
     /// Default `nil` on the column keeps SwiftData's lightweight migration
     /// safe for rows that pre-date this field. Lands in the live, not yet
-    /// published, V6 schema.
+    /// published, V7 schema.
     public internal(set) var identityRecipient: Data?
 
     /// Record timestamps.

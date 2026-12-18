@@ -1,0 +1,133 @@
+//! Tests of the engine, with no network and no device.
+
+mod manager;
+mod resolve;
+mod send;
+mod store_contract;
+
+use std::sync::{Arc, Mutex};
+
+use super::record::{
+    Attempt, DispatchState, Gate, NewOperation, OperationId, OperationState, PendingOperation,
+};
+use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
+use super::store_contract::{
+    attempt, dispatched, gate, inserted, operation, probe, stored, storing_probe, transition,
+    OTHER_WALLET, WALLET,
+};
+use crate::wallet::platform_wallet::WalletId;
+
+/// A store that records which calls it took, and fails the one it is told
+/// to.
+struct ScriptedStore {
+    inner: Arc<dyn OutboxStore>,
+    calls: Mutex<Vec<&'static str>>,
+    failing: Mutex<Option<&'static str>>,
+}
+
+impl ScriptedStore {
+    fn over(inner: Arc<dyn OutboxStore>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            calls: Mutex::default(),
+            failing: Mutex::default(),
+        })
+    }
+
+    /// Fail every later call of `method`, until told otherwise.
+    fn fail(&self, method: &'static str) {
+        *self.failing.lock().expect("failing") = Some(method);
+    }
+
+    /// Fail nothing from here on.
+    fn heal(&self) {
+        *self.failing.lock().expect("failing") = None;
+    }
+
+    /// The calls taken so far, in order.
+    fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().expect("calls").clone()
+    }
+
+    fn call(&self, method: &'static str) -> Result<(), OutboxStoreError> {
+        self.calls.lock().expect("calls").push(method);
+        if *self.failing.lock().expect("failing") == Some(method) {
+            return Err(OutboxStoreError::Storage(format!("{method} failed")));
+        }
+        Ok(())
+    }
+}
+
+impl OutboxStore for ScriptedStore {
+    fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
+        self.call("insert")?;
+        self.inner.insert(new)
+    }
+
+    fn record_attempt(&self, id: OperationId, attempt: Attempt) -> Result<(), OutboxStoreError> {
+        self.call("record_attempt")?;
+        self.inner.record_attempt(id, attempt)
+    }
+
+    fn claim_dispatch(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError> {
+        self.call("claim_dispatch")?;
+        self.inner.claim_dispatch(id, at)
+    }
+
+    fn note_delivery(
+        &self,
+        id: OperationId,
+        dispatch: DispatchState,
+    ) -> Result<(), OutboxStoreError> {
+        self.call("note_delivery")?;
+        self.inner.note_delivery(id, dispatch)
+    }
+
+    fn withdraw(&self, id: OperationId) -> Result<(), OutboxStoreError> {
+        self.call("withdraw")?;
+        self.inner.withdraw(id)
+    }
+
+    fn set_outcome(
+        &self,
+        id: OperationId,
+        outcome: OperationState,
+    ) -> Result<(), OutboxStoreError> {
+        self.call("set_outcome")?;
+        self.inner.set_outcome(id, outcome)
+    }
+
+    fn mark_applied(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError> {
+        self.call("mark_applied")?;
+        self.inner.mark_applied(id, at)
+    }
+
+    fn note_rebroadcast(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError> {
+        self.call("note_rebroadcast")?;
+        self.inner.note_rebroadcast(id, at)
+    }
+
+    fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError> {
+        self.inner.get(id)
+    }
+
+    fn open_operations(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<PendingOperation>, OutboxStoreError> {
+        self.inner.open_operations(wallet_id)
+    }
+
+    fn gate_holder(
+        &self,
+        wallet_id: WalletId,
+        gates: &[Gate],
+    ) -> Result<Option<(Gate, OperationId)>, OutboxStoreError> {
+        self.inner.gate_holder(wallet_id, gates)
+    }
+
+    fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
+        self.call("purge_wallet")?;
+        self.inner.purge_wallet(wallet_id)
+    }
+}

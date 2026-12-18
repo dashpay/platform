@@ -51,6 +51,18 @@ There is no encryption and no runtime content guard — the safety is
 `KvStore`; that is what `SecretStore` is for. The `KvStore` /
 `KvStore::put` rustdoc carries the same `# Security` warning.
 
+### Exception: key exchange secrets, stored wrapped
+
+`key_exchanges.wrapped_secret` (V026) holds the shared key of each private key
+exchange a wallet's identities are part of, but only wrapped: ChaCha20-Poly1305
+under the wallet's key exchange wrapping key, bound to the owner, the initiator
+and the exchange id. The wrapping key is a random 32-byte key the host keeps in
+its secure store (the Keychain, the Android Keystore) and hands to the wallet
+for a session; it is never written to the `.db`. A copy of the file alone opens
+none of these keys. The keys themselves decrypt DashPay documents and move no
+funds; a lost or replaced wrapping key costs the wallet one proved read per
+exchange, never the exchange (`IdentityWallet::key_exchange_secret`).
+
 ## The `secrets` submodule
 
 `platform_wallet_storage::secrets` is part of the crate's default
