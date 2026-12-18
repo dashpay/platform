@@ -19,34 +19,34 @@ internal data class OpenOptions(
     val keySecurityPolicy: KeySecurityPolicy?,
 ) {
     companion object {
-        /** Reads the strings of `NativeOpenManagerOptions`; `iosStorePath` is iOS only and not passed. */
+        /**
+         * Reads the strings of `NativeOpenManagerOptions`; `iosStorePath` is
+         * iOS only and not passed. A refusal names the field, not the value.
+         */
         fun of(network: String, contextProvider: String?, androidKeySecurityPolicy: String?): OpenOptions =
             OpenOptions(
-                network = network(network),
+                network = network(network, "options.network"),
                 contextProvider = when (contextProvider) {
                     null -> null
                     "trusted" -> Sdk.ContextProviderKind.TRUSTED
                     "adaptive" -> Sdk.ContextProviderKind.ADAPTIVE
-                    else -> throw BridgeException(
-                        "contextProvider must be 'trusted' or 'adaptive', got '$contextProvider'",
-                    )
+                    else -> throw BridgeException("options.contextProvider must be 'trusted' or 'adaptive'")
                 },
                 keySecurityPolicy = when (androidKeySecurityPolicy) {
                     null -> null
                     "authGated" -> KeySecurityPolicy.AUTH_GATED
                     "deviceBound" -> KeySecurityPolicy.DEVICE_BOUND
                     else -> throw BridgeException(
-                        "androidKeySecurityPolicy must be 'authGated' or 'deviceBound', " +
-                            "got '$androidKeySecurityPolicy'",
+                        "options.androidKeySecurityPolicy must be 'authGated' or 'deviceBound'",
                     )
                 },
             )
 
         /** The contract's `Network`: the networks this version supports. */
-        fun network(name: String): Network = when (name) {
+        fun network(name: String, field: String): Network = when (name) {
             "mainnet" -> Network.MAINNET
             "testnet" -> Network.TESTNET
-            else -> throw BridgeException("network must be 'mainnet' or 'testnet', got '$name'")
+            else -> throw BridgeException("$field must be 'mainnet' or 'testnet'")
         }
 
         /** [policy] as the contract names it. */
@@ -143,7 +143,7 @@ internal class ManagerRegistry<S, M>(
 
     /** The open manager [managerId] names. */
     fun get(managerId: String): M =
-        synchronized(lock) { entries[managerId]?.value } ?: throw unknown(managerId)
+        synchronized(lock) { entries[managerId]?.value } ?: throw unknown()
 
     /**
      * Opens a manager for [options] and returns its new id. Not cancellable
@@ -190,7 +190,7 @@ internal class ManagerRegistry<S, M>(
      */
     suspend fun close(managerId: String) {
         val (entry, done) = synchronized(lock) {
-            val entry = entries[managerId] ?: throw unknown(managerId)
+            val entry = entries[managerId] ?: throw unknown()
             entry to beginClose(entry)
         }
         finishClose(entry, done)
@@ -282,5 +282,5 @@ internal class ManagerRegistry<S, M>(
         done.complete(Unit)
     }
 
-    private fun unknown(managerId: String) = BridgeException("Unknown manager id '$managerId'")
+    private fun unknown() = BridgeException("managerId names no open manager")
 }

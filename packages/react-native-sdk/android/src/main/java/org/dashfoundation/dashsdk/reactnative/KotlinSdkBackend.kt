@@ -35,12 +35,9 @@ internal class ManagerEntry(
     /** Collects the manager's signals into events; cancelled on close. */
     val events: Job,
 ) {
-    /** The loaded wallet [walletIdHex] names. */
-    fun wallet(walletIdHex: String, field: String = "walletId"): ManagedPlatformWallet {
-        val walletId = Marshal.bytes(walletIdHex, field, ByteLength.WALLET_ID)
-        return manager.wallet(forWalletId = walletId)
-            ?: throw BridgeException("No wallet $walletIdHex is loaded in manager $id")
-    }
+    /** The loaded wallet [walletId] names. */
+    fun wallet(walletId: ByteArray): ManagedPlatformWallet =
+        manager.wallet(forWalletId = walletId) ?: throw BridgeException("walletId names no wallet loaded in this manager")
 }
 
 /**

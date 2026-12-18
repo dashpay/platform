@@ -71,12 +71,14 @@ class MarshalTest {
 
     @Test
     fun shouldReadWholeNumbersInRange() {
-        assertEquals(0, Marshal.int(0.0, "account"))
-        assertEquals(-1, Marshal.int(-1.0, "account"))
-        assertEquals(Int.MAX_VALUE, Marshal.int(Int.MAX_VALUE.toDouble(), "account"))
-        for (value in listOf(1.5, Double.NaN, Double.POSITIVE_INFINITY, Int.MAX_VALUE + 1.0)) {
-            assertBridgeError("account must be a whole number") { Marshal.int(value, "account") }
+        assertEquals(0, Marshal.count(0.0, "account"))
+        assertEquals(Int.MAX_VALUE, Marshal.count(Int.MAX_VALUE.toDouble(), "account"))
+        for (value in listOf(-1.0, 1.5, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, Int.MAX_VALUE + 1.0)) {
+            assertBridgeError("account must be a whole number from 0 to 2147483647") { Marshal.count(value, "account") }
         }
+        // A required top-level number arrives as a nullable Double: null is refused, by name.
+        assertEquals(3, Marshal.count(3.0 as Double?, "limit"))
+        assertBridgeError("limit is missing") { Marshal.count(null as Double?, "limit") }
         assertEquals(0u, Marshal.uint(0.0, "birthHeight"))
         assertEquals(UInt.MAX_VALUE, Marshal.uint(4_294_967_295.0, "birthHeight"))
         for (value in listOf(-1.0, 4_294_967_296.0, 0.5, Double.NaN)) {
@@ -99,9 +101,9 @@ class MarshalTest {
         assertEquals(Sdk.ContextProviderKind.ADAPTIVE, OpenOptions.of("testnet", "adaptive", null).contextProvider)
         assertEquals(KeySecurityPolicy.AUTH_GATED, OpenOptions.of("testnet", null, "authGated").keySecurityPolicy)
 
-        assertBridgeError("network") { OpenOptions.of("devnet", null, null) }
-        assertBridgeError("contextProvider") { OpenOptions.of("testnet", "spv", null) }
-        assertBridgeError("androidKeySecurityPolicy") { OpenOptions.of("testnet", null, "DEVICE_BOUND") }
+        assertBridgeError("options.network must be") { OpenOptions.of("devnet", null, null) }
+        assertBridgeError("options.contextProvider must be") { OpenOptions.of("testnet", "spv", null) }
+        assertBridgeError("options.androidKeySecurityPolicy must be") { OpenOptions.of("testnet", null, "DEVICE_BOUND") }
     }
 
     private fun assertBridgeError(expected: String, block: () -> Unit) {

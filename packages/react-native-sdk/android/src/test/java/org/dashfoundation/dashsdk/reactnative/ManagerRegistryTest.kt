@@ -92,8 +92,8 @@ class ManagerRegistryTest {
         val firstManager = registry.get(first)
         registry.close(first)
         assertTrue(firstManager.closed)
-        assertBridgeError("Unknown manager id") { registry.get(first) }
-        assertBridgeError("Unknown manager id") { registry.close(first) }
+        assertBridgeError("managerId names no open manager") { registry.get(first) }
+        assertBridgeError("managerId names no open manager") { registry.close(first) }
 
         val second = registry.open(options("testnet"), owner)
         assertNotEquals(first, second)

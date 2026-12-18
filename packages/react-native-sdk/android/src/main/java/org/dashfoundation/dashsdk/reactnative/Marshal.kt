@@ -102,13 +102,30 @@ internal object Marshal {
      */
     fun decimal(value: Long): String = java.lang.Long.toUnsignedString(value)
 
-    /** The JavaScript number [value] as an `Int`: a whole number in the `Int` range. */
-    fun int(value: Double, field: String): Int {
-        if (value != Math.rint(value) || value < Int.MIN_VALUE || value > Int.MAX_VALUE) {
-            throw BridgeException("$field must be a whole number in the 32-bit signed range")
+    /**
+     * [value], or a [BridgeException] naming [field] when it is `null`:
+     * React Native passes JavaScript `null` and `undefined` as `null` for
+     * every object-typed parameter, a declared `String` or `ReadableMap`
+     * included.
+     */
+    fun <T : Any> present(value: T?, field: String): T = value ?: throw BridgeException("$field is missing")
+
+    /**
+     * The JavaScript number [value] as an account number, index, limit or
+     * page count: a whole number from 0 to `Int.MAX_VALUE`. The contract
+     * holds these in 32 unsigned bits and the Kotlin SDK in an `Int`, so a
+     * negative number, a fraction, `NaN`, an infinity and anything above
+     * `Int.MAX_VALUE` have no Kotlin value to pass on.
+     */
+    fun count(value: Double, field: String): Int {
+        if (value != Math.rint(value) || value < 0.0 || value > Int.MAX_VALUE) {
+            throw BridgeException("$field must be a whole number from 0 to 2147483647")
         }
         return value.toInt()
     }
+
+    /** [count] of a required top-level number, which React Native passes as a nullable `Double`. */
+    fun count(value: Double?, field: String): Int = count(present(value, field), field)
 
     /** The JavaScript number [value] as a `UInt`: a whole number from 0 to 2^32 - 1. */
     fun uint(value: Double, field: String): UInt {
