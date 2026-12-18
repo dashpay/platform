@@ -143,13 +143,18 @@ while it is locked.
 ### Android: what the module holds
 
 - One Room database (`DashDatabase`, a fixed name in the app's database
-  folder) and one `WalletStorage` per `androidKeySecurityPolicy` value, built
-  on the first `openManager` and shared by every manager of the process, as
-  the Kotlin SDK's example app shares them. They live as long as the process.
+  folder) and one `WalletStorage`, built on the first `openManager` and
+  shared by every manager of the process, as the Kotlin SDK's example app
+  shares them. They live as long as the process.
+- The `WalletStorage`'s key security policy is the first `openManager`'s.
+  A later `openManager` whose `androidKeySecurityPolicy` differs is rejected
+  with a `bridge` error; an omitted one stands for the Kotlin SDK's default,
+  `authGated`.
 - Per manager, its own Kotlin `Sdk` and `PlatformWalletManager`, closed by
   `closeManager` and when React Native tears the module down (a JavaScript
-  reload, for example); an `openManager` after a reload waits for that
-  teardown.
+  reload, for example). An `openManager` for a network whose manager is still
+  closing waits for that close to end; for a network whose manager is open,
+  it is rejected.
 - `iosStorePath` is not used on Android.
 
 ### Android: building against a local Kotlin SDK

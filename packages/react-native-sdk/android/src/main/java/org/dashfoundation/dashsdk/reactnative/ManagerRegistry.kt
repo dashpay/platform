@@ -1,31 +1,14 @@
 package org.dashfoundation.dashsdk.reactnative
 
-import android.content.Context
-import android.util.Log
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.config.SdkConfig
-import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.security.KeySecurityPolicy
-import org.dashfoundation.dashsdk.security.WalletStorage
-import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
-import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
-import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
 
 /** The arguments of `openManager`, converted from `NativeOpenManagerOptions`. */
 internal data class OpenOptions(
@@ -65,6 +48,12 @@ internal data class OpenOptions(
             "testnet" -> Network.TESTNET
             else -> throw BridgeException("network must be 'mainnet' or 'testnet', got '$name'")
         }
+
+        /** [policy] as the contract names it. */
+        fun policyName(policy: KeySecurityPolicy): String = when (policy) {
+            KeySecurityPolicy.AUTH_GATED -> "authGated"
+            KeySecurityPolicy.DEVICE_BOUND -> "deviceBound"
+        }
     }
 }
 
@@ -73,211 +62,225 @@ internal interface ManagerOwner {
     /** Set once the module is torn down; a manager that finishes opening after that is closed again. */
     val isTornDown: Boolean
 
-    /** Delivers one event to JavaScript. Must not throw. */
+    /** Delivers one event to JavaScript, or nothing once torn down. Must not throw. */
     fun emit(event: Map<String, Any?>)
 }
 
 /**
- * One open manager: what `openManager` built, held until `closeManager` or
- * the module's teardown.
+ * What the registry builds and closes. [KotlinSdkBackend] builds the Kotlin
+ * SDK's objects; the JVM tests pass a fake.
+ *
+ * @param S the wallet storage, one per process.
+ * @param M an open manager.
  */
-internal class ManagerEntry(
-    val id: String,
-    val network: Network,
-    val sdk: Sdk,
-    val database: DashDatabase,
-    val walletStorage: WalletStorage,
-    val manager: PlatformWalletManager,
-    val owner: ManagerOwner,
-    /** Collects the manager's signals into events; cancelled on close. */
-    val events: Job,
-) {
-    /** The loaded wallet [walletIdHex] names. */
-    fun wallet(walletIdHex: String, field: String = "walletId"): ManagedPlatformWallet {
-        val walletId = Marshal.bytes(walletIdHex, field, ByteLength.WALLET_ID)
-        return manager.wallet(forWalletId = walletId)
-            ?: throw BridgeException("No wallet $walletIdHex is loaded in manager $id")
-    }
+internal interface ManagerBackend<S, M> {
+    /** The key security policy the SDK's storage takes when none is given. */
+    fun defaultPolicy(): KeySecurityPolicy
+
+    /** The process's wallet storage: [policy], or the SDK's default when `null`. */
+    fun createStorage(policy: KeySecurityPolicy?): S
+
+    /**
+     * Builds the manager [options] describe over [storage]. Its events reach
+     * [owner] from before this returns: the SDK's sync events keep no
+     * history.
+     */
+    suspend fun open(id: String, options: OpenOptions, storage: S, owner: ManagerOwner): M
+
+    /** Stops [manager]'s events and closes it and what it alone uses. */
+    suspend fun close(manager: M)
 }
 
 /**
  * The managers this process has open, by the id `openManager` issued.
  * Process-wide rather than per module: a JavaScript reload builds a new
- * module while the old one's managers are still closing, and the new
- * module's `openManager` waits for that teardown under the same lock.
+ * module while the old one's managers are still closing.
  *
  * One manager per network: each open creates its own SDK, and the Kotlin SDK
  * refuses a second manager only on the same SDK, so two managers of one
- * network would both run over the one Room database and secrets store. A
- * second open of a network that has an open manager is refused before
- * anything is created. Each manager's SDK is closed with it.
+ * network would both run over the one Room database and secrets store. So:
  *
- * The Room database and each `WalletStorage` are built once per process and
- * shared, as KotlinExampleApp's container shares them across its
- * per-network managers. They are never closed: they live as long as the
- * process, like the app's.
+ * - an open of a network whose manager is open is refused, before anything
+ *   is created;
+ * - an open of a network whose manager is opening or closing waits for that
+ *   to finish, then decides again. A close marks its manager as closing at
+ *   once, so an open after `closeManager` or after a module's teardown (a
+ *   JavaScript reload) waits for the teardown instead of being refused;
+ * - building and closing a manager happen outside the registry's lock, so
+ *   other networks are not held up by them.
+ *
+ * One wallet storage per process, built by the first open and kept for the
+ * life of the process, as KotlinExampleApp's container keeps one: the Kotlin
+ * SDK's `WalletStorage` serializes key writes and records deleted wallets per
+ * instance. Its key security policy is fixed with it: a later open whose
+ * policy differs (an omitted one is the SDK's default) is refused.
+ *
+ * @param teardownScope runs the closes a module's teardown starts.
+ * @param report receives failures that no promise can carry.
  */
-internal object ManagerRegistry {
-    private const val TAG = "DashSdkReactNative"
+internal class ManagerRegistry<S, M>(
+    private val backend: ManagerBackend<S, M>,
+    private val teardownScope: CoroutineScope,
+    private val report: (String, Throwable) -> Unit,
+) {
+    private class Entry<M>(val id: String, val network: Network, val owner: ManagerOwner, val value: M)
 
-    private val lock = Mutex()
-
-    // Written under [lock]; read without it by the module's calls.
-    private val entries = ConcurrentHashMap<String, ManagerEntry>()
-
-    // Read and written under [lock].
-    private var database: DashDatabase? = null
-    private val storages = HashMap<KeySecurityPolicy?, WalletStorage>()
-
-    /** Logs what a collector or a teardown throws instead of letting it end the process. */
-    private val logFailures = CoroutineExceptionHandler { _, error ->
-        Log.w(TAG, "Unexpected failure in the React Native module", error)
+    /** A network's manager: [entry] once open; [busy] while it opens or closes, completed when that ends. */
+    private class Slot<M> {
+        var entry: Entry<M>? = null
+        var busy: CompletableDeferred<Unit>? = null
     }
 
-    /** Runs teardowns that outlive the module that started them. */
-    private val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + logFailures)
+    private class Reservation<S, M>(val slot: Slot<M>, val done: CompletableDeferred<Unit>, val storage: S)
 
-    /** The entry of [managerId]. */
-    fun get(managerId: String): ManagerEntry =
-        entries[managerId] ?: throw BridgeException("Unknown manager id '$managerId'")
+    private class HeldStorage<S>(val policy: KeySecurityPolicy, val storage: S)
+
+    // All read and written under [lock], which is never held across a suspension.
+    private val lock = Any()
+    private val slots = HashMap<Network, Slot<M>>()
+    private val entries = HashMap<String, Entry<M>>()
+    private var storage: HeldStorage<S>? = null
+
+    /** The open manager [managerId] names. */
+    fun get(managerId: String): M =
+        synchronized(lock) { entries[managerId]?.value } ?: throw unknown(managerId)
 
     /**
-     * Builds the SDK, the manager and its event collection, and returns the
-     * new manager's id. Refused, before anything is created, for a network
-     * that already has an open manager. Not cancellable once started: a
-     * cancellation part way would leave native objects no entry holds. If
-     * [owner] was torn down meanwhile, the manager is closed again and this
-     * throws.
+     * Opens a manager for [options] and returns its new id. Not cancellable
+     * once started: a cancellation part way would leave native objects no
+     * entry holds. If [owner] was torn down meanwhile, the manager is closed
+     * again and this throws.
      */
-    suspend fun open(context: Context, options: OpenOptions, owner: ManagerOwner): String =
-        withContext(NonCancellable) {
-            lock.withLock {
-                val open = entries.values.firstOrNull { it.network == options.network }
-                if (open != null) {
-                    throw BridgeException(
-                        "${options.network.networkName} already has an open manager (${open.id}); " +
-                            "close it before opening another",
-                    )
-                }
-                val database = database ?: DashDatabase.create(context).also { database = it }
-                val walletStorage = storages.getOrPut(options.keySecurityPolicy) {
-                    val policy = options.keySecurityPolicy
-                    if (policy == null) WalletStorage(context) else WalletStorage(context, policy)
-                }
-                val sdk = createSdk(options)
-                val manager = try {
-                    PlatformWalletManager(sdk, options.network, database, walletStorage)
-                } catch (error: Throwable) {
-                    runCatching { sdk.closeSuspending() }
-                    throw error
-                }
-                if (owner.isTornDown) {
-                    closeManagerAndSdk(manager, sdk)
-                    throw BridgeException("The React Native module was torn down while the manager opened")
-                }
-                val id = UUID.randomUUID().toString()
-                entries[id] = ManagerEntry(
-                    id = id,
-                    network = options.network,
-                    sdk = sdk,
-                    database = database,
-                    walletStorage = walletStorage,
-                    manager = manager,
-                    owner = owner,
-                    events = collectEvents(id, manager, owner),
-                )
-                id
+    suspend fun open(options: OpenOptions, owner: ManagerOwner): String = withContext(NonCancellable) {
+        val reservation = reserve(options)
+        val id = UUID.randomUUID().toString()
+        val value = try {
+            backend.open(id, options, reservation.storage, owner)
+        } catch (error: Throwable) {
+            release(options.network, reservation.done)
+            throw error
+        }
+        val accepted = synchronized(lock) {
+            if (owner.isTornDown) {
+                false
+            } else {
+                val entry = Entry(id, options.network, owner, value)
+                reservation.slot.entry = entry
+                reservation.slot.busy = null
+                entries[id] = entry
+                true
             }
         }
+        if (!accepted) {
+            try {
+                backend.close(value)
+            } finally {
+                release(options.network, reservation.done)
+            }
+            throw BridgeException("The React Native module was torn down while the manager opened")
+        }
+        reservation.done.complete(Unit)
+        id
+    }
 
     /**
-     * Stops the manager's events, closes the manager with
-     * `closeSuspending()`, then its SDK. The network can be opened again once
-     * this returns. Not cancellable once started, as the SDK's own teardown
-     * is not.
+     * Closes the manager [managerId] names. The id is unknown from the moment
+     * this starts, and an open of its network waits until it ends. Not
+     * cancellable once started, as the SDK's own teardown is not.
      */
     suspend fun close(managerId: String) {
-        withContext(NonCancellable) {
-            lock.withLock {
-                val entry = entries.remove(managerId)
-                    ?: throw BridgeException("Unknown manager id '$managerId'")
-                entry.events.cancelAndJoin()
-                closeManagerAndSdk(entry.manager, entry.sdk)
-            }
+        val (entry, done) = synchronized(lock) {
+            val entry = entries[managerId] ?: throw unknown(managerId)
+            entry to beginClose(entry)
         }
+        finishClose(entry, done)
     }
 
     /**
-     * Closes every manager [owner] opened, in the background: called from
-     * the module's `invalidate`, which must not block. The owned managers
-     * are listed under the lock, so a manager whose `open` holds it is
-     * either listed here or sees [ManagerOwner.isTornDown] and closes
-     * itself. A later `open` waits for these teardowns under the lock.
+     * Closes every manager [owner] opened. Called from the module's
+     * `invalidate`, which must not block: each manager is marked as closing
+     * here, before this returns, and closed in the background. A manager
+     * whose open is still running sees [ManagerOwner.isTornDown] when it
+     * finishes and closes itself.
      */
     fun closeAllOwnedBy(owner: ManagerOwner) {
-        teardownScope.launch {
-            val owned = lock.withLock { entries.values.filter { it.owner === owner }.map { it.id } }
-            for (managerId in owned) {
+        val closing = synchronized(lock) {
+            entries.values.filter { it.owner === owner }.map { it to beginClose(it) }
+        }
+        for ((entry, done) in closing) {
+            teardownScope.launch {
                 try {
-                    close(managerId)
-                } catch (error: BridgeException) {
-                    // Closed meanwhile by a closeManager.
+                    finishClose(entry, done)
                 } catch (error: Throwable) {
-                    Log.w(TAG, "Closing manager $managerId failed", error)
+                    report("Closing manager ${entry.id} failed", error)
                 }
             }
         }
     }
 
-    /** The manager first, as it serves the SDK, then the SDK, even when the manager's teardown threw. */
-    private suspend fun closeManagerAndSdk(manager: PlatformWalletManager, sdk: Sdk) {
-        try {
-            manager.closeSuspending()
-        } finally {
-            sdk.closeSuspending()
-        }
-    }
-
-    private suspend fun createSdk(options: OpenOptions): Sdk {
-        val config = SdkConfig(network = options.network)
-        val provider = options.contextProvider
-        return if (provider == null) Sdk.create(config) else Sdk.create(config, provider)
-    }
-
-    /**
-     * Collects the manager's signals into events from now on: the SDK's
-     * `syncEvents` keeps no history, so collection starts before `open`
-     * returns (`UNDISPATCHED` subscribes in this call).
-     *
-     * - `syncEvents`: the shielded progress, tree progress and pass
-     *   completion events ([Events.syncEvent]).
-     * - `shieldedBalances`: a `shieldedBalance` event for every wallet whose
-     *   latest update changed ([Events.changedBalances]).
-     * - `dashPaySyncIsSyncing`: a `dashPaySyncing` event when it changes; its
-     *   value at subscription is a state, not a change, and is skipped.
-     */
-    private fun collectEvents(managerId: String, manager: PlatformWalletManager, owner: ManagerOwner): Job {
-        val job = SupervisorJob()
-        val scope = CoroutineScope(job + Dispatchers.Default + logFailures)
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            manager.syncEvents.collect { event ->
-                Events.syncEvent(managerId, event)?.let(owner::emit)
-            }
-        }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            var previous = emptyMap<String, ShieldedBalanceUpdate>()
-            manager.shieldedBalances.collect { next ->
-                for (update in Events.changedBalances(previous, next)) {
-                    owner.emit(Events.shieldedBalance(managerId, update))
+    /** Reserves [options]' network, waiting for an open or close of it to end. */
+    private suspend fun reserve(options: OpenOptions): Reservation<S, M> {
+        while (true) {
+            val wait = synchronized(lock) {
+                val slot = slots[options.network]
+                if (slot == null) {
+                    val walletStorage = storageFor(options.keySecurityPolicy)
+                    val done = CompletableDeferred<Unit>()
+                    val reserved = Slot<M>().also { it.busy = done }
+                    slots[options.network] = reserved
+                    return Reservation(reserved, done, walletStorage)
                 }
-                previous = next
+                slot.busy ?: throw BridgeException(
+                    "${options.network.networkName} already has an open manager (${slot.entry?.id}); " +
+                        "close it before opening another",
+                )
             }
+            wait.await()
         }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            manager.dashPaySyncIsSyncing.drop(1).collect { syncing ->
-                owner.emit(Events.dashPaySyncing(managerId, syncing))
-            }
-        }
-        return job
     }
+
+    /** The process's storage, built on first use; refuses a request of another policy. Under [lock]. */
+    private fun storageFor(request: KeySecurityPolicy?): S {
+        val requested = request ?: backend.defaultPolicy()
+        val held = storage
+        if (held != null) {
+            if (held.policy != requested) {
+                throw BridgeException(
+                    "androidKeySecurityPolicy '${OpenOptions.policyName(requested)}' differs from " +
+                        "'${OpenOptions.policyName(held.policy)}', the policy of this process's wallet " +
+                        "storage: the policy is fixed per install",
+                )
+            }
+            return held.storage
+        }
+        val created = backend.createStorage(request)
+        storage = HeldStorage(requested, created)
+        return created
+    }
+
+    /** Marks [entry] as closing: its id is unknown and its network busy. Under [lock]. */
+    private fun beginClose(entry: Entry<M>): CompletableDeferred<Unit> {
+        entries.remove(entry.id)
+        val done = CompletableDeferred<Unit>()
+        slots[entry.network]?.busy = done
+        return done
+    }
+
+    private suspend fun finishClose(entry: Entry<M>, done: CompletableDeferred<Unit>) {
+        withContext(NonCancellable) {
+            try {
+                backend.close(entry.value)
+            } finally {
+                release(entry.network, done)
+            }
+        }
+    }
+
+    /** Frees [network] and wakes the opens waiting for it. */
+    private fun release(network: Network, done: CompletableDeferred<Unit>) {
+        synchronized(lock) { slots.remove(network) }
+        done.complete(Unit)
+    }
+
+    private fun unknown(managerId: String) = BridgeException("Unknown manager id '$managerId'")
 }

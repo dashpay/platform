@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import java.security.GeneralSecurityException
 import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.NativeResultCode
@@ -7,6 +8,7 @@ import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.security.KeySecurityPolicyUnavailableException
 import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
+import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
 
 /**
  * The `userInfo` of a rejection: `DashSdkErrorInfo` of `src/types.ts`. Every
@@ -48,23 +50,37 @@ internal data class ErrorInfo(
          *   [DashSdkError.userMessage], the SDK's text for people;
          * - a [DashSDKException] that escaped the SDK's mapping: the same,
          *   after the SDK's own [DashSdkError.fromNative];
-         * - [KeystoreDeviceLockedException] or
+         * - a failure of the platform's secret store: any
+         *   `GeneralSecurityException` (the Keystore's own, and the SDK's
+         *   [KeystoreDeviceLockedException]) and
          *   [KeySecurityPolicyUnavailableException]: `keystore`, not
          *   retryable;
+         * - a [WalletCreateRollbackException] (`createWallet` failed and so
+         *   did its rollback): the fields of the failure it wraps, with its
+         *   own message, which says what was left behind;
          * - anything else, an SDK precondition (`IllegalArgumentException`,
          *   `IllegalStateException`) or a [BridgeException] of this module:
          *   `bridge`, not retryable.
          *
          * Only the message of an exception crosses, never its fields: a
-         * `WalletCreateRollbackException` can carry the mnemonic in a field,
+         * [WalletCreateRollbackException] can carry the mnemonic in a field,
          * and its message does not.
          */
         fun of(error: Throwable): ErrorInfo = when (error) {
             is DashSdkError -> ofSdkError(error)
             is DashSDKException -> ofSdkError(DashSdkError.fromNative(error))
-            is KeystoreDeviceLockedException,
+            is GeneralSecurityException,
             is KeySecurityPolicyUnavailableException,
             -> plain("keystore", error)
+            is WalletCreateRollbackException -> {
+                val failure = error.cause
+                val wrapped = if (failure == null || failure is WalletCreateRollbackException) {
+                    plain("bridge", error)
+                } else {
+                    of(failure)
+                }
+                wrapped.copy(message = messageOf(error))
+            }
             else -> plain("bridge", error)
         }
 

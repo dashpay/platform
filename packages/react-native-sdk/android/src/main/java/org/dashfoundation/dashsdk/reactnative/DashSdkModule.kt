@@ -6,14 +6,12 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
 import org.dashfoundation.dashsdk.wallet.ShieldedTipRecipient
@@ -35,46 +33,52 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
     NativeDashSdkSpec(reactContext),
     ManagerOwner {
 
-    @Volatile
-    override var isTornDown: Boolean = false
-        private set
+    private val registry = KotlinSdkBackend.registry(reactContext)
+
+    private val events = EventGate(
+        convert = { event: Map<String, Any?> -> Arguments.makeNativeMap(event) },
+        deliver = { map -> emitOnEvent(map) },
+        report = ::logFailure,
+    )
+
+    override val isTornDown: Boolean get() = events.isClosed
 
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
-            Log.w(TAG, "Unexpected failure in a module call", error)
+            logFailure("Unexpected failure in a module call", error)
         },
     )
 
-    override fun emit(event: Map<String, Any?>) {
-        try {
-            emitOnEvent(Arguments.makeNativeMap(event))
-        } catch (error: Throwable) {
-            Log.w(TAG, "Dropped a ${event["type"]} event", error)
-        }
-    }
+    override fun emit(event: Map<String, Any?>) = events.emit(event)
 
+    /**
+     * Stops events first: React Native frees the emitter's native side right
+     * after this returns ([EventGate]). Then marks every manager this module
+     * opened as closing and closes them in the background, and cancels the
+     * calls in flight, whose promises reject.
+     */
     override fun invalidate() {
-        isTornDown = true
-        ManagerRegistry.closeAllOwnedBy(this)
+        events.close()
+        registry.closeAllOwnedBy(this)
         scope.cancel()
         super.invalidate()
     }
 
     // ── Setup ──────────────────────────────────────────────────────────
 
-    /** `Sdk.create(config[, contextProvider])`, `DashDatabase.create`, `WalletStorage(context[, policy])`, `PlatformWalletManager(...)`. */
+    /** `Sdk.create(config[, contextProvider])`, `DashDatabase.create`, the process's `WalletStorage`, `PlatformWalletManager(...)`. */
     override fun openManager(options: ReadableMap, promise: Promise) = call(promise) {
         val open = OpenOptions.of(
             network = options.string("network"),
             contextProvider = options.optString("contextProvider"),
             androidKeySecurityPolicy = options.optString("androidKeySecurityPolicy"),
         )
-        ManagerRegistry.open(reactApplicationContext.applicationContext, open, this)
+        registry.open(open, this)
     }
 
-    /** `PlatformWalletManager.closeSuspending()`, then `Sdk.closeSuspending()` once no manager uses the SDK. */
+    /** `PlatformWalletManager.closeSuspending()`, then `Sdk.closeSuspending()`. */
     override fun closeManager(managerId: String, promise: Promise) = call(promise) {
-        ManagerRegistry.close(managerId)
+        registry.close(managerId)
         null
     }
 
@@ -525,39 +529,24 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
      * of what it throws. Nothing escapes: a host app never crashes on the
      * glue.
      */
-    private fun call(promise: Promise, block: suspend () -> Any?) {
-        val settled = AtomicBoolean(false)
-        fun settle(action: () -> Unit) {
-            if (!settled.compareAndSet(false, true)) return
-            try {
-                action()
-            } catch (failure: Throwable) {
-                Log.w(TAG, "Could not settle a promise", failure)
-            }
-        }
-        try {
-            val job = scope.launch {
-                val result = try {
-                    block()
-                } catch (error: Throwable) {
-                    settle { reject(promise, error) }
-                    return@launch
-                }
-                settle { promise.resolve(result) }
-            }
-            // A call made after teardown never starts: its job ends cancelled.
-            job.invokeOnCompletion { cause -> if (cause != null) settle { reject(promise, cause) } }
-        } catch (error: Throwable) {
-            settle { reject(promise, error) }
+    private fun call(promise: Promise, block: suspend () -> Any?) =
+        scope.launchSettlingOnce(PromiseOf(promise), ::logFailure, block)
+
+    /** React Native's promise as a [PromiseTarget]: a rejection carries `DASH_SDK_ERROR` and the [ErrorInfo]. */
+    private class PromiseOf(private val promise: Promise) : PromiseTarget {
+        override fun resolve(value: Any?) = promise.resolve(value)
+
+        override fun reject(error: Throwable) {
+            val info = ErrorInfo.of(error)
+            promise.reject(ErrorInfo.NATIVE_ERROR_CODE, info.message, Arguments.makeNativeMap(info.toMap()))
         }
     }
 
-    private fun reject(promise: Promise, error: Throwable) {
-        val info = ErrorInfo.of(error)
-        promise.reject(ErrorInfo.NATIVE_ERROR_CODE, info.message, Arguments.makeNativeMap(info.toMap()))
+    private fun logFailure(message: String, error: Throwable) {
+        Log.w(TAG, message, error)
     }
 
-    private fun entry(managerId: String): ManagerEntry = ManagerRegistry.get(managerId)
+    private fun entry(managerId: String): ManagerEntry = registry.get(managerId)
 
     private fun manager(managerId: String) = entry(managerId).manager
 

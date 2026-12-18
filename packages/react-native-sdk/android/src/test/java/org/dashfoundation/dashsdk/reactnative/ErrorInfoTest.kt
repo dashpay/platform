@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.security.DeviceLockState
@@ -113,6 +115,38 @@ class ErrorInfoTest {
             ErrorInfo("keystore", null, null, null, null, false, "no secure lock screen"),
             ErrorInfo.of(unavailable),
         )
+        // Any other failure of the secret store, as the SDK rethrows a
+        // mnemonic store failure as it is (the Keystore's own exceptions,
+        // UserNotAuthenticatedException among them, are InvalidKeyExceptions).
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, "key not authenticated"),
+            ErrorInfo.of(InvalidKeyException("key not authenticated")),
+        )
+        assertEquals("keystore", ErrorInfo.of(GeneralSecurityException("AEADBadTagException")).domain)
+    }
+
+    /**
+     * A create whose rollback also failed crosses with the fields of the
+     * failure it wraps and its own message, which says what was left behind.
+     */
+    @Test
+    fun shouldReportAFailedRollbackWithTheFailureItWraps() {
+        val storeFailed = KeystoreDeviceLockedException("master", "encrypt", DeviceLockState(true, true))
+        val rollback = WalletCreateRollbackException(
+            walletId = ByteArray(32),
+            mnemonicStored = true,
+            mnemonic = null,
+            message = "createWallet failed and its rollback could not delete the persisted rows for wallet 00",
+            cause = storeFailed,
+        )
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, rollback.message.orEmpty()),
+            ErrorInfo.of(rollback),
+        )
+
+        val walletFailed = wallet(98, "not found", UNKNOWN, false)
+        val nativeRollback = WalletCreateRollbackException(ByteArray(32), true, null, "rows survive", walletFailed)
+        assertEquals(ErrorInfo("wallet", 98, null, null, null, false, "rows survive"), ErrorInfo.of(nativeRollback))
     }
 
     /** An SDK precondition and the glue's own refusals are bridge errors, never retryable. */
@@ -146,6 +180,8 @@ class ErrorInfoTest {
             map.keys,
         )
         assertFalse(map.values.any { it.toString().contains("abandon") })
+        assertEquals("bridge", map["domain"])
+        assertEquals(rollback.message, map["message"])
     }
 
     private fun wallet(code: Int, message: String, delivery: Int, retryable: Boolean): DashSdkError =
