@@ -1,8 +1,8 @@
 use super::builder::SigningPlan;
 use super::bundle::confirming;
-use super::{BatchBundleSigner, BatchError, BatchResult, VerifiedTransactionReceipt, VerifiedWait};
+use super::{BatchBundleSigner, BatchError, VerifiedTransactionReceipt};
 use crate::internal_cache::NonceRange;
-use crate::platform::transition::broadcast::use_batch_wait_v1;
+use crate::platform::transition::broadcast::{StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::transition::node_status::NodeTransitionStatus;
 use crate::platform::transition::put_settings::PutSettings;
@@ -190,7 +190,10 @@ impl<'a> BatchIntent<'a> {
 
     /// Wait on either retained id. A missing receipt leaves both attempts pending.
     /// For a single item the original typed proof result remains available here.
-    pub async fn wait_for_attempt(&mut self, index: usize) -> Result<VerifiedWait, BatchError> {
+    pub async fn wait_for_attempt(
+        &mut self,
+        index: usize,
+    ) -> Result<StateTransitionWaitResult, BatchError> {
         let attempt = self
             .attempts
             .get(index)
@@ -200,24 +203,32 @@ impl<'a> BatchIntent<'a> {
             .wait_verified(
                 self.sdk,
                 Some(self.settings),
-                use_batch_wait_v1(&attempt.transition, self.plan.platform_version),
+                WaitPolicy::for_intent(self.sdk.version()),
             )
-            .await?;
-        self.record_wait(index, &wait);
-        Ok(wait)
+            .await;
+        let receipt = match &wait {
+            Ok(wait) => wait.receipt,
+            Err(BatchError::Refused(refusal)) => refusal.receipt,
+            Err(BatchError::MissingDetail { receipt, .. }) => *receipt,
+            Err(_) => None,
+        };
+        self.record_receipt(index, receipt);
+        wait
     }
 
-    pub(super) fn record_wait(&mut self, index: usize, wait: &VerifiedWait) {
-        if let Some(receipt) = wait.receipt() {
+    pub(super) fn record_receipt(
+        &mut self,
+        index: usize,
+        receipt: Option<VerifiedTransactionReceipt>,
+    ) {
+        if let Some(receipt) = receipt {
             self.resolution = Some(Resolution::Included(self.attempts[index].id(), receipt));
         }
     }
 
-    /// Wait for a multi-item snapshot and its optional receipt.
-    pub async fn wait(&mut self) -> Result<BatchResult, BatchError> {
-        self.wait_for_attempt(self.attempts.len() - 1)
-            .await?
-            .into_batch_result()
+    /// Wait for the current signed attempt, whether it contains one item or many.
+    pub async fn wait(&mut self) -> Result<StateTransitionWaitResult, BatchError> {
+        self.wait_for_attempt(self.attempts.len() - 1).await
     }
 
     async fn proved_receipt(

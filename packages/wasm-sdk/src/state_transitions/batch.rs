@@ -1,7 +1,9 @@
 //! One owned, ordered input list. The SDK reserves nonces, signs and keeps
 //! the signed attempt alive across ambiguous submissions and repeated waits.
 
-use super::batch_result::{marshal_wait, BatchErrorWasm, VerifiedTransactionReceiptWasm};
+use super::wait_result::{
+    BatchErrorWasm, StateTransitionWaitResultWasm, VerifiedTransactionReceiptWasm,
+};
 use crate::settings::PutSettingsInput;
 use crate::{sdk::WasmSdk, WasmSdkError};
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -12,8 +14,8 @@ use dash_sdk::dpp::state_transition::batch_transition::methods::StateTransitionC
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::platform::transition::batch::{
     BatchBuilder, BatchError, BatchIntent, BatchItem, DocumentAction, VerifiedTransactionReceipt,
-    VerifiedWait,
 };
+use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::{Error, Sdk};
 use futures::channel::{mpsc, oneshot};
@@ -219,7 +221,7 @@ type Reply<T> = oneshot::Sender<Result<T, BatchError>>;
 
 enum Command {
     Submit(Reply<()>),
-    Wait(Reply<VerifiedWait>),
+    Wait(Reply<StateTransitionWaitResult>),
     Resolve(Reply<Option<VerifiedTransactionReceipt>>),
     Reconcile(Reply<()>),
 }
@@ -264,12 +266,11 @@ impl BatchIntentWasm {
     }
 
     /// Wait again on the same signed bytes. A singleton keeps its original proof type.
-    #[wasm_bindgen(unchecked_return_type = "BatchResult | SingleItemResult")]
-    pub async fn wait(&self) -> Result<JsValue, JsValue> {
+    pub async fn wait(&self) -> Result<StateTransitionWaitResultWasm, JsValue> {
         self.sdk
             .prepare_state_transition_context(&(&self.transition).into())
             .await?;
-        marshal_wait(self.request(Command::Wait).await?)
+        Ok(self.request(Command::Wait).await?.try_into()?)
     }
 
     #[wasm_bindgen(js_name = resolveByHash)]
@@ -331,11 +332,7 @@ impl WasmSdk {
                         let _ = reply.send(intent.submit(&signer, None, None).await);
                     }
                     Command::Wait(reply) => {
-                        let result = match intent.attempts().len().checked_sub(1) {
-                            Some(index) => intent.wait_for_attempt(index).await,
-                            None => Err(missing_attempt()),
-                        };
-                        let _ = reply.send(result);
+                        let _ = reply.send(intent.wait().await);
                     }
                     Command::Resolve(reply) => {
                         let _ = reply.send(intent.resolve_by_hash().await);
