@@ -1907,22 +1907,27 @@ mod document_permissions_tests {
         let v = batch_version();
         let admitted = check(&setup.platform, &raw, &[], CheckTxLevel::FirstTimeCheck, &v).unwrap();
         assert!(admitted.is_valid(), "{admitted:?}");
-        let estimate = admitted
-            .into_data()
-            .unwrap()
-            .fee_result
-            .unwrap()
-            .total_base_fee();
-        // Even a balance below the first item's estimate must yield the
-        // complete amount, not a series of ever larger retry amounts.
+        let fees = admitted.into_data().unwrap().fee_result.unwrap();
+        let estimate = fees.total_base_fee();
+        let minimum = 2 * v
+            .fee_version
+            .state_transition_min_fees
+            .document_batch_sub_transition;
+        let floor = minimum + fees.archive_fee;
+        // The two action minima alone fall short of the archive-inclusive floor.
+        setup.set_balance(Who::Stranger, minimum);
+        let below = check(&setup.platform, &raw, &[], CheckTxLevel::FirstTimeCheck, &v).unwrap();
+        assert!(matches!(
+            below.errors.as_slice(),
+            [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error))]
+                if error.required_balance == floor
+        ));
+        assert_eq!(below.data.unwrap().item_index, None);
+
+        // Once the floor is covered, even a balance below the first item's
+        // estimate must yield the complete amount for a single retry.
         let mut required = None;
-        for amount in [
-            2 * v
-                .fee_version
-                .state_transition_min_fees
-                .document_batch_sub_transition,
-            estimate - 1,
-        ] {
+        for amount in [floor, estimate - 1] {
             setup.set_balance(Who::Stranger, amount);
             for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
                 let result = check(&setup.platform, &raw, &[], level, &v).unwrap();
@@ -1931,7 +1936,10 @@ mod document_permissions_tests {
                 else {
                     panic!("{result:?}")
                 };
-                assert!(error.required_balance >= estimate);
+                assert!(
+                    error.required_balance >= estimate,
+                    "balance {amount}, first estimate {estimate}, {result:?}"
+                );
                 assert_eq!(
                     *required.get_or_insert(error.required_balance),
                     error.required_balance
