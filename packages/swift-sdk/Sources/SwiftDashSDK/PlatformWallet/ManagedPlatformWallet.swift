@@ -3427,12 +3427,37 @@ extension ManagedPlatformWallet {
         platform_wallet_invitation_max_duffs()
     }
 
-    /// Lower bound, in duffs, on the amount an invitation voucher may lock —
-    /// the Rust-enforced floor `createInvitation` rejects below (a smaller
-    /// voucher can fund neither a claim nor a reclaim). Read it rather than
-    /// restating it, for the same reason as the cap.
+    /// Fixed floor, in duffs, under every invitation voucher. Not the minimum
+    /// a new one needs, which depends on the network: ask
+    /// ``invitationMinimumDuffs()`` for the amount `createInvitation` takes.
     public static var minInvitationDuffs: UInt64 {
         platform_wallet_invitation_min_duffs()
+    }
+
+    /// The smallest amount, in duffs, `createInvitation` funds a voucher with
+    /// from this wallet, for a screen to show and check first. Bridges
+    /// `platform_wallet_invitation_minimum_duffs`: Rust's figure for what a
+    /// claim needs to register a new identity's keys at the protocol version
+    /// the network proves now, or at the latest this build knows when that
+    /// costs more. No seed is read.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor.
+    ///
+    /// - Throws: `PlatformWalletError`, nothing sent: `.notFound` for a wallet
+    ///   handle Rust does not know, `.walletOperation` when called inside the
+    ///   Rust runtime, `.networkProtocolVersionUnsupported` (81), or the SDK's
+    ///   error when the network's version could not be proved.
+    public func invitationMinimumDuffs() async throws -> UInt64 {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] () -> UInt64 in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var duffs: UInt64 = 0
+                try platform_wallet_invitation_minimum_duffs(handle, &duffs).check()
+                return duffs
+            }
+        }.value
     }
 
     /// Read-only preview of a `dashpay://invite` link, decoded via

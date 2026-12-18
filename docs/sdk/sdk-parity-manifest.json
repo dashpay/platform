@@ -112,6 +112,7 @@
     "platform_wallet_identity_withdrawals": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_identity_withdrawals_free": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_invitation_claim_status_for_identity": "packages/rs-platform-wallet-ffi/src/invitation.rs",
+    "platform_wallet_invitation_minimum_duffs": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_manager_accept_contact_request_replying_in_kind": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_manager_accept_private_contact_request": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_manager_create_with_persistence_capabilities": "packages/rs-platform-wallet-ffi/src/manager.rs",
@@ -727,6 +728,7 @@
       "area": "persistence",
       "shared_apis": [
         "platform_wallet_create_invitation",
+        "platform_wallet_invitation_minimum_duffs",
         "platform_wallet_claim_invitation",
         "platform_wallet_manager_create_with_persistence_capabilities",
         "platform_wallet_resume_identity_with_existing_asset_lock_signer",
@@ -759,6 +761,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/InvitationPersistenceTests.swift",
           "id": "testPersistInvitationsReportsSuccessOnCleanUpsert",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/InvitationPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/NewIdentityKeysTests.swift",
+          "id": "testTheInvitationMinimumOfAnUnknownWalletHandleIsNotFound",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/NewIdentityKeysTests/testTheInvitationMinimumOfAnUnknownWalletHandleIsNotFound",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/InvitationMinimumTest.kt",
+          "id": "shouldTakeAnAmountFromRustsMinimumToTheMaximum",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*InvitationMinimumTest*'",
           "covers_restart": false
         },
         {
