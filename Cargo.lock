@@ -5704,7 +5704,6 @@ dependencies = [
  "dash-spv",
  "dashcore",
  "dpp",
- "drive-abci",
  "drive-proof-verifier",
  "futures",
  "grovedb-commitment-tree",
@@ -5734,6 +5733,18 @@ dependencies = [
  "tracing-subscriber",
  "zeroize",
  "zip32",
+]
+
+[[package]]
+name = "platform-wallet-admission-tests"
+version = "5.1.1"
+dependencies = [
+ "dpp",
+ "drive-abci",
+ "platform-wallet",
+ "simple-signer",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
