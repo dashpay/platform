@@ -128,15 +128,31 @@ impl PlatformWallet {
         match resolved {
             Ok(Resolution::Closed(outcome)) => Ok(Settled::Closed(outcome)),
             Ok(Resolution::StillPossible) => {
-                if let Err(error) = self
+                match self
                     .outbox()
                     .rebroadcast_once(self.sdk.as_ref(), self, id)
                     .await
                 {
-                    tracing::warn!(operation = %id, %error,
-                        "a pending operation could not be sent again");
+                    // Whatever the node answered decides nothing.
+                    Ok(_) => Ok(Settled::Open),
+                    // Removed, or purged with its wallet, since it was resolved.
+                    Err(ResolveError::WalletRemoved(_)) => Err(
+                        PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id())),
+                    ),
+                    Err(ResolveError::NotFound(_)) => Ok(Settled::Gone),
+                    Err(
+                        error @ (ResolveError::OtherWallet(_)
+                        | ResolveError::NotDispatched(_)
+                        | ResolveError::NotReplayable(_)
+                        | ResolveError::Source(_)
+                        | ResolveError::Handler(_)
+                        | ResolveError::Store(_)),
+                    ) => {
+                        tracing::warn!(operation = %id, %error,
+                            "a pending operation could not be sent again");
+                        Ok(Settled::Open)
+                    }
                 }
-                Ok(Settled::Open)
             }
             // Its nonces are used up, so sending its bytes again does nothing, and nothing
             // shows yet whether it was the top-up that used them. It may have executed: the
@@ -260,7 +276,11 @@ impl PlatformWallet {
                     Ok(_) => Attribution::Landed {
                         height: metadata.height,
                     },
-                    Err(_) => Attribution::Unknown,
+                    Err(error) => {
+                        tracing::debug!(identity = %top_up.identity_id, %error,
+                            "a result proof does not show the address top-up it was waited for");
+                        Attribution::Unknown
+                    }
                 })
             }
             // The signed nonces are used up, by this transition or by
@@ -312,9 +332,24 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
         match outcome {
-            OperationState::Landed { .. } => {
+            OperationState::Landed { height, .. } => {
                 let handler = |error: dash_sdk::Error| {
                     ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
+                };
+                // A node behind the block the top-up landed in proves the state from before
+                // it, and writing that would close the record over stale rows. Asked again
+                // later.
+                let at_or_past_landing = |metadata: &ResponseMetadata| {
+                    if metadata.height < *height {
+                        return Err(handler(dash_sdk::Error::StaleNode(
+                            StaleNodeError::Height {
+                                expected_height: *height,
+                                received_height: metadata.height,
+                                tolerance_blocks: 0,
+                            },
+                        )));
+                    }
+                    Ok(())
                 };
                 let (balance, balance_metadata) = IdentityBalance::fetch_with_metadata(
                     self.sdk.as_ref(),
@@ -328,12 +363,14 @@ impl PlatformWallet {
                         top_up.identity_id,
                     )))
                 })?;
+                at_or_past_landing(&balance_metadata)?;
                 let addresses: BTreeSet<PlatformAddress> =
                     top_up.submitted.keys().copied().collect();
                 let (address_infos, addresses_metadata): (AddressInfos, ResponseMetadata) =
                     AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), addresses, None)
                         .await
                         .map_err(handler)?;
+                at_or_past_landing(&addresses_metadata)?;
                 self.apply_confirmed_top_up(
                     &top_up.identity_id,
                     &address_infos,

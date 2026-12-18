@@ -117,10 +117,13 @@ fn catch_address_top_up_panic(
 /// proof that the signed top-up was left out of every mempool, so an
 /// address-nonce refusal is 20 too, and this export never returns
 /// `ErrorAddressNonceMismatch` (21). The host must not submit it again and
-/// keeps it pending. Nothing in the wallet holds its input addresses yet: a
-/// top-up submitted again reads a fresh nonce and is signed and broadcast,
-/// so once this one executed it is a second payment (a durable,
-/// execution-bound record of the pending top-up is dashpay/platform#4270).
+/// keeps it pending. The wallet keeps a record of it and looks for its
+/// outcome itself. Until the outcome is known, a second top-up of this
+/// identity and any other spend from its input addresses are refused before
+/// they are signed (`ErrorUnknown`, classed as not sent, with the pending
+/// operation in the message), so a top-up submitted again is not a second
+/// payment. The record outlives the process only when the manager was given
+/// a pending operation store that keeps it.
 ///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.

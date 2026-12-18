@@ -43,6 +43,7 @@ use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use tokio::sync::{Notify, Semaphore};
 
 use crate::{
+    changeset::PersistenceErrorKind,
     error::PaymentDelivery,
     events::EventHandler,
     outbox::{
@@ -1117,12 +1118,12 @@ impl ScriptedReads {
         }
     }
 
-    /// A proved block holding the transition with result `code`.
-    fn in_block(record: &PendingOperation, code: u32) -> Self {
+    /// A proved block at `height` holding the transition with result `code`.
+    fn in_block(record: &PendingOperation, code: u32, height: u64) -> Self {
         let attempt = record.attempts.last().expect("an attempt");
         Self {
             status: Ok(TransitionStatusByHash::InBlock {
-                block_height: PROOF_HEIGHT,
+                block_height: height,
                 block_hash: [3; 32],
                 block_time_ms: 0,
                 transaction: Box::new(BlockTransaction {
@@ -1392,7 +1393,7 @@ async fn should_free_the_identity_once_the_first_top_up_failed_in_a_block() {
     let record = fixture.unconfirmed_top_up().await;
 
     fixture
-        .settle_before_a_second_top_up(&ScriptedReads::in_block(&record, 40_000))
+        .settle_before_a_second_top_up(&ScriptedReads::in_block(&record, 40_000, PROOF_HEIGHT))
         .await
         .expect("free");
 
@@ -1417,7 +1418,8 @@ async fn should_refuse_a_second_top_up_once_the_first_is_found_executed() {
     fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
 
     let refused = fixture
-        .settle_before_a_second_top_up(&ScriptedReads::in_block(&record, 0))
+        // The mock proves the balance and the address at height 0.
+        .settle_before_a_second_top_up(&ScriptedReads::in_block(&record, 0, 0))
         .await
         .expect_err("refused");
 
@@ -1431,7 +1433,7 @@ async fn should_refuse_a_second_top_up_once_the_first_is_found_executed() {
     assert_eq!(
         after.state,
         OperationState::Landed {
-            height: PROOF_HEIGHT,
+            height: 0,
             by: LandedBy::Hash
         }
     );
@@ -1443,6 +1445,82 @@ async fn should_refuse_a_second_top_up_once_the_first_is_found_executed() {
         .settle_before_a_second_top_up(&ScriptedReads::inputs(still_possible()))
         .await
         .expect("a new request");
+}
+
+/// The first top-up is found executed in a proved block, and the node asked for the identity's
+/// balance is behind that block: what it proves is the state from before the top-up. Nothing is
+/// written from it. The outcome stays recorded and the record open, so a later settle writes
+/// the state once a node at or past the block answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_write_a_landed_top_up_from_a_proof_older_than_its_block() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    // The mock proves at height 0.
+    fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::in_block(&record, 0, PROOF_HEIGHT))
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    let after = fixture.stored(record.id);
+    assert_eq!(
+        after.state,
+        OperationState::Landed {
+            height: PROOF_HEIGHT,
+            by: LandedBy::Hash
+        }
+    );
+    assert!(!after.applied);
+    assert!(fixture.address_is_held());
+}
+
+/// A durable write of the spent address that fails leaves memory current and the disk stale.
+/// The same proof reconciled again finds nothing changed in memory, and must still write the
+/// row before it answers that it is stored: that answer closes the top-up's record.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_write_the_spent_address_again_after_a_durable_write_that_failed() {
+    let (_manager, wallet, persister, spent) = confirmed_top_up_wallet(false).await;
+    let proved = AddressInfos::from_iter([(
+        spent,
+        Some(AddressInfo {
+            address: spent,
+            nonce: 4,
+            balance: 5,
+        }),
+    )]);
+    persister.refuse_stores(Some(PersistenceErrorKind::Transient));
+    assert!(
+        !wallet
+            .platform()
+            .reconcile_address_infos_durably(&proved, PROOF_HEIGHT, "test")
+            .await
+    );
+    persister.refuse_stores(None);
+    persister.clear_stored();
+
+    assert!(
+        wallet
+            .platform()
+            .reconcile_address_infos_durably(&proved, PROOF_HEIGHT, "test")
+            .await
+    );
+
+    assert_spent_address_reconciled(&wallet, &persister, spent).await;
+    // Nothing is owed any more: a third pass has nothing to write.
+    persister.clear_stored();
+    assert!(
+        wallet
+            .platform()
+            .reconcile_address_infos_durably(&proved, PROOF_HEIGHT, "test")
+            .await
+    );
+    assert!(persister.stored_changesets().is_empty());
 }
 
 /// The signed nonces are used up and the node tells nothing by the hash:

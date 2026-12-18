@@ -399,9 +399,10 @@ class IdentityCredits internal constructor(
      *   sent, and the call can be retried.
      * - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]:
      *   the top-up may have executed or may still execute. Do not submit it
-     *   again; keep it pending. Nothing in the wallet holds its inputs, so a
-     *   resubmission is signed with a fresh nonce and, if this one executed,
-     *   pays twice (dashpay/platform#4270). A nonce refusal from Platform is
+     *   again; keep it pending. The wallet keeps a record of it and looks
+     *   for its outcome itself; until the outcome is known, a second top-up
+     *   of this identity and any other spend from its input addresses are
+     *   refused before they are signed. A nonce refusal from Platform is
      *   reported this way too: this call never returns
      *   `ErrorAddressNonceMismatch` (native code 21).
      * - [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.NotFound]:
