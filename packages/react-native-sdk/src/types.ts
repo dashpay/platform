@@ -215,7 +215,12 @@ export type ShieldedTipRecipientChange =
 export interface ShieldedTipReview {
   recipient: ShieldedTipRecipient;
   change: ShieldedTipRecipientChange;
-  /** An earlier payment to this recipient may still execute, so a send now would be refused. */
+  /**
+   * A saved payment to this recipient may still execute, so a send now would
+   * be refused. `false` does not mean an earlier payment failed, and it does
+   * not report a tip that is still being sent, so a send can still be refused
+   * with wallet code 85 after a review that said `false`.
+   */
   unresolved: boolean;
 }
 

@@ -420,12 +420,14 @@ export function reviewShieldedTip(
  * A rejection with `delivery: 'maybeSent'` (for example
  * `shieldedSpendUnconfirmed`) means the tip may still execute: never send it
  * again. A rejection with wallet code 85 (`shieldedTipPending`) sent nothing.
- * Rust gives it when another tip from this wallet is being sent right now, or
- * when an earlier payment to the recipient is unresolved, and does not say
- * which. In the second case that payment may be this same tip, and the
- * refusal ending does not mean it failed: {@link reviewShieldedTip} reports
- * `unresolved` while it lasts, and the tip is sent again only once
- * {@link shieldedActivity} shows that payment failed. Reads the stored mnemonic.
+ * Rust gives it while another tip from this wallet is being sent, whoever it
+ * pays, or while an earlier payment to the recipient may still execute, and
+ * does not say which; either may be this same tip. The refusal ending does
+ * not mean an earlier payment failed, and neither does `unresolved: false`
+ * from {@link reviewShieldedTip}. Send the tip again only once every earlier
+ * attempt of the host's own to pay this recipient is known to have failed: a
+ * call still running by its own result, a `maybeSent` one by its
+ * {@link shieldedActivity} entry reading failed. Reads the stored mnemonic.
  * iOS: `sendShieldedTip(walletId:source:username:expectedRecipient:contactIdentityId:amount:memo:resolver:)`.
  * Android: `sendShieldedTip(walletId, source, username, expectedRecipient, amount, memo, contactIdentityId)`.
  */
