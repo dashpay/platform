@@ -755,16 +755,24 @@ public enum SDKError: Error {
     return consensus
   }
 
-  /// The Rust `DashSDKErrorCode` this error stands for, as Rust numbers it,
-  /// so a host that passes errors on (a bridge to another language, a log)
-  /// can carry the code instead of the case. Each coarse case is built from
-  /// one code (`fromDashSDKError(_:)`) and returns it. A case Swift throws
-  /// itself (`.invalidState("SDK not initialized")`) returns the code of its
-  /// case too: the enum does not record whether Rust or Swift built a case.
+  /// The `DashSDKErrorCode` of this case, as Rust numbers it, so a host that
+  /// passes errors on (a bridge to another language, a log) can carry a
+  /// number instead of the case: 1 to 9 and 99 for the coarse cases, 11 for
+  /// `.stateTransitionResultUnconfirmed`, 12 for `.identityCreateKeysRefused`.
   ///
-  /// `nil` when the error carries no code: `.consensusRejection`, whose
-  /// verdict replaced the coarse code it came with, and `.unknown`, built
-  /// from a code this enum has no case for.
+  /// It is the code of the case, not a record of what Rust sent. The two
+  /// differ for:
+  /// - `.consensusRejection` and `.unknown`, which read `nil` although Rust
+  ///   sent a code: the verdict replaced it, or this enum has no case for it
+  ///   (for example `DriveInternalError`, 10);
+  /// - a case a call site chose after a Rust failure (the fallback of
+  ///   `stateTransitionFailure(_:ffiError:otherwise:)`, or the
+  ///   `.internalError` `init(network:platformVersion:contextProvider:)`
+  ///   throws when the SDK cannot be created), which reads that case's
+  ///   code whatever Rust returned;
+  /// - a case Swift raised itself before Rust was asked
+  ///   (`.invalidState("SDK not initialized")`), which reads the code of its
+  ///   case: the enum does not record whether Rust or Swift built it.
   public var resultCode: UInt32? {
     switch self {
     case .invalidParameter: return 1

@@ -1598,20 +1598,22 @@ public enum PlatformWalletError: LocalizedError {
         payment?.isRetryable ?? false
     }
 
-    /// The Rust `PlatformWalletFFIResultCode` this error stands for, as Rust
+    /// The `PlatformWalletResultCode` of this case: the code
+    /// `init(code:message:consensus:payment:)` builds the case from, as Rust
     /// numbers it (`rawValue`), so a host that passes errors on (a bridge to
-    /// another language, a log) can carry the code instead of the case.
+    /// another language, a log) can carry a number instead of the case.
     ///
-    /// Each case is built from one code (`init(code:message:consensus:payment:)`),
-    /// and this returns that code. Two cases are built from the catch-all
-    /// `.errorUnknown` (99): `.unknown` and `.consensusRejection`. A code whose
-    /// JSON detail does not decode is built as `.unknown` and so reads 99, not
-    /// the code it came with.
+    /// It is the code of the case, not a record of what Rust sent. The two
+    /// differ for:
+    /// - `.unknown`, which reads `.errorUnknown` (99) also when it was built
+    ///   from a code newer than this mirror, from a code whose JSON detail
+    ///   did not decode, or from a success result;
+    /// - a case Swift raised itself before Rust was asked (a guard on an
+    ///   argument or on the manager's state), which reads the code of its
+    ///   case: the enum does not record whether Rust or Swift built it.
     ///
-    /// A case Swift throws itself, before Rust is asked (a guard on an
-    /// argument or on the manager's state), reads the code of its case too:
-    /// the enum does not record whether Rust or Swift built a case, so this
-    /// accessor cannot tell the two apart.
+    /// `.consensusRejection` reads `.errorUnknown` (99), the only code it is
+    /// built from.
     public var resultCode: PlatformWalletResultCode {
         switch self {
         case .nullPointer: return .errorNullPointer

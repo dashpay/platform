@@ -48,7 +48,9 @@ final class ErrorResultCodeTests: XCTestCase {
             XCTAssertEqual(error.resultCode.rawValue, raw, "code \(raw)")
             checked += 1
         }
-        XCTAssertGreaterThan(checked, 90, "the mirror's codes were not all visited")
+        // The mirror's codes other than `success`. A code added to or removed
+        // from the mirror changes this number, so this test is read again.
+        XCTAssertEqual(checked, 87, "the mirror's codes were not all visited")
     }
 
     /// The catch-all builds two cases, and a detail that does not decode
