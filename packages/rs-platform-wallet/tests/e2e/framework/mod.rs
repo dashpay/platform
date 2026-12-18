@@ -286,6 +286,7 @@ pub fn setup() -> impl std::future::Future<Output = FrameworkResult<SetupGuard>>
             created_at: std::time::SystemTime::now(),
             status: registry::EntryStatus::Active,
             note: None,
+            core_outstanding: Vec::new(),
         };
         ctx.registry().insert(test_wallet.id(), entry)?;
 

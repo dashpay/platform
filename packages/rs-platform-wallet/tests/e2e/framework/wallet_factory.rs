@@ -796,6 +796,7 @@ pub fn registry_entry_from_seed(seed: &[u8; 64], note: Option<String>) -> Regist
         created_at: SystemTime::now(),
         status: EntryStatus::Active,
         note,
+        core_outstanding: Vec::new(),
     }
 }
 

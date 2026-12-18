@@ -38,13 +38,15 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
+use key_wallet::wallet::managed_wallet_info::transaction_builder::MAX_STANDARD_ASSET_LOCK_INPUTS;
 use key_wallet::Network;
 use platform_wallet::{AssetLockFundingType, AssetLockStatus};
 use serde::{Deserialize, Serialize};
 
 use super::bank::BankWallet;
 use super::bank_rebalance::{
-    self, bootstrap_lock_duff, BOOTSTRAP_ASSET_LOCK_FEE_RESERVE, PLATFORM_BOOTSTRAP_FEE_RESERVE,
+    self, bootstrap_lock_duff, AssetLockFunding, BOOTSTRAP_ASSET_LOCK_FEE_RESERVE,
+    PLATFORM_BOOTSTRAP_FEE_RESERVE,
 };
 use super::signer::{fresh_identity_keys, SeedBackedIdentitySigner};
 use super::wait::{wait_for_identity_balance, wait_for_identity_visible_to_platform};
@@ -430,9 +432,10 @@ fn is_unconsumed_address_lock(
 /// - `disable_spv` is set (the asset-lock proof needs SPV);
 /// - a prior run left an unconsumed Platform asset-lock (minting a second
 ///   would orphan its Core value — see TODO(QA-001)); or
-/// - the bank's final Core coins can't fund the lock at the wallet's fee
-///   ([`bank_rebalance::asset_lock_top_up`]) — names the Core top-up
-///   address and the coin that would cover it.
+/// - the bank's final Core coins can't fund the lock at the wallet's fee,
+///   or only with more inputs than key-wallet admits in an asset lock
+///   ([`bank_rebalance::asset_lock_funding`]) — names the Core top-up
+///   address and the coin that would cover it, or asks to consolidate.
 ///
 /// Returns the lock's Core outlay bound
 /// ([`bank_rebalance::asset_lock_core_to_platform`]).
@@ -494,27 +497,35 @@ async fn self_fund_bootstrap(
     let target_credits = self_fund_target(required);
     let lock_duff = bootstrap_lock_duff(current_credits, target_credits);
     let confirmed_core_duff = bank.core_balance_confirmed();
-    if let Some(top_up) =
-        bank_rebalance::asset_lock_top_up(bank.platform_wallet(), lock_duff).await?
-    {
-        let top_up_addr = match bank.primary_core_receive_address().await {
-            Ok(addr) => addr.to_string(),
-            Err(err) => format!("<unresolved: {err}>"),
-        };
-        return Err(FrameworkError::Bank(format!(
-            "bank Core balance too low to self-fund the bank-identity bootstrap.\n  \
-             Platform address : {addr}\n  \
-             Platform balance : {current_credits} credits (need {need} to register)\n  \
-             Core confirmed   : {confirmed_core_duff} duffs\n  \
-             Core required    : an asset-lock of {lock_duff} duffs net of the wallet's fee\n  \
-             Core top-up      : at least {top_up} duffs in one coin\n  \
-             Core top-up addr : {top_up_addr}\n\
-             \n\
-             Send testnet Core duffs to the Core address above, then re-run — the framework \
-             will asset-lock them into Platform credits automatically.",
-            addr = address.to_bech32m_string(network),
-            need = required,
-        )));
+    match bank_rebalance::asset_lock_funding(bank.platform_wallet(), lock_duff).await? {
+        AssetLockFunding::Ready => {}
+        AssetLockFunding::Consolidate { inputs } => {
+            return Err(FrameworkError::Bank(format!(
+                "bank Core coins cover the bank-identity bootstrap's asset-lock of {lock_duff} \
+                 duffs, but key-wallet would spend {inputs} of them on it, over its limit of \
+                 {MAX_STANDARD_ASSET_LOCK_INPUTS} inputs for an asset lock.\n\
+                 Consolidate them: send the bank's whole Core balance in one transaction to its \
+                 own Core address {top_up_addr}, then re-run.",
+                top_up_addr = core_top_up_address(bank).await,
+            )));
+        }
+        AssetLockFunding::TopUp(top_up) => {
+            let top_up_addr = core_top_up_address(bank).await;
+            return Err(FrameworkError::Bank(format!(
+                "bank Core balance too low to self-fund the bank-identity bootstrap.\n  \
+                 Platform address : {addr}\n  \
+                 Platform balance : {current_credits} credits (need {need} to register)\n  \
+                 Core confirmed   : {confirmed_core_duff} duffs\n  \
+                 Core required    : an asset-lock of {lock_duff} duffs net of the wallet's fee\n  \
+                 Core top-up      : at least {top_up} duffs in one coin\n  \
+                 Core top-up addr : {top_up_addr}\n\
+                 \n\
+                 Send testnet Core duffs to the Core address above, then re-run — the framework \
+                 will asset-lock them into Platform credits automatically.",
+                addr = address.to_bech32m_string(network),
+                need = required,
+            )));
+        }
     }
 
     tracing::info!(
@@ -528,6 +539,15 @@ async fn self_fund_bootstrap(
     );
 
     bank_rebalance::asset_lock_core_to_platform(bank, lock_duff, disable_spv).await
+}
+
+/// The bank's Core receive address for an operator message, or why it is
+/// unknown.
+async fn core_top_up_address(bank: &BankWallet) -> String {
+    match bank.primary_core_receive_address().await {
+        Ok(addr) => addr.to_string(),
+        Err(err) => format!("<unresolved: {err}>"),
+    }
 }
 
 fn parse_identifier_hex(raw: &str) -> Result<Identifier, String> {
@@ -706,9 +726,14 @@ mod tests {
         /// The preflight's top-up, and the built lock's Core outlay with its bound.
         async fn self_fund(coins: &[u64], lock: u64) -> (Option<u64>, Option<(u64, u64)>) {
             let (manager, wallet) = funded_bip44_wallet(coins).await;
-            let top_up = bank_rebalance::asset_lock_top_up(&wallet, lock)
+            let top_up = match bank_rebalance::asset_lock_funding(&wallet, lock)
                 .await
-                .expect("a top-up");
+                .expect("a funding verdict")
+            {
+                AssetLockFunding::Ready => None,
+                AssetLockFunding::TopUp(top_up) => Some(top_up),
+                consolidate => panic!("{consolidate:?}"),
+            };
             let signer = SeedBackedCoreSigner::new(OFFLINE_SEED, Network::Testnet);
             let built = wallet
                 .asset_locks()

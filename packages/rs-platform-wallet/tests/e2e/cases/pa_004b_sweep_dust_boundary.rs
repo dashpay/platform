@@ -5,14 +5,15 @@
 //! ## What this test pins
 //!
 //! `framework/cleanup.rs::teardown_one` gates the platform-address
-//! sweep on `total_credits() >= min_input_amount(version)`. Below
-//! that gate, no broadcast may be attempted — the wallet is
-//! de-registered without touching its on-chain balance.
+//! sweep on the wallet's `P2pkh` credits (`addresses_with_balances`)
+//! reaching `min_input_amount(version)`. Below that gate, no broadcast
+//! may be attempted — the wallet is de-registered without touching its
+//! on-chain balance.
 //!
 //! Spec asked for a triplet (`gate − 1`, `gate`, `gate + 1`). What
 //! we actually pin in this single case is the BELOW-gate path:
 //!
-//! - Setup such that `total_credits()` is well below the active
+//! - Setup such that the `P2pkh` credits are well below the active
 //!   `min_input_amount` (currently `100_000`).
 //! - Call teardown.
 //! - Assert `Ok(())`, registry cleared, on-chain balance NOT zero

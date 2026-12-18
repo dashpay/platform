@@ -50,6 +50,10 @@ pub struct RegistryEntry {
     pub status: EntryStatus,
     /// Free-form note (typically the test name).
     pub note: Option<String>,
+    /// Core coins (`txid:vout`) the last sweep of a [`EntryStatus::Failed`]
+    /// entry left outstanding; a retry keeps the entry until it sees them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub core_outstanding: Vec<String>,
 }
 
 /// JSON-backed registry guarded by a process-local mutex. File is
@@ -117,6 +121,21 @@ impl PersistentTestWalletRegistry {
         self.mutate(|map| {
             if let Some(entry) = map.get_mut(hash) {
                 entry.status = status;
+            }
+        })
+    }
+
+    /// Mark the entry [`EntryStatus::Failed`] with the Core coins its sweep
+    /// left `outstanding`; no-op if the entry is absent.
+    pub fn keep_failed(
+        &self,
+        hash: &WalletSeedHash,
+        outstanding: &[dashcore::OutPoint],
+    ) -> FrameworkResult<()> {
+        self.mutate(|map| {
+            if let Some(entry) = map.get_mut(hash) {
+                entry.status = EntryStatus::Failed;
+                entry.core_outstanding = outstanding.iter().map(ToString::to_string).collect();
             }
         })
     }
@@ -235,7 +254,35 @@ mod tests {
             created_at: SystemTime::UNIX_EPOCH,
             status: EntryStatus::Active,
             note: Some("test".into()),
+            core_outstanding: Vec::new(),
         }
+    }
+
+    /// A registry written before entries recorded outstanding Core coins
+    /// reads with none, and one kept with coins writes them back.
+    #[test]
+    fn should_read_entries_without_outstanding_core_coins() {
+        let dir = tmp_dir();
+        let path = dir.path().join("test_wallets.json");
+        let hash = [7u8; 32];
+        fs::write(
+            &path,
+            format!(
+                r#"{{"{}": {{"seed_hex": "{}", "created_at": {{"secs_since_epoch": 0, "nanos_since_epoch": 0}}, "status": "Active", "note": null}}}}"#,
+                hex::encode(hash),
+                "00".repeat(64)
+            ),
+        )
+        .unwrap();
+        let reg = PersistentTestWalletRegistry::open(path.clone()).unwrap();
+        assert!(reg.list_orphans()[0].1.core_outstanding.is_empty());
+
+        let coin: dashcore::OutPoint = format!("{}:1", "ab".repeat(32)).parse().unwrap();
+        reg.keep_failed(&hash, &[coin]).unwrap();
+        let reopened = PersistentTestWalletRegistry::open(path).unwrap();
+        let (_, kept) = reopened.list_orphans().remove(0);
+        assert_eq!(kept.status, EntryStatus::Failed);
+        assert_eq!(kept.core_outstanding, vec![coin.to_string()]);
     }
 
     #[test]
