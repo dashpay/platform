@@ -3,12 +3,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
+  exportSourcesAt,
   parseBuiltCommit,
   releaseAssetNames,
   releaseAssetUrl,
@@ -69,7 +72,7 @@ function sourcesRepository() {
   writeFileSync(path.join(root, '.gitignore'), '*.generated.swift\n');
   git('add', 'Sources/A.swift', '.gitignore');
   git('commit', '--quiet', '-m', 'sources');
-  return { root, commit: git('rev-parse', 'HEAD').trim() };
+  return { root, commit: git('rev-parse', 'HEAD').trim(), git };
 }
 
 describe('prepare-ios source comparison', () => {
@@ -100,6 +103,37 @@ describe('prepare-ios source comparison', () => {
       rmSync(path.join(root, 'Sources', 'Extra.swift'));
       writeFileSync(path.join(root, 'Sources', 'B.generated.swift'), 'let c = 1\n');
       assert.throws(() => requireSourcesBuiltAt(root, commit, 'Sources'), /Sources\/B\.generated\.swift/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('should export the sources as the commit holds them, whatever the working tree and index say', () => {
+    const { root, commit, git } = sourcesRepository();
+    const destination = path.join(root, 'exported');
+    try {
+      // A change git is told to overlook passes the comparison ...
+      git('update-index', '--assume-unchanged', 'Sources/A.swift');
+      writeFileSync(path.join(root, 'Sources', 'A.swift'), 'let a = 666\n');
+      requireSourcesBuiltAt(root, commit, 'Sources');
+      // ... and an untracked file sits next to it.
+      writeFileSync(path.join(root, 'Sources', 'B.generated.swift'), 'let c = 1\n');
+
+      exportSourcesAt(root, commit, 'Sources', destination);
+
+      assert.deepEqual(readdirSync(destination), ['A.swift']);
+      assert.equal(readFileSync(path.join(destination, 'A.swift'), 'utf8'), 'let a = 1\n');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('should refuse to export a folder the commit does not hold', () => {
+    const { root, commit } = sourcesRepository();
+    const destination = path.join(root, 'exported');
+    try {
+      assert.throws(() => exportSourcesAt(root, commit, 'Missing', destination));
+      assert.equal(existsSync(destination), false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
