@@ -1,5 +1,6 @@
 use super::{CheckTxInput, CheckTxLevel, CheckTxResult};
 use crate::error::{execution::ExecutionError, Error};
+use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::authorization::{
     CheckTxAuthorization, ExecutionInput, SplitAuthorizationOutcome,
@@ -237,6 +238,27 @@ impl<C: CoreRPCLike> Platform<C> {
         result.gas_wanted = estimate
             .total_base_fee()
             .saturating_sub(reserved.total_base_fee());
+        // Registration prices the right to register a contract, independently of
+        // block resources. Fee validation generations from v2 include it in the
+        // funding estimate; keep the full estimate for settlement.
+        if let (
+            2..,
+            StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_),
+            ExecutionEvent::Paid {
+                additional_fixed_fee_cost: Some(registration),
+                ..
+            },
+        ) = (
+            platform_version
+                .drive_abci
+                .methods
+                .state_transition_processing
+                .validate_fees_of_event,
+            st,
+            &event.event,
+        ) {
+            result.gas_wanted = result.gas_wanted.saturating_sub(*registration);
+        }
         result.fee_result = Some(estimate);
         if matches!(level, CheckTxLevel::FirstTimeCheck) {
             verifier.admit_split(id, keys, version);

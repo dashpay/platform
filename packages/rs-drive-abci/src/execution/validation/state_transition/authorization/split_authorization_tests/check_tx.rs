@@ -463,3 +463,45 @@ async fn should_recheck_asset_lock_consumption_and_refuse_bad_possession_proofs(
     .unwrap();
     unpaid(check(&p, &raw, Recheck, VERSION));
 }
+
+#[tokio::test]
+async fn should_exclude_contract_registration_fee_from_split_gas_wanted() {
+    let mut p = platform();
+    let owner = sender(&mut p, 926, dash_to_credits!(5.0));
+    let key = &owner.critical_key;
+    let create = contract_create(&owner.identity, key, &owner.signer).await;
+    let legacy = RawStateTransition {
+        transaction: create.serialize_to_bytes().unwrap(),
+        witness: Some(vec![]),
+    };
+    let split = RawStateTransition::split(
+        &sign(create, &owner.signer, key).await,
+        Some(key.key_type()),
+        VERSION,
+    )
+    .unwrap();
+    let legacy_res = check(&p, &legacy, FirstTimeCheck, VERSION);
+    let split_res = check(&p, &split, FirstTimeCheck, VERSION);
+    assert_eq!(legacy_res.code, 0);
+    assert_eq!(split_res.code, 0);
+    let max_gas = VERSION.consensus.block.unwrap().max_gas;
+    let registration = VERSION
+        .fee_version
+        .data_contract_registration
+        .base_contract_registration_fee as i64;
+    assert!(registration > 0);
+    assert!(
+        legacy_res.gas_wanted > 0
+            && legacy_res.gas_wanted < registration
+            && legacy_res.gas_wanted <= max_gas,
+        "legacy gas_wanted={} should exclude registration={registration}",
+        legacy_res.gas_wanted
+    );
+    assert!(
+        split_res.gas_wanted > 0
+            && split_res.gas_wanted < registration
+            && split_res.gas_wanted <= max_gas,
+        "split gas_wanted={} should exclude registration={registration} and stay within max_gas={max_gas}",
+        split_res.gas_wanted
+    );
+}
