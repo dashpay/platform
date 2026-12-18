@@ -1,8 +1,13 @@
 use crate::test_support::prelude::*;
+use std::sync::Mutex;
 
+use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dash_sdk::Sdk;
 use dpp::address_funds::AddressWitness;
 use dpp::identity::signer::Signer;
+use dpp::state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0;
+use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
+use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
 use key_wallet::{
     bip32::{ChildNumber, DerivationPath},
@@ -14,7 +19,7 @@ use key_wallet::{
 };
 use tokio::sync::RwLock;
 
-use super::{AddressFundsFeeStrategy, CoreScript, InputSelection};
+use super::{inputs_with_next_nonce, AddressFundsFeeStrategy, CoreScript, InputSelection};
 use crate::error::PaymentDelivery;
 use crate::test_support::{platform_address_wallet_in, TEST_PLATFORM_WALLET_MNEMONIC};
 
@@ -355,6 +360,208 @@ async fn should_classify_a_failed_withdrawal_planning_read_as_not_sent() {
         ),
         other => panic!("expected a refusal before dispatch, got {other:?}"),
     }
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// Records the bytes it is asked to sign, then refuses to sign.
+#[derive(Debug, Default)]
+struct RefusingAddressSigner {
+    asked: Mutex<Vec<Vec<u8>>>,
+}
+
+impl RefusingAddressSigner {
+    fn refuse(&self, data: &[u8]) -> ProtocolError {
+        self.asked.lock().expect("signer log").push(data.to_vec());
+        ProtocolError::Generic("test signer refuses".to_string())
+    }
+
+    fn asked(&self) -> Vec<Vec<u8>> {
+        self.asked.lock().expect("signer log").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for RefusingAddressSigner {
+    async fn sign(&self, _key: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Err(self.refuse(data))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &PlatformAddress,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(self.refuse(data))
+    }
+
+    fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
+        true
+    }
+}
+
+/// After planning, a withdrawal of a wallet-chosen input set goes
+/// straight to signing, one past the nonce the planning read returned.
+/// Only that read is answered here: any other read fails, as a timeout
+/// would, and such a failure could only be classed as possibly sent.
+#[tokio::test]
+async fn should_sign_with_the_planning_read_and_read_nothing_else() {
+    const ACCOUNT: u32 = 0;
+    let funded_byte = 0x66u8;
+    let dust_byte = 0x77u8;
+    let funded_balance: u64 = dpp::dash_to_credits!(0.05);
+
+    // The planning read covers both candidates; a read of the selected
+    // input alone has no answer.
+    let mut sdk = Sdk::new_mock();
+    let query: BTreeSet<PlatformAddress> = [platform_addr(funded_byte), platform_addr(dust_byte)]
+        .into_iter()
+        .collect();
+    let response: AddressInfos = [
+        (
+            platform_addr(funded_byte),
+            Some(AddressInfo {
+                address: platform_addr(funded_byte),
+                nonce: 7,
+                balance: funded_balance,
+            }),
+        ),
+        (
+            platform_addr(dust_byte),
+            Some(AddressInfo {
+                address: platform_addr(dust_byte),
+                nonce: 1,
+                balance: 1,
+            }),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    sdk.mock()
+        .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(query, Some(response))
+        .await
+        .expect("set fetch_many expectation");
+    let sdk = Arc::new(sdk);
+
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(
+            TEST_PLATFORM_WALLET_MNEMONIC,
+            0,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("create wallet");
+    {
+        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let base_path = DerivationPath::from(vec![
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(17)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+        ]);
+        let mut pool = AddressPool::new_without_generation(
+            base_path,
+            AddressPoolType::Absent,
+            20,
+            Network::Testnet,
+        );
+        pool.insert(pool_entry(funded_byte, 0))
+            .expect("store funded row");
+        pool.insert(pool_entry(dust_byte, 1))
+            .expect("store dust row");
+        let mut platform_account = ManagedPlatformAccount::new(
+            ChildIndex::new_const(ACCOUNT),
+            ChildIndex::ZERO,
+            pool,
+            false,
+        );
+        platform_account.set_address_credit_balance(
+            PlatformP2PKHAddress::new([funded_byte; 20]),
+            funded_balance,
+            None,
+        );
+        platform_account.set_address_credit_balance(
+            PlatformP2PKHAddress::new([dust_byte; 20]),
+            1,
+            None,
+        );
+        info.core_wallet
+            .accounts
+            .insert_platform_account(platform_account);
+    }
+    let wallet = platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id);
+
+    let amount = dpp::dash_to_credits!(0.01);
+    let output_script = CoreScript::new_p2pkh([0x55; 20]);
+    let pv = PlatformVersion::latest();
+    let signer = RefusingAddressSigner::default();
+    let error = wallet
+        .withdraw(
+            ACCOUNT,
+            InputSelection::AutoForAmount(amount),
+            output_script.clone(),
+            1,
+            AddressFundsFeeStrategy::default(),
+            Some(pv),
+            &signer,
+        )
+        .await
+        .expect_err("the signer refuses");
+    assert!(
+        !signer.asked().is_empty(),
+        "the withdrawal must reach signing without another read, got {error:?}"
+    );
+
+    // What the signer is asked to sign for the planned inputs at `nonce`.
+    let plan = wallet
+        .plan_withdrawal(ACCOUNT, Some(amount), 1, &signer, Some(pv))
+        .await
+        .expect("plan from the answered read");
+    let signable_at = |nonce: u32| {
+        let inputs = plan
+            .inputs
+            .iter()
+            .map(|(address, credits)| (*address, (nonce, *credits)))
+            .collect();
+        let fee_strategy = plan.fee_strategy.clone();
+        let output_script = output_script.clone();
+        async move {
+            let expected = RefusingAddressSigner::default();
+            let _ = AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
+                inputs,
+                None,
+                fee_strategy,
+                1,
+                Pooling::Never,
+                output_script,
+                &expected,
+                0,
+                pv,
+            )
+            .await;
+            expected.asked()
+        }
+    };
+    assert_ne!(signable_at(7).await, signable_at(8).await);
+    assert_eq!(
+        signer.asked(),
+        signable_at(8).await,
+        "signed one past the planning read's nonce 7"
+    );
+}
+
+#[test]
+fn should_sign_inputs_one_past_the_planning_nonce() {
+    let inputs = BTreeMap::from([(platform_addr(0x01), 5), (platform_addr(0x02), 9)]);
+    let nonces = BTreeMap::from([(platform_addr(0x01), 3), (platform_addr(0x02), 0)]);
+    assert_eq!(
+        inputs_with_next_nonce(inputs, &nonces).expect("nonces left"),
+        BTreeMap::from([(platform_addr(0x01), (4, 5)), (platform_addr(0x02), (1, 9))])
+    );
+
+    let exhausted = BTreeMap::from([(platform_addr(0x01), u32::MAX)]);
+    let error = inputs_with_next_nonce(BTreeMap::from([(platform_addr(0x01), 5)]), &exhausted)
+        .expect_err("no nonce left");
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
