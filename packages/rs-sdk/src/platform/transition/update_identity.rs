@@ -89,7 +89,8 @@ impl Sdk {
     /// that is never broadcast.
     ///
     /// The check uses the SDK's current protocol version. An unpinned SDK at its starting
-    /// version ignores ML-DSA-65 replacements until a proof-checked read advances its version.
+    /// version ignores replacement keys of types a later version activates until a
+    /// proof-checked read advances its version.
     ///
     /// # Errors
     ///
@@ -324,6 +325,53 @@ mod identity_update_nonce_tests {
             .expect("nonce expectation");
 
         let refused = sdk.identity_update_nonce(&identity, &[], &[3], None).await;
+        assert!(
+            matches!(
+                refused,
+                Err(Error::Protocol(ProtocolError::LastAuthenticationKey(
+                    LastAuthenticationKeyError {
+                        key_id: 3,
+                        security_level: SecurityLevel::HIGH,
+                    }
+                )))
+            ),
+            "{refused:?}"
+        );
+
+        let nonce = sdk
+            .identity_update_nonce(&identity, &[], &[1], None)
+            .await
+            .expect("a permitted disable reserves a nonce");
+        assert_eq!(nonce, 11, "the refused update reserved no nonce");
+    }
+
+    /// At protocol version 15 an added ML-DSA-44 HIGH key, a type version 16 activates, does not
+    /// stand in for the only HIGH key: no nonce is reserved for disabling it.
+    #[tokio::test]
+    async fn should_reserve_no_nonce_when_only_a_key_type_not_yet_active_would_remain() {
+        let mut sdk = crate::SdkBuilder::new_mock()
+            .with_version(dpp::version::PlatformVersion::get(15).unwrap())
+            .build()
+            .expect("mock SDK");
+        let identity = identity();
+        sdk.mock()
+            .expect_fetch::<IdentityNonceFetcher, _>(identity.id(), Some(IdentityNonceFetcher(10)))
+            .await
+            .expect("nonce expectation");
+        let replacement = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 4,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_44,
+            read_only: false,
+            data: BinaryData::new(vec![4; 33]),
+            disabled_at: None,
+        });
+
+        let refused = sdk
+            .identity_update_nonce(&identity, &[replacement], &[3], None)
+            .await;
         assert!(
             matches!(
                 refused,

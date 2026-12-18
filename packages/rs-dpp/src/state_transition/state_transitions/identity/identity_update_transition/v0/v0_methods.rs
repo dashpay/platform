@@ -180,7 +180,9 @@ mod tests {
     use crate::address_funds::AddressWitness;
     use crate::identity::accessors::IdentityGettersV0;
     use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-    use crate::identity::key_disable_rule::tests::{authentication_key, key, one_key_per_level};
+    use crate::identity::key_disable_rule::tests::{
+        authentication_key, key, one_key_per_level, PV16_SIGNING_KEY_TYPES,
+    };
     use crate::identity::key_disable_rule::LastAuthenticationKeyError;
     use crate::identity::signer::Signer;
     use crate::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
@@ -377,6 +379,42 @@ mod tests {
             .await
             .expect("an ML-DSA-65 CRITICAL key can replace the disabled key");
         assert_matches!(transition, StateTransition::IdentityUpdate(_));
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_protocol_version_16_replacement_before_signing_at_version_15() {
+        for key_type in PV16_SIGNING_KEY_TYPES {
+            let signer = CountingSigner::default();
+            let replacement = key(
+                4,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::CRITICAL,
+                key_type,
+            );
+            let result = build(
+                &one_key_per_level(),
+                vec![replacement],
+                vec![1],
+                &signer,
+                PlatformVersion::get(15).unwrap(),
+            )
+            .await;
+            assert_matches!(
+                result,
+                Err(ProtocolError::LastAuthenticationKey(
+                    LastAuthenticationKeyError {
+                        key_id: 1,
+                        security_level: SecurityLevel::CRITICAL,
+                    }
+                )),
+                "{key_type:?}"
+            );
+            assert_eq!(
+                signer.signatures(),
+                0,
+                "{key_type:?}: nothing may be signed"
+            );
+        }
     }
 
     /// The in-place edit of this shipped generation is inert for a request the rule accepts:
