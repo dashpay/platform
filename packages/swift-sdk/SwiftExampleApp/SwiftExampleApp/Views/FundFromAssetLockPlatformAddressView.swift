@@ -715,13 +715,15 @@ struct FundFromAssetLockPlatformAddressView: View {
         ]
         // The changeset a funding returns lists P2PKH addresses only, so the
         // new balance of a post-quantum recipient is read from the wallet,
-        // which has recorded it by the time the call returns.
+        // which has recorded it by the time the call returns. The funding
+        // has gone through by then: a read that fails shows no balance and
+        // never turns the result into a failure.
         let recipientIsPostQuantum = recipient.isPostQuantum
-        let newBalance: ([ManagedPlatformAddressWallet.UpdatedBalance]) throws -> UInt64 = { updates in
+        let newBalance: ([ManagedPlatformAddressWallet.UpdatedBalance]) -> UInt64 = { updates in
             guard recipientIsPostQuantum else {
                 return updates.first(where: { $0.hash == recipientHash })?.balance ?? 0
             }
-            return try addressWallet.p2pqkhAddresses()
+            return (try? addressWallet.p2pqkhAddresses())?
                 .first(where: { $0.address.hash == recipientHash })?.funds?.balance ?? 0
         }
 
@@ -751,7 +753,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                     destinations: destinations,
                     signer: signer
                 )
-                return try newBalance(updates)
+                return newBalance(updates)
             }
         } else {
             // Fresh build path: needs the funding account + amount
@@ -768,7 +770,7 @@ struct FundFromAssetLockPlatformAddressView: View {
                     destinations: destinations,
                     signer: signer
                 )
-                return try newBalance(updates)
+                return newBalance(updates)
             }
         }
 

@@ -70,6 +70,9 @@ final class PlatformRecipientAddressTests: XCTestCase {
             address(0x42, hash20),
             "tdash1",
             "",
+            // Not ASCII: no bech32m address, and never handed to the decoder.
+            "tdąsh1qqqqqqqqqqqq",
+            "tdash1qqqqqqqqqqqé",
         ]
         for text in misshapen {
             XCTAssertEqual(DashAddress.parse(text, network: .testnet).type, .unknown, text)

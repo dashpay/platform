@@ -34,8 +34,9 @@ struct DashAddress {
 
     /// Parse any address string and detect its type
     static func parse(_ input: String, network: Network) -> DashAddress {
-        // 1. Try bech32m first
-        if let decoded = Bech32m.decode(input) {
+        // 1. Try bech32m first. Bech32m text is ASCII, and the decoder reads
+        // each character's ASCII value, so other text is not handed to it.
+        if input.allSatisfy(\.isASCII), let decoded = Bech32m.decode(input) {
             let hrp = decoded.hrp
             let data = decoded.data
 
