@@ -1568,6 +1568,21 @@ pub(crate) async fn sdk_stopping(key_type: KeyType) -> dash_sdk::Sdk {
     sdk
 }
 
+/// The proved reads of the emergency switches `sdk` made.
+pub(crate) async fn switch_reads(sdk: &mut dash_sdk::Sdk) -> usize {
+    use dash_sdk::dapi_grpc::platform::v0::get_emergency_switches_request::{
+        self, GetEmergencySwitchesRequestV0,
+    };
+    use dash_sdk::dapi_grpc::platform::v0::GetEmergencySwitchesRequest;
+
+    let request = GetEmergencySwitchesRequest {
+        version: Some(get_emergency_switches_request::Version::V0(
+            GetEmergencySwitchesRequestV0 { prove: true },
+        )),
+    };
+    sdk.mock().request_count(&request).await
+}
+
 async fn wallet_with_identity_in<P>(
     sdk: dash_sdk::Sdk,
     persistence: Arc<P>,

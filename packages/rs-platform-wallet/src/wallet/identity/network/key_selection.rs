@@ -111,7 +111,7 @@ pub enum SigningBoundsCheck {
 impl SigningScope<'_> {
     /// Whether this scope signs a transition that is not a batch, whose signature Drive checks
     /// against the caller's security levels and which no contract-bound key may sign.
-    fn is_non_batch(&self) -> bool {
+    pub(super) fn is_non_batch(&self) -> bool {
         matches!(self, Self::NonBatch | Self::ContractCreateOrUpdate { .. })
     }
 

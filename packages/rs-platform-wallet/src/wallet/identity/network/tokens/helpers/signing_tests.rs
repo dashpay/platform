@@ -6,16 +6,16 @@ use crate::{
         key_selection::tests::{bound_key, identity, key, refused_purposes, signature_refusal_of},
         signing_key::tests::{
             assert_no_usable_key, assert_sent_once_with_the_next_key,
-            identity as identity_with_keys, lock_checking_signer, wallet_with_identity,
-            wallet_with_identity_on, wallet_with_signing_keys, wallet_with_signing_keys_on,
-            KeyFilter, MismatchedStoredKeys,
+            identity as identity_with_keys, lock_checking_signer, sdk_stopping, switch_reads,
+            wallet_with_identity, wallet_with_identity_on, wallet_with_signing_keys,
+            wallet_with_signing_keys_on, KeyFilter, MismatchedStoredKeys,
         },
     },
 };
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dpp::{
-    consensus::{signature::SignatureError, ConsensusError},
+    consensus::{signature::SignatureError, state::state_error::StateError, ConsensusError},
     data_contract::{
         associated_token::{
             token_configuration::{v0::TokenConfigurationV0, v1::TokenConfigurationV1},
@@ -128,6 +128,7 @@ async fn should_accept_an_explicit_transfer_key_for_a_lone_token_transfer_or_cla
     assert_eq!(refused_purposes(&burn), Some(vec![Purpose::AUTHENTICATION]));
 }
 
+/// Any key type Platform verifies is accepted while the SDK counts no switch stopping it.
 #[tokio::test]
 async fn should_accept_an_explicit_token_key_of_any_type_platform_verifies() {
     let wallet = wallet_with_signing_keys().await;
@@ -152,13 +153,18 @@ async fn should_accept_an_explicit_token_key_of_any_type_platform_verifies() {
     assert_matches!(burn, dash_sdk::Error::DapiClientError(_));
 }
 
+/// An explicit token key Platform would refuse is refused before anything is signed, and with
+/// no network call while the SDK counts no switch stopping its type.
 #[tokio::test]
 async fn should_refuse_an_explicit_token_key_before_any_network_call() {
-    let wallet = wallet_with_signing_keys().await;
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
     let contract = some_contract();
+    let signer = SignatureCounter::default();
     let burn = |signing_key: IdentityPublicKey| {
         let wallet = &wallet;
         let contract = Arc::clone(&contract);
+        let signer = &signer;
         async move {
             wallet
                 .identity()
@@ -168,7 +174,7 @@ async fn should_refuse_an_explicit_token_key_before_any_network_call() {
                     identifier(1),
                     1,
                     &signing_key,
-                    &KeyFilter(|_| true),
+                    signer,
                     None,
                     None,
                     None,
@@ -203,6 +209,49 @@ async fn should_refuse_an_explicit_token_key_before_any_network_call() {
                 SignatureError::ContractBoundedKeyOutOfBoundsError(_)
             )
         ));
+    assert_eq!(switch_reads(&mut sdk).await, 0);
+    assert_eq!(signer.0.load(Ordering::Relaxed), 0);
+}
+
+/// An explicit token key of a type the SDK counts stopped costs one read of the switches, which,
+/// still showing the type paused, refuse the key before its batch level, as Drive orders them,
+/// and before anything is signed.
+#[tokio::test]
+async fn should_read_the_switches_once_for_an_explicit_token_key_of_a_stopped_type() {
+    let mut sdk = sdk_stopping(KeyType::ECDSA_SECP256K1).await;
+    let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
+    let signer = SignatureCounter::default();
+
+    let error = wallet
+        .identity()
+        .token_burn_with_signer(
+            some_contract(),
+            0,
+            identifier(1),
+            1,
+            &key(1, SecurityLevel::HIGH),
+            &signer,
+            None,
+            None,
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+
+    assert_matches!(
+        error.consensus_error(),
+        Some(ConsensusError::StateError(
+            StateError::StateTransitionRefusedByEmergencySwitchError(_)
+        )),
+        "{error:?}"
+    );
+    assert_eq!(
+        switch_reads(&mut sdk).await,
+        2,
+        "the SDK's own read, then the check's"
+    );
+    assert_eq!(signer.0.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

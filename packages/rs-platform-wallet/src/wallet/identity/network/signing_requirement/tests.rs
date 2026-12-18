@@ -1,13 +1,9 @@
 use super::super::key_selection::check_signing_key_eligibility;
 use super::super::key_selection::tests::{bound_key, identity, key, signature_refusal_of};
 use super::super::signing_key::first_available;
-use super::super::signing_key::tests::{available, sdk_stopping, KeyFilter};
+use super::super::signing_key::tests::{available, sdk_stopping, switch_reads, KeyFilter};
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use dash_sdk::dapi_grpc::platform::v0::get_emergency_switches_request::{
-    self, GetEmergencySwitchesRequestV0,
-};
-use dash_sdk::dapi_grpc::platform::v0::GetEmergencySwitchesRequest;
 use dash_sdk::platform::emergency_switches::{
     EmergencySwitchStatuses, EmergencySwitchStatusesQuery, StoppedKeyTypes,
 };
@@ -1148,20 +1144,19 @@ fn should_choose_the_key_the_replaced_selectors_chose() {
 
 // --- a chosen key of a type an emergency switch stops ---
 
-/// The proved reads of the emergency switches `sdk` made.
-async fn switch_reads(sdk: &mut dash_sdk::Sdk) -> usize {
-    let request = GetEmergencySwitchesRequest {
-        version: Some(get_emergency_switches_request::Version::V0(
-            GetEmergencySwitchesRequestV0 { prove: true },
-        )),
-    };
-    sdk.mock().request_count(&request).await
-}
-
 /// An identity update's check of `key`, a key the caller chose, held to the switches read for it.
 async fn checked(sdk: &dash_sdk::Sdk, key: &IdentityPublicKey) -> Result<(), dash_sdk::Error> {
+    checked_by(sdk, &SigningRequirement::identity_update(), key).await
+}
+
+/// `requirement`'s check of `key`, a key the caller chose, held to the switches read for it.
+async fn checked_by(
+    sdk: &dash_sdk::Sdk,
+    requirement: &SigningRequirement<'_>,
+    key: &IdentityPublicKey,
+) -> Result<(), dash_sdk::Error> {
     let switches = switches_for_check(sdk, key).await;
-    SigningRequirement::identity_update().check(key, &KeyFilter(|_| true), switches.as_ref())
+    requirement.check(key, &KeyFilter(|_| true), switches.as_ref())
 }
 
 fn switch_refusal(
@@ -1235,20 +1230,101 @@ async fn should_not_read_the_switches_for_a_chosen_key_of_a_type_not_counted_sto
     assert_eq!(switch_reads(&mut sdk).await, 1);
 }
 
-/// In Drive's order: the identity-signed checks refuse before the switch, and the switch before
-/// the key's contract bounds.
+/// In Drive's order: the identity-signed checks, a non-batch key's bounds and limits, and a
+/// withdrawal's rule for an OWNER key refuse before the switch; a batch's levels and bounds
+/// after it.
 #[tokio::test]
-async fn should_refuse_a_stopped_key_type_after_the_identity_signed_checks_before_the_bounds() {
+async fn should_refuse_a_stopped_key_type_in_drives_order() {
     let sdk = sdk_stopping(KeyType::ECDSA_SECP256K1).await;
-    let high = checked(&sdk, &key(1, SecurityLevel::HIGH))
+    let update = SigningRequirement::identity_update();
+    let high = checked_by(&sdk, &update, &key(1, SecurityLevel::HIGH))
         .await
         .unwrap_err();
-    assert!(signature_refusal_of(&high).is_some(), "{high:?}");
-    let bounds = ContractBounds::SingleContract {
+    assert!(
+        matches!(
+            signature_refusal_of(&high),
+            Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
+                _
+            ))
+        ),
+        "{high:?}"
+    );
+    let bounds = Some(ContractBounds::SingleContract {
         id: Identifier::new([7; 32]),
-    };
-    let bound = checked(&sdk, &bound_key(2, SecurityLevel::MASTER, Some(bounds)))
+    });
+    let bound_master = bound_key(2, SecurityLevel::MASTER, bounds.clone());
+    let bound = checked_by(&sdk, &update, &bound_master).await.unwrap_err();
+    assert!(
+        matches!(
+            signature_refusal_of(&bound),
+            Some(SignatureError::ContractBoundedKeyNonBatchError(_))
+        ),
+        "{bound:?}"
+    );
+    let contract_update = SigningRequirement::contract_update(PlatformVersion::latest());
+    let limited = key(3, SecurityLevel::CRITICAL).with_limits(Some(1_000), None);
+    let limited = checked_by(&sdk, &contract_update, &limited)
         .await
         .unwrap_err();
-    assert!(switch_refusal(&bound).is_some(), "{bound:?}");
+    assert!(
+        matches!(
+            signature_refusal_of(&limited),
+            Some(SignatureError::PublicKeyWithLimitsCannotSignDataContractTransitionError(_))
+        ),
+        "{limited:?}"
+    );
+    let output_script = CoreScript::new_p2pkh([7; 20]);
+    let withdrawal = SigningRequirement::withdrawal(Some(output_script.clone()));
+    let owner = checked_by(&sdk, &withdrawal, &with_purpose(4, Purpose::OWNER))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        owner.consensus_error(),
+        Some(&ConsensusError::from(
+            WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError::new(output_script, 4),
+        ))
+    );
+    let burn = token(TokenTransitionActionType::Burn);
+    for batch_key in [
+        bound_key(5, SecurityLevel::CRITICAL, bounds),
+        key(6, SecurityLevel::HIGH),
+    ] {
+        let refused = checked_by(&sdk, &burn, &batch_key).await.unwrap_err();
+        assert!(switch_refusal(&refused).is_some(), "{refused:?}");
+    }
+}
+
+/// A read a node a block behind answered after the SDK read a later block refuses nothing: the
+/// later block's switches, which the SDK keeps, allow the key's type, so Platform decides.
+#[tokio::test]
+async fn should_not_refuse_a_chosen_key_by_a_read_a_later_block_superseded() {
+    let mut sdk = sdk_stopping(KeyType::ECDSA_SECP256K1).await;
+    let behind = sdk.emergency_switch_snapshot().await.unwrap();
+    sdk.mock()
+        .remove_fetch_expectation::<EmergencySwitchStatuses, _>(EmergencySwitchStatusesQuery)
+        .await;
+    sdk.mock().set_response_height(behind.block_height() + 1);
+    sdk.mock()
+        .expect_fetch(
+            EmergencySwitchStatusesQuery,
+            Some(EmergencySwitchStatuses(Default::default())),
+        )
+        .await
+        .unwrap();
+    let chosen = key(1, SecurityLevel::MASTER);
+    let delayed = async {
+        sdk.emergency_switch_snapshot().await?;
+        Ok(behind)
+    };
+
+    let switches = switches_read_for_check(&sdk, &chosen, delayed).await;
+
+    let checked = SigningRequirement::identity_update().check(
+        &chosen,
+        &KeyFilter(|_| true),
+        switches.as_ref(),
+    );
+    assert!(checked.is_ok(), "{checked:?}");
+    assert!(sdk.stopped_key_types().is_empty());
+    assert_eq!(switch_reads(&mut sdk).await, 3);
 }
