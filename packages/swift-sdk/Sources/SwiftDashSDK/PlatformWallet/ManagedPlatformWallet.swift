@@ -7003,13 +7003,23 @@ extension ManagedPlatformWallet {
     /// refused before anything is tracked or sent, with
     /// `PlatformWalletError.assetLockFeeAboveCeiling` carrying its fee.
     ///
-    /// `onAssetLockBuilt` receives the outpoint of the lock this call built,
-    /// once the native call has returned and before the balance is returned
-    /// or the error thrown. It is not called when nothing was built, or when
-    /// the lock was removed with its inputs released before anything was sent
-    /// (`assetLockAbandonedBeforeSend`: a new call cannot pay twice, and the
-    /// error's `payment?.isRetryable` says whether the store's failure was
-    /// transient or a permanent refusal).
+    /// `onAssetLockBuilt` receives the outpoint of the lock this call built as
+    /// soon as it is built, before the lock's row is stored or it is
+    /// broadcast, so the app can record a top-up in flight that survives the
+    /// process being killed during the call. It follows
+    /// `AssetLockBuiltHandler`'s contract: it runs on the SDK's runtime
+    /// thread, inside the native call; record the outpoint (durably, if it has
+    /// to survive a restart) and return promptly, and call no wallet or SDK
+    /// function from it. Only if native did not reach it at build time is it
+    /// called once the native call returns, before the balance is returned or
+    /// the error thrown; it is never called twice, and not at all when nothing
+    /// was built. It is a recovery aid, not proof of what was paid.
+    /// A lock reported at build time can still be removed before anything was
+    /// sent, when its row could not be stored: the call then throws
+    /// `assetLockAbandonedBeforeSend` with the lock's inputs released, so drop
+    /// the record and never resume that outpoint; a new call cannot pay twice,
+    /// and the error's `payment?.isRetryable` says whether the store's failure
+    /// was transient or a permanent refusal.
     /// A failure without it is safe to retry, except
     /// `transactionBroadcastUnconfirmed`: check the tracked locks for one
     /// before funding another. After it is called, do not retry with a new
@@ -7030,9 +7040,9 @@ extension ManagedPlatformWallet {
     /// In both resume cases a row that is `recoveredFromChain` by then is
     /// resumed only by the user's explicit recovery, as below.
     ///
-    /// The outpoint reaches `onAssetLockBuilt` only when the native call returns, whatever the outcome: a process
-    /// that dies during the call never gets it, although the lock may already be on the network or used. So on
-    /// every launch, before offering a new top-up, reconcile the tracked locks that record an
+    /// A process that dies during the call before `onAssetLockBuilt` ran, or before the app recorded its outpoint,
+    /// loses it, although the lock may already be on the network or used. So on every launch, before offering a
+    /// new top-up, reconcile the recorded outpoints and the tracked locks that record an
     /// `identityRecipient`: resume each one whose status is still pending (`built` through `chainLocked`). A
     /// `recoveredFromChain` lock may already have been used on Platform, which the wallet cannot tell: do not
     /// resume it at launch, show it as neither paid nor pending, and let the user start its recovery: the same
@@ -7046,7 +7056,7 @@ extension ManagedPlatformWallet {
         amountDuffs: UInt64,
         accountIndex: UInt32,
         maxFeeDuffs: UInt64? = nil,
-        onAssetLockBuilt: @Sendable (AssetLockBuiltOutPoint) -> Void
+        onAssetLockBuilt: @escaping AssetLockBuiltHandler
     ) async throws -> UInt64 {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter(
@@ -7056,6 +7066,7 @@ extension ManagedPlatformWallet {
         let handle = self.handle
         // Same `MnemonicResolver` rationale as `topUpIdentityWithFunding`.
         let coreSigner = MnemonicResolver()
+        let report = AssetLockBuiltOnce(onAssetLockBuilt)
         let (outcome, built) = await Task.detached(priority: .userInitiated) {
             () -> (Result<UInt64, Error>, AssetLockBuiltOutPoint?) in
             var idTuple = ManagedPlatformWallet.byteTuple32(identityId)
@@ -7064,21 +7075,20 @@ extension ManagedPlatformWallet {
             // `withExtendedLifetime` pins `coreSigner` across the synchronous
             // FFI call; keep the call inline.
             let result = withExtendedLifetime(coreSigner) {
-                platform_wallet_top_up_external_identity_with_funding_signer(
-                    handle,
-                    &idTuple,
-                    amountDuffs,
-                    maxFeeDuffs ?? .max,
-                    accountIndex,
-                    coreSigner.handle,
-                    &newBalance,
-                    &outPoint,
-                    // The export's early build callback is not forwarded yet
-                    // (#6347): `onAssetLockBuilt` gets the outpoint output
-                    // once the call returns, as documented above.
-                    nil,
-                    nil
-                )
+                withAssetLockBuiltCallback(report.deliver) { onBuilt, onBuiltContext in
+                    platform_wallet_top_up_external_identity_with_funding_signer(
+                        handle,
+                        &idTuple,
+                        amountDuffs,
+                        maxFeeDuffs ?? .max,
+                        accountIndex,
+                        coreSigner.handle,
+                        &newBalance,
+                        &outPoint,
+                        onBuilt,
+                        onBuiltContext
+                    )
+                }
             }
             let built = AssetLockBuiltOutPoint(reported: outPoint)
             do {
@@ -7088,7 +7098,7 @@ extension ManagedPlatformWallet {
                 return (.failure(error), built)
             }
         }.value
-        return try Self.deliverTopUpOutcome(outcome, built: built, to: onAssetLockBuilt)
+        return try Self.deliverTopUpOutcome(outcome, built: built, to: report.deliver)
     }
 
     /// Report the built outpoint, if any, then return the outcome or throw

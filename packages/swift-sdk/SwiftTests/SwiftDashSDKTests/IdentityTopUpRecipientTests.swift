@@ -123,6 +123,34 @@ final class IdentityTopUpRecipientTests: XCTestCase {
         XCTAssertEqual(reported.all, [built], "nothing reported when nothing was built")
     }
 
+    /// The build-time callback and the post-return fallback share one
+    /// reporter: an outpoint the native call already reported at build time
+    /// is not reported again when the call returns, whatever its outcome, and
+    /// a call whose build-time report never ran still reports it once.
+    func testShouldReportTheOutPointOnceAcrossTheBuildCallbackAndTheReturn() throws {
+        let raw = txid + Data([4, 0, 0, 0])
+        let built = try XCTUnwrap(AssetLockBuiltOutPoint(rawBytes: raw))
+        for buildTimeReport in [true, false] {
+            let reported = Reported()
+            let report = AssetLockBuiltOnce { reported.append($0) }
+            withAssetLockBuiltCallback(report.deliver) { onBuilt, context in
+                XCTAssertNotNil(onBuilt)
+                if buildTimeReport {
+                    raw.withUnsafeBytes { bytes in
+                        onBuilt?(context, bytes.bindMemory(to: UInt8.self).baseAddress)
+                    }
+                    XCTAssertEqual(reported.all, [built], "reported at build time")
+                }
+            }
+            XCTAssertThrowsError(
+                try ManagedPlatformWallet.deliverTopUpOutcome(
+                    Result<UInt64, Error>.failure(PlatformWalletError.walletOperation("submit failed")),
+                    built: built,
+                    to: report.deliver))
+            XCTAssertEqual(reported.all, [built], "build-time report: \(buildTimeReport)")
+        }
+    }
+
     // MARK: - Wrappers
 
     func testShouldRefuseAMalformedIdentityBeforeTheNativeCall() async {

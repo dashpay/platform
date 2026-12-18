@@ -103,6 +103,28 @@ private func assetLockBuiltTrampoline(
     box.handler(AssetLockBuiltOutPoint(reportedBytes: Data(bytes: outPoint36, count: 36)))
 }
 
+/// Delivers an outpoint to a handler at most once: the FFI's build-time
+/// callback and the post-return fallback both go through `deliver`, and only
+/// the first reaches the handler. Thread-safe: the build-time call runs on
+/// the SDK's runtime thread.
+final class AssetLockBuiltOnce: @unchecked Sendable {
+    private let handler: AssetLockBuiltHandler
+    private let lock = NSLock()
+    private var delivered = false
+
+    init(_ handler: @escaping AssetLockBuiltHandler) {
+        self.handler = handler
+    }
+
+    func deliver(_ outPoint: AssetLockBuiltOutPoint) {
+        let first = lock.withLock { () -> Bool in
+            defer { delivered = true }
+            return !delivered
+        }
+        if first { handler(outPoint) }
+    }
+}
+
 /// Runs `body` with the C callback and context for `handler` (both `nil`
 /// when `handler` is `nil`). The box stays alive until `body` returns, which
 /// covers the synchronous FFI call that may invoke it.
