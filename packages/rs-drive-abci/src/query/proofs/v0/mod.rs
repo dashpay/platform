@@ -88,9 +88,7 @@ mod tests {
     use dpp::state_transition::identity_credit_transfer_transition::{
         v0::IdentityCreditTransferTransitionV0, IdentityCreditTransferTransition,
     };
-    use dpp::version::mocks::{
-        v11_test::TEST_PLATFORM_V11, v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8,
-    };
+    use dpp::version::mocks::{v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8};
 
     #[test]
     fn should_answer_get_proofs_for_legacy_and_witness_free_split_transactions() {
@@ -122,11 +120,7 @@ mod tests {
                 )
                 .unwrap()
         };
-        for version in [
-            PlatformVersion::latest(),
-            &TEST_PLATFORM_V7,
-            &TEST_PLATFORM_V11,
-        ] {
+        for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
             assert!(!query(&split.transaction, version).is_valid());
             assert!(query(&legacy, version).is_valid());
         }

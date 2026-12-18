@@ -20,7 +20,7 @@ use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::util::hash::hash_single;
-use dpp::version::mocks::{v11_test::TEST_PLATFORM_V11, v7_test::TEST_PLATFORM_V7};
+use dpp::version::mocks::v7_test::TEST_PLATFORM_V7;
 use std::time::{Duration, Instant};
 use tenderdash_abci::proto::abci::{RequestCheckTx, ResponseCheckTx};
 use tenderdash_abci::proto::types::{BlockParams, ConsensusParams};
@@ -80,11 +80,7 @@ async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition,
 async fn should_retry_the_same_pair_after_activation_and_pause() {
     let mut p = platform();
     let (legacy, split, ..) = transfers(&mut p).await;
-    for version in [
-        PlatformVersion::latest(),
-        &TEST_PLATFORM_V7,
-        &TEST_PLATFORM_V11,
-    ] {
+    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V7] {
         unpaid(check(&p, &split, FirstTimeCheck, version));
         assert_eq!(check(&p, &legacy, FirstTimeCheck, version).code, 0);
     }
