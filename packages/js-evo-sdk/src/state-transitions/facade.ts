@@ -1,4 +1,4 @@
-import * as wasm from '../wasm.js';
+import type * as wasm from '../wasm.js';
 import type { EvoSDK } from '../sdk.js';
 
 export class StateTransitionsFacade {
@@ -17,33 +17,26 @@ export class StateTransitionsFacade {
   }
 
   /**
-   * Verifies that this specific transition executed. An authenticated
-   * affected-state snapshot is rejected with `ExecutionNotProved`; use
-   * `waitForAffectedState` when a snapshot is the intended result.
+   * Requires execution evidence from the state proof or a verified success
+   * receipt. Use `waitForAffectedState` to accept a snapshot alone.
    */
   async waitForResponse(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
   ): Promise<wasm.StateTransitionWaitResult> {
-    wasm.WasmSdk.guardStrictWait(stateTransition);
     const w = await this.sdk.getWasmSdkConnected();
     return w.waitForResponse(stateTransition, settings);
   }
 
   /**
-   * Rejects merged batches with ExecutionNotProved before connecting or sending.
-   * Other transitions are broadcast and checked for proved execution.
-   * For those transitions, `ExecutionNotProved` means the broadcast was followed by an
-   * authenticated snapshot, which establishes neither execution nor failure
-   * of this transition. To wait for an authenticated snapshot, call
-   * `waitForAffectedState` on the submitted transition without broadcasting
-   * it again; the new wait may observe a later block.
+   * Broadcasts once and requires proof of execution. A merged batch needs
+   * a verified success receipt alongside its state proof. After
+   * `ExecutionNotProved`, reconcile the original transition before resubmitting.
    */
   async broadcastAndWait(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,
   ): Promise<wasm.StateTransitionWaitResult> {
-    wasm.WasmSdk.guardStrictWait(stateTransition);
     const w = await this.sdk.getWasmSdkConnected();
     return w.broadcastAndWait(stateTransition, settings);
   }

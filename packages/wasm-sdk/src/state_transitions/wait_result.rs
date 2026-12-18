@@ -204,12 +204,13 @@ impl From<BatchError> for WasmSdkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::WasmSdkErrorKind;
     use dash_sdk::dpp::consensus::basic::document::BatchDocumentEraseError;
-    #[cfg(target_arch = "wasm32")]
     use dash_sdk::dpp::prelude::Identifier;
     use dash_sdk::dpp::state_transition::proof_result::{
         StateTransitionProofOutcome, StateTransitionProofResult,
     };
+    use dash_sdk::error::StateTransitionBroadcastError;
     use dash_sdk::platform::proto::ResponseMetadata;
     use dash_sdk::platform::transition::batch::{
         BatchItemKind, BatchItemResult, BatchRefusal, CellState, StateCell, StateKey, StateValue,
@@ -254,39 +255,99 @@ mod tests {
         }
     }
 
+    fn batch_wait(evidence: Option<VerifiedTransactionReceipt>) -> StateTransitionWaitResult {
+        let state = VerifiedBatchFinalState {
+            items: [BatchItemKind::DocumentCreate, BatchItemKind::TokenTransfer]
+                .into_iter()
+                .enumerate()
+                .map(|(i, kind)| BatchItemResult {
+                    item_index: i as u16,
+                    kind,
+                    cells: vec![StateCell {
+                        key: StateKey::Other {
+                            path: vec![vec![4]],
+                            key: vec![5],
+                        },
+                        state: CellState::Absent,
+                    }],
+                })
+                .collect(),
+            batch_cells: vec![StateCell {
+                key: StateKey::IdentityCreditBalance {
+                    identity_id: Identifier::default(),
+                },
+                state: CellState::Value(StateValue::Credits(u64::MAX)),
+            }],
+        };
+        StateTransitionWaitResult {
+            outcome: StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedBatchFinalState(state),
+            )
+            .with_owner_balance(Some(u64::MAX)),
+            metadata: ResponseMetadata {
+                height: 42,
+                ..Default::default()
+            },
+            receipt: evidence,
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_the_snapshot_and_success_receipt_on_strict_waits() {
+        let wait = batch_wait(Some(receipt(0)))
+            .require_execution_proved()
+            .unwrap();
+        assert!(!wait.outcome.is_execution_proved());
+        assert_eq!(wait.metadata.height, 42);
+        assert_eq!(wait.receipt, Some(receipt(0)));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let result = StateTransitionWaitResultWasm::try_from(wait).unwrap();
+            assert!(result.execution_proved);
+            assert_eq!(result.guarantee, ProofGuaranteeWasm::AffectedState);
+            assert_eq!(result.owner_balance, Some(u64::MAX));
+            assert_eq!(result.metadata.height(), 42);
+            assert_eq!(result.receipt.unwrap().block_height, 41);
+            let cells = js_sys::Reflect::get(&result.result, &"batchCells".into()).unwrap();
+            assert_eq!(js_sys::Array::from(&cells).length(), 1);
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_keep_strict_wait_errors_typed_after_broadcast() {
+        for evidence in [None, Some(receipt(10431))] {
+            let error = batch_wait(evidence).require_execution_proved().unwrap_err();
+            let error = WasmSdkError::broadcast_and_wait(error);
+            assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
+            assert_eq!(error.code(), -1);
+            assert!(!error.is_retriable());
+        }
+        let error = WasmSdkError::broadcast_and_wait(
+            StateTransitionBroadcastError {
+                cause: Some(BatchDocumentEraseError::new(1).into()),
+                code: 10431,
+                message: "node hint".into(),
+            }
+            .into(),
+        );
+        assert_eq!(
+            error.kind(),
+            WasmSdkErrorKind::StateTransitionBroadcastError
+        );
+        assert_eq!(error.code(), 10431);
+        assert!(error
+            .message()
+            .contains("Failed to wait for state transition result"));
+        assert!(!error.is_retriable());
+    }
+
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     fn should_return_the_outcome_in_two_parts() {
         for evidence in [Some(receipt(0)), None] {
-            let state = VerifiedBatchFinalState {
-                items: [BatchItemKind::DocumentCreate, BatchItemKind::TokenTransfer]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, kind)| BatchItemResult {
-                        item_index: i as u16,
-                        kind,
-                        cells: vec![StateCell {
-                            key: StateKey::Other {
-                                path: vec![vec![4]],
-                                key: vec![5],
-                            },
-                            state: CellState::Absent,
-                        }],
-                    })
-                    .collect(),
-                batch_cells: vec![],
-            };
-            let wait = StateTransitionWaitResult {
-                outcome: StateTransitionProofOutcome::affected_state(
-                    StateTransitionProofResult::VerifiedBatchFinalState(state),
-                )
-                .with_owner_balance(Some(u64::MAX)),
-                metadata: ResponseMetadata {
-                    height: 42,
-                    ..Default::default()
-                },
-                receipt: evidence,
-            };
+            let wait = batch_wait(evidence);
             assert_eq!(wait.is_execution_proved(), evidence.is_some());
             assert_eq!(wait.metadata.height, 42);
             assert_eq!(wait.outcome.owner_balance(), Some(u64::MAX));

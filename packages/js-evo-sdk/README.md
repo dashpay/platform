@@ -200,9 +200,13 @@ and key. A single item keeps its ordinary proof under `result`.
 The `AffectedState` guarantee remains the same with or without a receipt.
 Only a verified receipt establishes inclusion and the execution code at its
 own block height. An absent receipt leaves merged execution unresolved.
-`sdk.stateTransitions.waitForAffectedState` and `broadcastAndWaitForAffectedState`
-preserve both parts for merged batches. Strict `broadcastAndWait` and
-`waitForResponse` reject them with `ExecutionNotProved` before network access.
+Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
+with a verified receipt carrying code zero. A verified nonzero code proves a
+paid refusal. A V1 error without a receipt leaves execution unresolved and
+raises `ExecutionNotProved`. Check the original transaction before resubmitting.
+Use `waitForAffectedState` or `broadcastAndWaitForAffectedState` to accept
+a verified snapshot alone. Ordinary single-item waits still use V0. A batch
+intent requests a receipt even for one item when the network supports V1.
 
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher

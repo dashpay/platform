@@ -413,7 +413,7 @@ async fn should_bind_the_document_id_to_the_reserved_nonce() {
 }
 
 #[tokio::test]
-async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
+async fn should_price_the_chosen_form() {
     let sdk = sdk(0).await;
     let version = version();
     let (key, signer) = signer();
@@ -455,18 +455,56 @@ async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
         )
         .unwrap()
     );
-    let intent = two(minimum[0])
-        .build_at(&sdk, &key, &signer, None, &version)
-        .await
-        .unwrap();
-    let st = intent.attempts()[0].transition();
-    let request = st.broadcast_request_for_state_transition().unwrap();
-    assert!(matches!(
-        st.broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
-            .await,
-        Err(Error::ExecutionNotProved(_))
-    ));
-    assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 0);
+}
+
+#[test_case::test_case(true; "verified paid refusal")]
+#[test_case::test_case(false; "unverified node hint")]
+#[tokio::test]
+async fn should_require_a_paid_receipt_for_refusal_from_both_strict_batch_waits(paid: bool) {
+    for combined in [false, true] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (key, signer) = signer();
+        let intent = two(u64::MAX)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let attempt = &intent.attempts()[0];
+        let st = attempt.transition();
+        let request = st.broadcast_request_for_state_transition().unwrap();
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+            .unwrap();
+        answer(&sdk, attempt, refusal(attempt, paid)).await;
+        let result = if combined {
+            st.broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
+                .await
+        } else {
+            st.wait_for_response::<StateTransitionProofResult>(&sdk, None)
+                .await
+        };
+        let error = result.unwrap_err();
+        if paid {
+            assert!(matches!(error, Error::StateTransitionBroadcastError(_)));
+            assert_eq!(
+                error.consensus_error(),
+                Some(&BatchDocumentEraseError::new(1).into())
+            );
+        } else {
+            assert!(
+                matches!(&error, Error::ExecutionNotProved(message)
+                if message.contains("10431") && message.contains("unverified node hint: node hint")),
+                "{error:?}"
+            );
+            assert!(error.consensus_error().is_none());
+        }
+        assert_eq!(
+            sdk.mock_dapi().lock().await.request_count(&request),
+            usize::from(combined)
+        );
+    }
 }
 
 fn response<T>(inner: T) -> ExecutionResponse<T> {
@@ -1152,7 +1190,7 @@ async fn wait_for_snapshot(
         .wait_with_verifier::<_, _, Error>(
             sdk,
             None,
-            WaitPolicy::BatchIntent,
+            WaitPolicy::for_intent(sdk.version()),
             |request, response| async move {
                 assert_eq!(
                     request,
@@ -1187,6 +1225,104 @@ async fn wait_for_snapshot(
 
     intent.record_receipt(0, wait.receipt);
     (wait, metadata)
+}
+
+#[tokio::test]
+async fn should_return_a_single_item_outcome_from_the_latest_attempt() {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let mut intent = BatchBuilder::new(OWNER, u64::MAX)
+        .with_item(mint(0, Some(OWNER)))
+        .build(&sdk, &key, &signer, None)
+        .await
+        .unwrap();
+    let attempt = &intent.attempts()[0];
+    let response = WaitForStateTransitionResultResponseV1 {
+        metadata: Some(ResponseMetadata {
+            height: 43,
+            chain_id: CHAIN_ID.into(),
+            ..Default::default()
+        }),
+        result: Some(WaitResult::Proof(Default::default())),
+        transaction_receipt: Some(receipt(attempt.raw(), 0)),
+        ..Default::default()
+    };
+    let outcome = StateTransitionProofOutcome::affected_state(
+        StateTransitionProofResult::VerifiedTokenBalance(OWNER, 100),
+    )
+    .with_owner_balance(Some(456));
+    sdk.clone()
+        .mock()
+        .expect_batch_wait(attempt.transition(), response.into(), Some(outcome))
+        .await
+        .unwrap();
+    let wait = intent.wait().await.unwrap();
+    assert!(
+        matches!(wait.outcome.result(), StateTransitionProofResult::VerifiedTokenBalance(id, 100) if *id == OWNER)
+    );
+    assert_eq!(wait.outcome.owner_balance(), Some(456));
+    assert_eq!(wait.metadata.height, 43);
+    assert!(wait.is_execution_proved());
+    assert_eq!(wait.receipt.unwrap().block_height, 42);
+    assert_eq!(intent.resolution().unwrap().1.code, 0);
+}
+
+#[tokio::test]
+async fn should_require_a_verified_success_receipt_for_a_strict_batch_snapshot() {
+    for included in [true, false] {
+        for combined in [true, false] {
+            let sdk = sdk(0).await;
+            let version = version();
+            let (key, signer) = signer();
+            let intent = two(u64::MAX)
+                .build_at(&sdk, &key, &signer, None, &version)
+                .await
+                .unwrap();
+            let attempt = &intent.attempts()[0];
+            let st = attempt.transition();
+            let response = WaitForStateTransitionResultResponseV1 {
+                metadata: Some(ResponseMetadata {
+                    height: 43,
+                    chain_id: CHAIN_ID.into(),
+                    ..Default::default()
+                }),
+                result: Some(WaitResult::Proof(Default::default())),
+                transaction_receipt: included.then(|| receipt(attempt.raw(), 0)),
+                ..Default::default()
+            };
+            let outcome = StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
+            )
+            .with_owner_balance(Some(456));
+            sdk.clone()
+                .mock()
+                .expect_batch_wait(st, response.into(), Some(outcome))
+                .await
+                .unwrap();
+            let result = if combined {
+                st.broadcast_and_wait_for_outcome(&sdk, ProofGuarantee::ExecutionProved, None)
+                    .await
+            } else {
+                st.wait_for_outcome(&sdk, ProofGuarantee::ExecutionProved, None)
+                    .await
+            };
+            if included {
+                let wait = result.unwrap();
+                assert_eq!(wait.metadata.height, 43);
+                assert_eq!(wait.outcome.guarantee(), ProofGuarantee::AffectedState);
+                assert_eq!(wait.outcome.owner_balance(), Some(456));
+                assert!(wait.is_execution_proved());
+                assert_eq!(wait.receipt.unwrap().block_height, 42);
+                assert_eq!(wait.receipt.unwrap().code, 0);
+                assert_eq!(
+                    wait.into_result::<StateTransitionProofResult>().unwrap(),
+                    StateTransitionProofResult::VerifiedBatchFinalState(snapshot())
+                );
+            } else {
+                assert!(matches!(result, Err(Error::ExecutionNotProved(_))));
+            }
+        }
+    }
 }
 
 #[tokio::test]

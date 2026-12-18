@@ -89,14 +89,18 @@ pub struct WasmSdkError {
 impl WasmSdkError {
     /// Preserve the typed cause while identifying the phase of a combined call.
     pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
-        match error {
-            SdkError::StateTransitionResultUnconfirmed(cause) => {
-                let mut error = Self::with_context("Failed to wait for state transition result: broadcast accepted or possibly delivered", *cause);
-                error.is_retriable = false;
-                error
-            }
-            error => WasmSdkError::with_context("Failed to broadcast", error),
-        }
+        let cause = match error {
+            SdkError::StateTransitionResultUnconfirmed(cause) => *cause,
+            error @ (SdkError::StateTransitionBroadcastError(_)
+            | SdkError::ExecutionNotProved(_)) => error,
+            error => return Self::with_context("Failed to broadcast", error),
+        };
+        let mut error = Self::with_context(
+            "Failed to wait for state transition result: broadcast accepted or possibly delivered",
+            cause,
+        );
+        error.is_retriable = false;
+        error
     }
 
     pub(crate) fn batch(error: BatchErrorWasm) -> Self {
@@ -229,8 +233,8 @@ impl From<SdkError> for WasmSdkError {
                 retriable,
             ),
             Proof(e) => Self::new(WasmSdkErrorKind::Proof, e.to_string(), None, retriable),
-            // Deterministic for a given transition family: retrying another
-            // node cannot upgrade a snapshot into execution evidence.
+            // The transition may have executed. Never retry a combined
+            // broadcast automatically when the wait lacks evidence.
             ExecutionNotProved(msg) => {
                 Self::new(WasmSdkErrorKind::ExecutionNotProved, msg, None, false)
             }

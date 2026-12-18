@@ -3,6 +3,8 @@ use super::broadcast_request::BroadcastRequestForStateTransition;
 use super::broadcast_request::{checked_broadcast_request, TransitionSubmission};
 use super::put_settings::PutSettings;
 use crate::error::{StateTransitionBroadcastError, WaitRefusal};
+#[cfg(feature = "mocks")]
+use crate::mock::MockDashPlatformSdk;
 use crate::platform::ProtocolRequirement;
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
 use crate::sync::retry;
@@ -50,24 +52,45 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
 
-/// Batch intents request inclusion evidence even for a single item. Ordinary
-/// single-transition waits keep their original state-proof semantics.
+/// Pin the wire version once so a concurrent protocol upgrade cannot change
+/// how a response is interpreted after submission.
 #[derive(Clone, Copy)]
-pub(super) enum WaitPolicy {
-    Proof(StateTransitionProofGuarantee),
-    BatchIntent,
+pub(super) struct WaitPolicy {
+    require: StateTransitionProofGuarantee,
+    v1: bool,
 }
 
 impl WaitPolicy {
-    fn use_v1(self, transition: &StateTransition, platform_version: &PlatformVersion) -> bool {
-        platform_version
-            .drive
-            .methods
-            .prove
-            .prove_batch_state_transition
-            .is_some()
-            && (matches!(self, Self::BatchIntent)
-                || Drive::state_transition_may_have_merged_proof(transition))
+    fn new(
+        require: StateTransitionProofGuarantee,
+        request_receipt: bool,
+        platform_version: &PlatformVersion,
+    ) -> Self {
+        let v1 = request_receipt
+            && platform_version
+                .drive
+                .methods
+                .prove
+                .prove_batch_state_transition
+                .is_some();
+        Self { require, v1 }
+    }
+
+    fn for_transition(
+        transition: &StateTransition,
+        require: StateTransitionProofGuarantee,
+        platform_version: &PlatformVersion,
+    ) -> Self {
+        Self::new(
+            require,
+            Drive::state_transition_may_have_merged_proof(transition),
+            platform_version,
+        )
+    }
+
+    /// Batch intents track inclusion even for a single item.
+    pub(super) fn for_intent(platform_version: &PlatformVersion) -> Self {
+        Self::new(AffectedState, true, platform_version)
     }
 }
 
@@ -247,8 +270,8 @@ pub trait BroadcastStateTransition {
     ) -> Result<StateTransitionWaitResult, Error>;
 
     /// Waits for the result of a transition sent in the legacy form and verifies its proof STRICTLY:
-    /// succeeds only when the proof establishes that this specific
-    /// transition executed. For the transition families whose proofs can
+    /// succeeds when the state proof or a verified success receipt establishes
+    /// that this specific transition executed. For the transition families whose proofs can
     /// only authenticate the affected state (balance top-ups, credit
     /// transfers and withdrawals, address funds movements, shields,
     /// no-history token operations, key limits updates, contract updates,
@@ -397,15 +420,24 @@ impl BroadcastStateTransition for StateTransition {
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error> {
-        if require == ExecutionProved {
-            guard_strict_wait(self)?;
-        }
         let (submission, broadcast) = TransitionSubmission::submit(self, sdk, settings).await?;
-        wait_after_broadcast(
-            broadcast,
-            submission.wait_for_outcome(sdk, require, settings),
-        )
-        .await
+        check_broadcast_for_wait(broadcast)?;
+        let policy = WaitPolicy::for_transition(self, require, sdk.version());
+        submission
+            .wait_verified(sdk, settings, policy)
+            .await
+            .map_err(|error| {
+                // A strict V1 wait only reports a refusal after verifying its receipt.
+                // Keep transport, proof and unsigned V0 failures unconfirmed.
+                match error {
+                    Error::StateTransitionBroadcastError(_) | Error::ExecutionNotProved(_)
+                        if policy.v1 && require == ExecutionProved =>
+                    {
+                        error
+                    }
+                    _ => error.into_unconfirmed(),
+                }
+            })
     }
 }
 
@@ -551,6 +583,13 @@ pub(crate) async fn wait_after_broadcast<T>(
     broadcast: Result<(), Error>,
     wait: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
+    check_broadcast_for_wait(broadcast)?;
+    // Result-stream errors are decoded before proof/signature verification. Even a typed
+    // consensus cause does not authenticate failure of the original submission.
+    wait.await.map_err(Error::into_unconfirmed)
+}
+
+fn check_broadcast_for_wait(broadcast: Result<(), Error>) -> Result<(), Error> {
     if let Err(error) = broadcast {
         if !broadcast_may_have_been_accepted(&error) {
             return Err(error);
@@ -562,9 +601,7 @@ pub(crate) async fn wait_after_broadcast<T>(
             "checking the original submission after an uncertain acknowledgement"
         );
     }
-    // Result-stream errors are decoded before proof/signature verification. Even a typed
-    // consensus cause does not authenticate failure of the original submission.
-    wait.await.map_err(Error::into_unconfirmed)
+    Ok(())
 }
 
 fn broadcast_may_have_been_accepted(error: &Error) -> bool {
@@ -669,15 +706,34 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
     }
 }
 
-/// Check that a strict execution wait is eligible before connecting or broadcasting.
-/// A merged proof can only authenticate the affected state.
-pub fn guard_strict_wait(transition: &StateTransition) -> Result<(), Error> {
-    if Drive::state_transition_may_have_merged_proof(transition) {
-        return Err(Error::ExecutionNotProved(
-            "a batch proves affected state only, use the batch wait".into(),
-        ));
+#[cfg(feature = "mocks")]
+impl MockDashPlatformSdk {
+    /// Answer a legacy batch submission and its V1 wait once. A supplied snapshot
+    /// stubs only the state proof. The receipt must verify against the submitted bytes.
+    pub async fn expect_batch_wait(
+        &mut self,
+        transition: &StateTransition,
+        response: WaitForStateTransitionResultResponse,
+        snapshot: Option<StateTransitionProofOutcome>,
+    ) -> Result<(), Error> {
+        let submission = TransitionSubmission::for_legacy_wait(transition)?;
+        let metadata = match &response.version {
+            Some(wait_for_state_transition_result_response::Version::V1(wait)) => {
+                wait.metadata.clone()
+            }
+            _ => None,
+        }
+        .ok_or_else(|| Error::Config("expected V1 batch snapshot metadata".into()))?;
+        self.expect_request(submission.request(), BroadcastStateTransitionResponse {})
+            .await?;
+        self.expect_request(&submission.wait_request_v1(), response)
+            .await?;
+        if let Some(snapshot) = snapshot {
+            self.batch_snapshots
+                .insert(submission.id(), (snapshot, metadata));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Convert the verified inner result into the caller's expected type.
@@ -701,11 +757,12 @@ impl TransitionSubmission<'_> {
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error> {
-        if require == ExecutionProved {
-            guard_strict_wait(self.transition)?;
-        }
-        self.wait_verified(sdk, settings, WaitPolicy::Proof(require))
-            .await
+        self.wait_verified(
+            sdk,
+            settings,
+            WaitPolicy::for_transition(self.transition, require, sdk.version()),
+        )
+        .await
     }
 
     /// Verify against the exact request across retries and quorum key fetches.
@@ -716,6 +773,10 @@ impl TransitionSubmission<'_> {
         policy: WaitPolicy,
     ) -> Result<StateTransitionWaitResult, E> {
         self.wait_with_verifier(sdk, settings, policy, |request, response| async move {
+            #[cfg(feature = "mocks")]
+            if let Some(snapshot) = sdk.take_mock_batch_snapshot(&self.id()).await {
+                return Ok(snapshot);
+            }
             let provider = sdk.context_provider_arc();
             let (outcome, metadata, _) = sdk
                 .verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(
@@ -748,7 +809,7 @@ impl TransitionSubmission<'_> {
             None => sdk.dapi_client_settings,
         };
 
-        let v1 = policy.use_v1(self.transition, sdk.version());
+        let v1 = policy.v1;
         let wait_request = if v1 {
             self.wait_request_v1()
         } else {
@@ -924,13 +985,24 @@ impl TransitionSubmission<'_> {
             Ok(Err(refusal)) => {
                 sdk.read_switches_after_refusal(&Error::from(refusal.error.clone()))
                     .await;
+                // A V1 error may describe a timeout or a failed proof after
+                // execution. Only a signed nonzero code proves a paid refusal.
+                if policy.require == ExecutionProved
+                    && !refusal.receipt.is_some_and(|r| r.proved_included_paid())
+                {
+                    return Err(Error::ExecutionNotProved(format!(
+                        "no verified refusal receipt for code {} (unverified node hint: {})",
+                        refusal.error.code, refusal.error.message
+                    ))
+                    .into());
+                }
                 return Err(refusal.into());
             }
             Ok(Ok(wait)) => wait,
         };
-        match policy {
-            WaitPolicy::Proof(ExecutionProved) => Ok(wait.require_execution_proved()?),
-            WaitPolicy::Proof(AffectedState) | WaitPolicy::BatchIntent => Ok(wait),
+        match policy.require {
+            ExecutionProved => Ok(wait.require_execution_proved()?),
+            AffectedState => Ok(wait),
         }
     }
 }
@@ -951,7 +1023,7 @@ mod tests {
     use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
     use dpp::state_transition::batch_transition::document_replace_transition::DocumentReplaceTransitionV0;
     use dpp::state_transition::batch_transition::BatchTransition;
-    use dpp::state_transition::batch_transition::BatchTransitionV0;
+    use dpp::state_transition::batch_transition::{BatchTransitionV0, BatchTransitionV1};
     #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
@@ -1494,6 +1566,29 @@ mod tests {
             .into(),
         );
         assert!(dpns_registration_document_type(&transition).is_none());
+    }
+
+    #[test]
+    fn should_use_v0_before_batch_proof_support_and_for_ordinary_single_item_waits() {
+        let item = DocumentTransition::Create(DocumentCreateTransitionV0::default().into());
+        for count in [1, 2] {
+            let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+                transitions: vec![item.clone().into(); count],
+                ..Default::default()
+            }));
+            for (version, supported) in [
+                (PlatformVersion::get(15).unwrap(), false),
+                (PlatformVersion::latest(), true),
+            ] {
+                assert_eq!(WaitPolicy::for_intent(version).v1, supported);
+                for require in [AffectedState, ExecutionProved] {
+                    assert_eq!(
+                        WaitPolicy::for_transition(&transition, require, version).v1,
+                        count == 2 && supported
+                    );
+                }
+            }
+        }
     }
 
     fn wait(outcome: StateTransitionProofOutcome) -> StateTransitionWaitResult {

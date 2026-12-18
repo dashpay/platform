@@ -294,24 +294,29 @@ async fn should_authenticate_wait_vectors_before_applying_a_guarantee_policy() {
 }
 
 #[tokio::test]
-async fn should_report_execution_not_proved_after_broadcast() {
-    let setup = fixture(false, Failure::None, |_| {});
-    let error = setup
-        .sdk
-        .broadcast_and_wait(&StateTransitionWasm::from(setup.transition.clone()), None)
-        .await
-        .err()
-        .expect("strict wait must refuse an authenticated snapshot");
-    assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
-    assert_eq!(error.code(), -1);
-    assert!(!error.is_retriable());
-    assert!(error.message().contains("waitForAffectedState"));
-    assert_counts(&setup, 1, 1).await;
-    assert!(
-        !error.message().contains("Failed to broadcast"),
-        "accepted submission must not be labelled a broadcast failure: {}",
-        error.message()
-    );
+async fn should_report_execution_not_proved_for_both_strict_snapshot_waits() {
+    for combined in [false, true] {
+        let setup = fixture(false, Failure::None, |_| {});
+        let transition = StateTransitionWasm::from(setup.transition.clone());
+        let result = if combined {
+            setup.sdk.broadcast_and_wait(&transition, None).await
+        } else {
+            setup.sdk.wait_for_response(&transition, None).await
+        };
+        let error = result
+            .err()
+            .expect("strict wait must refuse an authenticated snapshot");
+        assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
+        assert_eq!(error.code(), -1);
+        assert!(!error.is_retriable());
+        assert!(error.message().contains("waitForAffectedState"));
+        assert_counts(&setup, usize::from(combined), 1).await;
+        assert!(
+            !error.message().contains("Failed to broadcast"),
+            "a snapshot must not be labelled a broadcast failure: {}",
+            error.message()
+        );
+    }
 }
 
 #[tokio::test]

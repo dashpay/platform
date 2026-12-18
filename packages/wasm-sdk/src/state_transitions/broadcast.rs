@@ -14,7 +14,7 @@ use dash_sdk::dpp::state_transition::contract_user_moderation_transition::access
 use dash_sdk::dpp::state_transition::contract_user_moderation_transition::ContractUserModerationAction;
 use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dash_sdk::dpp::state_transition::StateTransition;
-use dash_sdk::platform::transition::broadcast::{guard_strict_wait, BroadcastStateTransition};
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use std::collections::BTreeSet;
 use wasm_bindgen::prelude::*;
 use wasm_dpp2::StateTransitionWasm;
@@ -133,15 +133,6 @@ impl WasmSdk {
 
 #[wasm_bindgen]
 impl WasmSdk {
-    /// Check before connecting or preparing proof context. A merged proof only
-    /// authenticates affected state, even when the wait also carries a receipt.
-    #[wasm_bindgen(js_name = guardStrictWait)]
-    pub fn guard_strict_wait(
-        #[wasm_bindgen(js_name = stateTransition)] transition: &StateTransitionWasm,
-    ) -> Result<(), WasmSdkError> {
-        guard_strict_wait(&transition.into()).map_err(WasmSdkError::from)
-    }
-
     /// Broadcasts a state transition to the network.
     ///
     /// This method only broadcasts but does not wait for the result.
@@ -174,7 +165,7 @@ impl WasmSdk {
     ///
     /// Note: This differs from `waitForStateTransitionResult` which takes a hash string.
     /// This method takes the full state transition object and performs proof verification.
-    /// It succeeds only when the proof establishes execution of this specific transition.
+    /// It requires proof of execution from the state proof or a verified success receipt.
     /// An authenticated affected-state snapshot returns `ExecutionNotProved`; use
     /// `waitForAffectedState` when a snapshot is the intended result.
     ///
@@ -188,7 +179,6 @@ impl WasmSdk {
         settings: Option<PutSettingsJs>,
     ) -> Result<StateTransitionWaitResultWasm, WasmSdkError> {
         let st: StateTransition = state_transition.into();
-        guard_strict_wait(&st)?;
         let put_settings = parse_put_settings(settings)?;
         self.prepare_state_transition_context(&st).await?;
         st.wait_for_outcome(
@@ -202,14 +192,8 @@ impl WasmSdk {
 
     /// Broadcasts a state transition and waits for the result.
     ///
-    /// Multi-item batches fail with ExecutionNotProved before any network call.
-    /// For other transitions this prepares proof context before broadcasting and waits for
-    /// proof that this specific transition executed. `ExecutionNotProved` means
-    /// the accepted broadcast was followed by an authenticated affected-state
-    /// snapshot; it establishes neither execution nor failure of this transition.
-    /// To wait for an authenticated snapshot, call `waitForAffectedState` on
-    /// the submitted transition without broadcasting it again; the new wait
-    /// may observe a later block.
+    /// A merged batch needs a verified success receipt in addition to its snapshot.
+    /// After ExecutionNotProved, check the original transaction before resubmitting.
     ///
     /// @param stateTransition - The state transition to broadcast
     /// @param settings - Optional put settings (retries, timeout, waitTimeoutMs)
@@ -221,7 +205,6 @@ impl WasmSdk {
         settings: Option<PutSettingsJs>,
     ) -> Result<StateTransitionWaitResultWasm, WasmSdkError> {
         let st: StateTransition = state_transition.into();
-        guard_strict_wait(&st)?;
         let put_settings = parse_put_settings(settings)?;
         self.prepare_state_transition_context(&st).await?;
         st.broadcast_and_wait_for_outcome(
@@ -308,8 +291,7 @@ mod tests {
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_delete_transition::v0::DocumentDeleteTransitionV0;
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransition;
     use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
-    use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0, BatchTransitionV1};
-    use crate::WasmSdkErrorKind;
+    use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
     use dash_sdk::dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
     use dash_sdk::dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
     use dash_sdk::dpp::data_contract::accessors::v0::{
@@ -417,35 +399,6 @@ mod tests {
                 data_contract_id: contract_id,
             }),
         }))
-    }
-
-    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    #[cfg_attr(not(target_arch = "wasm32"), tokio::test)]
-    async fn should_refuse_strict_batch_waits_before_any_network_call() {
-        let contract = Identifier::new([3; 32]);
-        let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-            owner_id: Identifier::new([2; 32]),
-            transitions: vec![
-                delete_transition(contract, 1).into(),
-                delete_transition(contract, 2).into(),
-            ],
-            ..Default::default()
-        }));
-        let expected = WasmSdkError::from(guard_strict_wait(&transition).unwrap_err());
-        let st = StateTransitionWasm::from(transition);
-        let preflight = WasmSdk::guard_strict_wait(&st).unwrap_err();
-        assert_eq!(preflight.message(), expected.message());
-        assert_eq!(preflight.kind(), WasmSdkErrorKind::ExecutionNotProved);
-        // The mock has no transport expectations, so any call would fail the test.
-        let sdk = WasmSdk::new_for_testing(Sdk::new_mock(), None);
-        for result in [
-            sdk.broadcast_and_wait(&st, None).await,
-            sdk.wait_for_response(&st, None).await,
-        ] {
-            let error = result.err().expect("strict wait");
-            assert_eq!(error.kind(), WasmSdkErrorKind::ExecutionNotProved);
-            assert_eq!(error.message(), expected.message());
-        }
     }
 
     #[test]

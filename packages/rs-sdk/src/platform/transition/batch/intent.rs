@@ -200,7 +200,11 @@ impl<'a> BatchIntent<'a> {
             .ok_or_else(|| Error::InvalidRequest("unknown batch attempt".into()))?;
         let submission = TransitionSubmission::from_request(&attempt.transition, attempt.request());
         let wait = submission
-            .wait_verified(self.sdk, Some(self.settings), WaitPolicy::BatchIntent)
+            .wait_verified(
+                self.sdk,
+                Some(self.settings),
+                WaitPolicy::for_intent(self.sdk.version()),
+            )
             .await;
         let receipt = match &wait {
             Ok(wait) => wait.receipt,

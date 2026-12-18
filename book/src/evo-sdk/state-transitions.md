@@ -258,9 +258,10 @@ console.log(wait.result, wait.metadata.height, wait.ownerBalance);
 ```
 
 For a transition already submitted with `broadcastStateTransition`, the strict
-wait is `waitForResponse(stateTransition)`. Both strict waits deliberately reject
-an authenticated affected-state snapshot with `ExecutionNotProved`: a snapshot
-establishes neither execution nor failure of that transition.
+wait is `waitForResponse(stateTransition)`. For a multi-item batch, both strict
+waits require a verified success receipt alongside the snapshot. A snapshot
+alone or a V1 error without a receipt returns `ExecutionNotProved`. A verified
+nonzero receipt proves a paid refusal.
 
 If a snapshot is the intended result, choose the affected-state workflow instead:
 
@@ -275,7 +276,9 @@ broadcasting it again. These affected-state waits retain GroveDB and trusted
 quorum verification and also accept execution-proved outcomes. Snapshot-only
 families include contract moderation and fee claims, contract updates, and
 creates and deletes of indexOnly documents; the corresponding typed moderation,
-fee-claim and indexOnly document helpers already select this policy. All four methods return a `StateTransitionWaitResult`, as does `BatchIntent.wait()`.
+fee-claim and indexOnly document helpers already select this policy.
+
+All four methods return a `StateTransitionWaitResult`, as does `BatchIntent.wait()`.
 Read the typed payload from `.result` and the state proof's guarantee from
 `.guarantee`. The verified state and optional `.ownerBalance` are snapshots at
 `.metadata.height`. An optional receipt authenticates inclusion and the result
