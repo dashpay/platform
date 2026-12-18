@@ -193,7 +193,8 @@ class PlatformWalletPersistenceHandler(
             CAPABILITY_CORE_SWEEP_REMOVAL or
             CAPABILITY_ASSET_LOCK_OPERATION_IDS or
             CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS or
-            CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE
+            CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE or
+            CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
 
     /**
      * The single-thread executor created when no [dispatcher] is injected.
@@ -234,6 +235,22 @@ class PlatformWalletPersistenceHandler(
      */
     private class ChangesetBuffer {
         val ops: MutableList<suspend (DashDatabase) -> Unit> = mutableListOf()
+
+        /**
+         * Outpoint hexes of the asset locks this round upserted. An identity
+         * recipient for any other lock arrives alone, in an assignment round
+         * (see [onPersistAssetLockIdentityRecipient]).
+         */
+        val upsertedAssetLocks: MutableSet<String> = mutableSetOf()
+
+        /**
+         * The identity recipient each of [upsertedAssetLocks] carries in this
+         * round, by outpoint hex. Recorded when the recipient callback runs,
+         * so the row's upsert, which runs at the round's end, checks it
+         * against the row as stored before the round, as the SQLite store
+         * does.
+         */
+        val incomingIdentityRecipients: MutableMap<String, ByteArray> = mutableMapOf()
 
         /**
          * [pendingIdentityKeys] map deltas staged by
@@ -4164,9 +4181,30 @@ class PlatformWalletPersistenceHandler(
         status: Byte,
         proofBytes: ByteArray?,
     ): Int = guarded {
+        // An identity recipient that follows this upsert in the round rides
+        // with the row; one that arrives alone is an assignment.
+        val round = openRound(walletId)
+        round?.upsertedAssetLocks?.add(encodeOutPointHex(outPoint))
         stage(walletId) { db ->
             val outPointHex = encodeOutPointHex(outPoint)
             val existing = db.assetLockDao().getByOutPointHex(outPointHex)
+            // A snapshot naming another identity than the stored row's is
+            // judged against the row as it was before this upsert, as the
+            // SQLite store judges it: refused, failing the round, for a live
+            // row; skipped whole for a terminal one, which pays no one again.
+            // Checked after the upsert, it would let a stale `Consumed`
+            // snapshot mark a live lock consumed.
+            val incomingRecipient = round?.incomingIdentityRecipients?.get(outPointHex)
+            val storedRecipient = existing?.identityRecipientId
+            if (existing != null && storedRecipient != null && incomingRecipient != null &&
+                !storedRecipient.contentEquals(incomingRecipient)
+            ) {
+                if (isTerminalAssetLockStatus(existing.statusRaw)) {
+                    Log.w(TAG, "snapshot for consumed asset lock $outPointHex names another identity; skipped")
+                    return@stage
+                }
+                error("asset lock $outPointHex already records a different identity recipient")
+            }
             // Consumed (4) is the terminal lifecycle state — never let a
             // non-Consumed snapshot regress it. Writers race: the
             // wallet-event adapter's batched drain can deliver a stale
@@ -4205,6 +4243,7 @@ class PlatformWalletPersistenceHandler(
                     // must not erase them.
                     operationId = existing?.operationId,
                     shieldedRecipientRaw43 = existing?.shieldedRecipientRaw43,
+                    identityRecipientId = existing?.identityRecipientId,
                     createdAt = existing?.createdAt ?: java.util.Date(),
                     updatedAt = now(),
                 ),
@@ -4372,6 +4411,96 @@ class PlatformWalletPersistenceHandler(
         }
         0
     }
+
+    /**
+     * The identity an unbound identity top-up pays, for the lock at
+     * [outPoint] (`on_persist_asset_lock_identity_recipient_fn`). Staged into
+     * the round and checked when it commits, as the shielded recipient is:
+     * the row must be there and must not record a different identity, or the
+     * commit fails and the row and its recipient land together or not at
+     * all. Refused outside a round.
+     *
+     * Native sends it in one of two rounds, which the SQLite store
+     * (`rs-platform-wallet-storage`, `schema::asset_locks`) treats apart:
+     * - After the row's upsert in the same round: a different identity for a
+     *   terminal (Consumed or DrainCompleted) row is skipped, not refused.
+     *   Nothing can pay from that lock again, so a snapshot naming another
+     *   identity is stale, and refusing it would fail the whole changeset.
+     * - Alone, in an assignment round (`assign_identity_recipient`): a
+     *   terminal row is refused even when it records none, since the lock
+     *   may already have paid, and a row recording another identity is
+     *   refused too.
+     *
+     * A consumed row keeps the recipient it records either way.
+     */
+    override fun onPersistAssetLockIdentityRecipient(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+        identityId: ByteArray,
+    ): Int = guarded {
+        require(outPoint.size == RAW_OUT_POINT_SIZE) {
+            "asset-lock outpoint must be $RAW_OUT_POINT_SIZE bytes, got ${outPoint.size}"
+        }
+        require(identityId.size == NativePersistenceBridge.ASSET_LOCK_IDENTITY_RECIPIENT_SIZE) {
+            "asset-lock identity recipient must be " +
+                "${NativePersistenceBridge.ASSET_LOCK_IDENTITY_RECIPIENT_SIZE} bytes, " +
+                "got ${identityId.size}"
+        }
+        val round = checkNotNull(openRound(walletId)) {
+            "an asset-lock identity recipient is stored only inside a changeset round"
+        }
+        val outPointHex = encodeOutPointHex(outPoint)
+        val identity = identityId.copyOf()
+        val assignment = outPointHex !in round.upsertedAssetLocks
+        if (!assignment) round.incomingIdentityRecipients[outPointHex] = identity
+        round.ops.add { db ->
+            val dao = db.assetLockDao()
+            val row = dao.getByOutPointHex(outPointHex)
+                ?.takeIf { it.walletId.contentEquals(walletId) }
+                ?: error("asset lock $outPointHex is not stored; its identity recipient has no row")
+            val previous = row.identityRecipientId
+            val terminal = isTerminalAssetLockStatus(row.statusRaw)
+            if (previous != null && !previous.contentEquals(identity)) {
+                if (terminal && !assignment) {
+                    Log.w(TAG, "identity recipient for consumed asset lock $outPointHex differs; skipped")
+                    return@add
+                }
+                error("asset lock $outPointHex already records a different identity recipient")
+            }
+            check(!(assignment && terminal && previous == null)) {
+                "asset lock $outPointHex is consumed; no identity recipient can be assigned"
+            }
+            if (previous == null) {
+                check(dao.setIdentityRecipient(outPointHex, identity) == 1) {
+                    "asset lock $outPointHex vanished before its identity recipient was stored"
+                }
+            }
+        }
+        0
+    }
+
+    /**
+     * The identity recipient stored for the restored lock at [outPoint]
+     * (`on_load_asset_lock_identity_recipient_fn`), or null when it records
+     * none. A lock that is not stored and a recipient of the wrong size both
+     * throw, failing the native load: neither is evidence that the lock pays
+     * no one.
+     */
+    override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+        loadOrThrow {
+            require(outPoint.size == RAW_OUT_POINT_SIZE) {
+                "asset-lock outpoint must be $RAW_OUT_POINT_SIZE bytes, got ${outPoint.size}"
+            }
+            val outPointHex = encodeOutPointHex(outPoint)
+            val row = runBlockingResult { database.assetLockDao().getByOutPointHex(outPointHex) }
+                ?.takeIf { it.walletId.contentEquals(walletId) }
+                ?: error("asset lock $outPointHex is not stored; cannot read its identity recipient")
+            row.identityRecipientId?.also { identity ->
+                check(identity.size == NativePersistenceBridge.ASSET_LOCK_IDENTITY_RECIPIENT_SIZE) {
+                    "asset lock $outPointHex stores an identity recipient of ${identity.size} bytes"
+                }
+            }
+        }
 
     // ── Invitations (DIP-13) ──────────────────────────────────────────
 
@@ -4693,7 +4822,7 @@ class PlatformWalletPersistenceHandler(
                 // `unused_asset_locks` map so a registration / top-up
                 // funding flow interrupted mid-flight resumes from its
                 // latest persisted status instead of re-deriving a fresh
-                // lock. ALL rows (Rust drops `Consumed` itself). Mirror of
+                // lock. ALL rows (Rust keeps `Consumed` rows as tombstones). Mirror of
                 // the Swift `buildAssetLockRestoreBuffer` slice.
                 val trackedAssetLocks = buildTrackedAssetLockData(w.walletId)
                 // Funding-tx records for the `statusRaw < 2` locks — re-seed
@@ -5369,9 +5498,10 @@ class PlatformWalletPersistenceHandler(
     /**
      * Assemble the [TrackedAssetLockRestoreData] rows for one wallet: every
      * persisted `asset_locks` row (ALL statuses — the Rust load path
-     * `build_unused_asset_locks` is the sole filter and skips `Consumed`
-     * itself, so this builder emits terminal rows too, matching the Swift
-     * `loadCachedAssetLocksOnQueue`).
+     * `build_unused_asset_locks` keeps `Consumed` rows as recovery
+     * tombstones, so a used lock is not rebuilt from the chain as a fresh,
+     * unassigned one; this builder emits terminal rows too, matching the
+     * Swift `loadCachedAssetLocksOnQueue`).
      *
      * The persisted primary key `outPointHex` is display-order; [decodeOutPointHex]
      * flips it back to the 36-byte wire form the Rust trampoline reads via a
@@ -6911,6 +7041,9 @@ class PlatformWalletPersistenceHandler(
         internal const val CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS
 
+        internal const val CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+
         /** A stored shielded recipient of any size but 43 bytes is corruption. */
         private fun checkShieldedRecipientSize(outPointHex: String, recipient: ByteArray) {
             check(recipient.size == NativePersistenceBridge.ASSET_LOCK_SHIELDED_RECIPIENT_SIZE) {
@@ -6992,6 +7125,10 @@ class PlatformWalletPersistenceHandler(
                         incoming != ASSET_LOCK_STATUS_DRAIN_COMPLETED
                 else -> false
             }
+
+        /** Consumed or DrainCompleted: both project to SQLite's `consumed`. */
+        internal fun isTerminalAssetLockStatus(status: Int): Boolean =
+            status == ASSET_LOCK_STATUS_CONSUMED || status == ASSET_LOCK_STATUS_DRAIN_COMPLETED
 
         private val HEX = "0123456789abcdef".toCharArray()
     }

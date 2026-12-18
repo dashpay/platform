@@ -33,11 +33,11 @@ All fee constants in the codebase are denominated in credits.
 
 ## Cost Components
 
-The platform distinguishes two fundamental kinds of cost:
+A transition can pay for state storage, block storage and processing.
 
 ### Storage Fees
 
-Storage fees pay for bytes that persist in GroveDB indefinitely. The rate is set
+The state storage fee (`storage_fee`) pays for bytes that persist in GroveDB indefinitely. The rate is set
 in `FeeStorageVersion`:
 
 | Parameter | Value | Description |
@@ -57,6 +57,34 @@ carry no storage flags and refund nothing, their bytes are priced for the time t
 their storage fees are paid out to the epochs they live in, through the lifetime storage fee
 pools, instead of over the perpetual distribution. See
 [Document Time To Live](../data-model/document-ttl.md).
+
+### Archive Fee
+
+From protocol version 16, `FEE_VERSION5` charges for the bytes a transition
+occupies in a block. The archive fee is non-refundable. Removing state from
+GroveDB does not remove the transaction from block history.
+
+```text
+archive_fee = 6,750 × transaction_bytes + 844 × declared_witness_bytes
+```
+
+A legacy transaction pays the body rate on every byte, including signatures
+and proofs. In split form, the body includes the envelope. The witness price
+uses the lengths declared by its slots, including a flat 1,671 bytes for each
+P2SH input. Pruning the witness therefore leaves the fee unchanged.
+
+The payer covers the archive fee once, including on a paid refusal. A gas
+sponsor pays it on a sponsored batch. A refused batch falls back to the signer.
+Masternode votes, including emergency switch votes, are exempt. Neither
+`user_fee_increase` nor the epoch fee multiplier changes the archive rate.
+
+Settlement covers state storage first, then the full archive fee, then
+processing. A transition that cannot cover the archive fee is dropped. On a
+paid refusal, an asset lock pays the archive fee before the penalty. The
+penalty is capped at the remaining credits, so the lock incurs no debt.
+Only an identity's processing fee can become debt after execution.
+See [Platform Address Fees](platform-address-fees.md) and
+[Shielded Transaction Fees](shielded-fees.md) for the other payment paths.
 
 ### Processing Fees
 
@@ -221,7 +249,7 @@ source.
 ### Gas paid by the contract owner
 
 From protocol version 14 a document action that is paid for with a token can
-have its gas (the storage and processing fee) paid by the contract owner. The
+have its gas (including the archive fee from protocol version 16) paid by the contract owner. The
 document type's token cost offers it (`gasFeesPaidBy`: `DocumentOwner`,
 `ContractOwner` or `PreferContractOwner`) and the transition's
 `$tokenPaymentInfo` asks for it with the same enum; `GasFeesPaidBy::resolve`
@@ -484,18 +512,27 @@ pub struct FeeResult {
     pub processing_fee: Credits,
     pub fee_refunds: FeeRefunds,
     pub removed_bytes_from_system: u32,
+    pub lifetime_storage_fees: LifetimeStorageFees,
+    pub archive_fee: Credits,
 }
 ```
 
-- **`storage_fee`** — credits for new bytes written to persistent storage
+- **`storage_fee`** — state storage in GroveDB
+- **`lifetime_storage_fees`** — the portion of `storage_fee` for time-limited
+  state, grouped by lifetime in epochs
+- **`archive_fee`** — block storage, zero before protocol version 16
 - **`processing_fee`** — credits for computation and I/O
 - **`fee_refunds`** — credits returned because previously stored data was deleted
 - **`removed_bytes_from_system`** — bytes removed that were stored by the system
   (not by any identity), so no refund is issued
 
-The total base fee is `storage_fee + processing_fee`. The `FeeResult` is
-produced by `Drive::apply_drive_operations()`, which executes the GroveDB
-operations and measures the actual cost of each insert, delete, and query.
+`total_base_fee()` sums the storage, processing and archive fees. CheckTx
+includes the archive fee in `gas_wanted`. For contract creates and updates,
+CheckTx checks that the payer can cover the registration charge and excludes
+only that fixed charge from `gas_wanted`. Execution reports the actual total
+as `gas_used`. For a shielded pool spend, both gas values include the flat
+fee plus the archive fee. Drive meters GroveDB operations and Drive ABCI adds
+the charge for the transaction's wire bytes during settlement.
 
 ## Refunds
 
@@ -556,9 +593,10 @@ split evenly across 40 epochs = 1,250 credits per epoch.
 
 ```
 Block execution
-  └→ FeeResult (storage + processing)
+  └→ FeeResult (storage + processing + archive)
        └→ End of block: add_distribute_block_fees_into_pools()
             ├→ Processing fees → current epoch pool
+            ├→ Archive fees → archive pool → spread across future epochs
             └→ Storage fees → global distribution pool → spread across future epochs
 
 Epoch change
@@ -571,6 +609,20 @@ Epoch change
 Processing fees are paid to proposers at the end of the epoch in which they were
 collected. Storage fees are spread across 50 eras of future epochs, providing a
 long-term revenue stream for validators.
+
+### Archive Pool
+
+Blocks accumulate archive credits under key `0x00` of `RootTree::Pools`.
+At each epoch change, the network recovers shares from skipped epochs and
+spreads the pool over the same 50-era decay schedule as perpetual state
+storage, starting with the new epoch. Rounding remainders stay in the pool.
+Each epoch has a separate archive share. Proposers receive it with their
+other rewards when that epoch is paid.
+
+From protocol version 16, `FinalizedEpochInfo::V1` records the amount available
+to spread (`total_created_archive_fees`) and the gross archive share paid
+from the finalized epoch (`total_distributed_archive_fees`). The protocol
+executing the payout selects the format, even for an older epoch.
 
 ## Fee Versioning
 
@@ -594,6 +646,8 @@ pub struct FeeVersion {
     pub vote_resolution_fund_fees: VoteResolutionFundFees,
     pub document_ttl: FeeDocumentTtlVersion,
     pub document_reference: FeeDocumentReferenceVersion,
+    pub private_document: FeePrivateDocumentVersion,
+    pub archive: FeeArchiveVersion,
 }
 ```
 
@@ -605,7 +659,8 @@ candidate, times `SystemLimits::max_choose_first_candidates`), which check tx
 reserves on top of a reveal's estimated fee, the processing fee of a
 [`where` entry comparing typed arrays](../contract-keywords/refers-to.md#typed-arrays)
 (`where_list_credits_per_element`, 100 credits for each list element it reads,
-billed before it compares them), and what check tx reserves for each `refersTo`
+billed before it compares them, and from protocol version 16 also for each
+element of the list an `inList` reference or role leaf collects), and what check tx reserves for each `refersTo`
 lookup query a create's references may make (`lookup_query_credits_reserved`,
 12,000,000 credits; a block bills the query at what it reads). Check tx holds a
 signer to its reservations, and leaves out of the gas it reports a transition

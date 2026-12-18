@@ -769,7 +769,7 @@ struct TopUpIdentityView: View {
         // address signer trampoline derives each input address's
         // private key on demand from `(mnemonic, derivation_path)`
         // and zeroes the buffer immediately. No bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
         let inputs = buildInputs(
             from: account,

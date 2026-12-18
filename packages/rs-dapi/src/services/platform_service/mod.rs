@@ -59,6 +59,10 @@ const MAX_CONCURRENT_GET_BLOCKS: usize = 4;
 /// answer differs per owner.
 const MAX_CONCURRENT_GET_OWNER_TRANSACTIONS: usize = 16;
 
+/// A receipt reads one full block. Keep a separate limit so waits cannot
+/// exhaust the slots reserved for owner queries.
+const MAX_CONCURRENT_WAIT_RECEIPTS: usize = MAX_CONCURRENT_GET_OWNER_TRANSACTIONS;
+
 /// Run backend work in a task of its own, which keeps `permit` until the work ends.
 ///
 /// A handler is dropped when its caller goes away or its deadline passes, while the request
@@ -208,6 +212,7 @@ pub struct PlatformServiceImpl {
     pub platform_cache: crate::cache::LruResponseCache,
     pub subscriber_manager: Arc<crate::services::streaming_service::SubscriberManager>,
     pub state_transition_wait_permits: Arc<Semaphore>,
+    wait_receipt_permits: Arc<Semaphore>,
     /// One per registration for an execution proof, held until its release with Drive ends.
     pub execution_proof_registration_permits: Arc<Semaphore>,
     pub get_blocks_permits: Arc<Semaphore>,
@@ -290,6 +295,7 @@ impl PlatformServiceImpl {
                 invalidation_subscription,
             ),
             subscriber_manager,
+            wait_receipt_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_WAIT_RECEIPTS)),
             state_transition_wait_permits: Arc::new(Semaphore::new(
                 MAX_PENDING_STATE_TRANSITION_WAITS,
             )),
@@ -440,17 +446,28 @@ impl Platform for PlatformServiceImpl {
         request: Request<WaitForStateTransitionResultRequest>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, Status> {
         let method = type_name_of_val(request.get_ref());
+        let response_version =
+            wait_for_state_transition_result::wait_response_version(request.get_ref());
         trace!(method, "Received wait_for_state_transition_result request");
         match self.wait_for_state_transition_result_impl(request).await {
             Ok(response) => {
                 info!(method, "request succeeded");
                 Ok(response)
             }
+            Err(DapiError::Status(status)) => {
+                warn!(
+                    method,
+                    %status,
+                    "wait for state transition result request failed with transport status"
+                );
+                Err(status)
+            }
             Err(error) => {
                 warn!(method, error = %error, "wait for state transition result request failed");
                 let response =
                     wait_for_state_transition_result::build_wait_for_state_transition_error_response(
                         &error,
+                        response_version,
                     );
 
                 Ok(response)

@@ -17,9 +17,8 @@ use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Transfer tokens using a caller-supplied signer + key. Returns
-    /// the SDK's `TransferResult` so the caller can inspect the
-    /// proof-verified outcome.
+    /// Transfer tokens using a caller-supplied signer + key. Returns the SDK's `TransferResult` so
+    /// the caller can inspect the proof-verified outcome.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -61,12 +60,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk.token_transfer(builder, signing_key, signer).await
+        let result = self.sdk.token_transfer(builder, signing_key, signer).await;
+        self.refresh_balance_after_operation(&from_identity_id, result.is_ok())
+            .await;
+        result
     }
 
-    /// Transfer tokens using an external signer. The contract is
-    /// fetched internally and the signing key is selected via the
-    /// shared `token_resolve_signing_key` helper.
+    /// Transfer tokens using an external signer. The contract is fetched internally and the signing
+    /// key is selected via the shared `token_resolve_signing_key` helper.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -79,8 +80,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &S,
     ) -> Result<dash_sdk::platform::tokens::transitions::TransferResult, PlatformWalletError> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let (data_contract, public_note) = (&data_contract, &public_note);
         signer
@@ -108,8 +107,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         None,
                     )
                     .await
-                    // Keeps the SDK error, so a consensus rejection reaches the FFI
-                    // boundary with its code instead of as rendered text.
                     .map_err(|e| signer.failure("transfer", e))
                 },
             )

@@ -413,7 +413,7 @@ struct TokenMintActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let contractId = token.contractId
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -484,7 +484,7 @@ struct TokenMintActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let contractId = token.contractId
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)

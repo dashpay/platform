@@ -689,6 +689,15 @@ impl TransportRequest for platform_proto::BroadcastStateTransitionRequest {
 mod broadcast;
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::wait_for_state_transition_result_request::Version::V1(_)) => {
+            Some(PROTOCOL_VERSION_OF_5_2)
+        }
+        Some(platform_proto::wait_for_state_transition_result_request::Version::V0(_)) | None => {
+            None
+        }
+    };
     platform_proto::WaitForStateTransitionResultRequest,
     platform_proto::WaitForStateTransitionResultResponse,
     PlatformGrpcClient,
@@ -698,7 +707,8 @@ impl_transport_request_grpc!(
         ban_failed_address: None,
         ban_busy_address: None,
         connect_timeout: None,
-        max_decoding_message_size: None,
+        // Merged multi-item batch proofs can exceed tonic's 4 MiB default up to DAPI's response budget.
+        max_decoding_message_size: Some(MAX_DAPI_RESPONSE_BYTES),
     },
     wait_for_state_transition_result
 );
@@ -951,8 +961,12 @@ impl_transport_request_grpc!(
 
 // rpc getPrivateDocumentEntries(GetPrivateDocumentEntriesRequest) returns (GetPrivateDocumentEntriesResponse);
 impl_transport_request_grpc!(
-    // A 5.0 node does not know the method.
-    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_1);
+    // A 5.0 node does not know the method, and request V1, which names a bucket, exists from
+    // protocol version 16: a node before it refuses V1 as a version it does not take.
+    needs_protocol_version: |request| match &request.version {
+        Some(platform_proto::get_private_document_entries_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_private_document_entries_request::Version::V0(_)) | None => Some(PROTOCOL_VERSION_OF_5_1),
+    };
     platform_proto::GetPrivateDocumentEntriesRequest,
     platform_proto::GetPrivateDocumentEntriesResponse,
     PlatformGrpcClient,
@@ -1502,3 +1516,17 @@ impl_transport_request_grpc!(
     },
     get_recent_compacted_address_balance_changes
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_allow_dapi_response_budget_for_wait_for_state_transition_result() {
+        assert_eq!(
+            platform_proto::WaitForStateTransitionResultRequest::SETTINGS_OVERRIDES
+                .max_decoding_message_size,
+            Some(MAX_DAPI_RESPONSE_BYTES),
+        );
+    }
+}

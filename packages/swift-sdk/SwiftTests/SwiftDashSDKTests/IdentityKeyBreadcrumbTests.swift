@@ -600,12 +600,13 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
 
     /// The Swift preflight wrapper forwards to Rust's predicate
     /// `dash_sdk_resolver_signs_identity_key_type`: the two ECDSA forms and
-    /// the post-quantum signature types, nothing else. Not the types the
-    /// wallet derives but does not sign with (EdDSA, ML-KEM, ML-KEM-768 ECDH
-    /// P-384, ECDSA P-384, ML-DSA-65 ECDSA P-384).
+    /// the post-quantum signature types (ML-DSA-65 ECDSA P-384 among them),
+    /// nothing else. Not the types the wallet derives but does not sign with
+    /// (EdDSA, ML-KEM, ML-KEM-768 ECDH P-384, ECDSA P-384).
     func testResolverCanDeriveSignMatchesRustSupportedSet() {
         let signed: [KeyType] = [
             .ecdsaSecp256k1, .ecdsaHash160, .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256, .mlDsa44,
+            .mlDsa65EcdsaP384,
         ]
         for keyType in KeyType.allCases {
             XCTAssertEqual(

@@ -1,10 +1,11 @@
 //! Registration of document permissions and shared roles: the worked examples, and for each
-//! rule a contract it admits and one it refuses. Registration runs at the mock protocol
-//! version selecting the permission tables (`TEST_PLATFORM_V5`); no shipped protocol version
-//! admits `permissions` or `config.roles`.
+//! rule a contract it admits and one it refuses. Registration runs at the latest protocol
+//! version, the first to admit `permissions` and `config.roles`; no shipped protocol version
+//! admits them.
 
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentTypePermissionsGetters, PermissionFields, PermissionSubject,
 };
@@ -17,14 +18,13 @@ use crate::data_contract::DataContract;
 use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 use crate::tests::fixtures::document_permissions::{
     as_operand, base58, club, contract_json, dpns_like, find_by_identity, forge, forum, grants,
-    marketplace, membership_type, tasks, versioned_role,
+    marketplace, membership_type, tasks, versioned_role, without_document_permissions,
 };
 use crate::tests::fixtures::get_data_contract_fixture;
 use crate::util::hash::hash_single;
 use crate::ProtocolError;
 use platform_value::string_encoding::Encoding;
 use platform_value::Identifier;
-use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 use platform_version::version::{PlatformVersion, PLATFORM_VERSIONS};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -50,7 +50,7 @@ fn register_on(
 }
 
 fn register(contract: &Value) -> Result<DataContract, ProtocolError> {
-    register_on(contract, &TEST_PLATFORM_V5)
+    register_on(contract, PlatformVersion::latest())
 }
 
 /// `contract` registered from its schemas, and from the definitions a transition carries from
@@ -89,15 +89,15 @@ fn registered_from_definitions(
     // as: a schema written with `"type": "integer"` has its types named first, as a client
     // names them
     let definitions = format
-        .naming_integer_types(&TEST_PLATFORM_V5)
+        .naming_integer_types(PlatformVersion::latest())
         .map_err(|error| error.to_string())?
-        .try_as_definitions(&TEST_PLATFORM_V5)
+        .try_as_definitions(PlatformVersion::latest())
         .map_err(|error| error.to_string())?;
     Ok(DataContract::try_from_platform_versioned(
         DataContractInSerializationFormat::V3(definitions),
         true,
         &mut vec![],
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
     ))
 }
 
@@ -111,7 +111,7 @@ fn built_from_definitions(
         as_definitions(contract),
         full_validation,
         &mut vec![],
-        &TEST_PLATFORM_V5,
+        PlatformVersion::latest(),
     )
 }
 
@@ -120,13 +120,13 @@ fn as_definitions(contract: &DataContract) -> DataContractInSerializationFormat 
     use platform_version::TryIntoPlatformVersioned;
     let format: DataContractInSerializationFormat = contract
         .clone()
-        .try_into_platform_versioned(&TEST_PLATFORM_V5)
+        .try_into_platform_versioned(PlatformVersion::latest())
         .expect("the contract writes");
     DataContractInSerializationFormat::V3(
         format
-            .naming_integer_types(&TEST_PLATFORM_V5)
+            .naming_integer_types(PlatformVersion::latest())
             .expect("the integer types of the schemas are named")
-            .try_as_definitions(&TEST_PLATFORM_V5)
+            .try_as_definitions(PlatformVersion::latest())
             .expect("the schemas read as definitions"),
     )
 }
@@ -594,6 +594,43 @@ fn should_admit_a_consume_only_into_a_type_granting_its_owner_an_unconditional_d
     refused(&contract, "no unconditional delete");
 }
 
+/// A create's decision reads the totals before the documents its consumes delete, so a create
+/// rule may not total the type the create consumes from: it would count the document the
+/// create deletes. A total of another type is read as written.
+#[test]
+fn should_refuse_a_create_rule_totalling_the_type_its_create_consumes() {
+    let registering_while = |counted: &str| {
+        let mut contract = dpns_like();
+        // A contested create is judged before any write, and may total nothing
+        for index in contract["documentSchemas"]["domain"]["indices"]
+            .as_array_mut()
+            .expect("the domain's indices")
+        {
+            index
+                .as_object_mut()
+                .expect("an index is an object")
+                .remove("contested");
+        }
+        contract["documentSchemas"][counted]["documentsCountable"] = json!(true);
+        contract["documentSchemas"]["domain"]["permissions"]["anyoneRegisters"]["when"] =
+            json!({ "lessThan": [{ "countOf": [counted] }, 1000] });
+        contract
+    };
+    refused(&registering_while("preorder"), "consumes");
+    accepted(&registering_while("domain"));
+}
+
+/// A document a lookup consumes is deleted as a delete is, but its type's `deleteConstraints`
+/// would judge no such delete: a consume into a type declaring them is refused, as it is on a
+/// type without permissions, even beside an unconditional `$owner` delete.
+#[test]
+fn should_refuse_a_consume_into_a_permission_type_with_delete_constraints() {
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["preorder"]["deleteConstraints"] =
+        json!({ "settled": { "greaterThan": ["$createdAtBlockHeight", 0] } });
+    refused(&contract, "may declare no deleteConstraints");
+}
+
 // ---- moderation beside permissions ------------------------------------------------------------
 
 /// Moderators delete only the documents of types others create.
@@ -650,10 +687,10 @@ fn should_accept_the_dpns_commitment_beside_permissions() {
     assert!(domain.permissions().is_some());
 }
 
-/// No generation evaluating a computed key is handed the actor yet, only the writer. A create
-/// of the domain, whose commitment's `validWhen` reads `$actorId`, carries every value its
-/// preimages read: it is not refused for its data, as a create missing one is, but stopped as
-/// the internal error of a key no generation can evaluate.
+/// A create of the domain, whose commitment's `validWhen` reads `$actorId`, carries every value
+/// its preimages read: handed the identity signing it, its keys assemble; a caller handing no
+/// actor does not refuse it for its data, as a create missing one is, but stops as the internal
+/// error of a key it cannot evaluate.
 #[test]
 fn should_not_blame_a_creates_data_for_a_key_reading_the_actor_it_is_not_handed() {
     let contract = accepted(&dpns_like());
@@ -668,11 +705,16 @@ fn should_not_blame_a_creates_data_for_a_key_reading_the_actor_it_is_not_handed(
     .into_iter()
     .map(|(property, value)| (property.to_string(), value))
     .collect();
-    let result = first_unrevealable_lookup_key(domain, &data, Identifier::new([0xA1; 32]));
+    let writer = Identifier::new([0xA1; 32]);
+    let result = first_unrevealable_lookup_key(domain, &data, writer, None);
     assert!(
         matches!(result, Err(ProtocolError::CorruptedCodeExecution(_))),
         "expected an internal error, not a refusal of the create's values: {result:?}"
     );
+    assert!(matches!(
+        first_unrevealable_lookup_key(domain, &data, writer, Some(writer)),
+        Ok(None)
+    ));
 }
 
 /// The `refersTo` finding the profile whose `identityId` is the referring value: a role leaf's
@@ -715,6 +757,64 @@ fn should_refuse_a_membership_form_writer_reference_beside_permissions() {
             "membership form",
         );
     }
+}
+
+/// A writer reference finding the writer among the elements of a list, or consuming the
+/// writer's own document, answers who writes: membership, refused beside permissions.
+#[test]
+fn should_refuse_a_list_element_or_consuming_writer_reference_beside_permissions() {
+    let identifier = |position: u32| {
+        json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "position": position
+        })
+    };
+    let mut in_list = with_owner_reference(
+        "ownerRefersTo",
+        json!({
+            "type": "permanentDocument",
+            "documentType": "team",
+            "inList": "members",
+            "findBy": { "$id": "teamId" }
+        }),
+    );
+    in_list["documentSchemas"]["team"] = json!({
+        "type": "object",
+        "canBeDeleted": false,
+        "documentsMutable": false,
+        "properties": {
+            "members": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier"
+                },
+                "position": 0
+            }
+        },
+        "required": ["members"],
+        "additionalProperties": false
+    });
+    in_list["documentSchemas"]["post"]["properties"]["teamId"] = identifier(1);
+    refused(&in_list, "membership form");
+
+    let mut consuming = profile_reference();
+    consuming["consume"] = json!(true);
+    // The lookup rules consume only the writer's own document, on a type with permissions
+    // compared with the actor
+    consuming["where"] = json!({ "$ownerId": "$actorId" });
+    refused(
+        &with_owner_reference("ownerRefersTo", consuming),
+        "membership form",
+    );
 }
 
 /// A function over constants finds "the writer's document tagged so": membership too.
@@ -980,11 +1080,240 @@ fn should_read_the_actor_as_an_identifier_only() {
     contract["documentSchemas"]["task"]["permissions"]["assigneeCloses"]["when"] =
         json!({ "lessThan": ["$actorId", 3] });
     refused(&contract, "$actorId");
-    // `$actorId` is no operand of a `propertyConstraints` rule
-    let mut contract = tasks();
-    contract["documentSchemas"]["task"]["propertyConstraints"] =
-        json!({ "assignedToActor": { "equal": ["$actorId", "assignee"] } });
-    refused(&contract, "/propertyConstraints/assignedToActor");
+}
+
+// ---- the actor in rules -------------------------------------------------------------------------
+
+/// A note anyone writes, naming whom it is for, with a shortcut owner: no permissions.
+fn note_type(extra: Value) -> Value {
+    let mut note = json!({
+        "type": "object",
+        "documentsMutable": true,
+        "canBeDeleted": true,
+        "properties": {
+            "recipient": { "type": "identifier", "position": 0 },
+            "text": { "type": "string", "maxLength": 100, "position": 1 }
+        },
+        "required": ["recipient", "text"],
+        "additionalProperties": false
+    });
+    if let (Some(note), Value::Object(extra)) = (note.as_object_mut(), extra) {
+        note.extend(extra);
+    }
+    note
+}
+
+/// The rules a document type reads the actor in: `propertyConstraints`, `deleteConstraints`
+/// and the `when` of an `immutable` entry.
+fn actor_rules() -> Value {
+    json!({
+        "propertyConstraints": {
+            "notForTheWriter": { "notEqual": ["recipient", "$actorId"] }
+        },
+        "deleteConstraints": {
+            "deletedByTheRecipientOrOwner": { "anyOf": [
+                { "equal": ["$actorId", "recipient"] },
+                { "in": ["$actorId", [base58(5), base58(6)]] }
+            ] }
+        },
+        "immutable": [
+            { "property": "text", "when": { "notEqual": ["$actorId", "$old.$ownerId"] } }
+        ]
+    })
+}
+
+/// A contract of a note type reading the actor in its rules, and team tasks whose permission
+/// type reads it too, without a config carrying roles when `tasks_too` is false.
+fn contract_with_actor_rules(tasks_too: bool) -> Value {
+    if tasks_too {
+        let mut contract = tasks();
+        contract["documentSchemas"]["note"] = note_type(actor_rules());
+        contract["documentSchemas"]["task"]["propertyConstraints"] = json!({
+            "closedByTheAssignee": { "anyOf": [
+                { "equal": ["state", { "const": "open" }] },
+                { "equal": ["$actorId", "assignee"] }
+            ] }
+        });
+        return contract;
+    }
+    json!({
+        "$formatVersion": "1",
+        "id": base58(7),
+        "ownerId": base58(8),
+        "version": 1,
+        "config": { "$formatVersion": "1" },
+        "documentSchemas": { "note": note_type(actor_rules()) },
+    })
+}
+
+/// From protocol version 16 `$actorId`, the identity signing the transition, is an identifier
+/// operand of `propertyConstraints`, `deleteConstraints` and `immutable` conditions, on a type
+/// with permissions and on one without, from a contract's schemas and from its definitions.
+#[test]
+fn should_admit_the_actor_in_rules_at_the_latest_protocol_version() {
+    for tasks_too in [false, true] {
+        let registered = accepted(&contract_with_actor_rules(tasks_too));
+        let built = built_from_definitions(&registered, true)
+            .expect("the contract builds from its definitions");
+        for contract in [&registered, &built] {
+            let note = contract
+                .document_type_for_name("note")
+                .expect("the note type");
+            assert!(note.property_constraints()["notForTheWriter"].reads_actor());
+            assert!(note.delete_constraints()["deletedByTheRecipientOrOwner"].reads_actor());
+            assert!(note.immutable_field_conditions()["text"].reads_actor());
+        }
+    }
+}
+
+/// A rule reading a document a reference points at is judged only on the writes that check
+/// the reference. One reading the actor too is judged on every document write, a transfer's
+/// included, which checks no reference: on a transferable type it is refused, the refusal
+/// naming the actor. A moderator's change or restore, which moderation decides, judges no rule
+/// reading the actor, so a type its moderators change and restore admits one.
+#[test]
+fn should_refuse_a_rule_reading_a_reference_and_the_actor_on_a_type_changing_hands() {
+    let mut contract = contract_with_actor_rules(false);
+    let note = &mut contract["documentSchemas"]["note"];
+    for keyword in ["deleteConstraints", "immutable"] {
+        note.as_object_mut().expect("an object").remove(keyword);
+    }
+    note["properties"]["replyTo"] = json!({
+        "type": "identifier",
+        "position": 2,
+        "refersTo": { "type": "deletableDocument", "documentType": "note" }
+    });
+    note["propertyConstraints"] = json!({
+        "repliesToTheSigner": {
+            "equal": [{ "referenced": ["replyTo", "$ownerId"] }, "$actorId"]
+        }
+    });
+    accepted(&contract);
+    // A moderator's change of fields and a restore are decided by moderation and judge no rule
+    // reading the actor, so such a rule stays admitted on a type its moderators change and
+    // restore
+    let mut moderated = contract.clone();
+    moderated["config"] = json!({
+        "$formatVersion": "2",
+        "moderation": { "moderators": { "$type": "contractOwner" } }
+    });
+    moderated["documentSchemas"]["note"]["properties"]["mark"] =
+        json!({ "type": "string", "maxLength": 10, "position": 3 });
+    moderated["documentSchemas"]["note"]["moderatorAbilities"] =
+        json!({ "delete": true, "changeFields": ["mark"] });
+    accepted(&moderated);
+    contract["documentSchemas"]["note"]["transferable"] = json!(1);
+    refused(&contract, "and $actorId, the identity signing each write");
+}
+
+/// A table selecting the permission condition parse beside a rule parse that does not read the
+/// actor is mis-built: registering a permission condition under it is an internal error, never a
+/// refusal of the contract.
+#[test]
+fn should_report_a_permission_condition_parse_without_the_actor_as_a_misbuilt_table() {
+    let mut tables = PlatformVersion::latest().clone();
+    tables
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_property_constraints = Some(1);
+    let error = register_on(&tasks(), &tables).expect_err("the table is mis-built");
+    assert!(
+        matches!(error, ProtocolError::CorruptedCodeExecution(_)),
+        "expected an internal error, got {error}"
+    );
+}
+
+/// Consensus judges a rule reading the actor with the identity signing the write: one judged
+/// without it is a fault in the code building the write, an internal error, never a rule
+/// skipped. A client not given the actor skips it.
+#[test]
+fn should_report_an_actor_rule_without_the_actor_under_consensus_as_an_internal_error() {
+    use crate::data_contract::document_type::methods::DocumentTypeV0Methods;
+    use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+    let contract = accepted(&contract_with_actor_rules(false));
+    let note = contract
+        .document_type_for_name("note")
+        .expect("the note type");
+    let platform_version = PlatformVersion::latest();
+    let recipient = Identifier::from([5; 32]);
+    let data = platform_value::platform_value!({
+        "recipient": recipient,
+        "text": "hello",
+    });
+    let consensus = |actor_id: Option<Identifier>| DocumentSystemValues {
+        actor_id,
+        consensus: true,
+        ..DocumentSystemValues::owned_by(Identifier::from([8; 32]))
+    };
+    let judged = |system: &DocumentSystemValues| {
+        note.validate_property_constraints(&data, system, platform_version)
+    };
+    assert!(judged(&consensus(Some(Identifier::from([6; 32]))))
+        .expect("judged")
+        .is_valid());
+    assert!(!judged(&consensus(Some(recipient)))
+        .expect("judged")
+        .is_valid());
+    match judged(&consensus(None)) {
+        Err(ProtocolError::CorruptedCodeExecution(message)) => {
+            assert!(message.contains("$actorId"), "{message}")
+        }
+        other => panic!("expected an internal error, got {other:?}"),
+    }
+    match note.validate_delete_constraints(
+        Identifier::from([9; 32]),
+        &data,
+        &consensus(None),
+        platform_version,
+    ) {
+        Err(ProtocolError::CorruptedCodeExecution(message)) => {
+            assert!(message.contains("$actorId"), "{message}")
+        }
+        other => panic!("expected an internal error, got {other:?}"),
+    }
+    // A client, not given the actor, skips the rule
+    let client = DocumentSystemValues::owned_by(Identifier::from([8; 32]));
+    assert!(judged(&client).expect("judged").is_valid());
+}
+
+/// The actor is an identifier, the identity signing this transition: a rule reads it in an
+/// identifier comparison only, and never through `$old.`, since no stored version holds it.
+/// An indexOnly type, whose delete carries no signer a rule could read, reads it nowhere.
+#[test]
+fn should_refuse_the_actor_outside_an_identifier_comparison_or_on_an_index_only_type() {
+    for (rule, fragment) in [
+        (json!({ "lessThan": ["$actorId", 3] }), "$actorId"),
+        (
+            json!({ "equal": [{ "add": ["$actorId", 1] }, 3] }),
+            "$actorId",
+        ),
+        (
+            json!({ "equal": ["$old.$actorId", "recipient"] }),
+            "$old.$actorId",
+        ),
+    ] {
+        let mut contract = contract_with_actor_rules(false);
+        contract["documentSchemas"]["note"]["propertyConstraints"] = json!({ "rule": rule });
+        refused(&contract, fragment);
+    }
+    let mut contract = contract_with_actor_rules(false);
+    let note = &mut contract["documentSchemas"]["note"];
+    for keyword in ["deleteConstraints", "immutable"] {
+        note.as_object_mut().expect("an object").remove(keyword);
+    }
+    note["documentsMutable"] = json!(false);
+    note["indexOnly"] = json!(true);
+    note["properties"]["text"]["maxLength"] = json!(63);
+    note["indices"] = json!([
+        { "name": "byRecipient", "properties": [{ "recipient": "asc" }, { "text": "asc" }] }
+    ]);
+    let mut owned = contract.clone();
+    owned["documentSchemas"]["note"]["propertyConstraints"] =
+        json!({ "notForTheOwner": { "notEqual": ["recipient", "$ownerId"] } });
+    refused(&owned, "compares $ownerId");
+    refused(&contract, "compares $actorId");
 }
 
 // ---- roles ---------------------------------------------------------------------------------------
@@ -1312,9 +1641,8 @@ fn should_decide_closedness_per_leaf() {
 
 /// Three places compile shared roles through the reference parse that reads the actor: parser
 /// generation 5, for the roles a type's rules name; the contract-wide permission checks
-/// (`validate_permissions`), for every declared role; and contract create's reference
-/// validation generation 1, for their leaves against state. Every version selecting any of
-/// them, the mock version exercising document permissions included, selects
+/// (`validate_permissions`), for every declared role; and contract create's reference validation
+/// generation 1, for their leaves against state. Every version selecting any of them selects
 /// `apply_property_reference` 2 or later, so a role never meets a table it can not be compiled
 /// under.
 #[test]
@@ -1335,7 +1663,6 @@ fn should_select_the_actor_reading_reference_parse_beside_parser_generation_5() 
     };
     let selecting: Vec<&PlatformVersion> = PLATFORM_VERSIONS
         .iter()
-        .chain([&TEST_PLATFORM_V5])
         .filter(|platform_version| compiles_roles(platform_version))
         .collect();
     assert!(!selecting.is_empty(), "no version compiles roles");
@@ -1354,23 +1681,23 @@ fn should_select_the_actor_reading_reference_parse_beside_parser_generation_5() 
     }
 }
 
-/// No shipped protocol version admits permissions or shared roles: the native schema check
-/// refuses the key, and config V3 is not admitted.
+/// No shipped protocol version admits permissions or shared roles: at protocol version 15 the
+/// native schema check refuses the key, and config V3 is not admitted.
 #[test]
-fn should_refuse_permissions_and_roles_at_the_latest_protocol_version() {
-    let latest = PlatformVersion::latest();
-    let mut without_roles = grants();
+fn should_refuse_permissions_and_roles_at_protocol_version_15() {
+    let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    // The team tasks, whose types declare no integer property: protocol version 15 reads no
+    // integer type names
+    let mut without_roles = tasks();
     without_roles["config"] = json!({ "$formatVersion": "2" });
-    without_roles["documentSchemas"]["award"]["permissions"] =
-        json!({ "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] } });
-    let refusal = register_on(&without_roles, latest)
-        .expect_err("the native schema check of the latest version refuses `permissions`")
+    let refusal = register_on(&without_roles, protocol_version_15)
+        .expect_err("the native schema check of protocol version 15 refuses `permissions`")
         .to_string();
     assert!(
         refusal.contains("additional properties are not allowed ([\"permissions\"]"),
         "{refusal}"
     );
-    let mut roles_only = grants();
+    let mut roles_only = tasks();
     for schema in roles_only["documentSchemas"]
         .as_object_mut()
         .expect("schemas are an object")
@@ -1381,21 +1708,24 @@ fn should_refuse_permissions_and_roles_at_the_latest_protocol_version() {
             .expect("a schema is an object")
             .remove("permissions");
     }
-    // The latest version parses a config V3 it is handed, but stores none declaring roles,
-    // and refuses a transition carrying one before it is parsed
-    // (`should_activate_a_contract_transition_carrying_a_config_with_shared_roles_at_no_version`)
-    let with_roles = register_on(&roles_only, latest).expect("the value parses");
+    // Protocol version 15 parses a config V3 it is handed, but stores none declaring roles,
+    // and refuses a transition carrying one before it is parsed (see the active range of a
+    // contract transition carrying shared roles, in `state_transition`)
+    let with_roles = register_on(&roles_only, protocol_version_15).expect("the value parses");
     assert!(matches!(
         with_roles
             .config()
-            .ensure_admitted_by_platform_version(latest),
+            .ensure_admitted_by_platform_version(protocol_version_15),
         Err(ProtocolError::NotSupported(_))
     ));
     assert!(matches!(
-        DataContractInSerializationFormat::try_from_data_contract_for_storage(&with_roles, latest),
+        DataContractInSerializationFormat::try_from_data_contract_for_storage(
+            &with_roles,
+            protocol_version_15
+        ),
         Err(ProtocolError::NotSupported(_))
     ));
-    let refusal = register_on(&grants(), latest)
+    let refusal = register_on(&tasks(), protocol_version_15)
         .expect_err("nor permissions with roles")
         .to_string();
     assert!(
@@ -1403,7 +1733,7 @@ fn should_refuse_permissions_and_roles_at_the_latest_protocol_version() {
         "{refusal}"
     );
     // The same contract without either registers there
-    let mut plain = grants();
+    let mut plain = tasks();
     plain["config"] = json!({ "$formatVersion": "2" });
     for schema in plain["documentSchemas"]
         .as_object_mut()
@@ -1415,9 +1745,9 @@ fn should_refuse_permissions_and_roles_at_the_latest_protocol_version() {
             .expect("a schema is an object")
             .remove("permissions");
     }
-    register_on(&plain, latest).expect("the contract without permissions registers");
-    // And at the permission tables, its types carry none
-    let contract = register(&plain).expect("it registers at the permission tables too");
+    register_on(&plain, protocol_version_15).expect("the contract without permissions registers");
+    // And at the latest protocol version, its types carry none
+    let contract = register(&plain).expect("it registers at the latest protocol version too");
     for document_type in contract.document_types().values() {
         assert!(document_type.permissions().is_none());
     }
@@ -1536,24 +1866,24 @@ fn should_refuse_an_expression_mixing_the_forms() {
 
 // ---- the compiled stored form ----------------------------------------------------------------
 
-/// Stored at the permission tables, a contract's types are compiled with their permissions,
+/// Stored at the latest protocol version, a contract's types are compiled with their permissions,
 /// and read back as they were.
 #[test]
 fn should_store_permissions_compiled_and_read_them_back() {
     for example in [club(), forum(), dpns_like()] {
         let contract = accepted(&example);
         let bytes = contract
-            .serialize_to_storage_bytes(&TEST_PLATFORM_V5)
+            .serialize_to_storage_bytes(PlatformVersion::latest())
             .expect("the contract is stored");
         let read_back =
-            DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5)
+            DataContract::versioned_deserialize_trusted(&bytes, false, PlatformVersion::latest())
                 .expect("the stored contract reads back");
         assert_eq!(read_back, contract);
         for document_type in contract.document_types().values() {
             let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
                 document_type.as_ref(),
                 ContractSchemaDefinitions::None,
-                &TEST_PLATFORM_V5,
+                PlatformVersion::latest(),
             )
             .expect("the type compiles");
             assert!(matches!(compiled, DocumentTypeInSerializationFormat::V1(_)));
@@ -1567,7 +1897,7 @@ fn should_store_permissions_compiled_and_read_them_back() {
 fn should_refuse_compiling_a_type_with_permissions_in_generation_0() {
     let contract = accepted(&club());
     let event = contract.document_type_for_name("event").expect("event");
-    let mut generation_0 = TEST_PLATFORM_V5.clone();
+    let mut generation_0 = PlatformVersion::latest().clone();
     generation_0
         .dpp
         .contract_versions
@@ -1586,7 +1916,7 @@ fn should_refuse_compiling_a_type_with_permissions_in_generation_0() {
 /// from the base the permission model was built on (`origin/v5.2-dev`, `d42aca6ebc`): length and
 /// SHA-256 of `serialize_to_storage_bytes` for the data contract fixture owned by `[9; 32]`.
 /// Storage at those versions writes exactly these bytes, and they read back unchanged at every
-/// later version, the permission tables included.
+/// later version, protocol version 16 included.
 #[test]
 fn should_store_and_read_back_a_pre_permission_contract_unchanged() {
     for (protocol_version, length, sha256) in [
@@ -1614,7 +1944,7 @@ fn should_store_and_read_back_a_pre_permission_contract_unchanged() {
             sha256,
             "protocol version {protocol_version}"
         );
-        for read_at in [stored_at, PlatformVersion::latest(), &TEST_PLATFORM_V5] {
+        for read_at in [stored_at, PlatformVersion::latest()] {
             let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, read_at)
                 .expect("the stored contract reads back");
             assert_eq!(read_back, contract, "stored at {protocol_version}");
@@ -1625,8 +1955,8 @@ fn should_store_and_read_back_a_pre_permission_contract_unchanged() {
     }
 }
 
-/// The stored bytes of the club at the mock version, pinned when the permission model was
-/// introduced: length and SHA-256 of `serialize_to_storage_bytes`. They hold the config V3 with
+/// The stored bytes of the club at the latest protocol version, pinned when the permission model
+/// was introduced: length and SHA-256 of `serialize_to_storage_bytes`. They hold the config V3 with
 /// its roles and each document type's compiled form 1, so a reordered or added field of either
 /// changes them; read back without validation, as a node reads its state, they give the
 /// registered contract.
@@ -1634,7 +1964,7 @@ fn should_store_and_read_back_a_pre_permission_contract_unchanged() {
 fn should_read_a_stored_permission_contract_from_pinned_bytes() {
     let contract = accepted(&club());
     let bytes = contract
-        .serialize_to_storage_bytes(&TEST_PLATFORM_V5)
+        .serialize_to_storage_bytes(PlatformVersion::latest())
         .expect("the contract is stored");
     assert_eq!(
         (bytes.len(), hex::encode(hash_single(&bytes)).as_str()),
@@ -1646,8 +1976,9 @@ fn should_read_a_stored_permission_contract_from_pinned_bytes() {
         ),
         "stored bytes changed"
     );
-    let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5)
-        .expect("the stored contract reads back");
+    let read_back =
+        DataContract::versioned_deserialize_trusted(&bytes, false, PlatformVersion::latest())
+            .expect("the stored contract reads back");
     assert_eq!(read_back, contract);
 }
 
@@ -1661,12 +1992,7 @@ fn should_freeze_roles_and_rules_wherever_a_config_carries_roles() {
     use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
     use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
     use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
-    let mocks = [
-        TEST_PLATFORM_V2,
-        TEST_PLATFORM_V3,
-        TEST_PLATFORM_V4,
-        TEST_PLATFORM_V5.clone(),
-    ];
+    let mocks = [TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4];
     // The generations implementing each freeze; a later generation joins a list only once it
     // implements the freeze too, so a table selecting one no dispatcher knows fails here
     const CONFIG_UPDATES: &[u16] = &[3];
@@ -1732,15 +2058,13 @@ fn should_freeze_roles_and_rules_wherever_a_config_carries_roles() {
 
 /// A protocol version whose reference parse reads `$actorId` (`apply_property_reference` 2)
 /// must select a document reference validation that is handed the actor, or every write through
-/// such a reference is an internal error. No generation handed the actor exists yet, so no
-/// protocol version may select the parse: the mock, which selects it to exercise registration,
-/// is the one known exception. The generation that evaluates the actor comes with the version
-/// that selects the parse.
+/// such a reference is an internal error of its transition, which a proposer leaves out of the
+/// block. Generation 2 is handed it; any version parsing the actor, a later one taking protocol
+/// version 16's tables included, fails here unless it selects a generation handed the actor.
 #[test]
 fn should_evaluate_the_actor_wherever_a_protocol_version_parses_it() {
-    // The document reference validation generations handed the actor: none yet. The one that
-    // is joins this list, which no other generation does
-    const HANDED_THE_ACTOR: &[u16] = &[];
+    // The document reference validation generations handed the actor
+    const HANDED_THE_ACTOR: &[u16] = &[2];
     let reads_the_actor = |platform_version: &PlatformVersion| {
         platform_version
             .dpp
@@ -1759,19 +2083,17 @@ fn should_evaluate_the_actor_wherever_a_protocol_version_parses_it() {
             .document_reference_validation;
         HANDED_THE_ACTOR.contains(&generation)
     };
+    let mut reading = 0;
     for platform_version in PLATFORM_VERSIONS.iter() {
+        let protocol_version = platform_version.protocol_version;
+        reading += usize::from(reads_the_actor(platform_version));
         assert!(
             !reads_the_actor(platform_version) || evaluates_the_actor(platform_version),
-            "protocol version {}: the reference parse reads the actor, but the document \
-             reference validation is not handed it",
-            platform_version.protocol_version
+            "protocol version {protocol_version}: the reference parse reads the actor, but the \
+             document reference validation is not handed it"
         );
     }
-    assert!(
-        reads_the_actor(&TEST_PLATFORM_V5) && !evaluates_the_actor(&TEST_PLATFORM_V5),
-        "the mock is the known exception: once a generation handed the actor exists, the mock \
-         selects it and this exception goes"
-    );
+    assert!(reading >= 1, "no version reads the actor in a reference");
 }
 
 /// The club with its `admin` role an `anyOf` of `operands` leaves, the event type naming it.
@@ -1798,10 +2120,12 @@ fn should_hold_the_declared_roles_to_their_limits_when_a_type_is_built_on_its_ow
     use crate::data_contract::config::DataContractConfig;
     use crate::data_contract::document_type::definition::DocumentTypeDefinition;
     use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
-    let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
+    let max_operands = PlatformVersion::latest()
+        .system_limits
+        .max_reference_operands;
     let build = |contract: &Value| {
         let value = platform_value::to_value(contract).expect("converts");
-        let read = DataContract::from_value(value, false, &TEST_PLATFORM_V5)
+        let read = DataContract::from_value(value, false, PlatformVersion::latest())
             .expect("the contract reads without registration");
         let config: DataContractConfig = read.config().clone();
         let schema = platform_value::to_value(&contract["documentSchemas"]["event"])
@@ -1817,10 +2141,11 @@ fn should_hold_the_declared_roles_to_their_limits_when_a_type_is_built_on_its_ow
             &config,
             true,
             &mut vec![],
-            &TEST_PLATFORM_V5,
+            PlatformVersion::latest(),
         );
-        let definition = DocumentTypeDefinition::try_from_schema(&schema, &TEST_PLATFORM_V5)
-            .expect("the schema reads as a definition");
+        let definition =
+            DocumentTypeDefinition::try_from_schema(&schema, PlatformVersion::latest())
+                .expect("the schema reads as a definition");
         let from_definition = DocumentType::try_from_definition(
             read.id(),
             1,
@@ -1833,7 +2158,7 @@ fn should_hold_the_declared_roles_to_their_limits_when_a_type_is_built_on_its_ow
             true,
             ContestedPatterns::CompiledOnBuild,
             &mut vec![],
-            &TEST_PLATFORM_V5,
+            PlatformVersion::latest(),
         );
         [from_schema, from_definition]
     };
@@ -1856,19 +2181,21 @@ fn should_hold_the_declared_roles_to_their_limits_when_a_type_is_built_on_its_ow
 /// A mempool holds the roles a contract declares to the limits judged before any role is
 /// compiled, as a block's registration does, before it builds the contract without validation:
 /// a role past the operand limit is refused there, whether the contract carries schemas or
-/// definitions. The check is versioned on `validate_permissions`, which protocol version 16 does
-/// not select: there it refuses nothing.
+/// definitions. The check is versioned on `validate_permissions`: tables selecting none, as
+/// every protocol version before 16 does, refuse nothing there.
 #[test]
 fn should_refuse_a_role_past_its_limits_in_the_mempool_check() {
     use crate::consensus::codes::ErrorWithCode;
-    let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
+    let max_operands = PlatformVersion::latest()
+        .system_limits
+        .max_reference_operands;
     let carried = |contract: &Value| {
         let value = platform_value::to_value(contract).expect("converts");
         let schemas: DataContractInSerializationFormat =
             platform_value::from_value(value).expect("the contract reads as its format");
         let definitions = DataContractInSerializationFormat::V3(
             schemas
-                .try_as_definitions(&TEST_PLATFORM_V5)
+                .try_as_definitions(PlatformVersion::latest())
                 .expect("the schemas convert to definitions"),
         );
         [schemas, definitions]
@@ -1876,15 +2203,15 @@ fn should_refuse_a_role_past_its_limits_in_the_mempool_check() {
     for format in carried(&club_with_wide_admin_role(max_operands)) {
         assert_eq!(
             format
-                .first_schema_depth_error_for_mempool(&TEST_PLATFORM_V5)
+                .first_schema_depth_error_for_mempool(PlatformVersion::latest())
                 .expect("the check runs"),
             None
         );
     }
-    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    let without_permissions = without_document_permissions(PlatformVersion::latest());
     for format in carried(&club_with_wide_admin_role(max_operands + 1)) {
         let refusal = format
-            .first_schema_depth_error_for_mempool(&TEST_PLATFORM_V5)
+            .first_schema_depth_error_for_mempool(PlatformVersion::latest())
             .expect("the check runs")
             .expect("a role past the operand limit is refused");
         assert_eq!(refusal.code(), 10231, "{refusal}");
@@ -1897,10 +2224,10 @@ fn should_refuse_a_role_past_its_limits_in_the_mempool_check() {
         );
         assert_eq!(
             format
-                .first_schema_depth_error_for_mempool(protocol_16)
+                .first_schema_depth_error_for_mempool(&without_permissions)
                 .expect("the check runs"),
             None,
-            "protocol version 16 selects no role check"
+            "tables without document permissions select no role check"
         );
     }
 }
@@ -1910,7 +2237,7 @@ fn should_refuse_a_role_past_its_limits_in_the_mempool_check() {
 #[test]
 fn should_select_the_permission_generations_together() {
     let mut admitting = 0;
-    for platform_version in PLATFORM_VERSIONS.iter().chain([&TEST_PLATFORM_V5]) {
+    for platform_version in PLATFORM_VERSIONS.iter() {
         let contract_versions = &platform_version.dpp.contract_versions;
         let types = &contract_versions.document_type_versions;
         let admits = types.schema.check_document_type_schema == 3;
@@ -1938,18 +2265,54 @@ fn should_select_the_permission_generations_together() {
             "protocol version {protocol_version}: config V3 carries the roles permissions name"
         );
     }
-    // The mock version selecting the permission tables is among those judged
+    // Protocol version 16, the first admitting `permissions`, is among those judged
     assert!(
         admitting >= 1,
         "no version admitting `permissions` was judged"
     );
 }
 
+/// A permission condition reads `$actorId` through the rule grammar its version selects, which
+/// reads it from `parse_property_constraints` 2, and a rule reading it registers only where the
+/// schema check admits it there (`check_document_type_schema` 3): a version selecting
+/// `parse_permission_condition` with an earlier rule parse would refuse every condition naming
+/// the actor, and one selecting the rule parse with an earlier check every rule naming it.
+#[test]
+fn should_select_the_rule_parse_reading_the_actor_beside_the_permission_condition() {
+    let mut reading = 0;
+    for platform_version in PLATFORM_VERSIONS.iter() {
+        let schema = &platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema;
+        let protocol_version = platform_version.protocol_version;
+        let reads_the_actor = schema.parse_property_constraints == Some(2);
+        reading += usize::from(reads_the_actor);
+        if schema.parse_permission_condition.is_some() {
+            assert!(
+                reads_the_actor,
+                "protocol version {protocol_version}: a permission condition reads the actor \
+                 through the rule parse"
+            );
+        }
+        if reads_the_actor {
+            assert_eq!(
+                schema.check_document_type_schema, 3,
+                "protocol version {protocol_version}: a rule reading the actor registers"
+            );
+        }
+    }
+    assert!(reading >= 1, "no version reads the actor in a rule");
+}
+
 /// A role is a reference expression the contract keeps: every declared role, named by a rule or
 /// not, is held to the limits of any, the operands of a list and the repeat of one included.
 #[test]
 fn should_hold_every_declared_role_to_the_limits_of_a_reference_expression() {
-    let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
+    let max_operands = PlatformVersion::latest()
+        .system_limits
+        .max_reference_operands;
     let leaf = |seed: u16| {
         json!({
             "documentType": "admin",
@@ -2044,12 +2407,12 @@ fn should_hold_the_totals_of_a_condition_to_the_types_they_count() {
     accepted(&indexed);
 }
 
-/// `$actorId` is an operand of a permission condition alone: at protocol versions 14 and 15,
-/// which shipped, and at 16 as its tables stand, a `propertyConstraints` rule naming it is
-/// refused as it was before permissions existed, and the parse those versions select reads it
-/// as no identifier, where it reads `$ownerId` as one.
+/// At protocol versions 14 and 15, which shipped, a `propertyConstraints` or
+/// `deleteConstraints` rule naming `$actorId` is refused as it was before the actor existed,
+/// and the parse those versions select reads it as no identifier, where it reads `$ownerId` as
+/// one. The latest version reads it as an identifier (`parse_property_constraints` 2).
 #[test]
-fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_versions_14_to_16() {
+fn should_keep_refusing_the_actor_in_rules_at_protocol_versions_14_and_15() {
     use crate::data_contract::document_type::property_constraints::{
         parse_property_constraint_condition, EqualityKind, PropertyConstraint,
     };
@@ -2068,20 +2431,28 @@ fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_versions_1
     let mut plain = contract.clone();
     plain["documentSchemas"]["task"]["propertyConstraints"] =
         json!({ "assignedToOwner": { "equal": ["$ownerId", "assignee"] } });
+    let mut deleting = contract.clone();
     contract["documentSchemas"]["task"]["propertyConstraints"] =
         json!({ "assignedToActor": { "equal": ["$actorId", "assignee"] } });
-    for protocol_version in [14, 15, 16] {
+    deleting["documentSchemas"]["task"]["deleteConstraints"] =
+        json!({ "deletedByTheAssignee": { "equal": ["$actorId", "assignee"] } });
+    for protocol_version in [14, 15] {
         let platform_version = PlatformVersion::get(protocol_version).expect("a shipped version");
         register_on(&plain, platform_version).unwrap_or_else(|error| {
             panic!("protocol version {protocol_version}: the owner registers: {error}")
         });
-        let refusal = register_on(&contract, platform_version)
-            .expect_err("$actorId is refused")
-            .to_string();
-        assert!(
-            refusal.contains("/propertyConstraints/assignedToActor/equal/0"),
-            "protocol version {protocol_version}: {refusal}"
-        );
+        for (contract, pointer) in [
+            (&contract, "/propertyConstraints/assignedToActor/equal/0"),
+            (&deleting, "/deleteConstraints/deletedByTheAssignee/equal/0"),
+        ] {
+            let refusal = register_on(contract, platform_version)
+                .expect_err("$actorId is refused")
+                .to_string();
+            assert!(
+                refusal.contains(pointer),
+                "protocol version {protocol_version}: {refusal}"
+            );
+        }
         // Handed the task's identifier property, the shipped parse compares the owner with it
         // as an identifier, and reads the actor as no property of the type
         let identifiers = |path: &str| (path == "assignee").then_some(EqualityKind::Identifier);
@@ -2105,15 +2476,27 @@ fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_versions_1
              {shipped:?}"
         );
     }
+    let identifiers = |path: &str| (path == "assignee").then_some(EqualityKind::Identifier);
+    let actor = platform_value::platform_value!({ "equal": ["$actorId", "assignee"] });
+    assert!(matches!(
+        parse_property_constraint_condition(
+            &actor,
+            "task",
+            &identifiers,
+            PlatformVersion::latest()
+        ),
+        Ok(PropertyConstraint::IdentifierCompareProperties { .. })
+    ));
+    register_on(&contract, PlatformVersion::latest()).expect("the latest version reads the actor");
+    register_on(&deleting, PlatformVersion::latest()).expect("the latest version reads the actor");
 }
 
 /// A raw schema declaring `permissions` is refused at protocol versions 14 and 15, which shipped,
-/// and at 16 as its tables stand, each with the refusal it gave before the keyword existed, and
-/// the same contract without it registers.
-/// Transitions carry schemas at protocol versions 14 and 15, so the keyword reaches the shipped
+/// each with the refusal it gave before the keyword existed, and the same contract without it
+/// registers. Transitions carry schemas at those versions, so the keyword reaches the shipped
 /// checks there.
 #[test]
-fn should_refuse_permissions_in_a_schema_at_protocol_versions_14_to_16() {
+fn should_refuse_permissions_in_a_schema_at_protocol_versions_14_and_15() {
     let mut with_permissions = tasks();
     with_permissions["config"] = json!({ "$formatVersion": "2" });
     let mut plain = with_permissions.clone();
@@ -2136,10 +2519,6 @@ fn should_refuse_permissions_in_a_schema_at_protocol_versions_14_to_16() {
             15,
             "additional properties are not allowed ([\"permissions\"]",
         ),
-        (
-            16,
-            "additional properties are not allowed ([\"permissions\"]",
-        ),
     ] {
         let platform_version = PlatformVersion::get(protocol_version).expect("a shipped version");
         register_on(&plain, platform_version).unwrap_or_else(|error| {
@@ -2156,7 +2535,7 @@ fn should_refuse_permissions_in_a_schema_at_protocol_versions_14_to_16() {
 }
 
 /// A transferable type of a contract that records no creator id has none to compare
-/// `$creator` with. No registration at a protocol version selecting the permission tables parses
+/// `$creator` with. No registration at a protocol version admitting permissions parses
 /// a type so (every contract there has structure version 1, which records creator ids), so the
 /// rule is judged at the parser, as a contract of structure version 0 would reach it.
 #[test]
@@ -2178,7 +2557,8 @@ fn should_refuse_the_creator_on_a_type_changing_hands_without_recorded_creators(
         }
     }))
     .expect("the schema converts");
-    let config = DataContractConfig::default_for_version(&TEST_PLATFORM_V5).expect("a config");
+    let config =
+        DataContractConfig::default_for_version(PlatformVersion::latest()).expect("a config");
     let parse = |system_version: u16| {
         DocumentType::try_from_schema(
             Identifier::from([7u8; 32]),
@@ -2191,7 +2571,7 @@ fn should_refuse_the_creator_on_a_type_changing_hands_without_recorded_creators(
             &config,
             true,
             &mut vec![],
-            &TEST_PLATFORM_V5,
+            PlatformVersion::latest(),
         )
     };
     let refusal = parse(0)
@@ -2318,6 +2698,33 @@ fn should_open_a_role_whose_reads_an_untrusted_subject_may_replace() {
     ));
 }
 
+/// A property a `generatedFrom` function fills changes whenever its parameter does: a role
+/// whose leaf reads it is open while an untrusted subject may replace the parameter, and closed
+/// while only a closed role may.
+#[test]
+fn should_open_a_role_reading_a_property_generated_from_one_an_untrusted_subject_may_replace() {
+    let with_generated_level = |changer: Value| {
+        let mut contract = club_with_badges_changed_by(changer, json!(["note"]), false);
+        let badge = &mut contract["documentSchemas"]["badge"];
+        badge["properties"]["level"] = json!({
+            "type": "string",
+            "maxLength": 64,
+            "position": 1,
+            "generatedFrom": {
+                "function": "sys.stringTransformations.homographSafeASCII",
+                "params": ["note"]
+            }
+        });
+        badge["required"] = json!(["identityId", "meta"]);
+        contract
+    };
+    refused(
+        &with_generated_level(json!("$authenticated")),
+        "names the open role \"@champion\"",
+    );
+    accepted(&with_generated_level(json!("@admin")));
+}
+
 /// `$creator` changing what a leaf reads is trusted, as `$owner` is, where the contract owner
 /// alone creates the source's documents.
 #[test]
@@ -2432,7 +2839,9 @@ fn should_read_a_required_transfer_time_without_a_guard() {
 /// the limit registers, one of a node more is refused, and so is one far above it.
 #[test]
 fn should_hold_a_condition_to_the_node_limit() {
-    let max_nodes = TEST_PLATFORM_V5.system_limits.max_property_constraint_nodes;
+    let max_nodes = PlatformVersion::latest()
+        .system_limits
+        .max_property_constraint_nodes;
     // An `allOf` (a node) of `count` comparisons (each a node and its two operands), the first
     // `negated` of them inside a `not` (a node each)
     let with_titles = |count: u16, negated: u16| {
@@ -2486,7 +2895,7 @@ const NODES_PER_COMPARISON: u16 = 3;
 /// `max_property_constraint_aggregates`: at the limit the type registers, one past it is refused.
 #[test]
 fn should_hold_the_totals_of_a_types_conditions_to_the_aggregate_limit() {
-    let max_aggregates = TEST_PLATFORM_V5
+    let max_aggregates = PlatformVersion::latest()
         .system_limits
         .max_property_constraint_aggregates;
     let counting =
@@ -2564,7 +2973,7 @@ fn should_count_the_leaves_of_named_roles_against_the_reference_budget() {
         }
         contract
     };
-    let mut budget = TEST_PLATFORM_V5.clone();
+    let mut budget = PlatformVersion::latest().clone();
     budget.system_limits.max_references_per_document = 3;
     register_on(&with_references(1), &budget).expect("two role leaves and a reference fit 3");
     let refusal = register_on(&with_references(2), &budget)
@@ -2639,7 +3048,7 @@ fn should_refuse_under_a_mis_built_permission_table_with_an_internal_error() {
         }),
     ];
     for (what, mis_build) in mis_builds {
-        let mut table = TEST_PLATFORM_V5.clone();
+        let mut table = PlatformVersion::latest().clone();
         mis_build(&mut table);
         let read = register_on(&contract, &table);
         assert!(
@@ -2676,16 +3085,16 @@ fn should_judge_a_role_literal_through_the_definitions_a_contract_is_built_from(
     let from_definitions = |contract: &DataContract| {
         let format: DataContractInSerializationFormat = contract
             .clone()
-            .try_into_platform_versioned(&TEST_PLATFORM_V5)
+            .try_into_platform_versioned(PlatformVersion::latest())
             .expect("the contract writes");
         let definitions = format
-            .try_as_definitions(&TEST_PLATFORM_V5)
+            .try_as_definitions(PlatformVersion::latest())
             .expect("the schemas read as definitions");
         DataContract::try_from_platform_versioned(
             DataContractInSerializationFormat::V3(definitions),
             true,
             &mut vec![],
-            &TEST_PLATFORM_V5,
+            PlatformVersion::latest(),
         )
     };
     let contract = accepted(&club_with_a_tier_role("gold"));
@@ -2694,7 +3103,7 @@ fn should_judge_a_role_literal_through_the_definitions_a_contract_is_built_from(
     // Read without registration, the contract of schemas takes any literal: registration
     // refuses it both ways
     let value = platform_value::to_value(club_with_a_tier_role("bronze")).expect("converts");
-    let contract = DataContract::from_value(value, false, &TEST_PLATFORM_V5)
+    let contract = DataContract::from_value(value, false, PlatformVersion::latest())
         .expect("the contract reads without registration");
     refused(&club_with_a_tier_role("bronze"), "tier");
     let refusal = from_definitions(&contract)

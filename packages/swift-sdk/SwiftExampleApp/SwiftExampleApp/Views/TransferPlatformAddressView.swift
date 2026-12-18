@@ -25,6 +25,7 @@ struct TransferPlatformAddressView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject var walletManager: PlatformWalletManager
+    @EnvironmentObject var platformState: AppState
     @EnvironmentObject var platformBalanceSyncService: PlatformBalanceSyncService
 
     /// Wallet whose DIP-17 platform-payment accounts/addresses this
@@ -694,7 +695,7 @@ struct TransferPlatformAddressView: View {
             return
         }
 
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: wallet.network ?? platformState.currentNetwork)
         let outputs = [
             ManagedPlatformAddressWallet.TransferOutput(
                 addressType: dest.addressType,

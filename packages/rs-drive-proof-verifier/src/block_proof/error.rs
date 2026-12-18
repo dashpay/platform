@@ -46,6 +46,30 @@ pub enum BlockProofError {
         field: &'static str,
     },
 
+    /// A receipt needs both the signed block and the paths into that block.
+    #[error("the transaction receipt lacks a block or transaction proof")]
+    IncompleteReceipt,
+
+    /// The state and receipt must refer to the same chain.
+    #[error("the wait metadata and transaction receipt name different chains")]
+    ReceiptChainMismatch,
+
+    /// State may advance past execution, except when the two snapshots bracket execution.
+    #[error("state height {state} is inconsistent with transaction receipt height {receipt}")]
+    ReceiptHeightMismatch {
+        /// The state proof's height.
+        state: u64,
+        /// The executing block's height.
+        receipt: u64,
+    },
+
+    /// The wait result contradicts the committed ABCI code.
+    #[error("the wait result disagrees with proved transaction code {code}")]
+    ReceiptResultMismatch {
+        /// The proved code.
+        code: u32,
+    },
+
     /// A transaction is said to be at a position its block does not have
     #[error("position {index} is outside a block of {total} transactions")]
     IndexOutOfRange {

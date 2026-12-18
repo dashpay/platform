@@ -738,6 +738,7 @@ fn should_round_trip_a_document_with_typed_arrays_through_serialization() {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
 
