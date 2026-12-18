@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use dash_sdk::dapi_client::CanRetry;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::emergency_switches::EmergencySwitchSnapshot;
 use dash_sdk::platform::tokens::transitions::ConfigUpdateResult;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -19,6 +20,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
+use super::super::switches_for_check;
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
@@ -138,11 +140,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             public_note,
             group_info,
             options,
+            switches_for_check(&self.core.sdk, signing_key)
+                .await
+                .as_ref(),
         )
         .await
         .map(|(result, _)| result)
     }
 
+    /// The config update, with `signing_key` held to `switches`, `None` for a key the wallet
+    /// chose, and the metadata of Platform's answer.
     #[allow(clippy::too_many_arguments)]
     async fn token_update_config_with_metadata<S: Signer<IdentityPublicKey>>(
         &self,
@@ -157,18 +164,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         options: Option<
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
+        switches: Option<&EmergencySwitchSnapshot>,
     ) -> Result<(ConfigUpdateResult, ResponseMetadata), dash_sdk::Error> {
         use dash_sdk::platform::tokens::builders::config_update::TokenConfigUpdateTransitionBuilder;
 
         check_token_signing_key(
-            &self.core.sdk,
             signing_key,
             signer,
             &data_contract,
             token_position,
             TokenTransitionActionType::ConfigUpdate,
-        )
-        .await?;
+            switches,
+        )?;
 
         let mut builder = TokenConfigUpdateTransitionBuilder::new(
             data_contract,
@@ -226,7 +233,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 },
                 |signing_key| async move {
                     let signer = &KeyCheckWitness::new(signer);
-                    self.token_update_config_with_signer(
+                    self.token_update_config_with_metadata(
                         Arc::clone(data_contract),
                         token_position,
                         identity_id,
@@ -236,8 +243,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         public_note.clone(),
                         *group_info,
                         None,
+                        None,
                     )
                     .await
+                    .map(|(result, _)| result)
                     .map_err(|e| signer.failure("config update", e))
                 },
             )
@@ -286,6 +295,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         signer,
                         public_note.clone(),
                         *group_info,
+                        None,
                         None,
                     )
                     .await
