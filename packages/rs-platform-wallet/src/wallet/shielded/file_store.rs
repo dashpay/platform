@@ -24,7 +24,9 @@ use super::store::{
 };
 use super::tip_recipients::{self, ConfirmedTipRecipient};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::{PendingBatch, PendingBatchStore};
 use crate::wallet::platform_wallet::WalletId;
+use dpp::prelude::Identifier;
 
 const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielded pool";
 
@@ -1959,9 +1961,10 @@ impl ShieldedStore for FileBackedShieldedStore {
         // so reopening the store cannot restore a reservation the cache forgot.
         // Three steps, each committed before the next, so a later failure
         // never keeps what an earlier one deleted: the wallet's saved spends,
-        // the recipients it confirmed for its tips and its kept identity
-        // accounts, then its token pool watches, watermarks and notes, then
-        // the pools no wallet watches any more, which are public pool state.
+        // the recipients it confirmed for its tips, its kept identity
+        // accounts and its pending batches, then its token pool watches,
+        // watermarks and notes, then the pools no wallet watches any more,
+        // which are public pool state.
         // The caches follow the token notes: until those are gone, a damaged
         // recovery row's guard keeps a sweep from releasing their holds.
         {
@@ -1985,6 +1988,9 @@ impl ShieldedStore for FileBackedShieldedStore {
             )
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge identity accounts for wallet: {e}"))
+            })?;
+            super::pending_batches::purge_wallet(&tx, wallet_id).map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge pending batches for wallet: {e}"))
             })?;
             tx.commit().map_err(|e| {
                 FileShieldedStoreError::Storage(format!("commit wallet purge: {e}"))
@@ -2130,6 +2136,60 @@ impl ShieldedStore for FileBackedShieldedStore {
         *tree = ClientPersistentCommitmentTree::open(conn, self.max_checkpoints)
             .map_err(|e| FileShieldedStoreError::Storage(format!("reopen commitment tree: {e}")))?;
         Ok(())
+    }
+}
+
+/// The batches a wallet signed are kept in the shielded store's database, next to the token
+/// pool deposits a batch item records, in one transaction with them. Every call holds the
+/// store's read lock only while it touches the database.
+#[async_trait::async_trait]
+impl PendingBatchStore for tokio::sync::RwLock<FileBackedShieldedStore> {
+    fn is_durable(&self) -> bool {
+        true
+    }
+
+    fn supports_pool_deposits(&self) -> bool {
+        true
+    }
+
+    async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        let store = self.read().await;
+        let conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::load_all(&conn)
+    }
+
+    async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
+        let store = self.read().await;
+        let mut conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::store(&mut conn, batch)
+    }
+
+    async fn pending_batches(
+        &self,
+        wallet_id: WalletId,
+        identity_id: Identifier,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        let store = self.read().await;
+        let conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::load(&conn, wallet_id, identity_id)
+    }
+
+    async fn store_signed_batch(
+        &self,
+        batch: &PendingBatch,
+        transitions: &[&StateTransition],
+    ) -> Result<(), PlatformWalletError> {
+        let store = self.read().await;
+        let mut conn = store.pending_conn.lock().map_err(|e| {
+            PlatformWalletError::ShieldedStoreError(format!("pending_conn mutex: {e}"))
+        })?;
+        super::pending_batches::store_signed(&mut conn, batch, transitions)
     }
 }
 

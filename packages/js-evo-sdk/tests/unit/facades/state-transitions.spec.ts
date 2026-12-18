@@ -19,7 +19,6 @@ describe('StateTransitionsFacade', () => {
     const builder = wasmSDKPackage.WasmSdkBuilder.testnet();
     wasmSdk = await builder.build();
     client = EvoSDK.fromWasm(wasmSdk);
-    this.sinon.stub(wasmSDKPackage.WasmSdk, 'guardStrictWait');
 
     broadcastStateTransitionStub = this.sinon.stub(wasmSdk, 'broadcastStateTransition').resolves();
     waitForResponseStub = this.sinon.stub(wasmSdk, 'waitForResponse').resolves('ok');

@@ -1,3 +1,4 @@
+mod persisted;
 mod ranges;
 use crate::error::Error;
 use crate::platform::transition::put_settings::PutSettings;
@@ -7,8 +8,12 @@ use dpp::identity::identity_nonce::{IDENTITY_NONCE_VALUE_FILTER, MAX_MISSING_IDE
 use dpp::prelude::IdentityNonce;
 use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 use lru::LruCache;
+use persisted::PersistedBatchSources;
+pub use persisted::{PersistedBatchNonceSource, PersistedBatchNonces};
 pub(crate) use ranges::NonceRange;
+pub use ranges::PersistedBatchNonceResolution;
 use ranges::Reservations;
+use std::convert::Infallible;
 use std::fmt::Debug;
 use std::future::Future;
 use std::hash::Hash;
@@ -149,6 +154,9 @@ pub(crate) struct IdentityContractPair {
 /// `None` from Platform → nonce `0` (matches Drive's `unwrap_or_default()`).
 pub(crate) struct NonceCache {
     reservations: Reservations,
+    /// Where callers keep batches signed earlier, read before an identity-contract nonce is
+    /// handed out.
+    persisted_sources: PersistedBatchSources,
     identity_nonces: Mutex<LruCache<Identifier, NonceCacheEntry>>,
     contract_nonces: Mutex<LruCache<IdentityContractPair, NonceCacheEntry>>,
     default_stale_time_s: u64,
@@ -166,6 +174,7 @@ impl Default for NonceCache {
     fn default() -> Self {
         Self {
             reservations: Default::default(),
+            persisted_sources: Default::default(),
             identity_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
             contract_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
             default_stale_time_s: DEFAULT_IDENTITY_NONCE_STALE_TIME_S,
@@ -361,35 +370,43 @@ impl NonceCache {
             identity_id,
             contract_id,
         };
-        Self::get_or_fetch_above(
-            &self.contract_nonces,
-            key,
-            bump_first,
-            settings,
-            self.default_stale_time_s,
-            || self.reservations.highest(key),
-            || async move {
-                // Same as get_identity_nonce: None → 0.
-                let nonce = IdentityContractNonceFetcher::fetch_with_settings(
-                    sdk,
-                    (identity_id, contract_id),
-                    request_settings,
-                )
-                .await?
-                .map(|fetcher| fetcher.0)
-                .unwrap_or_else(|| {
-                    tracing::debug!(
-                        identity_id = %identity_id,
-                        contract_id = %contract_id,
-                        "Platform returned no nonce for identity-contract pair; \
-                         defaulting to 0 (first interaction)"
-                    );
-                    0
-                });
-                Ok(nonce)
-            },
-        )
-        .await
+        loop {
+            self.restore_persisted_batches().await?;
+            let handed_out = Self::get_or_fetch_above(
+                &self.contract_nonces,
+                key,
+                bump_first,
+                settings,
+                self.default_stale_time_s,
+                || self.reservation_floor(key),
+                || async move {
+                    // Same as get_identity_nonce: None → 0.
+                    let nonce = IdentityContractNonceFetcher::fetch_with_settings(
+                        sdk,
+                        (identity_id, contract_id),
+                        request_settings,
+                    )
+                    .await?
+                    .map(|fetcher| fetcher.0)
+                    .unwrap_or_else(|| {
+                        tracing::debug!(
+                            identity_id = %identity_id,
+                            contract_id = %contract_id,
+                            "Platform returned no nonce for identity-contract pair; \
+                             defaulting to 0 (first interaction)"
+                        );
+                        0
+                    });
+                    Ok(nonce)
+                },
+            )
+            .await?;
+            // Refused when a source registered since the restore is unread: read it, and
+            // start again.
+            if let Ok(handed_out) = handed_out {
+                return Ok(handed_out);
+            }
+        }
     }
 
     /// Marks all nonce cache entries for the given identity as stale,
@@ -516,23 +533,26 @@ impl NonceCache {
             bump_first,
             settings,
             default_stale_time_s,
-            || 0,
+            || Ok::<_, Infallible>((0, ())),
             fetch_from_platform,
         )
         .await
+        .map(|handed_out| handed_out.unwrap_or_else(|never| match never {}))
     }
 
     // Read the reservation floor while holding the same lock as a range allocation.
-    // A stale refresh or LRU eviction must never reopen a pending batch.
-    async fn get_or_fetch_above<K: Hash + Eq + Copy + Debug, F, Fut>(
+    // A stale refresh or LRU eviction must never reopen a pending batch. The floor comes
+    // with what it holds, kept until the nonce above it is in the entry. A floor that
+    // cannot be read yet changes nothing, and its refusal is returned in `Ok`.
+    async fn get_or_fetch_above<K: Hash + Eq + Copy + Debug, F, Fut, E, G>(
         cache: &Mutex<LruCache<K, NonceCacheEntry>>,
         key: K,
         bump_first: bool,
         settings: &PutSettings,
         default_stale_time_s: u64,
-        floor: impl Fn() -> u64,
+        floor: impl Fn() -> Result<(u64, G), E>,
         fetch_from_platform: F,
-    ) -> Result<(IdentityNonce, Option<NonceReservation>), Error>
+    ) -> Result<Result<(IdentityNonce, Option<NonceReservation>), E>, Error>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<u64, Error>>,
@@ -557,7 +577,11 @@ impl NonceCache {
                 if !stale_by_time && !drifted {
                     // Fresh hit — serve from cache, mutate in place.
                     if bump_first {
-                        let insert_nonce = bump_nonce(entry.current_nonce.max(floor()))?;
+                        let (floor, held) = match floor() {
+                            Ok(floor) => floor,
+                            Err(refused) => return Ok(Err(refused)),
+                        };
+                        let insert_nonce = bump_nonce(entry.current_nonce.max(floor))?;
                         let reservation = NonceReservation {
                             nonce: insert_nonce,
                             id: next_reservation_id(),
@@ -568,9 +592,10 @@ impl NonceCache {
                         // Inside the window, as `drifted` is false.
                         entry.last_reservation = Some(Instant::now());
                         // Do NOT update last_fetch_timestamp on cache-only bumps
-                        return Ok((insert_nonce, Some(reservation)));
+                        drop(held);
+                        return Ok(Ok((insert_nonce, Some(reservation))));
                     } else {
-                        return Ok((entry.current_nonce, None));
+                        return Ok(Ok((entry.current_nonce, None)));
                     }
                 }
 
@@ -632,10 +657,14 @@ impl NonceCache {
             // Nothing handed out yet.
             None => (platform_nonce, platform_nonce, None),
         };
-        let insert_nonce = if bump_first {
-            bump_nonce(base_nonce.max(floor()))?
+        let (insert_nonce, held) = if bump_first {
+            let (floor, held) = match floor() {
+                Ok(floor) => floor,
+                Err(refused) => return Ok(Err(refused)),
+            };
+            (bump_nonce(base_nonce.max(floor))?, Some(held))
         } else {
-            base_nonce
+            (base_nonce, None)
         };
         let reservation = bump_first.then(|| NonceReservation {
             nonce: insert_nonce,
@@ -662,7 +691,8 @@ impl NonceCache {
                 releasable: reservation.map_or(0, |reservation| reservation.id),
             },
         );
-        Ok((insert_nonce, reservation))
+        drop(held);
+        Ok(Ok((insert_nonce, reservation)))
     }
 }
 

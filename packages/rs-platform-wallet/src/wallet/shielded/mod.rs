@@ -26,6 +26,7 @@ pub mod keys;
 mod lifecycle_boundary_tests;
 pub mod note_selection;
 pub mod operations;
+mod pending_batches;
 pub mod prover;
 pub mod seed_pool;
 pub mod store;
