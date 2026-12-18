@@ -22,7 +22,7 @@ use dpp::balances::credits::Credits;
 /// it are refused before anything is built, so a host can load any stored
 /// record into a buffer of this size. Consensus admits 128 outputs per
 /// funding; 128 recipients at the widest address (33 bytes, P2PQKH or
-/// P2PQSH) take 5,379 bytes.
+/// P2PQSH, the remainder without an amount) take 5,371 bytes.
 pub const PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE: usize = 8192;
 
 /// The first byte of the stored form: the format the rest is in.
@@ -129,7 +129,7 @@ impl PlatformAddressRecipients {
     /// Read the stored form back. Strict: input over
     /// [`PLATFORM_ADDRESS_RECIPIENTS_MAX_SIZE`] is refused before it is
     /// parsed, and so is an unknown format, a short or long body, an
-    /// unordered or repeated address, an empty map, or a map without exactly
+    /// address not in the form `to_bytes` writes, an unordered or repeated address, an empty map, or a map without exactly
     /// one remainder (`None`) recipient, so a row whose recipients cannot be
     /// read is never treated as having none.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, PlatformAddressRecipientsDecodeError> {
@@ -156,13 +156,17 @@ impl PlatformAddressRecipients {
         let mut recipients = BTreeMap::new();
         let mut previous: Option<PlatformAddress> = None;
         for _ in 0..count {
-            // The type byte names the address and its width.
+            // The type byte names the address and its width. Only the form
+            // `to_bytes` writes is read back: the decoder also takes longer
+            // forms of the type byte and does not say how much it read, so
+            // stepping the canonical width past one would read hash bytes as
+            // what follows the address.
             let address = PlatformAddress::from_bytes(rest).map_err(|_| {
                 PlatformAddressRecipientsDecodeError("invalid or truncated address")
             })?;
-            let (_, after) = rest
-                .split_at_checked(address.byte_len())
-                .ok_or(PlatformAddressRecipientsDecodeError("truncated address"))?;
+            let after = rest.strip_prefix(address.to_bytes().as_slice()).ok_or(
+                PlatformAddressRecipientsDecodeError("noncanonical address encoding"),
+            )?;
             if previous.is_some_and(|previous| previous >= address) {
                 return Err(PlatformAddressRecipientsDecodeError(
                     "recipients out of order or repeated",
@@ -369,6 +373,33 @@ mod tests {
                 "{malformed:?} must not decode"
             );
         }
+    }
+
+    /// Only the address form `to_bytes` writes is read back. The decoder
+    /// also takes the variant tag of P2PKH in a longer varint form (`0xFB`
+    /// and a `u16`), which reads 2 bytes more than the canonical form: a
+    /// reader that then steps the canonical width would take the end of
+    /// the hash as the amount flag and amount, and every later check could
+    /// still pass.
+    #[test]
+    fn should_refuse_stored_recipients_with_a_noncanonical_address() {
+        let mut noncanonical = vec![FORMAT_V1, 0, 2];
+        // A P2PKH with its tag as `0xFB 0x00 0x00`, whose last 2 hash
+        // bytes read as the flag `1` and the first byte of an amount.
+        noncanonical.extend_from_slice(&[0xFB, 0, 0]);
+        noncanonical.extend_from_slice(&[0x11; 18]);
+        noncanonical.extend_from_slice(&[1, 0]);
+        // The amount's other 7 bytes.
+        noncanonical.extend_from_slice(&[0, 0, 0, 0, 0, 0, 7]);
+        noncanonical.extend_from_slice(&PlatformAddress::P2sh([0x22; 20]).to_bytes());
+        noncanonical.push(0);
+
+        assert_eq!(
+            PlatformAddressRecipients::from_bytes(&noncanonical),
+            Err(PlatformAddressRecipientsDecodeError(
+                "noncanonical address encoding"
+            ))
+        );
     }
 
     /// The stored form of `recipients` written by hand, bypassing the
