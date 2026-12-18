@@ -382,17 +382,39 @@ mod tests {
     use super::*;
     use crate::runtime::runtime;
     use crate::test_fixtures::{
-        expect_balances, message, mock_sdk, noop_persister, p2pqkh_storing_persister, wallet_over,
+        expect_balances, message, noop_persister, p2pqkh_storing_persister, wallet_over,
         CountingResolver, HostSigner,
     };
     use dpp::version::PlatformVersion;
     use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
     use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
 
-    /// A platform-address wallet handle over a mock SDK whose account holds
-    /// no credits, and the call `transfer_typed` makes with `outputs`.
-    fn transfer_typed(outputs: &[PlatformAddressDestinationCreditFFI]) -> PlatformWalletFFIResult {
-        let manager = crate::test_fixtures::mock_manager();
+    /// A mock SDK on a network at protocol version `network`. A transfer asks
+    /// which version the network runs before it pays to an address, and a
+    /// mock SDK answers that only with a version a test gave it.
+    fn mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+        let sdk = crate::test_fixtures::mock_sdk();
+        sdk.mock_verified_protocol_version(network)
+            .expect("a mock SDK takes a verified version");
+        sdk
+    }
+
+    /// [`mock_sdk_on_network_at`] the latest protocol version.
+    fn mock_sdk() -> dash_sdk::Sdk {
+        mock_sdk_on_network_at(PlatformVersion::latest().protocol_version)
+    }
+
+    /// A platform-address wallet handle over a mock SDK, on a network at
+    /// protocol version `network`, whose account holds no credits, and the
+    /// call `transfer_typed` makes with `outputs`.
+    fn transfer_typed(
+        network: u32,
+        outputs: &[PlatformAddressDestinationCreditFFI],
+    ) -> PlatformWalletFFIResult {
+        let manager = crate::test_fixtures::mock_manager_over(
+            mock_sdk_on_network_at(network),
+            crate::test_fixtures::noop_persister(),
+        );
         let wallet = runtime().block_on(async {
             manager
                 .create_wallet_from_seed_bytes(
@@ -444,15 +466,17 @@ mod tests {
     /// marshalling and reaches the wallet's transfer builder: its AUTO input
     /// selection, which takes the outputs, asks Platform for the account's
     /// balances (and the mock SDK, holding no expectation, fails that
-    /// request). A P2PKH destination reaches it too: refusing it from
-    /// protocol version 16 is the protocol's job, not the export's. A
-    /// malformed destination never gets that far: the export refuses it.
+    /// request). A P2PKH destination reaches it too, on a network that still
+    /// credits one: refusing it from protocol version 16 is the wallet's
+    /// job, with the protocol's rule, not the export's. A malformed
+    /// destination never gets that far: the export refuses it.
     #[test]
     fn should_hand_a_p2pqkh_destination_to_the_transfer_builder() {
+        let since = PlatformAddress::P2pqkh([0; 32]).initial_protocol_version();
         let p2pqkh = PlatformAddress::P2pqkh([0x33; 32]).to_bytes();
         let p2pkh = PlatformAddress::P2pkh([0x11; 20]).to_bytes();
-        for destination in [&p2pqkh, &p2pkh] {
-            let result = transfer_typed(&[output(destination)]);
+        for (network, destination) in [(since, &p2pqkh), (since - 1, &p2pkh)] {
+            let result = transfer_typed(network, &[output(destination)]);
             assert_ne!(
                 result.code,
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
@@ -463,7 +487,7 @@ mod tests {
 
         let mut padded = p2pqkh.clone();
         padded.push(0);
-        let result = transfer_typed(&[output(&padded)]);
+        let result = transfer_typed(since, &[output(&padded)]);
         assert_eq!(
             result.code,
             PlatformWalletFFIResultCode::ErrorInvalidParameter
@@ -720,6 +744,8 @@ mod tests {
             .with_version(PlatformVersion::get(since - 1).expect("the version before"))
             .build()
             .expect("mock sdk");
+        sdk.mock_verified_protocol_version(since - 1)
+            .expect("a mock SDK takes a verified version");
         let wallet = wallet_over(sdk, p2pqkh_storing_persister());
         assert!(!wallet.p2pqkh_addresses().is_empty());
 

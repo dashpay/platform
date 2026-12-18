@@ -923,39 +923,93 @@ async fn should_refuse_a_transfer_that_names_a_post_quantum_address_until_the_ne
     }
 }
 
+/// An SDK pinned below the version of the post-quantum addresses, on a network that runs it.
+fn mock_sdk_pinned_before_the_type_on_network_at(network: u32) -> dash_sdk::Sdk {
+    let before = POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1;
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Testnet)
+        .with_version(PlatformVersion::get(before).expect("a known version"))
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(network)
+        .expect("a mock SDK takes a verified version");
+    sdk
+}
+
 /// From the protocol version that credits the post-quantum address types alone, a transfer to
-/// a `P2pkh` or `P2sh` address is refused before anything is asked or built, with the consensus
-/// error a node gives it, and as not sent.
+/// a `P2pkh` or `P2sh` address is refused before anything is built, with the consensus error a
+/// node gives it, and as not sent. The network's version decides, whatever this SDK's own is:
+/// one that has learned it, one that has not yet, and one pinned below it.
 #[tokio::test]
 async fn should_refuse_a_transfer_to_an_address_type_no_longer_credited_as_not_sent() {
     let since = POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
+    type SdkOnNetworkAt = fn(u32) -> dash_sdk::Sdk;
+    let sdks: [(&str, SdkOnNetworkAt); 3] = [
+        (
+            "pinned at the latest version",
+            pinned_mock_sdk_on_network_at,
+        ),
+        ("cold", cold_mock_sdk_on_network_at),
+        (
+            "pinned before the type",
+            mock_sdk_pinned_before_the_type_on_network_at,
+        ),
+    ];
     for destination in [p2pkh(0xEE), PlatformAddress::P2sh([0xEE; 20])] {
-        for input_selection in [
-            InputSelection::Auto,
-            InputSelection::Explicit([(p2pkh(1), DASH)].into()),
-        ] {
-            let (platform, _) = wallet_on(|_| pinned_mock_sdk_on_network_at(since)).await;
-            let error = platform
-                .transfer(
-                    0,
-                    input_selection,
-                    [(destination, DASH)].into(),
-                    vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
-                    None,
-                    &SignsP2pqkhOnly,
-                )
-                .await
-                .expect_err("the address type is not credited");
-            assert!(
-                matches!(
-                    error.consensus_error(),
-                    Some(ConsensusError::BasicError(
-                        BasicError::DeprecatedPlatformAddressTypeError(refused)
-                    )) if refused.address() == &destination
-                ),
-                "{destination}: {error:?}"
-            );
-            assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        let input_selections: [fn() -> InputSelection; 3] = [
+            || InputSelection::Auto,
+            || InputSelection::Explicit([(p2pkh(1), DASH)].into()),
+            || InputSelection::ExplicitWithNonces([(p2pkh(1), (1, DASH))].into()),
+        ];
+        for input_selection in input_selections {
+            for (sdk_case, sdk_on) in sdks {
+                // Before the network has the type, the same transfer is not refused for its
+                // destination.
+                let (earlier, _) = wallet_on(|_| cold_mock_sdk_on_network_at(since - 1)).await;
+                let error = earlier
+                    .transfer(
+                        0,
+                        input_selection(),
+                        [(destination, DASH)].into(),
+                        vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+                        None,
+                        &SignsP2pqkhOnly,
+                    )
+                    .await
+                    .expect_err("the mock SDK completes no transfer");
+                assert!(
+                    !matches!(
+                        error.consensus_error(),
+                        Some(ConsensusError::BasicError(
+                            BasicError::DeprecatedPlatformAddressTypeError(_)
+                        ))
+                    ),
+                    "{destination} before the type: {error:?}"
+                );
+
+                let (platform, _) = wallet_on(|_| sdk_on(since)).await;
+                let error = platform
+                    .transfer(
+                        0,
+                        input_selection(),
+                        [(destination, DASH)].into(),
+                        vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+                        None,
+                        &SignsP2pqkhOnly,
+                    )
+                    .await
+                    .expect_err("the address type is not credited");
+                assert!(
+                    matches!(
+                        error.consensus_error(),
+                        Some(ConsensusError::BasicError(
+                            BasicError::DeprecatedPlatformAddressTypeError(refused)
+                        )) if refused.address() == &destination
+                    ),
+                    "{destination}, an SDK {sdk_case}: {error:?}"
+                );
+                assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+            }
         }
     }
 }

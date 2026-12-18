@@ -612,6 +612,9 @@ async fn should_not_send_a_spend_of_a_wallet_removed_while_the_host_signs() {
         (0, true, true),
     ] {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        // A transfer asks which version the network runs before it pays to an address.
+        sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .expect("a mock SDK takes a verified version");
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
