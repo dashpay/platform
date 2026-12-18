@@ -1791,7 +1791,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
 /// the fee (input 0, the lowest in address order, in which P2PKH addresses
 /// sort before P2PQKH ones), the addresses above it join, those that add the
 /// most after their own bytes are paid for first, and the set that shields
-/// the most is kept: never less than the P2PKH addresses alone would. `fee_reserve_credits` is what that set leaves on input
+/// the most among those tried is kept: never less than the P2PKH addresses
+/// alone would. `fee_reserve_credits` is what that set leaves on input
 /// 0: the shared fee reserve and, from protocol version 16, the archive fee
 /// of the whole transition, which a P2PQKH witness of about 5.3 kB raises.
 /// No seed is read, nothing is signed and no DAPI request for balances is

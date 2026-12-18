@@ -142,7 +142,7 @@ pub struct ShieldedShieldPreflight {
     pub account_balance_credits: Credits,
     /// Sum of the candidate set the plan shields from: the lexicographically
     /// earliest representable one, or, where the protocol version charges for
-    /// a transition's bytes, the one that shields the most.
+    /// a transition's bytes, the one that shields the most among the sets tried.
     pub usable_balance_credits: Credits,
     /// Balance retained on input 0 for the transition fee: the versioned
     /// [`shield_fee_reserve_credits`] value the plan was computed with, and,

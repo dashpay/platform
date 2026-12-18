@@ -343,7 +343,7 @@ impl PlatformWallet {
     /// answer is that of [`Self::shielded_shield_preflight`].
     ///
     /// Where the protocol version charges for a transition's bytes the plan is the one that
-    /// shields the most (see [`plan_shield_inputs_paying_for_bytes`]), and
+    /// shields the most among the sets tried (see [`plan_shield_inputs_paying_for_bytes`]), and
     /// `fee_reserve_credits` includes the archive fee of the shield from all its inputs. The
     /// maximum it reports is the amount the shield then executes with.
     ///

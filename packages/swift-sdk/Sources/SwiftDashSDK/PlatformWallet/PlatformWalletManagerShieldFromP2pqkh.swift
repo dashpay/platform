@@ -18,7 +18,7 @@ extension PlatformWalletManager {
     /// Rust tries every address as the one that pays the fee (the lowest in
     /// address order, where P2PKH addresses come before P2PQKH ones), lets the
     /// addresses above it join, those that add the most after their own bytes
-    /// are paid for first, and keeps the set that shields the most: counting
+    /// are paid for first, and keeps the set that shields the most among those tried: counting
     /// the P2PQKH addresses never shields less than the P2PKH ones alone.
     /// `feeReserveCredits` is what that set leaves on the paying address: the
     /// shared fee reserve and, from protocol version 16, the archive fee of
