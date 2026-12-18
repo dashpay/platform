@@ -13,12 +13,14 @@
 //! hosts ask it through `IdentityWallet::check_keys_can_be_disabled` to offer
 //! only the keys it allows.
 
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::key_disable_rule::{
     check_keys_can_be_disabled as dpp_check_keys_can_be_disabled, LastAuthenticationKeyError,
 };
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::version::feature_initial_protocol_versions::EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION;
 use dpp::version::PlatformVersion;
 
 /// Disabling `key_id` would leave the identity without an enabled key of
@@ -71,13 +73,16 @@ fn can_sign_withdrawals_and_transfers(key: &IdentityPublicKey, protocol_version:
 /// `disable_public_keys` is one this wallet lets through: DIP-11 first (see
 /// [`dpp_check_keys_can_be_disabled`] for what counts as a valid
 /// authentication key), then the last enabled TRANSFER key able to sign. A
-/// TRANSFER key the identity holds counts as remaining when it can sign at
-/// `platform_version`, or at `verified_network_version` when a verified answer
-/// showed the network newer; one added in the same update only at
-/// `platform_version`. One disabled is protected whenever its type signs at
-/// some version, since the identity may come from a network newer than
-/// `platform_version` (an SDK pinned below it, or not yet told the network's
-/// version); one that never signs is not: disabling it costs no ability.
+/// TRANSFER key counts as remaining only when no emergency switch stops its
+/// type, as `stopped_key_types` (the SDK's last read of the switches) says, and
+/// it can sign at `platform_version`; one the identity holds also counts when it
+/// can sign at `verified_network_version`, a verified answer showing the network
+/// newer, but only from the protocol version that brought the switches: below
+/// it the SDK cannot read whether a switch stops the type. One disabled is
+/// protected whenever its type signs at some version, since the identity may
+/// come from a network newer than `platform_version` (an SDK pinned below it, or
+/// not yet told the network's version); one that never signs is not: disabling
+/// it costs no ability.
 ///
 /// No clock, exactly like dpp's identity update builder: an authentication
 /// key with any expiry does not count as remaining. So for the same keys, the
@@ -87,6 +92,7 @@ pub fn check_keys_can_be_disabled(
     add_public_keys: &[IdentityPublicKey],
     disable_public_keys: &[KeyID],
     verified_network_version: Option<u32>,
+    stopped_key_types: &StoppedKeyTypes,
     platform_version: &PlatformVersion,
 ) -> Result<(), KeyDisableRefusal> {
     dpp_check_keys_can_be_disabled(
@@ -97,9 +103,17 @@ pub fn check_keys_can_be_disabled(
         platform_version,
     )?;
 
-    let held_keys_version = verified_network_version
-        .unwrap_or_default()
-        .max(platform_version.protocol_version);
+    // Only an SDK at the version that brought the emergency switches reads them; below it, a
+    // switch that stops a type a later version brought cannot be seen, so a held key counts
+    // at the network's verified version only from there.
+    let held_keys_version =
+        if platform_version.protocol_version >= EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION {
+            verified_network_version
+                .unwrap_or_default()
+                .max(platform_version.protocol_version)
+        } else {
+            platform_version.protocol_version
+        };
     for key_id in disable_public_keys {
         let Some(key) = identity.public_keys().get(key_id) else {
             continue;
@@ -125,6 +139,7 @@ pub fn check_keys_can_be_disabled(
                 remaining.purpose() == purpose
                     && remaining.disabled_at().is_none()
                     && can_sign_withdrawals_and_transfers(remaining, protocol_version)
+                    && !stopped_key_types.contains(remaining.key_type())
             });
         if !another_remains {
             return Err(LastEnabledKeyError {
@@ -186,6 +201,7 @@ mod tests {
                 &[],
                 &[3],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
@@ -204,6 +220,7 @@ mod tests {
                 &[],
                 &[3],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Ok(())
@@ -215,6 +232,7 @@ mod tests {
                 &[second],
                 &[3],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Ok(())
@@ -231,6 +249,7 @@ mod tests {
                 &[],
                 &[3],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
@@ -243,6 +262,7 @@ mod tests {
                 &[],
                 &[3, 4],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
@@ -281,6 +301,7 @@ mod tests {
                     &[],
                     &[3],
                     None,
+                    &StoppedKeyTypes::none(),
                     PlatformVersion::latest()
                 ),
                 refused,
@@ -292,6 +313,7 @@ mod tests {
                     &[unusable],
                     &[3],
                     None,
+                    &StoppedKeyTypes::none(),
                     PlatformVersion::latest()
                 ),
                 refused,
@@ -323,6 +345,7 @@ mod tests {
                         &[],
                         &[3],
                         None,
+                        &StoppedKeyTypes::none(),
                         platform_version
                     ),
                     expected,
@@ -334,6 +357,7 @@ mod tests {
                         std::slice::from_ref(&candidate),
                         &[3],
                         None,
+                        &StoppedKeyTypes::none(),
                         platform_version
                     ),
                     expected,
@@ -364,6 +388,7 @@ mod tests {
                     &[],
                     &[3],
                     None,
+                    &StoppedKeyTypes::none(),
                     PlatformVersion::get(version).unwrap()
                 ),
                 refused,
@@ -372,11 +397,12 @@ mod tests {
         }
     }
 
-    /// A TRANSFER key the identity holds replaces a disabled one when the network's verified
-    /// version activates its type, even on an SDK pinned below that version. Unverified, or
-    /// added in the same update, it counts only from the version judged by.
+    /// An SDK pinned below protocol version 16 cannot read the emergency switches, so it
+    /// cannot tell whether a switch stops a held TRANSFER key of a type version 16 brings: such
+    /// a key does not replace a disabled one, whatever version the network verified. Added in
+    /// the same update, it counts only from the version judged by.
     #[test]
-    fn should_count_a_held_transfer_key_at_the_verified_network_version() {
+    fn should_not_count_a_held_transfer_key_whose_switch_a_pinned_sdk_cannot_read() {
         let refused = Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
             key_id: 3,
             purpose: Purpose::TRANSFER,
@@ -384,14 +410,17 @@ mod tests {
         let post_quantum = |id| transfer_key(id, KeyType::ML_DSA_65, SecurityLevel::CRITICAL);
         let pinned = PlatformVersion::get(15).unwrap();
         let both_held = identity_with(vec![post_quantum(3), post_quantum(4)]);
-        for (verified, expected) in [
-            (Some(16), Ok(())),
-            (Some(15), refused.clone()),
-            (None, refused.clone()),
-        ] {
+        for verified in [Some(16), Some(15), None] {
             assert_eq!(
-                check_keys_can_be_disabled(&both_held, &[], &[3], verified, pinned),
-                expected,
+                check_keys_can_be_disabled(
+                    &both_held,
+                    &[],
+                    &[3],
+                    verified,
+                    &StoppedKeyTypes::none(),
+                    pinned
+                ),
+                refused,
                 "held replacement, verified network version {verified:?}"
             );
         }
@@ -401,11 +430,48 @@ mod tests {
                 &[post_quantum(4)],
                 &[3],
                 Some(16),
+                &StoppedKeyTypes::none(),
                 pinned
             ),
             refused,
             "added replacement on a verified version 16 network"
         );
+    }
+
+    /// A TRANSFER key of a type an emergency switch stops cannot sign a credit transfer, so it
+    /// replaces no disabled key, held or added; once the switch is off again, it does.
+    #[test]
+    fn should_not_count_a_transfer_key_of_a_stopped_type() {
+        let refused = Err(KeyDisableRefusal::LastEnabledKey(LastEnabledKeyError {
+            key_id: 3,
+            purpose: Purpose::TRANSFER,
+        }));
+        let post_quantum = transfer_key(4, KeyType::ML_DSA_65, SecurityLevel::CRITICAL);
+        let version = PlatformVersion::get(16).unwrap();
+        let stopped = StoppedKeyTypes::new([KeyType::ML_DSA_65]);
+        let mixed = identity_with(vec![post_quantum.clone()]);
+        for (stopped_key_types, expected) in [
+            (&stopped, refused.clone()),
+            (&StoppedKeyTypes::none(), Ok(())),
+        ] {
+            assert_eq!(
+                check_keys_can_be_disabled(&mixed, &[], &[3], Some(16), stopped_key_types, version),
+                expected,
+                "held, stopped: {stopped_key_types:?}"
+            );
+            assert_eq!(
+                check_keys_can_be_disabled(
+                    &identity_with(vec![]),
+                    std::slice::from_ref(&post_quantum),
+                    &[3],
+                    Some(16),
+                    stopped_key_types,
+                    version
+                ),
+                expected,
+                "added, stopped: {stopped_key_types:?}"
+            );
+        }
     }
 
     #[test]
@@ -417,6 +483,7 @@ mod tests {
                 &[],
                 &[3],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
@@ -432,6 +499,7 @@ mod tests {
                 &[],
                 &[3],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Ok(())
@@ -444,6 +512,7 @@ mod tests {
                 &[],
                 &[3],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastEnabledKey(_))
@@ -461,6 +530,7 @@ mod tests {
                 &[],
                 &[3],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Ok(())
@@ -475,6 +545,7 @@ mod tests {
             &[],
             &[3],
             None,
+            &StoppedKeyTypes::none(),
             PlatformVersion::latest(),
         )
         .expect_err("an unusable key does not replace the last one that can sign");
@@ -493,6 +564,7 @@ mod tests {
                 &[],
                 &[1],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Err(KeyDisableRefusal::LastAuthenticationKey(
@@ -513,6 +585,7 @@ mod tests {
                 &[],
                 &[5],
                 None,
+                &StoppedKeyTypes::none(),
                 PlatformVersion::latest()
             ),
             Ok(())
