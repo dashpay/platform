@@ -11,6 +11,21 @@
  * at the type level only. The encoding rules of `types.ts` apply: bytes are
  * lowercase hex, 64-bit quantities are decimal strings.
  *
+ * Arguments are declared so that native can check what it was given. React
+ * Native does not type-check arguments, and on iOS a typed object argument is
+ * read through a generated accessor that crashes on a value that is not an
+ * object and turns a missing or wrong-typed number into 0 or 1. So:
+ *
+ * - An object argument is an untyped object here (`UnsafeObject`: an
+ *   `NSDictionary` on iOS, a `ReadableMap` on Android). Its fields are the
+ *   ones of the public type named in the method's doc comment in `index.ts`,
+ *   and the native side reads and type-checks each one itself.
+ * - A required number is declared nullable (`NSNumber` on iOS, `Double` on
+ *   Android). `null` is not a value of it: native refuses it.
+ *
+ * A value of the wrong type, a missing required field and `null` for a
+ * required number all reject as a `bridge` error.
+ *
  * Every promise rejects with code `NATIVE_ERROR_CODE` (`errors.ts`) and
  * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,
  * `delivery`, `retryable` and `message` (see `DashSdkErrorInfo` in
@@ -18,27 +33,6 @@
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
-
-/** Plain shape of `OpenManagerOptions`. */
-export type NativeOpenManagerOptions = {
-  network: string;
-  contextProvider?: string;
-  iosStorePath?: string;
-  androidKeySecurityPolicy?: string;
-};
-
-/** Plain shape of `CreateWalletOptions`. */
-export type NativeCreateWalletOptions = {
-  mnemonic: string;
-  name?: string;
-  birthHeight?: number;
-};
-
-/** Plain shape of `DiscoverIdentitiesOptions`. */
-export type NativeDiscoverIdentitiesOptions = {
-  startIndex?: number;
-  gapLimit?: number;
-};
 
 /** Plain shape of `DpnsSearchResult`. */
 export type NativeDpnsSearchResult = {
@@ -101,13 +95,6 @@ export type NativeShieldedTipReview = {
   unresolved: boolean;
 };
 
-/** Plain shape of `ShieldedTipSource`: `kind` is `identity` (with `identityId`) or `account` (with `account`). */
-export type NativeShieldedTipSource = {
-  kind: string;
-  identityId?: string;
-  account?: number;
-};
-
 /** Plain shape of `ShieldedIdentityBalance`: `kind` is `unverified`, `unavailable` (with `account`) or `available` (with `account` and `credits`). */
 export type NativeShieldedIdentityBalance = {
   kind: string;
@@ -129,59 +116,6 @@ export type NativeShieldedActivityEntry = {
   identityId: string | null;
   counterparty: string | null;
   memo: string | null;
-};
-
-/** Plain shape of `SendShieldedTipArgs`. */
-export type NativeSendShieldedTipArgs = {
-  walletId: string;
-  source: NativeShieldedTipSource;
-  username: string;
-  expectedRecipient: NativeShieldedTipRecipient;
-  contactIdentityId?: string;
-  amount: string;
-  memo?: string;
-};
-
-/** Plain shape of `ShieldedTransferArgs`. */
-export type NativeShieldedTransferArgs = {
-  walletId: string;
-  account: number;
-  recipient: string;
-  amount: string;
-  memo?: string;
-};
-
-/** Plain shape of `ShieldFromPlatformAddressArgs`. */
-export type NativeShieldFromPlatformAddressArgs = {
-  walletId: string;
-  shieldedAccount: number;
-  paymentAccount: number;
-  amount: string;
-};
-
-/** Plain shape of `ShieldFromIdentityArgs`. */
-export type NativeShieldFromIdentityArgs = {
-  walletId: string;
-  shieldedAccount: number;
-  identityId: string;
-  amount: string;
-};
-
-/** Plain shape of `SendContactRequestArgs`. */
-export type NativeSendContactRequestArgs = {
-  senderId: string;
-  recipientId: string;
-  accountLabel?: string;
-  autoAcceptProof?: string;
-};
-
-/** Plain shape of `SendPrivateContactRequestArgs`. */
-export type NativeSendPrivateContactRequestArgs = {
-  account: number;
-  senderId: string;
-  recipientId: string;
-  accountLabel?: string;
-  autoAcceptProof?: string;
 };
 
 /** Plain shape of `ContactLists`. */
@@ -239,17 +173,17 @@ export interface Spec extends TurboModule {
   readonly onEvent: CodegenTypes.EventEmitter<NativeEvent>;
 
   // Setup
-  openManager(options: NativeOpenManagerOptions): Promise<string>;
+  openManager(options: CodegenTypes.UnsafeObject): Promise<string>;
   closeManager(managerId: string): Promise<void>;
   configureShielded(managerId: string, dbPath: string): Promise<void>;
   loadWallets(managerId: string): Promise<Array<string>>;
-  createWallet(managerId: string, options: NativeCreateWalletOptions): Promise<string>;
+  createWallet(managerId: string, options: CodegenTypes.UnsafeObject): Promise<string>;
   deleteWallet(managerId: string, walletId: string): Promise<void>;
   walletIdentityIds(managerId: string, walletId: string): Promise<Array<string>>;
   discoverIdentities(
     managerId: string,
     walletId: string,
-    options: NativeDiscoverIdentitiesOptions,
+    options: CodegenTypes.UnsafeObject,
   ): Promise<Array<string>>;
 
   // Names
@@ -258,7 +192,7 @@ export interface Spec extends TurboModule {
     managerId: string,
     walletId: string,
     prefix: string,
-    limit: number,
+    limit: number | null,
   ): Promise<Array<NativeDpnsSearchResult>>;
 
   // Profiles
@@ -280,7 +214,7 @@ export interface Spec extends TurboModule {
   syncShieldedNow(managerId: string): Promise<void>;
   shieldedBalance(managerId: string, walletId: string): Promise<NativeShieldedBalanceUpdate | null>;
   shieldedActivity(managerId: string, walletId: string): Promise<Array<NativeShieldedActivityEntry>>;
-  shieldedDefaultAddress(managerId: string, walletId: string, account: number): Promise<string | null>;
+  shieldedDefaultAddress(managerId: string, walletId: string, account: number | null): Promise<string | null>;
   prepareShieldedIdentityAddress(managerId: string, walletId: string, identityId: string): Promise<string>;
   shieldedIdentityBalance(
     managerId: string,
@@ -294,10 +228,10 @@ export interface Spec extends TurboModule {
     username: string,
     contactIdentityId: string | null,
   ): Promise<NativeShieldedTipReview>;
-  sendShieldedTip(managerId: string, args: NativeSendShieldedTipArgs): Promise<void>;
-  shieldedTransfer(managerId: string, args: NativeShieldedTransferArgs): Promise<void>;
-  shieldFromPlatformAddress(managerId: string, args: NativeShieldFromPlatformAddressArgs): Promise<void>;
-  shieldFromIdentity(managerId: string, args: NativeShieldFromIdentityArgs): Promise<string>;
+  sendShieldedTip(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldedTransfer(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldFromPlatformAddress(managerId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
+  shieldFromIdentity(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
 
   // DashPay sync
   startDashPaySync(managerId: string): Promise<void>;
@@ -306,11 +240,11 @@ export interface Spec extends TurboModule {
   dashPaySyncNow(managerId: string): Promise<NativeDashPaySyncSummary>;
 
   // Contacts
-  sendContactRequest(managerId: string, walletId: string, args: NativeSendContactRequestArgs): Promise<void>;
+  sendContactRequest(managerId: string, walletId: string, args: CodegenTypes.UnsafeObject): Promise<void>;
   sendPrivateContactRequest(
     managerId: string,
     walletId: string,
-    args: NativeSendPrivateContactRequestArgs,
+    args: CodegenTypes.UnsafeObject,
   ): Promise<void>;
   syncContactRequests(managerId: string, walletId: string): Promise<void>;
   syncPrivateContactRequests(
@@ -324,7 +258,7 @@ export interface Spec extends TurboModule {
     walletId: string,
     ourIdentityId: string,
     senderIdentityId: string,
-    account: number,
+    account: number | null,
   ): Promise<void>;
   privateContact(
     managerId: string,
