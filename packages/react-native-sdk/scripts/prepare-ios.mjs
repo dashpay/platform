@@ -82,7 +82,13 @@ async function download(url) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-function requireSourcesBuiltAt(repoRoot, commit, sourcesPath) {
+/**
+ * Throws unless the folder at `sourcesPath` holds exactly the files `commit`
+ * has there. The whole folder is copied into the package and compiled, so a
+ * changed tracked file and a file git does not track (ignored or not) are
+ * both refused.
+ */
+export function requireSourcesBuiltAt(repoRoot, commit, sourcesPath) {
   try {
     execFileSync('git', ['-C', repoRoot, 'diff', '--quiet', commit, '--', sourcesPath], { stdio: 'ignore' });
   } catch (error) {
@@ -95,6 +101,19 @@ function requireSourcesBuiltAt(repoRoot, commit, sourcesPath) {
     throw new Error(
       `could not compare ${sourcesPath} with ${commit} (git exited with ${error.status}). `
       + 'Fetch the release tag so the commit is present, or build DashSDKFFI.xcframework locally.',
+    );
+  }
+  // `git diff` compares tracked files only. Without --exclude-standard,
+  // `ls-files --others` lists every file git does not track, ignored ones too.
+  const untracked = execFileSync(
+    'git',
+    ['-C', repoRoot, 'ls-files', '--others', '-z', '--', sourcesPath],
+    { encoding: 'utf8' },
+  ).split('\0').filter((name) => name !== '');
+  if (untracked.length > 0) {
+    throw new Error(
+      `${sourcesPath} holds files that are not in the revision the release's xcframework was built from `
+      + `(${commit}): ${untracked.join(', ')}. Remove them, or build DashSDKFFI.xcframework locally.`,
     );
   }
 }

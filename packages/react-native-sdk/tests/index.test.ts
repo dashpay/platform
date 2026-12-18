@@ -133,6 +133,22 @@ const cases: ForwardCase[] = [
       accounts: [{ account: 0, spendableCredits: '9007199254740993', established: true, lastScannedIndex: '12', source: 'scannedThisSession' }],
     },
   }),
+  forward('shieldedActivity', [M, W], 'shieldedActivity', [M, W], [
+    {
+      account: 0,
+      entryId: 'ab'.repeat(32),
+      kind: 3,
+      direction: 1,
+      status: 0,
+      amount: '9007199254740993',
+      fee: '1200000',
+      blockHeight: null,
+      createdAtMs: '1797600000000',
+      identityId: null,
+      counterparty: ADDR,
+      memo: null,
+    },
+  ]),
   forward('shieldedDefaultAddress', [M, W, 0], 'shieldedDefaultAddress', [M, W, 0], ADDR),
   forward('prepareShieldedIdentityAddress', [M, W, I], 'prepareShieldedIdentityAddress', [M, W, I], ADDR),
   forward('shieldedIdentityBalance', [M, W, I], 'shieldedIdentityBalance', [M, W, I], {

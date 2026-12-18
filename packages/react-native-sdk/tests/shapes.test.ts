@@ -7,6 +7,7 @@ import type {
   NativePrivateContactInfo,
   NativePrivateContactSyncReport,
   NativeSendShieldedTipArgs,
+  NativeShieldedActivityEntry,
   NativeShieldedBalanceUpdate,
   NativeShieldedIdentityBalance,
   NativeShieldedTipReview,
@@ -20,6 +21,7 @@ import type {
   PrivateContactInfo,
   PrivateContactSyncReport,
   SendShieldedTipArgs,
+  ShieldedActivityEntry,
   ShieldedBalanceUpdate,
   ShieldedIdentityBalance,
   ShieldedTipReview,
@@ -46,7 +48,8 @@ describe('native shapes', () => {
       Fits<ContactLists, NativeContactLists>,
       Fits<PrivateContactInfo, NativePrivateContactInfo>,
       Fits<PrivateContactSyncReport, NativePrivateContactSyncReport>,
-    ] = [true, true, true, true, true, true, true, true, true];
+      Fits<ShieldedActivityEntry, NativeShieldedActivityEntry>,
+    ] = [true, true, true, true, true, true, true, true, true, true];
 
     expect(checks.every(Boolean)).toBe(true);
   });

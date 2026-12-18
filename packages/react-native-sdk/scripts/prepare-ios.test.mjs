@@ -1,13 +1,18 @@
 // Unit tests of the checks in prepare-ios.mjs. No network: the download and
 // extraction steps are not run here. Run with `node --test`.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
   parseBuiltCommit,
   releaseAssetNames,
   releaseAssetUrl,
+  requireSourcesBuiltAt,
   verifyChecksum,
 } from './prepare-ios.mjs';
 
@@ -47,5 +52,56 @@ describe('prepare-ios', () => {
     assert.equal(parseBuiltCommit(`${commit}\n`), commit);
     assert.throws(() => parseBuiltCommit('--upload-pack=touch /tmp/x'), /not a commit hash/);
     assert.throws(() => parseBuiltCommit(commit.slice(0, 12)), /not a commit hash/);
+  });
+});
+
+/** A throwaway repository with one committed Swift file; returns its root and that commit. */
+function sourcesRepository() {
+  const root = mkdtempSync(path.join(tmpdir(), 'dash-rn-sdk-prepare-test-'));
+  const git = (...args) => execFileSync(
+    'git',
+    ['-C', root, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  git('init', '--quiet');
+  mkdirSync(path.join(root, 'Sources'));
+  writeFileSync(path.join(root, 'Sources', 'A.swift'), 'let a = 1\n');
+  writeFileSync(path.join(root, '.gitignore'), '*.generated.swift\n');
+  git('add', 'Sources/A.swift', '.gitignore');
+  git('commit', '--quiet', '-m', 'sources');
+  return { root, commit: git('rev-parse', 'HEAD').trim() };
+}
+
+describe('prepare-ios source comparison', () => {
+  it('should accept sources that are exactly the built revision', () => {
+    const { root, commit } = sourcesRepository();
+    try {
+      requireSourcesBuiltAt(root, commit, 'Sources');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('should refuse a tracked file that changed since the built revision', () => {
+    const { root, commit } = sourcesRepository();
+    try {
+      writeFileSync(path.join(root, 'Sources', 'A.swift'), 'let a = 2\n');
+      assert.throws(() => requireSourcesBuiltAt(root, commit, 'Sources'), /differs from the revision/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('should refuse a file git does not track, ignored or not', () => {
+    const { root, commit } = sourcesRepository();
+    try {
+      writeFileSync(path.join(root, 'Sources', 'Extra.swift'), 'let b = 1\n');
+      assert.throws(() => requireSourcesBuiltAt(root, commit, 'Sources'), /Sources\/Extra\.swift/);
+      rmSync(path.join(root, 'Sources', 'Extra.swift'));
+      writeFileSync(path.join(root, 'Sources', 'B.generated.swift'), 'let c = 1\n');
+      assert.throws(() => requireSourcesBuiltAt(root, commit, 'Sources'), /Sources\/B\.generated\.swift/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

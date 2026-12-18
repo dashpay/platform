@@ -114,6 +114,22 @@ export type NativeShieldedIdentityBalance = {
   credits?: string;
 };
 
+/** Plain shape of `ShieldedActivityEntry`. */
+export type NativeShieldedActivityEntry = {
+  account: number;
+  entryId: string;
+  kind: number;
+  direction: number;
+  status: number;
+  amount: string;
+  fee: string | null;
+  blockHeight: string | null;
+  createdAtMs: string;
+  identityId: string | null;
+  counterparty: string | null;
+  memo: string | null;
+};
+
 /** Plain shape of `SendShieldedTipArgs`. */
 export type NativeSendShieldedTipArgs = {
   walletId: string;
@@ -255,6 +271,7 @@ export interface Spec extends TurboModule {
   setShieldedSyncInterval(managerId: string, seconds: string): Promise<void>;
   syncShieldedNow(managerId: string): Promise<void>;
   shieldedBalance(managerId: string, walletId: string): Promise<NativeShieldedBalanceUpdate | null>;
+  shieldedActivity(managerId: string, walletId: string): Promise<Array<NativeShieldedActivityEntry>>;
   shieldedDefaultAddress(managerId: string, walletId: string, account: number): Promise<string | null>;
   prepareShieldedIdentityAddress(managerId: string, walletId: string, identityId: string): Promise<string>;
   shieldedIdentityBalance(

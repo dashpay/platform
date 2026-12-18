@@ -35,6 +35,7 @@ import type {
   SendContactRequestArgs,
   SendPrivateContactRequestArgs,
   SendShieldedTipArgs,
+  ShieldedActivityEntry,
   ShieldedAddress,
   ShieldedBalanceUpdate,
   ShieldedIdentityBalance,
@@ -303,6 +304,19 @@ export function shieldedBalance(managerId: ManagerId, walletId: WalletId): Promi
 }
 
 /**
+ * Every shielded activity entry the SDK has stored for the wallet, in no
+ * particular order. A payment is stored as pending before it is broadcast and
+ * the same entry later becomes confirmed, failed or unknown, so read this
+ * after a sync to learn what became of an earlier payment. This reads the
+ * SDK's own store and makes no network request.
+ * iOS: the `PersistentShieldedActivity` rows of the wallet.
+ * Android: `ShieldedDao.observeActivityByWallet(walletId)`, its current value.
+ */
+export function shieldedActivity(managerId: ManagerId, walletId: WalletId): Promise<ShieldedActivityEntry[]> {
+  return call(() => NativeDashSdk.shieldedActivity(managerId, walletId) as Promise<ShieldedActivityEntry[]>);
+}
+
+/**
  * The default 43-byte address of one of the wallet's shielded accounts, or
  * `null` when the account is not bound. `shieldedDefaultAddress(walletId, account)` in both SDKs.
  */
@@ -384,7 +398,10 @@ export function reviewShieldedTip(
  * The SDK resolves the name again and refuses if the recipient changed.
  * A rejection with `delivery: 'maybeSent'` (for example
  * `shieldedSpendUnconfirmed`) means the tip may still execute: never send it
- * again. Reads the stored mnemonic.
+ * again. A rejection with wallet code 85 (`shieldedTipPending`) sent nothing,
+ * because an earlier payment to the recipient is unresolved and may be this
+ * same tip: the refusal ending does not mean that payment failed. Send again
+ * only once {@link shieldedActivity} shows it failed. Reads the stored mnemonic.
  * iOS: `sendShieldedTip(walletId:source:username:expectedRecipient:contactIdentityId:amount:memo:resolver:)`.
  * Android: `sendShieldedTip(walletId, source, username, expectedRecipient, amount, memo, contactIdentityId)`.
  */

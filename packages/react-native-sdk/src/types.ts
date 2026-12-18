@@ -238,6 +238,59 @@ export type ShieldedIdentityBalance =
   | { kind: 'unavailable'; account: number }
   | { kind: 'available'; account: number; credits: Credits };
 
+/**
+ * One entry of a wallet's shielded activity: the record both SDKs keep of a
+ * shielded operation (a shield, a payment sent or received, a tip, a private
+ * contact request). The numbers are the ones Rust writes; this package does
+ * not rename them.
+ *
+ * A payment is recorded before it is broadcast, as pending, and the same
+ * entry (same `account` and `entryId`) later becomes confirmed, failed or
+ * unknown, so this is where the outcome of an earlier payment is read.
+ */
+export interface ShieldedActivityEntry {
+  /** The shielded account the entry belongs to. */
+  account: number;
+  /**
+   * 32 bytes. Unique per account, not per wallet: a transfer between two
+   * accounts of one wallet is one entry on each with the same id.
+   */
+  entryId: Hex;
+  /**
+   * Rust's `ShieldedActivityKind` tag: 0 shield, 1 shield from an asset lock,
+   * 2 received, 3 sent, 4 unshield, 5 withdrawal, 6 identity create,
+   * 7 shielded spend of a kind not known, 8 shield from an identity,
+   * 9 identity top-up, 10 token purchase, 11 token shielded transfer,
+   * 12 token unshield, 13 private document create, 14 private contact request.
+   */
+  kind: number;
+  /** 0 in, 1 out, 2 to the wallet itself. */
+  direction: number;
+  /** 0 pending, 1 confirmed, 2 failed, 3 unknown. */
+  status: number;
+  /**
+   * The principal, in credits. For kinds 11 and 12 it is in the token's
+   * smallest unit; for kinds 13 and 14 it is the fee, the same number as `fee`.
+   */
+  amount: UInt64String;
+  /** The fee in credits, or `null` when it is not known. */
+  fee: Credits | null;
+  /** `null` while pending, and for every entry rebuilt from a scan on a restored wallet. */
+  blockHeight: UInt64String | null;
+  /** When it was recorded, in milliseconds since the Unix epoch. `"0"` means unknown, never the epoch. */
+  createdAtMs: UInt64String;
+  /** The identity the kind concerns (created, debited or credited), or `null`. */
+  identityId: IdentityId | null;
+  /**
+   * The other party, or `null`: a 43-byte shielded address, a Platform
+   * address, a Core script, or a 32-byte id (the token for kinds 10 to 12, the
+   * data contract for 13, the recipient identity for 14).
+   */
+  counterparty: Hex | null;
+  /** The 36-byte memo, or `null`. */
+  memo: Hex | null;
+}
+
 /** Arguments of {@link sendShieldedTip}. */
 export interface SendShieldedTipArgs {
   walletId: WalletId;

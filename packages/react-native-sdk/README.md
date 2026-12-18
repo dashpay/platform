@@ -62,6 +62,10 @@ try {
 } catch (error) {
   if (isDashSdkError(error) && error.delivery === 'maybeSent') {
     // May still execute: show it as pending and never send it again.
+  } else if (isDashSdkError(error) && error.domain === 'wallet' && error.code === 85) {
+    // shieldedTipPending: this call sent nothing, because an earlier payment
+    // to this recipient is unresolved. It may be this same tip. Do not offer
+    // the tip again until shieldedActivity shows that payment failed.
   }
 }
 ```
@@ -147,9 +151,10 @@ while it is locked.
   block the UI on it.
 - A **wallet** is its 32-byte wallet id.
 - A **contact request** is the pair of identity ids it is between.
-- Signers and the mnemonic never cross the bridge. Both SDKs keep an encrypted
-  copy of the mnemonic (Keychain on iOS, Keystore-wrapped storage on Android)
-  and read it for signing. `deleteWallet` removes it.
+- The mnemonic crosses the bridge once, from JavaScript to native, in
+  `createWallet`. It never comes back: no call returns it. Both SDKs keep an
+  encrypted copy (Keychain on iOS, Keystore-wrapped storage on Android) and
+  read it for signing, and `deleteWallet` removes it. Signers stay native.
 
 ## Events
 
@@ -177,6 +182,13 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 
 A `maybeSent` payment may still execute: show it as pending and never send it
 again. The codes are the SDKs' own; this package does not map them.
+
+Wallet code 85 (`shieldedTipPending`) is a refusal with `notSent`: the call
+sent nothing because an earlier payment to the same recipient is unresolved,
+and that payment may be the same tip. Neither a finished sync nor the refusal
+going away says how it ended. `shieldedActivity` does: the entry of the earlier
+payment moves from pending (status 0) to confirmed (1) or failed (2). Offer the
+tip again only after it failed.
 
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection
@@ -217,7 +229,9 @@ The iOS pod compiles the SwiftDashSDK sources with the module glue and links
 A download is refused unless its SHA-256 equals the release's published
 checksum file, and unless the Swift sources being packed are the ones the
 release's xcframework was built from (its `commit.txt` asset): the Swift code
-and the library must come from the same revision. `--from-release` ignores a
+and the library must come from the same revision. That comparison covers the
+whole folder that is copied, so a file git does not track there, ignored or
+not, is refused too. `--from-release` ignores a
 local build. The packed package is about 107 MB.
 
 ## Development
