@@ -242,8 +242,12 @@ await sdk.tokens.transfer({
 `registerName` submits the preorder, waits for it, then submits the `domain`.
 
 ```typescript
+// An AUTHENTICATION key of level HIGH or CRITICAL. Documents cannot be signed with the
+// MASTER key (id 0).
+const signingKeyId = 1;
+
 const identity = await sdk.identities.fetch(identityId);
-const identityKey = identity.publicKeys[signingKeyIndex];
+const identityKey = identity.getPublicKeyById(signingKeyId);
 
 const result = await sdk.dpns.registerName({
   label: 'alice', // without .dash
