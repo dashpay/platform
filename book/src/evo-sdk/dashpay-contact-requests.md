@@ -4,9 +4,9 @@ DashPay contact requests are `contactRequest` documents in the DashPay data
 contract. The document links the sender identity to `toUserId` and carries the
 sender's DIP-15 contact payment public key encrypted for the recipient.
 
-The Evo SDK exposes the DIP-15 derivation primitive through
-`wallet.deriveDashpayContactKey`. Applications still need to encrypt the
-derived contact xpub before submitting the document.
+The Evo SDK derives the DIP-15 contact xpub with
+`wallet.deriveKeyFromSeedWithExtendedPath`. Applications still need to encrypt
+the derived contact xpub before submitting the document.
 
 ## Document fields
 
@@ -42,7 +42,8 @@ contract cannot catch the mistake: a request that encrypts the full 78 bytes
 is stored on chain, and the recipient's wallet then drops it.
 
 The sender derives the contact xpub from the sender identity, recipient
-identity, account, and address index. The sender then encrypts that xpub with an
+identity and account; the recipient pays the xpub's non-hardened children, one
+per payment. The sender then encrypts that xpub with an
 ECDH shared secret from the sender's identity encryption private key and the
 recipient's identity decryption public key.
 
@@ -82,26 +83,35 @@ recipe from the contract (`encrypted_properties()` in Rust).
 
 ```typescript
 import { wallet } from '@dashevo/evo-sdk';
+import dashcore from '@dashevo/dashcore-lib';
 
 const senderKeyIndex = 0;
 const recipientKeyIndex = 0;
-const addressIndex = 0;
 
-const contactKey = await wallet.deriveDashpayContactKey({
+const idHex = (base58Id: string): string =>
+  Buffer.from(dashcore.encoding.Base58.decode(base58Id)).toString('hex');
+
+// m / 9' / coin_type' / 15' / account' / sender id / recipient id
+// coin_type is 5 on mainnet and 1 on testnet. The two identity segments are
+// 256-bit and not hardened.
+const contactKey = await wallet.deriveKeyFromSeedWithExtendedPath({
   mnemonic: senderMnemonic,
   network: 'testnet',
-  senderIdentityId,
-  receiverIdentityId: recipientIdentityId,
-  account: 0,
-  addressIndex,
+  path: `m/9'/1'/15'/0'/0x${idHex(senderIdentityId)}/0x${idHex(recipientIdentityId)}`,
 });
 
 // contactKey.xpub is encrypted into contactRequest.encryptedPublicKey.
 ```
 
 `senderKeyIndex` and `recipientKeyIndex` identify the identity public keys used
-for ECDH. `addressIndex` is the DIP-15 child index used for contact payment key
-derivation and is independent from those identity key indexes.
+for ECDH.
+
+Do not encrypt the `xpub` of `wallet.deriveDashpayContactKey`. That call adds
+an `addressIndex` segment to the path, so its `xpub` is a payment key, one
+level below the contact xpub: a recipient that derives addresses from it pays
+addresses the sender's wallet does not watch. Its `address` and keys are the
+ones for payment number `addressIndex`, the same as child `addressIndex` of
+`contactKey.xpub`.
 
 ## Build the encrypted public key
 
@@ -266,7 +276,7 @@ encrypted to the recipient's secp256k1 DashPay key, is unchanged.
 
 ## Current SDK boundary
 
-`wallet.deriveDashpayContactKey` handles DIP-15 path derivation, and
+`wallet.deriveKeyFromSeedWithExtendedPath` derives the contact xpub, and
 `sdk.encryptedFor` encrypts and decrypts a property the contract declares
 `encryptedFor`, `encryptedPublicKey` among them, given the 69-byte compact xpub
 as the plaintext. Neither submits a DashPay document: an application combines

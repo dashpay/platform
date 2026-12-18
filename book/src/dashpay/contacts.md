@@ -11,8 +11,10 @@ planning the work.
 ## What a contact gives
 
 - **A new address for every payment.** No address is published and none is used twice, so
-  an observer of the Core chain cannot tell which payments belong to the two contacts, or
-  that they pay a name at all.
+  the payments cannot be found from the name's profile, and no two of them share an
+  address. This removes address reuse, not every link: Core transactions remain public, and
+  a later transaction that spends a contact payment together with other coins can tie them
+  together.
 - **Payments the receiver can attribute.** Each contact pays addresses only they were given,
   so the receiving wallet knows who paid.
 - **Optionally, a shielded address for one contact**, for payments that leave no trace.
@@ -108,17 +110,21 @@ the entries of the type.
 | Accept | `acceptContactRequest(_:signer:)` | `acceptContactRequest(request, ...)` |
 | Pay | `sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)` | `sendPayment(fromIdentityId, toContactIdentityId, amountDuffs, ...)` |
 | Get the next address only | `reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)` | |
-| Private requests | `sendPrivateContactRequest`, `syncPrivateContactRequests`, `acceptPrivateContactRequest` | The same names |
+| Private requests | `syncPrivateContactRequests` here; `sendPrivateContactRequest` and `acceptPrivateContactRequest` on `PlatformWalletManager` | `syncPrivateContactRequests` here; `sendPrivateContactRequest` and `acceptPrivateContactRequest` on `PlatformWalletManager` |
 
 Both SDKs keep contacts, their keys and the address indexes in the wallet's store and do
 the encryption in Rust. In Rust the calls are on the `platform-wallet` crate's identity
 wallet, over `dash_sdk::platform::dashpay`.
 
-The JavaScript SDK has the pieces and no contact flow: `wallet.deriveDashpayContactKey`
-derives the key, `sdk.encryptedFor` encrypts and decrypts the fields, `sdk.documents`
-writes and queries the documents, and `sdk.privateDocuments` seals and scans private
-requests. A JavaScript wallet that wants contacts keeps the contact list, the address
-indexes and the gap itself.
+The JavaScript SDK has the pieces and no contact flow: `wallet.deriveKeyFromSeedWithExtendedPath`
+derives the extended public key a request carries, at the path above,
+`sdk.encryptedFor` encrypts and decrypts the fields, `sdk.documents` writes and queries
+the documents, and `sdk.privateDocuments` seals and scans private requests. A JavaScript
+wallet that wants contacts keeps the contact list, the address indexes and the gap itself.
+
+`wallet.deriveDashpayContactKey` derives one payment key below that path (its
+`addressIndex` is the last segment). Its `xpub` is one level too deep for a request: a
+contact that derives addresses from it pays addresses the sender's wallet does not watch.
 
 ## Protocol version 16
 

@@ -39,8 +39,8 @@ if (identityId === undefined) {
 | SDK | Call |
 |---|---|
 | JavaScript | `sdk.dpns.resolveName(name)` returns the identity id in Base58, or `undefined` |
-| Swift | `ManagedPlatformWallet.resolveDpnsName(_:)` returns an `Identifier?`; without a wallet, `SDK.dpnsResolve(name:)` |
-| Kotlin | `sdk.dpns.resolve(name)` |
+| Swift | `ManagedPlatformWallet.resolveDpnsName(_:)` returns an `Identifier?`. Without a wallet, `SDK.dpnsResolve(name:)` returns the id as a hex string and throws `notFound` for an unregistered name |
+| Kotlin | `sdk.dpns.resolve(name)` returns JSON, `{"identityId": "<Base58 id>"}`, and throws for an unregistered name |
 | Rust | `Sdk::resolve_dpns_name(name)` returns `Option<Identifier>` |
 
 The identity a name points at is the `records.identity` of its document, and that is the
@@ -82,6 +82,7 @@ const found = await sdk.documents.query({
 });
 
 for (const domain of found.values()) {
+  if (domain === undefined) continue;
   const { label, records } = domain.properties; // records.identity: Base58 identity id
 }
 ```

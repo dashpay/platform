@@ -50,9 +50,11 @@ the user, so a wallet built on them shows what they return and decides nothing i
 2. **Review.** `reviewShieldedTip(walletId, username)` resolves the name and reads the
    profile, both with proof, and returns:
    - `recipient`: the identity id and the 43-byte address;
-   - `change`: `new` when this wallet has not paid the name before, `unchanged`, or
-     `changed(previous)` when the name now points at another identity or publishes another
-     address;
+   - `change`, against the recipient the user last confirmed for this name: `new` when
+     there is none, `unchanged`, or `changed(previous)` when the name now points at
+     another identity or publishes another address. The SDK records the recipient when a
+     send starts, so a send that then failed (for too little balance, say) still counts:
+     `unchanged` does not mean the name was paid before;
    - `unresolved`: an earlier payment to this recipient may still execute, so a send now
      would be refused.
 
@@ -61,7 +63,8 @@ the user, so a wallet built on them shows what they return and decides nothing i
    takes the reviewed recipient back unchanged. It resolves the name once more and refuses
    if the recipient differs from the one the user saw, so nothing can redirect the payment
    between the two calls. `source` is the shielded account that pays: an identity's own
-   account, or an account by number.
+   account, or an account by number. Swift also takes a `resolver:` that gives the call
+   the wallet's seed.
 
 Before the first payment in a session the wallet binds its shielded accounts
 (`bindShielded`) and lets the shielded sync run.
@@ -86,7 +89,9 @@ Two results mean the payment may still happen. Treat them as pending, never as f
 
 - **The spend is unconfirmed** (`shieldedSpendUnconfirmed`, and the broadcast variants named
   in the SDK guides). The payment may have left the wallet and may still execute. Do not
-  send it again. The next shielded sync settles it either way.
+  send it again. It stays pending until a shielded sync sees it execute, or until the
+  wallet releases its notes because it can no longer execute (its anchor was pruned). That
+  can take more than one sync.
 - **A payment to this recipient is pending** (`shieldedTipPending`). This call sent nothing,
   because an earlier payment to the same recipient is unresolved. That earlier payment may
   be the same one, submitted twice. Wait for a sync to settle it, and send again only when
@@ -108,9 +113,11 @@ Swift and Kotlin SDKs:
 `shieldedFundFromAssetLock` takes the address to credit. Pointing it at the wallet's own
 address fills the wallet's shielded balance, from which later payments are fully private.
 Pointing it at a recipient's address pays them in one step from Core funds, with no shielded
-balance and no shielded sync on the payer's side. That one-step payment hides the recipient
-and nothing else: the asset lock is a Core transaction, so its amount and the coins that
-funded it are public. The review and the pending-payment checks above belong to the tip
+balance and no shielded sync on the payer's side. The recipient receives the lock's value
+less the shielding fee, so lock the amount to pay plus the fee from the current quote, and
+show the user both: what the recipient gets and what leaves the wallet. That one-step
+payment hides the recipient and nothing else: the asset lock is a Core transaction, so its
+amount and the coins that funded it are public. The review and the pending-payment checks above belong to the tip
 calls, so a wallet that pays this way resolves, checks and compares the recipient itself.
 
 How shielded fees are computed is in
@@ -123,8 +130,11 @@ To be paid this way, the wallet's user publishes a shielded address in their pro
 
 - **Use an address kept for this purpose.** The contract asks for a dedicated account. The
   reference wallets derive one shielded account per identity and publish its default
-  address: `prepareShieldedIdentityAddress(walletId, identityId)` returns the 43 bytes to
-  publish and adds the account to the wallet's scan. Any valid Orchard address the wallet
+  address: `prepareShieldedIdentityAddress` returns the 43 bytes to publish and adds the
+  account to the wallet's scan. In Kotlin it is
+  `prepareShieldedIdentityAddress(walletId, identityId)`, and in Swift
+  `prepareShieldedIdentityAddress(walletId:identityId:resolver:)`, with the `resolver` that
+  gives the call the wallet's seed. Any valid Orchard address the wallet
   can spend from may be published; the dedicated account is the wallets' convention, not a
   rule of the network.
 - **Keep scanning it.** A payment arrives as a note the wallet finds in its shielded sync.

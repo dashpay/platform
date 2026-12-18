@@ -35,7 +35,8 @@ every key is stored and post-quantum keys are large. For the six keys of a proto
 16 identity the least an asset lock can hold is 514,611 duffs (about 0.0051 DASH). The
 Swift and Kotlin SDKs give the figure for the network they are connected to
 (`newIdentityFundingMinimumCredits` in Swift, `fundingMinimumCredits` on the Kotlin key
-set); ask for it instead of building in a number. Lock more than the minimum, so the
+set); ask for it instead of building in a number. It is in credits, and the registration
+calls take duffs: divide by 1,000 and round up. Lock more than the minimum, so the
 identity can pay for its name and its profile: the remainder is its balance.
 
 **Which keys.** The key set depends on the network's protocol version:
@@ -55,7 +56,11 @@ of registering), so a refusal costs nothing.
 
 **If it is interrupted.** An asset lock that was broadcast and not yet used is not lost:
 the same lock funds the same identity when the wallet resumes. Keep the lock's outpoint and
-its key until the identity exists. The Swift and Kotlin SDKs track this themselves.
+its key until the identity exists. The Swift and Kotlin SDKs keep the lock in their store,
+but they do not finish the registration on their own: the wallet calls
+`resumeIdentityWithAssetLock` (Swift) or `identityRegistration.resumeWithExistingAssetLock`
+(Kotlin) with the tracked lock and the identity's keys. Until then the identity does not
+exist.
 
 ## 2. Register a name
 
@@ -74,7 +79,9 @@ Pass the label without `.dash`.
 ### Rules for a label
 
 - 3 to 63 characters: letters, digits and hyphens, starting and ending with a letter or a
-  digit. `sdk.dpns.isValidUsername(label)` checks it.
+  digit, and no two hyphens in a row. `sdk.dpns.isValidUsername(label)` checks it. The
+  contract itself would take `alice--bob`; the SDKs refuse it, so offer only what the SDK
+  check passes.
 - Names compare after normalizing (lowercase, `o` to `0`, `i` and `l` to `1`), so a label
   is taken if any look-alike of it is. `sdk.dpns.isNameAvailable(label)` answers for the
   normalized name.
@@ -166,6 +173,9 @@ their name are public.
 - **Restore.** A wallet restored from its seed finds its identities by the keys the seed
   derives (`sdk.identities.findFromSeed`, and the wallet discovery of the Swift and Kotlin
   SDKs), then reads their names and profiles from Platform. Nothing has to be backed up
-  beyond the seed.
+  beyond the seed, as long as identity indexes are used in order. The search stops after
+  five indexes in a row that hold no identity, so an identity past such a gap is missed. A
+  wallet that skips indexes passes a larger `gapLimit` (and `startIndex` to begin
+  elsewhere); the Swift and Kotlin discovery calls take the same two settings.
 - **Keep the SDK current.** A wallet must run an SDK that reads the network's protocol
   version (see [Protocol versions 15 and 16](overview.md#protocol-versions-15-and-16)).
