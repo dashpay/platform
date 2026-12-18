@@ -4,19 +4,14 @@ use crate::version::system_limits::SystemLimits;
 /// System limits for protocol version 16. Relative to `SYSTEM_LIMITS_V5`, which protocol
 /// version 15 runs on:
 ///
-/// * State transition size: a serialized state transition takes at most 65,535 bytes
-///   (`max_state_transition_size`, 20,480 before), the largest length a 16-bit number holds,
-///   so any length a transition bounds still fits the 16-bit counts and sizes the code keeps.
-///   A post-quantum signature is large: an ML_DSA_65 signature with its public key is 5,261
-///   bytes and an SLH_DSA_SHA2_128S signature with its key is 7,888, so 20,480 bytes held three
-///   of the first and two of the second. Nothing else is raised. What the old size alone held
-///   back is now held by its own limit where it has one: a shielded transition by
-///   `max_shielded_transition_actions` (16, where 6 fit), the keys an identity transition adds
-///   by `max_public_keys_in_creation` (6), a contract by `max_serialized_size` (65,000 bytes).
+/// * A contract create or update takes up to 112,000 bytes, leaving room around a
+///   100,000-byte contract for its group registration, memberships and signature.
+///   All other transitions take up to 65,535 bytes, keeping their counts and lengths
+///   within 16 bits. Through protocol version 15 all transitions take up to 20,480.
 /// * Expanded definitions: the typed definitions of a contract's document types, every `$ref`
 ///   to one of its definitions counted at the size that definition expands to, take at most
-///   262,144 bytes (`max_expanded_definitions_size`, `None` before): four times
-///   `max_serialized_size`. A definition shared through `$defs` is built into every document
+///   262,144 bytes (`max_expanded_definitions_size`, `None` before).
+///   A definition shared through `$defs` is built into every document
 ///   type that refers to it, so a contract within its size can be built into far more.
 /// * Values on elected moderation: one value of a document takes at most 64,000 bytes
 ///   (`max_elected_moderated_field_value_size`, `None` before) in place of the 5,120 of
@@ -43,13 +38,45 @@ use crate::version::system_limits::SystemLimits;
 ///   (`withdrawal_pooling_candidates_per_block_limit`, `None` before): the 4 it may pool
 ///   (`withdrawal_transactions_per_block_limit`), the 6 that can be larger than 15% of Core's
 ///   credit pool at once, and 6 to spare.
+/// * Private document entries: a private document type may declare entries of up to 16,384
+///   bytes (`max_private_document_entry_size`, 4096 before), so that an entry can hold a key
+///   encapsulation and a post-quantum signature beside its payload: an ML_KEM_768_ECDH_P384
+///   ciphertext is 1,137 bytes, an ML_DSA_65 signature 3,309. Three entries of 16,384 bytes
+///   fit one transition of 65,535 bytes. A store of 16,384-byte entries keeps 32 of them to a chunk
+///   (chunk power 5), within the chunk powers the store limits already admit, and GroveDB takes
+///   a stored entry of up to 65,535 bytes. Each entry pays its bytes at the storage rate, so a
+///   larger entry costs its writer what it adds for every reader to download.
+/// * Private document buckets: a private document type may hold its entries in up to 256
+///   buckets (`max_private_document_buckets`, `None` before), each a store of its own, so that a
+///   reader downloads only the buckets it needs. 256 is the most the layout takes: a bucket is
+///   the store at the one-byte key of its index under the type. The private types of one
+///   contract hold at most 1024 stores together (`max_private_document_stores_per_contract`,
+///   `None` before), which bounds what admitting a contract builds: about 30 bytes of a
+///   contract declare a type of 256 buckets, so the size of a contract alone would let one
+///   carry over 500,000 stores.
+/// * Merged batch proof keys (`max_batch_proof_keys`, zero before): 46 covers 16 nullifiers,
+///   two signer branches for that bundle, nine more grouped items of three keys each and
+///   the batch signer's balance. The item cap remains one.
+/// * Merged batch proof bytes (`max_batch_proof_bytes`, zero before): 16 MiB leaves space
+///   for the wait response envelope within DAPI's 32 MiB message limit.
+/// * Paid batch rewinds (`max_paid_rewinds_per_block`, `None` before) are limited to four
+///   per block. The limit stays unused while multi-item execution is disabled.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
+    max_witness_size: None,
+    max_contract_state_transition_size: 112_000,
     max_expanded_definitions_size: Some(262_144), // changed: a contract's document types expand to at most 256 KiB, every reference to a definition written out
     max_elected_moderated_field_value_size: Some(64_000), // changed: a value of a document an elected team may delete takes up to 64,000 bytes
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys
+    max_batch_proof_keys: 46,
+    max_batch_proof_bytes: 16 * 1024 * 1024,
     max_withdrawal_amount: 400_000_000_000_000, // changed: 4000 Dash (500 Dash before)
     withdrawal_pooling_candidates_per_block_limit: Some(16), // changed: pooling reads the first 16 queued withdrawals and passes over one that does not fit
     large_withdrawal_min_total_credits: Some(5_000_000_000_000_000), // changed: a withdrawal above 1500 Dash is accepted only while Platform holds 50,000 Dash
+    max_private_document_entry_size: Some(16_384), // changed: a private document type's entries take at most 16,384 bytes, four times protocol version 15's 4096
+    max_private_document_buckets: Some(256), // changed: a private document type holds its entries in up to 256 buckets
+    max_private_document_stores_per_contract: Some(1024), // changed: the private types of one contract hold at most 1024 stores together
+    max_transitions_in_documents_batch: 1,
+    max_paid_rewinds_per_block: Some(4),
     ..SYSTEM_LIMITS_V5
 };

@@ -661,6 +661,61 @@ pub fn private_document_create_from_shielded_pool_extra_sighash_data_v0(
     data
 }
 
+/// Extra sighash data of a private document create of version 1, which names the bucket of the
+/// type its entries go to (protocol version 16): the version 0 data with the bucket bound in,
+/// so a relay can move the payment neither to other entries nor to another bucket.
+pub fn private_document_create_in_bucket_extra_sighash_data(
+    data_contract_id: &[u8; 32],
+    document_type_name: &str,
+    bucket: u16,
+    entries: &[BinaryData],
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, ProtocolError> {
+    match platform_version.dpp.methods.shielded_extra_sighash_data {
+        0 => Ok(private_document_create_in_bucket_extra_sighash_data_v0(
+            data_contract_id,
+            document_type_name,
+            bucket,
+            entries,
+        )),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "private_document_create_in_bucket_extra_sighash_data".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
+/// Version 0 layout: `state transition type (1, = 29) || transition version (1, = 1) ||
+/// SHA-256(data_contract_id (32) || type name length (4, LE) || type name || bucket (2, LE) ||
+/// entry count (4, LE) || for each entry, in order: its length (4, LE) || the entry)`, 34 bytes.
+/// The transition version byte makes it one byte longer than the data of a create of version 0
+/// (`private_document_create_from_shielded_pool_extra_sighash_data_v0`, 33 bytes), so the two
+/// never commit to the same bytes and neither can be passed off as the other. Frozen.
+pub fn private_document_create_in_bucket_extra_sighash_data_v0(
+    data_contract_id: &[u8; 32],
+    document_type_name: &str,
+    bucket: u16,
+    entries: &[BinaryData],
+) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update(data_contract_id);
+    hasher.update((document_type_name.len() as u32).to_le_bytes());
+    hasher.update(document_type_name.as_bytes());
+    hasher.update(bucket.to_le_bytes());
+    hasher.update((entries.len() as u32).to_le_bytes());
+    for entry in entries {
+        hasher.update((entry.len() as u32).to_le_bytes());
+        hasher.update(entry.as_slice());
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    let mut data = Vec::with_capacity(2 + 32);
+    data.push(PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_TYPE);
+    data.push(1);
+    data.extend_from_slice(&digest);
+    data
+}
+
 /// Extra sighash data of the credit pool fee bundle of an identity-less token pool transition:
 /// the state transition type, the token id and a digest of the token bundle's actions, so the
 /// fee bundle can only ever pay for that exact token bundle.

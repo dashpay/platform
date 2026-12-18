@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::consensus::basic::unsupported_version_error::UnsupportedVersionError;
 use crate::consensus::basic::BasicError;
@@ -21,8 +22,9 @@ impl StateTransitionStructureValidation for ShieldedWithdrawalTransitionV0 {
         {
             0 => self.validate_structure_v0(platform_version),
             1 => self.validate_structure_v1(platform_version),
+            2 => self.validate_structure_v2(platform_version),
             version => SimpleConsensusValidationResult::new_with_error(
-                BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 1))
+                BasicError::UnsupportedVersionError(UnsupportedVersionError::new(version, 0, 2))
                     .into(),
             ),
         }
@@ -154,9 +156,12 @@ mod tests {
 
     #[test]
     fn should_pass_the_value_balance_bound_at_i64_max() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let mut transition = valid_shielded_withdrawal_transition();
         transition.unshielding_amount = i64::MAX as u64;
+        assert!(transition
+            .validate_structure(PlatformVersion::latest())
+            .is_valid());
 
         // The value-balance bound admits i64::MAX; what rejects it from v14 is the withdrawal
         // maximum on the amount reserved for Core.

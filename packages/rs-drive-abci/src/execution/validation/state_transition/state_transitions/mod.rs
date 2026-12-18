@@ -647,6 +647,7 @@ pub(in crate::execution) mod tests {
             block_address_balance_changes: Default::default(),
             block_platform_state: platform_state.clone(),
             proposer_results: None,
+            consensus_params_record: None,
         });
 
         // Process fees
@@ -4997,6 +4998,7 @@ pub(in crate::execution) mod tests {
                 consumed_documents: Vec::new(),
                 derived_index_values: None,
                 decision_proposal: None,
+                change_set: None,
             })
         }
 

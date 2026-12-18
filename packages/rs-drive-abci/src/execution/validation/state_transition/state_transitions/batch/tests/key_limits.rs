@@ -809,19 +809,22 @@ async fn should_let_only_metered_processing_take_a_key_over_its_budget() {
     ) else {
         panic!("expected the reference profile to be created");
     };
-    let (storage_fee, processing_fee) = (fee_result.storage_fee, fee_result.processing_fee);
-    assert!(storage_fee > 0 && processing_fee > 1);
+    let (required_fee, processing_fee) = (
+        fee_result.storage_fee + fee_result.archive_fee,
+        fee_result.processing_fee,
+    );
+    assert!(required_fee > 0 && processing_fee > 1);
 
     // One credit short of the storage: refused, however little is missing.
-    let short = LimitedKeySetup::new(Some(storage_fee - 1), None);
+    let short = LimitedKeySetup::new(Some(required_fee - 1), None);
     let tx = short.platform.drive.grove.start_transaction();
     let execution = short.process(&short.profile_creation(433, 0).await, BLOCK_TIME_MS, &tx);
     assert_unpaid_with_code(&execution, IDENTITY_PUBLIC_KEY_BUDGET_EXCEEDED);
-    assert_eq!(short.remaining_budget(&tx), Some(storage_fee - 1));
+    assert_eq!(short.remaining_budget(&tx), Some(required_fee - 1));
 
-    // The storage fits with a credit to spare: the processing fee takes the key over its budget,
+    // State and archive storage fit with a credit to spare: the processing fee takes the key over its budget,
     // the identity pays it in full, and nothing is left of the budget.
-    let exact = LimitedKeySetup::new(Some(storage_fee + 1), None);
+    let exact = LimitedKeySetup::new(Some(required_fee + 1), None);
     let tx = exact.platform.drive.grove.start_transaction();
     assert_matches!(
         exact.process(&exact.profile_creation(433, 0).await, BLOCK_TIME_MS, &tx),
@@ -829,7 +832,7 @@ async fn should_let_only_metered_processing_take_a_key_over_its_budget() {
     );
     assert_eq!(
         exact.identity.balance() - exact.balance(&tx),
-        storage_fee + processing_fee
+        required_fee + processing_fee
     );
     assert_eq!(exact.remaining_budget(&tx), Some(0));
 

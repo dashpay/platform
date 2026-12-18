@@ -7,7 +7,6 @@ use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_USER_MODERATION_INITIAL_PROTOCOL_VERSION,
     IDENTITY_KEY_LIMITS_UPDATE_INITIAL_PROTOCOL_VERSION,
     IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
-    PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     SHIELDED_POOL_INITIAL_PROTOCOL_VERSION, SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION,
     TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
@@ -67,7 +66,9 @@ pub enum StateTransitionType {
 
 impl StateTransitionType {
     /// The protocol versions in which every transition of this type is active, or `None` when
-    /// that depends on the transition's contents (its contract, keys, vote poll or version), for
+    /// that depends on the transition's contents (its contract, keys, vote poll or version: a
+    /// private document create of version 1, which names a bucket, exists from protocol version
+    /// 16, one of version 0 from 15), for
     /// which only [`StateTransition::active_version_range`] can answer.
     ///
     /// This is the single definition of those fixed ranges: `active_version_range` reads it for
@@ -85,7 +86,8 @@ impl StateTransitionType {
             | StateTransitionType::IdentityCreateFromAddresses
             | StateTransitionType::IdentityCreateFromShieldedPool
             | StateTransitionType::MasternodeVote
-            | StateTransitionType::ShieldFromAssetLock => None,
+            | StateTransitionType::ShieldFromAssetLock
+            | StateTransitionType::PrivateDocumentCreateFromShieldedPool => None,
             StateTransitionType::IdentityTopUp
             | StateTransitionType::IdentityCreditWithdrawal
             | StateTransitionType::IdentityCreditTransfer => Some(ALL_VERSIONS),
@@ -122,10 +124,6 @@ impl StateTransitionType {
             | StateTransitionType::TokenPurchaseFromShieldedPool => {
                 Some(TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION)
             }
-            StateTransitionType::PrivateDocumentCreateFromShieldedPool => Some(
-                PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION
-                    ..=LATEST_VERSION,
-            ),
         }
     }
 }
@@ -362,6 +360,8 @@ mod tests {
             T::IdentityCreateFromShieldedPool,
             T::MasternodeVote,
             T::ShieldFromAssetLock,
+            // Version 0 from protocol version 15, version 1, which names a bucket, from 16
+            T::PrivateDocumentCreateFromShieldedPool,
         ];
         let fixed = [
             (T::IdentityTopUp, ALL_VERSIONS),
@@ -384,11 +384,6 @@ mod tests {
             (T::TokenShieldedTransferWithShieldedFee, 14..=LATEST_VERSION),
             (T::TokenUnshieldWithShieldedFee, 14..=LATEST_VERSION),
             (T::TokenPurchaseFromShieldedPool, 14..=LATEST_VERSION),
-            (
-                T::PrivateDocumentCreateFromShieldedPool,
-                PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION
-                    ..=LATEST_VERSION,
-            ),
         ];
         for ty in content_dependent {
             assert_eq!(ty.fixed_active_version_range(), None, "{ty}");

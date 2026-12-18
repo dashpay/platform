@@ -78,11 +78,12 @@ impl StateTransition {
                 .verify_ml_dsa_65_signature_by_public_key(public_key_bytes)
                 .map(|()| true),
 
-            // In place: an ML-KEM key encapsulates and cannot sign, so no signature is its own
-            // and the transition is refused, not waved through as below. No identity holds a
-            // key of these types before protocol version 16, so the versions before it never
-            // reach this arm.
-            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 => {
+            // In place: an ML-KEM key encapsulates and cannot sign, by itself or in the
+            // composite with a P-384 key exchange, so no signature is its own and the
+            // transition is refused, not waved through as below. No identity holds a key of
+            // these types before protocol version 16, so the versions before it never reach
+            // this arm.
+            KeyType::ML_KEM_768 | KeyType::ML_KEM_1024 | KeyType::ML_KEM_768_ECDH_P384 => {
                 Err(ProtocolError::InvalidIdentityPublicKeyTypeError(
                     InvalidIdentityPublicKeyTypeError::new(public_key.key_type()),
                 ))

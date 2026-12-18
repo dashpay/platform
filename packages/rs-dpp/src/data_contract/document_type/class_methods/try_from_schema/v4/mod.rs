@@ -19,6 +19,7 @@ use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::shared_validation::TypedBuild;
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
@@ -44,6 +45,8 @@ use super::common;
 /// Parses a document type schema through the generation-4 grammar: the whole
 /// generation-3 grammar plus the keep-history document lifecycle keywords.
 ///
+/// A schema at protocol version 15 passes no typed build. Only a definition
+/// at protocol version 16 carries shared checks into the parser.
 /// This parser is only reachable from protocol version 15+ (via
 /// CONTRACT_VERSIONS_V7).
 ///
@@ -61,7 +64,7 @@ pub(super) fn try_from_schema_generation_4(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    typed: Option<TypedSource<'_>>,
+    build: Option<TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -75,7 +78,7 @@ pub(super) fn try_from_schema_generation_4(
         name,
         schema,
         schema_defs,
-        typed,
+        build,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -183,10 +186,13 @@ impl DocumentType {
             name,
             not_read,
             not_read_defs.as_ref(),
-            Some(TypedSource {
-                definition,
-                definitions,
-                contested_patterns,
+            Some(TypedBuild {
+                source: TypedSource {
+                    definition,
+                    definitions,
+                    contested_patterns,
+                },
+                shared: None,
             }),
             token_configurations,
             data_contact_config,

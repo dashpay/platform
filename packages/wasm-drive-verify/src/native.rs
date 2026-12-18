@@ -3,14 +3,16 @@
 //! This module provides Rust-native functions for proof verification,
 //! allowing other Rust/WASM projects to use wasm-drive-verify as a library.
 
+use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::DataContract;
 use dpp::document::Document;
 use dpp::identifier::Identifier;
 use dpp::identity::Identity;
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
-use drive::query::DriveDocumentQuery;
+use drive::query::{ContractLookupFn, DriveDocumentQuery};
 use drive::verify::contract::ProvedContractBytes;
 use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use std::collections::BTreeMap;
@@ -182,7 +184,25 @@ pub fn data_contract_from_proved_range_row(
         .into_contract_proved_under(Identifier::from(contract_id), platform_version)
 }
 
-/// The root the proof of a contract create or update computes to, with no contract built,
+/// Compute the state root and the proof outcome, including merged batch cells.
+/// The caller must independently authenticate the root and block metadata.
+pub fn verify_state_transition_was_executed_with_proof(
+    transition: &StateTransition,
+    block: &BlockInfo,
+    proof: &[u8],
+    lookup: &ContractLookupFn,
+    platform_version: &PlatformVersion,
+) -> Result<([u8; 32], StateTransitionProofOutcome), drive::error::Error> {
+    Drive::verify_state_transition_was_executed_with_proof(
+        transition,
+        block,
+        supported_grovedb_proof(proof)?,
+        lookup,
+        platform_version,
+    )
+}
+
+/// The root a contract create, update or merged batch computes to, with no contract built,
 /// and `None` for a transition of any other kind.
 ///
 /// Verifying such a proof builds the contract it carries before the caller can check the
@@ -193,11 +213,12 @@ pub fn verify_state_transition_proof_root_before_contract_build(
     proof: &[u8],
     platform_version: &PlatformVersion,
 ) -> Result<Option<[u8; 32]>, drive::error::Error> {
-    // A transition that carries no contract has no proof to read first, whatever is passed
+    // Only a contract build or a merged batch needs the preliminary root.
     if !matches!(
         state_transition,
         StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_)
-    ) {
+    ) && !Drive::state_transition_may_have_merged_proof(state_transition)
+    {
         return Ok(None);
     }
     Drive::verify_state_transition_proof_root_before_contract_build(

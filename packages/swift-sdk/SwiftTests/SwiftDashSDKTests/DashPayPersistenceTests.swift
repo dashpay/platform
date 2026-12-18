@@ -250,9 +250,129 @@ final class DashPayContactPersistenceTests: XCTestCase {
         let row = try XCTUnwrap(identity.contact_profiles)[0]
         XCTAssertFalse(row.core_payment_address_present)
         XCTAssertTrue(row.platform_payment_address_present)
-        XCTAssertEqual(Swift.withUnsafeBytes(of: row.platform_payment_address) { Data($0) }, Data(repeating: 2, count: 21))
+        XCTAssertEqual(row.platform_payment_address_len, 21)
+        XCTAssertEqual(
+            Swift.withUnsafeBytes(of: row.platform_payment_address) { Data($0) },
+            Data(repeating: 2, count: 21) + Data(count: 12))
         XCTAssertTrue(row.shielded_address_present)
         XCTAssertEqual(Swift.withUnsafeBytes(of: row.shielded_address) { Data($0) }, Data(repeating: 3, count: 43))
+    }
+
+    /// A post-quantum Platform address: type byte 2 (P2PQKH) and a 32-byte hash.
+    private let postQuantumPlatformAddress = Data([2]) + Data(repeating: 0x5A, count: 32)
+
+    /// A contact's post-quantum Platform address (33 bytes) is stored as is
+    /// and handed back to Rust at its own length on restore.
+    func testPostQuantumContactPlatformAddressSurvivesRestoreBufferAtItsLength() throws {
+        try insertRestorableWallet()
+        XCTAssertTrue(applyContactProfiles([.init(
+            contactIdentityId: contactId, isPresent: true, displayName: "PQ", bio: nil,
+            publicMessage: nil, avatarUrl: nil, avatarHash: nil, avatarFingerprint: nil,
+            platformPaymentAddress: postQuantumPlatformAddress, checkedAtMs: 1)]))
+        XCTAssertEqual(try fetchContactProfileRows().first?.platformPaymentAddress, postQuantumPlatformAddress)
+
+        let (entries, count, errored) = handler.loadWalletList()
+        XCTAssertFalse(errored)
+        XCTAssertEqual(count, 1)
+        let buffer = try XCTUnwrap(entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(buffer)) }
+        let row = try XCTUnwrap(try XCTUnwrap(buffer[0].identities)[0].contact_profiles)[0]
+        XCTAssertTrue(row.platform_payment_address_present)
+        XCTAssertEqual(row.platform_payment_address_len, 33)
+        XCTAssertEqual(
+            platformPaymentAddressData(row.platform_payment_address, len: row.platform_payment_address_len),
+            postQuantumPlatformAddress)
+    }
+
+    /// Stored bytes that do not fit the restore buffer are handed back as no
+    /// address, not cut to fit; the rest of the profile still restores.
+    func testOversizedStoredPlatformAddressRestoresAsAbsent() throws {
+        try insertRestorableWallet()
+        XCTAssertTrue(applyContactProfiles([.init(
+            contactIdentityId: contactId, isPresent: true, displayName: "Too long", bio: nil,
+            publicMessage: nil, avatarUrl: nil, avatarHash: nil, avatarFingerprint: nil,
+            platformPaymentAddress: Data(repeating: 2, count: 34),
+            shieldedAddress: Data(repeating: 3, count: 43), checkedAtMs: 1)]))
+
+        let (entries, _, errored) = handler.loadWalletList()
+        XCTAssertFalse(errored)
+        let buffer = try XCTUnwrap(entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(buffer)) }
+        let row = try XCTUnwrap(try XCTUnwrap(buffer[0].identities)[0].contact_profiles)[0]
+        XCTAssertFalse(row.platform_payment_address_present)
+        XCTAssertEqual(row.platform_payment_address_len, 0)
+        XCTAssertEqual(Swift.withUnsafeBytes(of: row.platform_payment_address) { Data($0) }, Data(count: 33))
+        XCTAssertTrue(row.shielded_address_present)
+    }
+
+    /// The persist callback reads each Platform address at the length Rust
+    /// sends with it: the owner's post-quantum one (33 bytes) and a
+    /// contact's P2PKH one (21 bytes), ignoring the rest of the buffer.
+    func testPersistCallbackReadsPlatformAddressesAtTheirLength() throws {
+        let callbacks = handler.makeCallbacks()
+        defer { Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(callbacks.context!).release() }
+        let identitiesFn = try XCTUnwrap(callbacks.on_persist_identities_fn)
+
+        let contactAddress = Data([0]) + Data(repeating: 0x21, count: 20)
+        var contactRow = ContactProfileRowFFI()
+        contactRow.contact_id = Self.tuple32(contactId)
+        contactRow.is_present = true
+        // Bytes past the length are not part of the address.
+        XCTAssertEqual(
+            copyPlatformPaymentAddress(contactAddress + Data(repeating: 0xEE, count: 12),
+                                       into: &contactRow.platform_payment_address),
+            33)
+        contactRow.platform_payment_address_len = 21
+        contactRow.platform_payment_address_present = true
+
+        var entry = IdentityEntryFFI()
+        entry.identity_id = Self.tuple32(ownerId)
+        entry.wallet_id = Self.tuple32(walletId)
+        entry.wallet_id_is_some = true
+        entry.dashpay_profile_present = true
+        entry.dashpay_profile_platform_payment_address_len = try XCTUnwrap(
+            copyPlatformPaymentAddress(postQuantumPlatformAddress,
+                                       into: &entry.dashpay_profile_platform_payment_address))
+        entry.dashpay_profile_platform_payment_address_present = true
+
+        handler.beginChangeset(walletId: walletId)
+        let rc = walletId.withUnsafeBytes { wid in
+            withUnsafePointer(to: &contactRow) { rowPtr in
+                entry.contact_profiles = rowPtr
+                entry.contact_profiles_count = 1
+                return withUnsafePointer(to: &entry) { entryPtr in
+                    identitiesFn(callbacks.context, wid.bindMemory(to: UInt8.self).baseAddress,
+                                 entryPtr, 1, nil, 0)
+                }
+            }
+        }
+        XCTAssertEqual(rc, 0)
+        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+
+        let reader = ModelContext(container)
+        let profile = try XCTUnwrap(reader.fetch(FetchDescriptor<PersistentDashpayProfile>()).first)
+        XCTAssertEqual(profile.platformPaymentAddress, postQuantumPlatformAddress)
+        XCTAssertEqual(try fetchContactProfileRows().first?.platformPaymentAddress, contactAddress)
+    }
+
+    /// `DashPayProfile(ffi:)` takes the Platform address at its length, so a
+    /// P2PKH address does not carry the buffer's zero padding.
+    func testProfileFromFFIReadsThePlatformAddressAtItsLength() {
+        for address in [Data([1]) + Data(repeating: 0x44, count: 20), postQuantumPlatformAddress] {
+            var ffi = DashPayProfileFFI()
+            ffi.platform_payment_address_len =
+                copyPlatformPaymentAddress(address, into: &ffi.platform_payment_address) ?? 0
+            ffi.platform_payment_address_is_some = true
+            XCTAssertEqual(DashPayProfile(ffi: ffi).platformPaymentAddress, address)
+        }
+        XCTAssertNil(DashPayProfile(ffi: DashPayProfileFFI()).platformPaymentAddress)
+    }
+
+    func testPlatformAddressCopyRefusesBytesThatDoNotFit() {
+        var buffer = DashPayProfileFFI().platform_payment_address
+        XCTAssertNil(copyPlatformPaymentAddress(Data(), into: &buffer))
+        XCTAssertNil(copyPlatformPaymentAddress(Data(repeating: 9, count: 34), into: &buffer))
+        XCTAssertEqual(Swift.withUnsafeBytes(of: buffer) { Data($0) }, Data(count: 33))
     }
 
     func testPaymentAddressReadFailureRejectsProfilePersistenceRound() throws {

@@ -109,6 +109,7 @@ pub(crate) const fn scheme_sizes(key_type: KeyType) -> Option<(usize, usize)> {
         | KeyType::EDDSA_25519_HASH160
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
+        | KeyType::ML_KEM_768_ECDH_P384
         | KeyType::ML_DSA_65_HASH256
         | KeyType::ECDSA_P384
         | KeyType::ML_DSA_44 => None,
@@ -155,6 +156,7 @@ pub(crate) fn validate_public_key_encoding(
         | KeyType::EDDSA_25519_HASH160
         | KeyType::ML_KEM_768
         | KeyType::ML_KEM_1024
+        | KeyType::ML_KEM_768_ECDH_P384
         | KeyType::ML_DSA_65_HASH256
         | KeyType::ECDSA_P384
         | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),
@@ -306,6 +308,7 @@ impl AddressPublicKey {
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => return Err(key_type_not_allowed(key_type)),
@@ -401,6 +404,7 @@ impl AddressPublicKey {
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => Err(key_type_not_allowed(self.key_type)),
@@ -444,6 +448,7 @@ impl AddressPublicKey {
             | KeyType::EDDSA_25519_HASH160
             | KeyType::ML_KEM_768
             | KeyType::ML_KEM_1024
+            | KeyType::ML_KEM_768_ECDH_P384
             | KeyType::ML_DSA_65_HASH256
             | KeyType::ECDSA_P384
             | KeyType::ML_DSA_44 => Err(key_type_not_allowed(key_type)),

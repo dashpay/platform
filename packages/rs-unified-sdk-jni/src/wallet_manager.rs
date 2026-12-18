@@ -954,6 +954,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
     })
 }
 
+/// `platform_wallet_default_withdrawal_core_fee_per_byte` — the Core fee
+/// rate, in duffs/byte, a credit withdrawal pays when its caller does not
+/// choose one.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_defaultWithdrawalCoreFeePerByte(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    guard(&mut env, 0, |env| {
+        let rate = platform_wallet_ffi::platform_wallet_default_withdrawal_core_fee_per_byte();
+        match jint::try_from(rate) {
+            Ok(rate) => rate,
+            Err(_) => {
+                throw_sdk_exception(env, 1, "default withdrawal fee rate does not fit a jint");
+                0
+            }
+        }
+    })
+}
+
 /// `core_wallet_default_fee_rate_sat_per_kb` — the fee rate, in duffs/kB,
 /// every new builder starts at and the wallet's own transactions pay.
 #[no_mangle]
@@ -988,6 +1008,97 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_c
         };
         let fee = platform_wallet_ffi::core_wallet_default_fee_for_size(size_bytes);
         jlong::try_from(fee).unwrap_or(jlong::MAX)
+    })
+}
+
+/// `core_wallet_pooled_spendable_balance` — the gross balance a build funded
+/// by `account_type` (0 BIP44, 1 BIP32, 2 CoinJoin, 3 AllSpendable) could
+/// select from. `core_handle` is the core-wallet handle
+/// (`platformWalletGetCore`), not the platform-wallet handle. Rejects an
+/// unknown account type and a negative index at the boundary; a `u64` above
+/// `jlong::MAX` is clamped.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreWalletPooledSpendableBalance(
+    mut env: JNIEnv,
+    _class: JClass,
+    core_handle: jlong,
+    account_type: jni::sys::jint,
+    account_index: jni::sys::jint,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(account_type) = core_account_type(account_type) else {
+            throw_sdk_exception(
+                env,
+                1,
+                "accountType must be 0=BIP44, 1=BIP32, 2=CoinJoin or 3=AllSpendable",
+            );
+            return 0;
+        };
+        let Ok(account_index) = u32::try_from(account_index) else {
+            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+            return 0;
+        };
+        let mut balance: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::core_wallet_pooled_spendable_balance(
+                core_handle as Handle,
+                account_type,
+                account_index,
+                &mut balance,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        jlong::try_from(balance).unwrap_or(jlong::MAX)
+    })
+}
+
+/// `core_wallet_pooled_max_sendable` — the largest amount a build funded by
+/// `account_type` could pay out, net of the fee spending it costs, at
+/// `fee_rate_sat_per_kb` duffs/kB (0 = the default rate). Same handle and
+/// boundary checks as [coreWalletPooledSpendableBalance], plus a negative
+/// rate (which would otherwise bit-cast to a huge `u64`).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_coreWalletPooledMaxSendable(
+    mut env: JNIEnv,
+    _class: JClass,
+    core_handle: jlong,
+    account_type: jni::sys::jint,
+    account_index: jni::sys::jint,
+    fee_rate_sat_per_kb: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(account_type) = core_account_type(account_type) else {
+            throw_sdk_exception(
+                env,
+                1,
+                "accountType must be 0=BIP44, 1=BIP32, 2=CoinJoin or 3=AllSpendable",
+            );
+            return 0;
+        };
+        let Ok(account_index) = u32::try_from(account_index) else {
+            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+            return 0;
+        };
+        let Ok(fee_rate_sat_per_kb) = u64::try_from(fee_rate_sat_per_kb) else {
+            throw_sdk_exception(env, 1, "feeRateSatPerKb must not be negative");
+            return 0;
+        };
+        let mut max_sendable: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::core_wallet_pooled_max_sendable(
+                core_handle as Handle,
+                account_type,
+                account_index,
+                fee_rate_sat_per_kb,
+                &mut max_sendable,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        jlong::try_from(max_sendable).unwrap_or(jlong::MAX)
     })
 }
 
@@ -2295,7 +2406,10 @@ fn decode_recipients(
 /// `context`, when non-null, must be a live `GlobalRef` pointer for the
 /// duration of the funding call; `out_point_36`, when non-null, must point
 /// to 36 readable bytes for the duration of this call.
-unsafe extern "C" fn asset_lock_built_trampoline(context: *mut c_void, out_point_36: *const u8) {
+pub(crate) unsafe extern "C" fn asset_lock_built_trampoline(
+    context: *mut c_void,
+    out_point_36: *const u8,
+) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if context.is_null() || out_point_36.is_null() {
             return;
@@ -5419,6 +5533,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     })
 }
 
+/// Constructor of `TrackedAssetLockNativeData`: outpoint txid and vout, lock
+/// type, status, registration index, instant-lock flag, chain-lock height, the
+/// recorded identity recipient (`null` when the row has none) and whether the
+/// lock is an unassigned unbound top-up.
+const TRACKED_ASSET_LOCK_ROW_CONSTRUCTOR: &str = "([BIIBIZI[BZ)V";
+
 /// Copy the manager-owned tracked-asset-lock snapshot into Kotlin value
 /// objects. No Rust pointer escapes this call; the paired list allocation is
 /// freed by [`TrackedAssetLockListGuard`] on success and every failure path.
@@ -5486,9 +5606,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_t
         for (index, row) in native_rows.iter().enumerate() {
             let built = env.with_local_frame(8, |env| -> Result<(), jni::errors::Error> {
                 let txid = env.byte_array_from_slice(&row.outpoint_txid)?;
+                // The recorded recipient crosses only when the row has one;
+                // its zero-filled bytes otherwise mean nothing.
+                let identity_recipient: JObject = if row.has_identity_recipient {
+                    env.byte_array_from_slice(&row.identity_recipient)?.into()
+                } else {
+                    JObject::null()
+                };
                 let object = env.new_object(
                     &row_class,
-                    "([BIIBIZI)V",
+                    TRACKED_ASSET_LOCK_ROW_CONSTRUCTOR,
                     &[
                         JValue::Object(txid.as_ref()),
                         JValue::Int(row.outpoint_vout as jint),
@@ -5497,6 +5624,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_t
                         JValue::Int(row.registration_index as jint),
                         JValue::Bool(row.instant_lock_present as u8),
                         JValue::Int(row.chain_lock_height as jint),
+                        JValue::Object(&identity_recipient),
+                        JValue::Bool(row.identity_recipient_unassigned as u8),
                     ],
                 )?;
                 env.set_object_array_element(&rows, index as i32, object)

@@ -1,0 +1,228 @@
+use super::super::{
+    key_selection::tests::{bound_key, identity, key, signature_refusal_of},
+    signing_key::tests::{wallet_with_identity_on, KeyFilter},
+};
+use super::*;
+use crate::test_support::prelude::*;
+use dpp::{
+    consensus::signature::SignatureError,
+    data_contract::{
+        accessors::v0::DataContractV0Getters,
+        serialized_version::DataContractInSerializationFormat, DataContract,
+    },
+    data_contracts::SystemDataContract,
+    identity::identity_public_key::{
+        accessors::v0::IdentityPublicKeySettersV0, contract_bounds::ContractBounds,
+    },
+    platform_value::Value,
+    system_data_contracts::load_system_data_contract,
+    version::TryFromPlatformVersioned,
+};
+
+#[test]
+fn should_ask_a_group_bound_key_only_for_the_memberships_platform_checks() {
+    use dpp::contract_group::ContractGroupMember;
+
+    let dpns = SystemDataContract::DPNS.id();
+    let group_id = Identifier::from([0x77; 32]);
+    let group_bound = bound_key(
+        1,
+        SecurityLevel::CRITICAL,
+        Some(ContractBounds::ContractGroup { id: group_id }),
+    );
+    assert_eq!(
+        dpns_registration_scope(dpns).bounds_check(&group_bound),
+        SigningBoundsCheck::RequiresContractGroupMemberships {
+            contract_group_id: group_id,
+            contract_id: dpns,
+            members: vec![
+                ContractGroupMember::DocumentType("preorder".to_string()),
+                ContractGroupMember::DocumentType("domain".to_string()),
+            ],
+        }
+    );
+}
+
+#[test]
+fn should_register_with_a_key_that_covers_both_dpns_document_types() {
+    let dpns = SystemDataContract::DPNS.id();
+    let identity = identity(vec![
+        key(0, SecurityLevel::MASTER),
+        bound_key(
+            1,
+            SecurityLevel::CRITICAL,
+            Some(ContractBounds::SingleContractDocumentType {
+                id: dpns,
+                document_type_name: "domain".to_string(),
+            }),
+        ),
+        bound_key(
+            2,
+            SecurityLevel::HIGH,
+            Some(ContractBounds::SingleContract { id: dpns }),
+        ),
+    ]);
+    let chosen = dpns_registration_signing_key(
+        &identity,
+        &KeyFilter(|_| true),
+        SecurityLevel::HIGH,
+        dpns,
+        &StoppedKeyTypes::none(),
+    )
+    .unwrap();
+    assert_eq!(chosen.map(|key| key.id()), Some(2));
+}
+
+async fn sdk_storing_dpns(dpns: &DataContract) -> dash_sdk::Sdk {
+    let mut sdk = fixtures::latest_sdk();
+    sdk.mock()
+        .expect_fetch(dpns.id(), Some(dpns.clone()))
+        .await
+        .unwrap();
+    sdk
+}
+
+fn bundled_dpns() -> DataContract {
+    load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap()
+}
+
+fn dpns_with_critical_domain() -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let mut format = DataContractInSerializationFormat::try_from_platform_versioned(
+        bundled_dpns(),
+        platform_version,
+    )
+    .unwrap()
+    .into_schema_form();
+    for document_type in ["domain", "tombstone"] {
+        format
+            .document_schemas_mut()
+            .unwrap()
+            .get_mut(document_type)
+            .unwrap()
+            .set_value(
+                "signatureSecurityLevelRequirement",
+                Value::U8(SecurityLevel::CRITICAL as u8),
+            )
+            .unwrap();
+    }
+    DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version).unwrap()
+}
+
+#[tokio::test]
+async fn should_refuse_an_explicit_registration_key_before_signing() {
+    let identity = identity(vec![key(0, SecurityLevel::MASTER)]);
+    let wallet =
+        wallet_with_identity_on(sdk_storing_dpns(&bundled_dpns()).await, identity.clone()).await;
+    let bound_to_domain = bound_key(
+        1,
+        SecurityLevel::HIGH,
+        Some(ContractBounds::SingleContractDocumentType {
+            id: SystemDataContract::DPNS.id(),
+            document_type_name: "domain".to_string(),
+        }),
+    );
+    let register = |key: IdentityPublicKey| {
+        wallet.identity().register_name_with_signer(
+            identity.clone(),
+            "alice",
+            key,
+            None,
+            KeyFilter(|_| true),
+        )
+    };
+    let error = register(bound_to_domain).await.unwrap_err();
+    assert_matches!(
+        signature_refusal_of(&error),
+        Some(SignatureError::ContractBoundedKeyOutOfBoundsError(_))
+    );
+    let error = register(key(0, SecurityLevel::MASTER)).await.unwrap_err();
+    assert_matches!(
+        signature_refusal_of(&error),
+        Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
+            _
+        ))
+    );
+    let mut hash160 = key(2, SecurityLevel::HIGH);
+    hash160.set_key_type(KeyType::ECDSA_HASH160);
+    let error = register(hash160).await.unwrap_err();
+    assert_matches!(error, dash_sdk::Error::DapiClientError(_));
+}
+
+#[tokio::test]
+async fn should_check_the_registration_key_against_the_contract_the_registration_submits() {
+    let identity = identity(vec![key(0, SecurityLevel::MASTER)]);
+    let wallet = wallet_with_identity_on(
+        sdk_storing_dpns(&dpns_with_critical_domain()).await,
+        identity.clone(),
+    )
+    .await;
+    let error = wallet
+        .identity()
+        .register_name_with_signer(
+            identity,
+            "alice",
+            key(1, SecurityLevel::HIGH),
+            None,
+            KeyFilter(|_| true),
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(
+        signature_refusal_of(&error),
+        Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
+            _
+        ))
+    );
+}
+
+#[tokio::test]
+async fn should_class_a_failed_dpns_contract_read_as_not_sent() {
+    let sdk = fixtures::latest_sdk();
+    let wallet = wallet_with_identity_on(
+        sdk,
+        identity(vec![
+            key(0, SecurityLevel::MASTER),
+            key(1, SecurityLevel::HIGH),
+        ]),
+    )
+    .await;
+    let error = wallet
+        .identity()
+        .register_name_with_external_signer(
+            &Identifier::from([1; 32]),
+            "alice",
+            None,
+            &KeyFilter(|_| true),
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(_)
+    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+}
+
+#[tokio::test]
+async fn should_select_the_registration_key_by_the_contract_the_registration_submits() {
+    let wallet = wallet_with_identity_on(
+        sdk_storing_dpns(&dpns_with_critical_domain()).await,
+        identity(vec![
+            key(0, SecurityLevel::MASTER),
+            key(1, SecurityLevel::HIGH),
+        ]),
+    )
+    .await;
+    let identity_id = Identifier::from([1; 32]);
+    let error = wallet
+        .identity()
+        .register_name_with_external_signer(&identity_id, "alice", None, &KeyFilter(|_| true))
+        .await
+        .unwrap_err();
+    assert_matches!(
+            &error,
+            PlatformWalletError::NoUsableSigningKey { security_levels, .. }
+                if *security_levels
+                    == SecurityLevel::CRITICAL.document_signing_levels());
+}

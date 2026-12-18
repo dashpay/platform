@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
-use super::broadcast::{
-    convert_proof_result, require_execution_proved, BroadcastStateTransition, WaitForOutcome,
-};
+use super::broadcast::{convert_proof_result, BroadcastStateTransition};
+use super::broadcast_request::TransitionSubmission;
 use super::put_settings::PutSettings;
 use crate::platform::Fetch;
 use crate::Error;
@@ -12,14 +11,16 @@ use dpp::document::Document;
 use dpp::fee::Credits;
 use dpp::prelude::{DataContract, Identifier, Identity};
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
-use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofOutcome,
+};
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::StateTransitionLike;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
 /// Waitable trait provides a way to wait for a response of a state transition after it has been broadcast and
-/// receive altered objects.
+/// receive altered objects. The transition must have been sent in the legacy form.
 ///
 /// This is a simple convenience trait wrapping the [`BroadcastStateTransition::wait_for_response`] method.
 #[async_trait::async_trait]
@@ -70,7 +71,7 @@ impl Waitable for Document {
     }
 }
 
-/// Waits for the proof of a document batch and returns the document it left
+/// Waits for the proof of a legacy-form document batch and returns the document it left
 /// together with the credit balance of the batch's owner after it: from
 /// protocol version 14 the proof carries both, read from one state, and the
 /// verified outcome hands the balance out; a proof made at an earlier version
@@ -79,15 +80,17 @@ impl Waitable for Document {
 /// of the same identity.
 ///
 /// Unlike [`Waitable::wait_for_response`] for a document, this accepts an
-/// affected-state outcome too: an indexOnly document type's proof can only
-/// attest the resulting entry, not this transition's execution, and its
-/// document is then a snapshot rebuilt from the transition.
+/// affected-state outcome too: it takes the guarantee the verifier gives this
+/// write, as the typed document waits do. The proof of a write to an indexOnly
+/// type, of a write whose token cost is paid from a shielded pool, and, on a
+/// document type with permissions, of any write but a create shows the state
+/// the write leaves; every other document write is proved executed.
 pub async fn wait_for_document_and_owner_balance(
     sdk: &Sdk,
     state_transition: StateTransition,
     settings: Option<PutSettings>,
 ) -> Result<(Document, Option<Credits>), Error> {
-    wait_for_document_and_owner_balance_with_metadata(sdk, state_transition, settings, false)
+    wait_for_document_and_owner_balance_with_metadata(sdk, state_transition, settings)
         .await
         .map(|(document, owner_balance, _metadata)| (document, owner_balance))
 }
@@ -95,38 +98,53 @@ pub async fn wait_for_document_and_owner_balance(
 /// [`wait_for_document_and_owner_balance`] that also returns the verified
 /// metadata of the response: its height is the block the balance is a
 /// snapshot at, so a caller that keeps the balance can order it against
-/// balances it read elsewhere. With `execution_proof_required` an
-/// affected-state outcome is refused, as [`Waitable::wait_for_response`]
-/// refuses it for a document.
+/// balances it read elsewhere.
 pub(crate) async fn wait_for_document_and_owner_balance_with_metadata(
     sdk: &Sdk,
     state_transition: StateTransition,
     settings: Option<PutSettings>,
-    execution_proof_required: bool,
 ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
     let doc_id = single_document_id(&state_transition)?;
-
-    let (outcome, metadata) = state_transition
-        .wait_for_outcome_with_metadata(sdk, settings)
+    let wait = state_transition
+        .wait_for_outcome(sdk, StateTransitionProofGuarantee::AffectedState, settings)
         .await?;
-    document_and_owner_balance(outcome, doc_id, execution_proof_required)
-        .map(|(document, owner_balance)| (document, owner_balance, metadata))
+    document_and_owner_balance(wait.outcome, doc_id)
+        .map(|(document, owner_balance)| (document, owner_balance, wait.metadata))
 }
 
-/// The document a verified batch outcome proves, with the owner's balance the
-/// outcome carries. The balance is read before the guarantee is checked:
-/// [`require_execution_proved`] keeps only the result.
+impl TransitionSubmission<'_> {
+    /// The document this submission's verified proof holds, the proof held to
+    /// `requirement`.
+    pub(crate) async fn wait_for_document(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        requirement: StateTransitionProofGuarantee,
+    ) -> Result<Document, Error> {
+        self.wait_for_document_with_metadata(sdk, settings, requirement)
+            .await
+            .map(|(document, _, _)| document)
+    }
+
+    pub(crate) async fn wait_for_document_with_metadata(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        requirement: StateTransitionProofGuarantee,
+    ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        let doc_id = single_document_id(self.transition)?;
+        let wait = self.wait_for_outcome(sdk, requirement, settings).await?;
+        document_and_owner_balance(wait.outcome, doc_id)
+            .map(|(document, owner_balance)| (document, owner_balance, wait.metadata))
+    }
+}
+
 fn document_and_owner_balance(
     outcome: StateTransitionProofOutcome,
     doc_id: Identifier,
-    execution_proof_required: bool,
 ) -> Result<(Document, Option<Credits>), Error> {
     let owner_balance = outcome.owner_balance();
-    let result = if execution_proof_required {
-        require_execution_proved(outcome)?
-    } else {
-        outcome.into_result()
-    };
+    let result = outcome.into_result();
     let mut documents: BTreeMap<Identifier, Option<Document>> = convert_proof_result(result)?;
     take_document(&mut documents, doc_id).map(|document| (document, owner_balance))
 }
@@ -180,18 +198,28 @@ impl Waitable for Identity {
         state_transition: StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<Self, Error> {
-        let result: Result<Self, Error> = state_transition.wait_for_response(sdk, settings).await;
+        TransitionSubmission::for_legacy_wait(&state_transition)?
+            .wait_for_identity(sdk, settings)
+            .await
+    }
+}
 
-        match result {
-            Ok(identity) => Ok(identity),
+impl TransitionSubmission<'_> {
+    pub(super) async fn wait_for_identity(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<Identity, Error> {
+        match self.wait_for_execution::<Identity>(sdk, settings).await {
+            Ok((identity, _)) => Ok(identity),
             // TODO: We need to refactor sdk Error to be able to retrieve gRPC error code and identify conflicts
             Err(Error::AlreadyExists(_)) => {
-                let identity_id = if let StateTransition::IdentityCreate(st) = state_transition {
+                let identity_id = if let StateTransition::IdentityCreate(st) = self.transition {
                     st.identity_id()
                 } else {
                     return Err(Error::Generic(format!(
                         "expected identity create state transition, got {:?}",
-                        state_transition.name()
+                        self.transition.name()
                     )));
                 };
 
@@ -250,7 +278,7 @@ mod tests {
             StateTransitionProofOutcome::execution_proved(proved_document(Some(document())))
                 .with_owner_balance(Some(OWNER_BALANCE));
 
-        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id(), true)
+        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id())
             .expect("an execution proof of the sent document must be accepted");
 
         assert_eq!(proved, document());
@@ -262,23 +290,11 @@ mod tests {
         let outcome =
             StateTransitionProofOutcome::execution_proved(proved_document(Some(document())));
 
-        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id(), true)
+        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id())
             .expect("a document-only proof must still give the document");
 
         assert_eq!(proved, document());
         assert_eq!(owner_balance, None);
-    }
-
-    #[test]
-    fn should_reject_an_affected_state_outcome_when_execution_proof_is_required() {
-        let outcome =
-            StateTransitionProofOutcome::affected_state(proved_document(Some(document())))
-                .with_owner_balance(Some(OWNER_BALANCE));
-
-        let error = document_and_owner_balance(outcome, document_id(), true)
-            .expect_err("a snapshot must not pass as execution evidence");
-
-        assert!(matches!(error, Error::ExecutionNotProved(_)));
     }
 
     #[test]
@@ -287,7 +303,7 @@ mod tests {
             StateTransitionProofOutcome::affected_state(proved_document(Some(document())))
                 .with_owner_balance(Some(OWNER_BALANCE));
 
-        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id(), false)
+        let (proved, owner_balance) = document_and_owner_balance(outcome, document_id())
             .expect("an indexOnly document's snapshot must be accepted");
 
         assert_eq!(proved, document());
@@ -303,7 +319,7 @@ mod tests {
             let outcome = StateTransitionProofOutcome::execution_proved(result)
                 .with_owner_balance(Some(OWNER_BALANCE));
 
-            let error = document_and_owner_balance(outcome, document_id(), true)
+            let error = document_and_owner_balance(outcome, document_id())
                 .expect_err("an outcome without the sent document must be rejected");
 
             assert!(matches!(error, Error::InvalidProvedResponse(_)));
@@ -316,7 +332,7 @@ mod tests {
             StateTransitionProofResult::VerifiedTokenBalanceAbsence(document_id()),
         );
 
-        let error = document_and_owner_balance(outcome, document_id(), true)
+        let error = document_and_owner_balance(outcome, document_id())
             .expect_err("a non-document result must be rejected");
 
         assert!(matches!(error, Error::InvalidProvedResponse(_)));

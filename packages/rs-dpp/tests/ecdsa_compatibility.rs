@@ -31,6 +31,12 @@ fn fixture() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     )
 }
 
+/// The last protocol version whose P2SH witness check is generation 0 of
+/// `verify_p2sh_witness`, the check whose errors and operations these tests preserve.
+fn historical_p2sh_version() -> &'static PlatformVersion {
+    PlatformVersion::get(15).expect("expected protocol version 15")
+}
+
 #[test]
 fn should_match_historical_verification_for_all_headers_and_scalar_boundaries() {
     let (data, signature, public_key) = fixture();
@@ -375,15 +381,22 @@ fn should_reject_a_high_s_signature_in_a_multisig_witness() {
         signatures: vec![signature.into()],
         redeem_script: script.clone().into(),
     };
-    address
-        .verify_bytes_against_witness(&witness(signature), None, &data, PlatformVersion::latest())
-        .unwrap();
+    for platform_version in [historical_p2sh_version(), PlatformVersion::latest()] {
+        address
+            .verify_bytes_against_witness(
+                &witness(signature.clone()),
+                None,
+                &data,
+                platform_version,
+            )
+            .unwrap();
+    }
     match address
         .verify_bytes_against_witness(
             &witness(high_s_twin()),
             None,
             &data,
-            PlatformVersion::latest(),
+            historical_p2sh_version(),
         )
         .unwrap_err()
     {
@@ -392,6 +405,15 @@ fn should_reject_a_high_s_signature_in_a_multisig_witness() {
         }
         error => panic!("unexpected error: {error}"),
     }
+    assert!(matches!(
+        address.verify_bytes_against_witness(
+            &witness(high_s_twin()),
+            None,
+            &data,
+            PlatformVersion::latest(),
+        ),
+        Err(ProtocolError::AddressWitnessError(_))
+    ));
 }
 
 #[test]
@@ -399,6 +421,8 @@ fn should_charge_every_verification_a_refused_high_s_twin_takes_in_a_multisig_wi
     // The low-S signature matches the first key. Its high-S twin is refused, so it is tried
     // against both remaining keys: three verifications. Accepting the twin would match the
     // second key and stop at two, changing the fee of a witness that verifies either way.
+    // Generation 0 of `verify_p2sh_witness` never needs the twin of a 1-of-3 witness; from
+    // protocol version 16 the witness carries exactly one signature, so it is refused.
     let (data, signature, public_key) = fixture();
     let mut script = vec![0x51];
     for _ in 0..3 {
@@ -413,10 +437,14 @@ fn should_charge_every_verification_a_refused_high_s_twin_takes_in_a_multisig_wi
     };
     assert_eq!(
         address
-            .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
+            .verify_bytes_against_witness(&witness, None, &data, historical_p2sh_version())
             .unwrap(),
         AddressWitnessVerificationOperations::for_p2sh_multisig(3, data.len())
     );
+    assert!(matches!(
+        address.verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest()),
+        Err(ProtocolError::AddressWitnessError(_))
+    ));
 }
 
 #[test]
@@ -461,7 +489,7 @@ fn should_preserve_multisig_malformed_signature_error() {
         redeem_script: script.into(),
     };
     let error = address
-        .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness, None, &data, historical_p2sh_version())
         .unwrap_err();
     match error {
         ProtocolError::AddressWitnessError(message) => {
@@ -469,6 +497,10 @@ fn should_preserve_multisig_malformed_signature_error() {
         }
         error => panic!("unexpected error: {error}"),
     }
+    assert!(matches!(
+        address.verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest()),
+        Err(ProtocolError::AddressWitnessError(_))
+    ));
 }
 
 #[test]
