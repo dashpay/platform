@@ -31,7 +31,7 @@ use platform_wallet::PlatformWalletError;
 use crate::framework::bank::core_send_from_account;
 use crate::framework::prelude::*;
 use crate::framework::signer::SeedBackedCoreSigner;
-use crate::framework::wait::wait_for_core_balance;
+use crate::framework::wait::{wait_for_core_balance, wait_for_final_coins_of};
 
 /// Per-UTXO funding amount in duffs. Two distinct UTXOs land on the
 /// legacy BIP32 account so coin selection has more than one input to
@@ -56,9 +56,10 @@ const CORE_BALANCE_TIMEOUT: Duration = Duration::from_secs(180);
 /// upstream `546`-duff dust gate (`if change_amount > 546` at
 /// `rust-dashcore/.../managed_wallet_info/transaction_builder.rs:294`),
 /// so a spendable change UTXO is *always* emitted and routed back into
-/// BIP-32 — the dash-evo-tool#845 contract. With observed testnet fees
-/// in `[226, 500]` the change lands in `[1_999_500, 1_999_774]`, far
-/// above dust and itself large enough to fund the step-7 follow-up spend.
+/// BIP-32 — the dash-evo-tool#845 contract. At the wallet's 100 duff/byte
+/// rate a 2-in/2-out P2PKH spend costs 37,400 duffs, so the change is
+/// 1,962,600, far above dust and itself large enough to fund the step-7
+/// follow-up spend.
 const SEND_ALL_HEADROOM: u64 = 2_000_000; // 0.02 DASH testnet
 
 /// Amount the step-7 follow-up spends from the *routed-back* BIP-32
@@ -110,6 +111,11 @@ async fn cr_004_legacy_bip32_utxo_update_after_spend() {
         .send_core_to(&bip32_recv_1, PER_UTXO_FUNDING)
         .await
         .expect("bank.send_core_to (legacy BIP32 slot 1)");
+    // The bank's builder spends only final coins: when the second send
+    // needs the first one's change, that change has to be final first.
+    wait_for_final_coins_of(s.ctx.bank().platform_wallet(), txid_1, CORE_BALANCE_TIMEOUT)
+        .await
+        .expect("the bank's change from the first send becomes final");
     let txid_2 = s
         .ctx
         .bank()
@@ -234,6 +240,22 @@ async fn cr_004_legacy_bip32_utxo_update_after_spend() {
          input was not marked spent."
     );
 
+    // The wallet's builder spends only final coins, and the broadcast
+    // can return on peer relay alone: wait until the routed-back change
+    // is confirmed or InstantSend-locked before spending it.
+    let change = wait_for_final_coins_of(
+        s.test_wallet.platform_wallet(),
+        tx.txid(),
+        CORE_BALANCE_TIMEOUT,
+    )
+    .await
+    .expect("the routed-back BIP-32 change becomes final");
+    assert_eq!(
+        change.len(),
+        1,
+        "the spend left the wallet {change:?}, expected exactly its change"
+    );
+
     // Step 7: the positive #845 proof. Spend again from the BIP-32
     // account. The two funding UTXOs are spent; the only spendable input
     // is the change UTXO routed back by step 5's post-broadcast
@@ -253,6 +275,13 @@ async fn cr_004_legacy_bip32_utxo_update_after_spend() {
     .await;
     match respend {
         Ok(tx) => {
+            assert!(
+                tx.input
+                    .iter()
+                    .any(|input| input.previous_output == change[0]),
+                "the follow-up spend did not consume the routed-back change {:?}",
+                change[0]
+            );
             tracing::info!(
                 target: "platform_wallet::e2e::cases::cr_004",
                 txid = %tx.txid(),

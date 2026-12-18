@@ -13,13 +13,14 @@ use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::AddressInfo;
 use dash_sdk::Sdk;
 use dash_spv::ProgressPercentage;
+use dashcore::{OutPoint, Txid};
 use dpp::address_funds::PlatformAddress;
 use dpp::data_contract::DataContract;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::{AddressNonce, Identifier};
-use platform_wallet::SpvRuntime;
+use platform_wallet::{PlatformWallet, SpvRuntime};
 
 use super::bank::BankWallet;
 use super::wallet_factory::TestWallet;
@@ -57,6 +58,40 @@ where
         }
         tokio::time::sleep(DEFAULT_POLL_INTERVAL).await;
     }
+}
+
+/// Wait until every coin `wallet` holds from `txid` in its standard
+/// BIP-44 and BIP-32 accounts is final (confirmed or InstantSend-locked),
+/// the only coins the wallet's builder spends, and return their outpoints.
+/// A transaction that left the wallet no coin returns at once.
+pub async fn wait_for_final_coins_of(
+    wallet: &PlatformWallet,
+    txid: Txid,
+    timeout: Duration,
+) -> FrameworkResult<Vec<OutPoint>> {
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+    wait_for(
+        || async {
+            let wm = wallet.wallet_manager().read().await;
+            let accounts = &wm
+                .get_wallet_info(&wallet.wallet_id())?
+                .core_wallet
+                .accounts;
+            let coins: Vec<_> = accounts
+                .standard_bip44_accounts
+                .values()
+                .chain(accounts.standard_bip32_accounts.values())
+                .flat_map(|account| account.utxos.values())
+                .filter(|utxo| utxo.outpoint.txid == txid)
+                .collect();
+            coins
+                .iter()
+                .all(|utxo| utxo.is_confirmed || utxo.is_instantlocked)
+                .then(|| coins.iter().map(|utxo| utxo.outpoint).collect())
+        },
+        timeout,
+    )
+    .await
 }
 
 /// Wait for `addr`'s balance on `test_wallet` to reach at least
@@ -1354,5 +1389,58 @@ where
             BACKSTOP_WAKE_INTERVAL
         };
         tokio::time::sleep(std::cmp::min(remaining, next_sleep)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::framework::offline_core::funded_bip44_wallet;
+    use dashcore::hashes::Hash;
+    use key_wallet::ChildIndex;
+    use std::sync::Arc;
+
+    /// A coin counts once it is confirmed or InstantSend-locked; a
+    /// transaction the wallet holds no coin of returns at once.
+    #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
+    async fn should_wait_until_the_coins_of_a_transaction_are_final() {
+        let (manager, wallet) = funded_bip44_wallet(&[1_000_000]).await;
+        let txid = Txid::from_byte_array([1; 32]);
+        let short = Duration::from_millis(100);
+        let set_flags = |confirmed: bool, instantlocked: bool| {
+            let wallet = Arc::clone(&wallet);
+            async move {
+                let mut wm = wallet.wallet_manager().write().await;
+                let (_, info) = wm.get_wallet_and_info_mut(&wallet.wallet_id()).unwrap();
+                let account = info
+                    .core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&ChildIndex::ZERO)
+                    .unwrap();
+                for utxo in account.utxos.values_mut() {
+                    utxo.is_confirmed = confirmed;
+                    utxo.is_instantlocked = instantlocked;
+                }
+            }
+        };
+
+        let confirmed = wait_for_final_coins_of(&wallet, txid, short).await.unwrap();
+        assert_eq!(confirmed, vec![OutPoint::new(txid, 0)]);
+        set_flags(false, false).await;
+        assert!(wait_for_final_coins_of(&wallet, txid, short).await.is_err());
+        set_flags(false, true).await;
+        assert_eq!(
+            wait_for_final_coins_of(&wallet, txid, short).await.unwrap(),
+            vec![OutPoint::new(txid, 0)]
+        );
+        let other = Txid::from_byte_array([9; 32]);
+        assert!(wait_for_final_coins_of(&wallet, other, short)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let shutdown = manager.shutdown().await;
+        assert!(shutdown.all_clean(), "manager teardown: {shutdown:?}");
     }
 }
