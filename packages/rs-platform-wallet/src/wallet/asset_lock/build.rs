@@ -280,13 +280,52 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// ([`Self::broadcast_funded_asset_lock_tracked`]) takes the fenced form instead and
     /// carries the pin through to its own broadcast.
     ///
-    /// The drain floor of [`AssetLockBuildAmount::DrainAll`] is judged on the
-    /// built transaction by that pipeline and is not run here. A fee ceiling
-    /// is not either, so [`AssetLockBuildAmount::ExactWithFeeCeiling`] is
-    /// refused with [`PlatformWalletError::InvalidParameter`] before anything
-    /// is selected or reserved: this form returns no fee to judge it by.
+    /// The drain floor of [`AssetLockBuildAmount::DrainAll`] and a fee ceiling
+    /// are judged on the built transaction only by that pipeline, so both
+    /// [`AssetLockBuildAmount::DrainAll`] and
+    /// [`AssetLockBuildAmount::ExactWithFeeCeiling`] are refused with
+    /// [`PlatformWalletError::InvalidParameter`] before anything is selected or
+    /// reserved. Drain through [`Self::create_funded_asset_lock_proof_with_sources`]
+    /// or [`Self::create_funded_asset_lock_proof_with_funding`].
     #[allow(clippy::type_complexity)]
     pub async fn build_asset_lock_transaction_with_funding<S: ExtendedPubKeySigner>(
+        &self,
+        amount: AssetLockBuildAmount,
+        funding_sources: &[AccountTypePreference],
+        source_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        signer: &S,
+    ) -> Result<
+        (
+            Transaction,
+            DerivationPath,
+            Option<key_wallet::ReservationToken>,
+            Vec<AccountType>,
+        ),
+        PlatformWalletError,
+    > {
+        if let AssetLockBuildAmount::DrainAll { .. } = amount {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a drain is held to its redemption floor only by the funded asset-lock pipeline; \
+                 use create_funded_asset_lock_proof_with_sources or \
+                 create_funded_asset_lock_proof_with_funding"
+                    .to_string(),
+            ));
+        }
+        self.build_unsent_asset_lock_transaction(
+            amount,
+            funding_sources,
+            source_index,
+            funding_type,
+            identity_index,
+            signer,
+        )
+        .await
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) async fn build_unsent_asset_lock_transaction<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
         funding_sources: &[AccountTypePreference],
@@ -943,7 +982,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
-        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk).await?;
+        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         self.create_funded_asset_lock_proof_with_funding_observed(
             amount,
             funding_account,
@@ -1021,7 +1062,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
-        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk).await?;
+        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         self.create_funded_asset_lock_proof_pooled(
             amount,
             funding_sources,

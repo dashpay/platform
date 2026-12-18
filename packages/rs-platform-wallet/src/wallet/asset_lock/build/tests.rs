@@ -3889,7 +3889,7 @@ async fn drain_shortfall_reports_the_minimum_lock_floor_as_required() {
         coinjoin_funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
 
     let (_tx, _path, _token, _accounts) = manager
-        .build_asset_lock_transaction_with_funding(
+        .build_unsent_asset_lock_transaction(
             super::AssetLockBuildAmount::DrainAll {
                 minimum_lock_duffs: None,
             },
@@ -3903,7 +3903,7 @@ async fn drain_shortfall_reports_the_minimum_lock_floor_as_required() {
         .unwrap();
 
     let shortfall = manager
-        .build_asset_lock_transaction_with_funding(
+        .build_unsent_asset_lock_transaction(
             super::AssetLockBuildAmount::DrainAll {
                 minimum_lock_duffs: Some(12_345),
             },
@@ -6754,7 +6754,7 @@ async fn should_fund_an_asset_lock_without_the_masternode_collateral() {
     );
 
     let (tx, _path, _token, _accounts) = manager
-        .build_asset_lock_transaction_with_funding(
+        .build_unsent_asset_lock_transaction(
             super::AssetLockBuildAmount::DrainAll {
                 minimum_lock_duffs: None,
             },
@@ -7217,7 +7217,11 @@ async fn should_refuse_public_drain_without_a_verified_network_version() {
             )
             .await;
         assert!(
-            matches!(pooled, Err(PlatformWalletError::Sdk(_))),
+            matches!(
+                &pooled,
+                Err(PlatformWalletError::RefusedBeforeDispatch { source })
+                    if matches!(**source, PlatformWalletError::Sdk(_))
+            ) && pooled.as_ref().unwrap_err().payment_delivery() == crate::PaymentDelivery::NotSent,
             "a {funding_type:?} drain must not price its floor without the network's version, got {pooled:?}"
         );
         let single = manager
@@ -7234,7 +7238,11 @@ async fn should_refuse_public_drain_without_a_verified_network_version() {
             )
             .await;
         assert!(
-            matches!(single, Err(PlatformWalletError::Sdk(_))),
+            matches!(
+                &single,
+                Err(PlatformWalletError::RefusedBeforeDispatch { source })
+                    if matches!(**source, PlatformWalletError::Sdk(_))
+            ) && single.as_ref().unwrap_err().payment_delivery() == crate::PaymentDelivery::NotSent,
             "a single-account {funding_type:?} drain must not price its floor without the network's version, got {single:?}"
         );
     }
@@ -7289,5 +7297,46 @@ async fn should_refuse_public_shielded_drain_when_the_sdk_and_network_fee_schedu
         ),
         "expected a fee-schedule mismatch refusal, got {refused:?}"
     );
+    assert_eq!(broadcaster.calls(), 0);
+}
+
+#[tokio::test]
+async fn should_refuse_a_drain_in_the_build_only_form() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+
+    for funding_type in [
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        AssetLockFundingType::AssetLockAddressTopUp,
+        AssetLockFundingType::IdentityRegistration,
+        AssetLockFundingType::IdentityInvitation,
+        AssetLockFundingType::IdentityTopUp,
+    ] {
+        let refused = manager
+            .build_asset_lock_transaction_with_funding(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                funding_type,
+                0,
+                &signer,
+            )
+            .await;
+        assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
+    }
+
+    manager
+        .build_asset_lock_transaction_with_funding(
+            super::AssetLockBuildAmount::Exact(1_000_000),
+            &ASSET_LOCK_FUNDING_SOURCES,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            &signer,
+        )
+        .await
+        .expect("the refused drains reserved nothing");
     assert_eq!(broadcaster.calls(), 0);
 }
