@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use dashcore::Address as DashAddress;
 use key_wallet::account::account_type::StandardAccountType;
+use key_wallet::ChildIndex;
 use platform_wallet::PlatformWalletError;
 
 use crate::framework::bank::core_send_from_account;
@@ -311,11 +312,14 @@ async fn next_two_receive_addresses_for_bip32_account(
             hex::encode(wallet_id)
         ))
     })?;
+    let account_key = ChildIndex::new(account_index).map_err(|e| {
+        PlatformWalletError::AddressOperation(format!("BIP-32 account {account_index}: {e}"))
+    })?;
 
     let xpub = kw
         .accounts
         .standard_bip32_accounts
-        .get(&account_index)
+        .get(&account_key)
         .map(|a| a.account_xpub)
         .ok_or_else(|| {
             PlatformWalletError::WalletNotFound(format!(
@@ -329,7 +333,7 @@ async fn next_two_receive_addresses_for_bip32_account(
         .core_wallet
         .accounts
         .standard_bip32_accounts
-        .get_mut(&account_index)
+        .get_mut(&account_key)
         .ok_or_else(|| {
             PlatformWalletError::WalletNotFound(format!(
                 "BIP-32 managed account {} not found in wallet info",
@@ -371,19 +375,20 @@ async fn utxo_counts(
         .expect("wallet present in manager");
 
     let height = info.core_wallet.synced_height();
+    let account_key = ChildIndex::new(account_index).expect("account index below 2^31");
 
     let bip44 = info
         .core_wallet
         .accounts
         .standard_bip44_accounts
-        .get(&account_index)
+        .get(&account_key)
         .map(|a| a.spendable_utxos(height).len())
         .unwrap_or(0);
     let bip32 = info
         .core_wallet
         .accounts
         .standard_bip32_accounts
-        .get(&account_index)
+        .get(&account_key)
         .map(|a| a.spendable_utxos(height).len())
         .unwrap_or(0);
     (bip44, bip32)

@@ -22,6 +22,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{Purpose, SecurityLevel};
 use key_wallet::managed_account::transaction_record::OutputRole;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+use key_wallet::ChildIndex;
 use platform_wallet::AssetLockFunding;
 
 use crate::framework::prelude::*;
@@ -89,13 +90,16 @@ async fn cr_006_no_change_asset_lock_accounting() {
         .identity()
         .register_identity_with_funding(
             AssetLockFunding::DrainAccountBalance {
-                account: AssetLockFundingAccount::Bip44 { account_index: 0 },
+                account: AssetLockFundingAccount::Bip44 {
+                    account_index: ChildIndex::ZERO,
+                },
                 minimum_lock_duffs: Some(MINIMUM_LOCK_DUFFS),
             },
             IDENTITY_INDEX,
             keys_map,
             &identity_signer,
             &asset_lock_signer,
+            None,
             None,
         )
         .await

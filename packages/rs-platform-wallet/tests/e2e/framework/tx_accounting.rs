@@ -231,7 +231,7 @@ mod tests {
     };
     use key_wallet::transaction_checking::transaction_router::TransactionType;
     use key_wallet::transaction_checking::TransactionContext;
-    use key_wallet::AccountType;
+    use key_wallet::{AccountType, ChildIndex};
 
     use super::{assert_every_asset_lock_record, record_fee};
 
@@ -245,7 +245,7 @@ mod tests {
         TransactionRecord::new(
             Transaction::dummy(&address, 0..1, &[LOCK]),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,

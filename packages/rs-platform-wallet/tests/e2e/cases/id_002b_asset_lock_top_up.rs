@@ -184,6 +184,7 @@ async fn id_002b_asset_lock_funded_top_up() {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: TOP_UP_ASSET_LOCK_AMOUNT,
                 account_index: 0,
+                max_fee_duffs: None,
             },
             &core_signer,
             None,

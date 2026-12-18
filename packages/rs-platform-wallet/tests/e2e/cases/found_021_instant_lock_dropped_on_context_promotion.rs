@@ -88,6 +88,7 @@ use key_wallet::dashcore::ephemerealdata::instant_lock::InstantLock;
 use key_wallet::dashcore::hashes::Hash;
 use key_wallet::dashcore::BlockHash;
 use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+use key_wallet::ChildIndex;
 
 /// Build a minimal, structurally valid (non-special) `Transaction` for use as a
 /// fixture. Real on-chain shape is irrelevant to this bug pin.
@@ -107,7 +108,7 @@ fn record_with_instant_send(lock: InstantLock) -> TransactionRecord {
     TransactionRecord::new(
         dummy_tx(),
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InstantSend(lock),

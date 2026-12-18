@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::ManagedPlatformAccount;
 use key_wallet::PlatformP2PKHAddress;
 use platform_wallet::{PlatformWallet, PlatformWalletError};
@@ -40,9 +41,12 @@ async fn read_account<T>(
     let info = wm
         .get_wallet_info(&wallet.wallet_id())
         .ok_or_else(|| wallet_not_found(wallet))?;
-    let account = info
-        .core_wallet
-        .platform_payment_managed_account_at_index(account_index)
+    let account = ChildIndex::new(account_index)
+        .ok()
+        .and_then(|index| {
+            info.core_wallet
+                .platform_payment_managed_account_at_index(index)
+        })
         .ok_or_else(|| no_account(account_index))?;
     Ok(read(account))
 }
@@ -56,9 +60,12 @@ async fn write_account<T>(
     let info = wm
         .get_wallet_info_mut(&wallet.wallet_id())
         .ok_or_else(|| wallet_not_found(wallet))?;
-    let account = info
-        .core_wallet
-        .platform_payment_managed_account_at_index_mut(account_index)
+    let account = ChildIndex::new(account_index)
+        .ok()
+        .and_then(|index| {
+            info.core_wallet
+                .platform_payment_managed_account_at_index_mut(index)
+        })
         .ok_or_else(|| no_account(account_index))?;
     Ok(write(account))
 }

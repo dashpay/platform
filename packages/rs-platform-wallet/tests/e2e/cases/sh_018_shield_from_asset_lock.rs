@@ -96,6 +96,7 @@ async fn sh_018_shield_from_asset_lock() {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: ASSET_LOCK_DUFFS,
                 account_index: FUNDING_ACCOUNT_INDEX,
+                max_fee_duffs: None,
             },
             vec![(recipient, None)],
             &core_signer,

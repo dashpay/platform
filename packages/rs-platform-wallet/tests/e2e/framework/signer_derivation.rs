@@ -3,7 +3,9 @@
 use dpp::util::hash::ripemd160_sha256;
 use key_wallet::bip32::{Error as Bip32Error, KeyDerivationType};
 use key_wallet::wallet::root_extended_keys::RootExtendedPrivKey;
-use key_wallet::{AccountType, ChildNumber, DerivationPath, Error as KeyWalletError, Network};
+use key_wallet::{
+    AccountType, ChildIndex, ChildNumber, DerivationPath, Error as KeyWalletError, Network,
+};
 use simple_signer::signer::SimpleSigner;
 
 /// Errors returned by the seed-based eager-derivation helpers.
@@ -73,13 +75,20 @@ pub fn from_seed_for_platform_addresses<I: IntoIterator<Item = u32>>(
         RootExtendedPrivKey::new_master(seed).map_err(SignerDerivationError::InvalidSeed)?;
     let root_xpriv = root_priv.to_extended_priv_key(network);
 
-    let account_path = AccountType::PlatformPayment { account, key_class }
-        .derivation_path(network)
-        .map_err(SignerDerivationError::DerivationPath)?;
+    let path_index = |index| {
+        ChildIndex::new(index)
+            .map_err(|err| SignerDerivationError::DerivationPath(KeyWalletError::Bip32(err)))
+    };
+    let account_path = AccountType::PlatformPayment {
+        account: path_index(account)?,
+        key_class: path_index(key_class)?,
+    }
+    .derivation_path(network);
 
     let mut signer = SimpleSigner::default();
     for index in indices {
-        let leaf = ChildNumber::from_normal_idx(index)
+        let leaf = ChildIndex::new(index)
+            .map(ChildNumber::Normal)
             .map_err(|source| SignerDerivationError::InvalidIndex { index, source })?;
         // `extend` returns a fresh path; account_path is reused.
         let leaf_path = account_path.extend([leaf]);
@@ -108,18 +117,24 @@ pub fn from_seed_for_identity(
         RootExtendedPrivKey::new_master(seed).map_err(SignerDerivationError::InvalidSeed)?;
     let root_xpriv = root_priv.to_extended_priv_key(network);
 
+    let identity =
+        ChildIndex::new(identity_index).map_err(|source| SignerDerivationError::InvalidIndex {
+            index: identity_index,
+            source,
+        })?;
     let mut signer = SimpleSigner::default();
     for key_index in 0..gap_limit {
+        let key =
+            ChildIndex::new(key_index).map_err(|source| SignerDerivationError::InvalidIndex {
+                index: key_index,
+                source,
+            })?;
         let leaf_path = DerivationPath::identity_authentication_path(
             network,
             KeyDerivationType::ECDSA,
-            identity_index,
-            key_index,
-        )
-        .map_err(|source| SignerDerivationError::InvalidIndex {
-            index: key_index,
-            source,
-        })?;
+            identity,
+            key,
+        );
         let xpriv = root_xpriv.derive_priv(&leaf_path).map_err(|source| {
             SignerDerivationError::DerivePriv {
                 index: key_index,

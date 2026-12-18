@@ -223,7 +223,7 @@ async fn pool_gap_limit(
     wallet: &Arc<platform_wallet::PlatformWallet>,
     key: PlatformPaymentAccountKey,
 ) -> u32 {
-    crate::framework::platform_pool::gap_limit(wallet, key.account)
+    crate::framework::platform_pool::gap_limit(wallet, key.account.get())
         .await
         .expect("default platform-payment account exists")
 }

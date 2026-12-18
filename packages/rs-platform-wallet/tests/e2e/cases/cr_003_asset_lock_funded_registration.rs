@@ -163,11 +163,13 @@ async fn cr_003_asset_lock_funded_registration() {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: ASSET_LOCK_AMOUNT,
                 account_index: 0,
+                max_fee_duffs: None,
             },
             IDENTITY_INDEX,
             keys_map,
             &identity_signer,
             &asset_lock_signer,
+            None,
             None,
         )
         .await

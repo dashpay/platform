@@ -93,6 +93,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_type::StandardAccountType;
+use key_wallet::ChildIndex;
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::AssetLockFunding;
 use platform_wallet::PlatformWalletError;
@@ -237,7 +238,7 @@ async fn al_001_concurrent_asset_lock_builds() {
                     .core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get(&0)
+                    .get(&ChildIndex::ZERO)
                     .map(|a| a.spendable_utxos(height).len())
                     .unwrap_or(0);
                 if count > N {
@@ -326,6 +327,7 @@ async fn al_001_concurrent_asset_lock_builds() {
                     AssetLockFunding::FromWalletBalance {
                         amount_duffs: LOCK_AMOUNT,
                         account_index: 0,
+                        max_fee_duffs: None,
                     },
                     &signer,
                     None,

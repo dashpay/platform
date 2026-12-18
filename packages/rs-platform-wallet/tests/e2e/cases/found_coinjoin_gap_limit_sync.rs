@@ -127,7 +127,7 @@ use key_wallet::account::AccountType;
 use key_wallet::managed_account::address_pool::DEFAULT_COINJOIN_GAP_LIMIT;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::Network;
+use key_wallet::{ChildIndex, Network};
 use key_wallet::{KeySource, Mnemonic};
 use platform_wallet::events::{EventHandler, PlatformEventHandler};
 use platform_wallet::wallet::platform_wallet::WalletId;
@@ -270,9 +270,9 @@ async fn found_coinjoin_gap_limit_sync() {
         Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
     ));
     let mut coinjoin = std::collections::BTreeSet::new();
-    coinjoin.insert(0u32);
+    coinjoin.insert(ChildIndex::ZERO);
     let mut bip44 = std::collections::BTreeSet::new();
-    bip44.insert(0u32);
+    bip44.insert(ChildIndex::ZERO);
     let wallet_b = manager_b
         .create_wallet_from_seed_bytes(
             network,
@@ -761,9 +761,9 @@ async fn found_coinjoin_gap_limit_sweep_f1() {
     let mnemonic: Mnemonic = TEST_MNEMONIC.parse().expect("valid BIP-39 mnemonic");
     let seed = mnemonic.to_seed("");
     let mut coinjoin = std::collections::BTreeSet::new();
-    coinjoin.insert(0u32);
+    coinjoin.insert(ChildIndex::ZERO);
     let mut bip44 = std::collections::BTreeSet::new();
-    bip44.insert(0u32);
+    bip44.insert(ChildIndex::ZERO);
     let wallet = manager
         .create_wallet_from_seed_bytes(
             network,
@@ -823,7 +823,7 @@ async fn set_coinjoin_gap_limit(wallet: &Arc<platform_wallet::PlatformWallet>, g
     let key_source = managed_wallet
         .accounts
         .coinjoin_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .map(|a| KeySource::Public(a.account_xpub))
         .expect("coinjoin account 0 xpub");
     let network = managed_wallet.network;
@@ -908,9 +908,9 @@ async fn found_coinjoin_gap_limit_sync_height_analysis() {
     let mnemonic: Mnemonic = TEST_MNEMONIC.parse().expect("valid BIP-39 mnemonic");
     let seed = mnemonic.to_seed("");
     let mut coinjoin = std::collections::BTreeSet::new();
-    coinjoin.insert(0u32);
+    coinjoin.insert(ChildIndex::ZERO);
     let mut bip44 = std::collections::BTreeSet::new();
-    bip44.insert(0u32);
+    bip44.insert(ChildIndex::ZERO);
     let wallet = manager
         .create_wallet_from_seed_bytes(
             network,

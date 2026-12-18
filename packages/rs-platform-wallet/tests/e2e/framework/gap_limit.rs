@@ -224,7 +224,7 @@ mod tests {
     //! wallet wrapper is a thin lock-and-lookup pass-through.
 
     use super::{derive_fresh_unused_addresses, GapLimitError};
-    use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey};
+    use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey};
     use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::{KeySource, Network};
@@ -237,16 +237,16 @@ mod tests {
         let seed = mnemonic.to_seed("");
         let master = ExtendedPrivKey::new_master(Network::Testnet, &seed[..]).expect("master xprv");
         let path = DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(44).unwrap(),
-            ChildNumber::from_hardened_idx(1).unwrap(),
-            ChildNumber::from_hardened_idx(0).unwrap(),
+            ChildNumber::Hardened(ChildIndex::new_const(44)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
         ]);
         let account_key = master.derive_priv(&path).expect("account derivation");
         KeySource::Private(account_key)
     }
 
     fn empty_pool(gap_limit: u32) -> AddressPool {
-        let base_path = DerivationPath::from(vec![ChildNumber::from_normal_idx(0).unwrap()]);
+        let base_path = DerivationPath::from(vec![ChildNumber::Normal(ChildIndex::ZERO)]);
         AddressPool::new_without_generation(
             base_path,
             AddressPoolType::External,

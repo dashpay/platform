@@ -24,14 +24,14 @@ use dpp::address_funds::PlatformAddress;
 use dpp::util::hash::ripemd160_sha256;
 use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::{AccountType, ChildNumber, Mnemonic, Wallet};
+use key_wallet::{AccountType, ChildIndex, ChildNumber, Mnemonic, Wallet};
 
 /// BIP-44 external (receive) chain selector — internal/change is `1`.
-const BIP44_EXTERNAL_CHAIN: u32 = 0;
+const BIP44_EXTERNAL_CHAIN: ChildIndex = ChildIndex::ZERO;
 /// DIP-17 default PlatformPayment account / key-class (matches
 /// `framework::wallet_factory::DEFAULT_PLATFORM_PAYMENT_ACCOUNT_SPEC`).
-const DEFAULT_ACCOUNT_INDEX_PUB: u32 = 0;
-const DEFAULT_KEY_CLASS_PUB: u32 = 0;
+const DEFAULT_ACCOUNT_INDEX_PUB: ChildIndex = ChildIndex::ZERO;
+const DEFAULT_KEY_CLASS_PUB: ChildIndex = ChildIndex::ZERO;
 
 #[tokio_shared_rt::test(shared)]
 #[ignore = "operational utility — offline bank-address derivation; run on demand"]
@@ -58,10 +58,8 @@ async fn print_bank_address_offline() {
         account: DEFAULT_ACCOUNT_INDEX_PUB,
         key_class: DEFAULT_KEY_CLASS_PUB,
     }
-    .derivation_path(network)
-    .expect("DIP-17 PlatformPayment account path");
-    let platform_leaf =
-        platform_path.extend([ChildNumber::from_normal_idx(0).expect("leaf index 0")]);
+    .derivation_path(network);
+    let platform_leaf = platform_path.extend([ChildNumber::Normal(ChildIndex::ZERO)]);
     let platform_pubkey = wallet
         .derive_public_key(&platform_leaf)
         .expect("derive platform pubkey");
@@ -71,14 +69,13 @@ async fn print_bank_address_offline() {
 
     // --- Core (L1) fallback receive address: BIP-44 ext chain 0, index 0 ---
     let core_account_path = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     }
-    .derivation_path(network)
-    .expect("BIP-44 Standard account path");
+    .derivation_path(network);
     let core_leaf = core_account_path.extend([
-        ChildNumber::from_normal_idx(BIP44_EXTERNAL_CHAIN).expect("external chain"),
-        ChildNumber::from_normal_idx(0).expect("leaf index 0"),
+        ChildNumber::Normal(BIP44_EXTERNAL_CHAIN),
+        ChildNumber::Normal(ChildIndex::ZERO),
     ]);
     let core_pubkey = wallet
         .derive_public_key(&core_leaf)

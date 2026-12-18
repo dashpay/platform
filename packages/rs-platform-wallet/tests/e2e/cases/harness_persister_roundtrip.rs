@@ -23,7 +23,7 @@ use key_wallet::managed_account::transaction_record::{
 use key_wallet::transaction_checking::transaction_router::TransactionType;
 use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::{AccountType, Network};
+use key_wallet::{AccountType, ChildIndex, Network};
 use platform_wallet::changeset::{
     CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
@@ -71,7 +71,7 @@ async fn harness_persister_round_trips_a_wallet_record() {
     let mut record = TransactionRecord::new(
         transaction,
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::Mempool,

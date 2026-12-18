@@ -81,6 +81,7 @@ async fn sh_042_should_fund_foreign_shielded_recipient_from_asset_lock() {
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: ASSET_LOCK_DUFFS,
                 account_index: 0,
+                max_fee_duffs: None,
             },
             vec![(recipient, None)],
             &signer,

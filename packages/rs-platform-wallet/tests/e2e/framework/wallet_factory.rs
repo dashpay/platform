@@ -18,6 +18,7 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, Identifier};
 use dpp::version::PlatformVersion;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::{
     PlatformPaymentAccountSpec, WalletAccountCreationOptions,
 };
@@ -43,12 +44,13 @@ use super::{make_platform_signer, FrameworkError, FrameworkResult};
 /// upstream fails to compile here.
 const DEFAULT_PLATFORM_PAYMENT_ACCOUNT_SPEC: PlatformPaymentAccountSpec =
     PlatformPaymentAccountSpec {
-        account: 0,
-        key_class: 0,
+        account: ChildIndex::ZERO,
+        key_class: ChildIndex::ZERO,
     };
 
-pub(super) const DEFAULT_ACCOUNT_INDEX_PUB: u32 = DEFAULT_PLATFORM_PAYMENT_ACCOUNT_SPEC.account;
-pub(super) const DEFAULT_KEY_CLASS_PUB: u32 = DEFAULT_PLATFORM_PAYMENT_ACCOUNT_SPEC.key_class;
+pub(super) const DEFAULT_ACCOUNT_INDEX_PUB: u32 =
+    DEFAULT_PLATFORM_PAYMENT_ACCOUNT_SPEC.account.get();
+pub(super) const DEFAULT_KEY_CLASS_PUB: u32 = DEFAULT_PLATFORM_PAYMENT_ACCOUNT_SPEC.key_class.get();
 
 /// `PlatformPaymentAccountKey` for the default DIP-17 account, derived
 /// from the canonical [`PlatformPaymentAccountSpec`] in `key_wallet`.
@@ -1258,8 +1260,8 @@ mod tests {
     #[test]
     fn default_spec_matches_pinned_constants() {
         let canonical = PlatformPaymentAccountSpec::default();
-        assert_eq!(canonical.account, DEFAULT_ACCOUNT_INDEX_PUB);
-        assert_eq!(canonical.key_class, DEFAULT_KEY_CLASS_PUB);
+        assert_eq!(canonical.account.get(), DEFAULT_ACCOUNT_INDEX_PUB);
+        assert_eq!(canonical.key_class.get(), DEFAULT_KEY_CLASS_PUB);
         assert_eq!(canonical, DEFAULT_PLATFORM_PAYMENT_ACCOUNT_SPEC);
     }
 

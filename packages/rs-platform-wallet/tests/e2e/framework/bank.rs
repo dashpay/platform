@@ -29,10 +29,9 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::Signer;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::Wallet;
-use key_wallet::{AccountType, ChildNumber, Network, ReservationToken};
+use key_wallet::{AccountType, ChildIndex, ChildNumber, Network, ReservationToken};
 use parking_lot::Mutex as SyncMutex;
 use platform_wallet::wallet::platform_addresses::InputSelection;
 use platform_wallet::{
@@ -260,6 +259,7 @@ impl BankWallet {
         let wallet = manager
             .create_wallet_from_mnemonic(
                 &config.bank_mnemonic,
+                "",
                 network,
                 key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
                 Some(0),
@@ -1041,26 +1041,27 @@ pub(crate) async fn core_send_from_account<S: Signer>(
             ))
         })?;
         let current_height = info.core_wallet.synced_height();
+        let account_key = ChildIndex::new(account_index).ok();
         let (managed_account, account) = match account_type {
             StandardAccountType::BIP44Account => (
-                info.core_wallet
-                    .accounts
-                    .standard_bip44_accounts
-                    .get_mut(&account_index),
-                key_wallet
-                    .accounts
-                    .standard_bip44_accounts
-                    .get(&account_index),
+                account_key.and_then(|index| {
+                    info.core_wallet
+                        .accounts
+                        .standard_bip44_accounts
+                        .get_mut(&index)
+                }),
+                account_key
+                    .and_then(|index| key_wallet.accounts.standard_bip44_accounts.get(&index)),
             ),
             StandardAccountType::BIP32Account => (
-                info.core_wallet
-                    .accounts
-                    .standard_bip32_accounts
-                    .get_mut(&account_index),
-                key_wallet
-                    .accounts
-                    .standard_bip32_accounts
-                    .get(&account_index),
+                account_key.and_then(|index| {
+                    info.core_wallet
+                        .accounts
+                        .standard_bip32_accounts
+                        .get_mut(&index)
+                }),
+                account_key
+                    .and_then(|index| key_wallet.accounts.standard_bip32_accounts.get(&index)),
             ),
         };
         let managed_account = managed_account.ok_or_else(|| {
@@ -1074,7 +1075,7 @@ pub(crate) async fn core_send_from_account<S: Signer>(
             ))
         })?;
 
-        let mut builder = TransactionBuilder::new()
+        let mut builder = platform_wallet::core_transaction_builder()
             .set_current_height(current_height)
             .set_selection_strategy(SelectionStrategy::LargestFirst)
             .add_funding(managed_account, account);
@@ -1127,9 +1128,14 @@ async fn release_core_reservation(
         return;
     };
     let accounts = &info.core_wallet.accounts;
+    let account_key = ChildIndex::new(account_index).ok();
     let managed_account = match account_type {
-        StandardAccountType::BIP44Account => accounts.standard_bip44_accounts.get(&account_index),
-        StandardAccountType::BIP32Account => accounts.standard_bip32_accounts.get(&account_index),
+        StandardAccountType::BIP44Account => {
+            account_key.and_then(|index| accounts.standard_bip44_accounts.get(&index))
+        }
+        StandardAccountType::BIP32Account => {
+            account_key.and_then(|index| accounts.standard_bip32_accounts.get(&index))
+        }
     };
     match (managed_account, token) {
         (Some(managed_account), Some(token)) => {
@@ -1173,11 +1179,12 @@ fn derive_platform_address_at_index(
     key_class: u32,
     index: u32,
 ) -> FrameworkResult<PlatformAddress> {
-    let account_path = AccountType::PlatformPayment { account, key_class }
-        .derivation_path(network)
-        .map_err(|err| FrameworkError::Bank(format!("DIP-17 account path: {err}")))?;
-    let leaf = ChildNumber::from_normal_idx(index)
-        .map_err(|err| FrameworkError::Bank(format!("invalid child index {index}: {err}")))?;
+    let account_path = AccountType::PlatformPayment {
+        account: bank_child_index(account, "DIP-17 account")?,
+        key_class: bank_child_index(key_class, "DIP-17 key class")?,
+    }
+    .derivation_path(network);
+    let leaf = ChildNumber::Normal(bank_child_index(index, "child index")?);
     let leaf_path = account_path.extend([leaf]);
 
     let pubkey = signable_bank_wallet(seed_bytes, network)?
@@ -1187,6 +1194,12 @@ fn derive_platform_address_at_index(
         })?;
     let pkh = ripemd160_sha256(&pubkey.to_compressed());
     Ok(PlatformAddress::P2pkh(pkh))
+}
+
+/// `index` as a BIP-32 child index, refused at 2^31 and above.
+fn bank_child_index(index: u32, what: &str) -> FrameworkResult<ChildIndex> {
+    ChildIndex::new(index)
+        .map_err(|err| FrameworkError::Bank(format!("invalid {what} {index}: {err}")))
 }
 
 /// External chain selector for the BIP-44 receive branch
@@ -1214,15 +1227,12 @@ fn derive_core_receive_address_at_index(
     index: u32,
 ) -> FrameworkResult<dashcore::Address> {
     let account_path = AccountType::Standard {
-        index: account,
+        index: bank_child_index(account, "BIP-44 account")?,
         standard_account_type: StandardAccountType::BIP44Account,
     }
-    .derivation_path(network)
-    .map_err(|err| FrameworkError::Bank(format!("BIP-44 account path: {err}")))?;
-    let chain = ChildNumber::from_normal_idx(BIP44_EXTERNAL_CHAIN)
-        .map_err(|err| FrameworkError::Bank(format!("invalid external chain: {err}")))?;
-    let leaf = ChildNumber::from_normal_idx(index)
-        .map_err(|err| FrameworkError::Bank(format!("invalid child index {index}: {err}")))?;
+    .derivation_path(network);
+    let chain = ChildNumber::Normal(bank_child_index(BIP44_EXTERNAL_CHAIN, "external chain")?);
+    let leaf = ChildNumber::Normal(bank_child_index(index, "child index")?);
     let leaf_path = account_path.extend([chain, leaf]);
 
     let pubkey = signable_bank_wallet(seed_bytes, network)?

@@ -746,10 +746,9 @@ impl E2eContext {
             let network = bank.network();
             let result = bank.cross_check_balance(&sdk).await;
             let addr_bech32 = result.address.to_bech32m_string(network);
-            let addr_hex = match &result.address {
-                dpp::address_funds::PlatformAddress::P2pkh(hash) => hex::encode(hash),
-                dpp::address_funds::PlatformAddress::P2sh(hash) => hex::encode(hash),
-            };
+            // The type and hex hash, as `PlatformAddress`'s `Display` gives them: a
+            // post-quantum address has a 32-byte hash, not a HASH160.
+            let addr_typed = result.address.to_string();
             let nonce = result.nonce.unwrap_or(0);
             let signed_drift = result.independent_credits as i64 - result.harness_credits as i64;
             let abs_drift = signed_drift.unsigned_abs() as i64;
@@ -761,7 +760,7 @@ impl E2eContext {
                     drift = abs_drift,
                     tolerance = BANK_CROSS_CHECK_TOLERANCE_CREDITS,
                     addr_bech32 = %addr_bech32,
-                    addr_hash160 = %addr_hex,
+                    addr = %addr_typed,
                     nonce,
                     "═══ BANK PLATFORM BALANCE CROSS-CHECK OK (QA-V26-005) ═══"
                 );
@@ -777,7 +776,7 @@ impl E2eContext {
                     tolerance = BANK_CROSS_CHECK_TOLERANCE_CREDITS,
                     retries = super::bank::BALANCE_SYNC_RETRIES,
                     addr_bech32 = %addr_bech32,
-                    addr_hash160 = %addr_hex,
+                    addr = %addr_typed,
                     nonce,
                     "DAPI replica lag suspected (#3611): independent fetch shows \
                      more credits than harness wallet cache. Retrying startup sync."
@@ -897,7 +896,7 @@ impl E2eContext {
                     negative_drift = -signed_drift,
                     tolerance = BANK_CROSS_CHECK_TOLERANCE_CREDITS,
                     addr_bech32 = %addr_bech32,
-                    addr_hash160 = %addr_hex,
+                    addr = %addr_typed,
                     nonce,
                     "bank Platform balance MISMATCH: harness cache > independent \
                      DAPI fetch (negative drift). Possible accounting bug or \
