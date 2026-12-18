@@ -171,6 +171,8 @@ impl PlatformAddressWallet {
                     _ => None,
                 };
                 let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+                // Planning signs and sends nothing, so a failure there,
+                // including its balance read, is refused before dispatch.
                 let plan = self
                     .plan_withdrawal(
                         account_index,
@@ -179,7 +181,8 @@ impl PlatformAddressWallet {
                         &address_signer,
                         platform_version,
                     )
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 self.sdk
                     .withdraw_address_funds(
                         plan.inputs,
