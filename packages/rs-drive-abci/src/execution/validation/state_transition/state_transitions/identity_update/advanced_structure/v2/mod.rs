@@ -23,7 +23,7 @@ pub(in crate::execution::validation::state_transition) trait IdentityUpdateState
 {
     fn validate_identity_update_state_transition_signatures_v2(
         &self,
-        signable_bytes: Vec<u8>,
+        signable_bytes: &[u8],
         partial_identity: &PartialIdentity,
         form: TransitionForm,
         authorization: &dyn StateTransitionAuthorization,
@@ -37,7 +37,7 @@ impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2 for Identity
     /// proofs only after the revision matches.
     fn validate_identity_update_state_transition_signatures_v2(
         &self,
-        signable_bytes: Vec<u8>,
+        signable_bytes: &[u8],
         partial_identity: &PartialIdentity,
         form: TransitionForm,
         authorization: &dyn StateTransitionAuthorization,
@@ -63,7 +63,7 @@ impl IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2 for Identity
             }
             let proofs = authorization.authorize_proofs_of_possession(
                 self.public_keys_to_add(),
-                &signable_bytes,
+                signable_bytes,
                 platform_version,
             )?;
 

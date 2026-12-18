@@ -22,7 +22,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::identi
     fn validate_advanced_structure_v2(
         &self,
         action: &IdentityCreateFromAddressesTransitionAction,
-        message: ProofOfPossessionMessage,
+        message: ProofOfPossessionMessage<'_>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -37,7 +37,7 @@ impl IdentityCreateFromAddressesStateTransitionAdvancedStructureValidationV2
     fn validate_advanced_structure_v2(
         &self,
         action: &IdentityCreateFromAddressesTransitionAction,
-        message: ProofOfPossessionMessage,
+        message: ProofOfPossessionMessage<'_>,
         authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,

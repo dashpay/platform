@@ -1,7 +1,10 @@
+use super::batch::VerifiedWait;
+use super::broadcast_request::BroadcastRequestForStateTransition;
 use super::broadcast_request::{checked_broadcast_request, TransitionSubmission};
 use super::put_settings::PutSettings;
 use crate::error::StateTransitionBroadcastError;
 use crate::platform::ProtocolRequirement;
+use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
 use crate::sync::retry;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
@@ -13,7 +16,6 @@ use dapi_grpc::platform::v0::{
     StateTransitionBroadcastError as StateTransitionBroadcastErrorProto,
     WaitForStateTransitionResultResponse,
 };
-use dash_context_provider::ContextProviderError;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -21,6 +23,7 @@ use dpp::state_transition::batch_transition::batched_transition::BatchedTransiti
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
 };
+use dpp::state_transition::split_form::ENVELOPE_MARKER;
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::SystemDataContract;
 use dpp::version::feature_initial_protocol_versions::{
@@ -28,17 +31,34 @@ use dpp::version::feature_initial_protocol_versions::{
     PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION, TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
 };
+use dpp::version::PlatformVersion;
+use drive::drive::Drive;
+use drive_proof_verifier::verify_wait_transaction_receipt;
+use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::AddressList;
 use rs_dapi_client::CanRetry;
+use rs_dapi_client::DapiClientError;
+use rs_dapi_client::ExecutionError;
 use rs_dapi_client::ExecutionResult;
 use rs_dapi_client::WrapToExecutionResult;
-use rs_dapi_client::{
-    DapiRequest, DapiRequestExecutor, ExecutionError, InnerInto, IntoInner, RequestSettings,
-};
+use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, RequestSettings};
 use std::future::Future;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
+
+pub(super) fn use_batch_wait_v1(
+    transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> bool {
+    matches!(transition, StateTransition::Batch(_))
+        && platform_version
+            .drive
+            .methods
+            .prove
+            .prove_batch_state_transition
+            .is_some()
+}
 
 const DPNS_REGISTRATION_BROADCAST_RETRIES: usize = 2;
 
@@ -331,6 +351,7 @@ impl BroadcastStateTransition for StateTransition {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
+        guard_strict_wait(self)?;
         trace!(state_transition = %self.name(), "broadcast_and_wait: start");
         trace!("broadcast_and_wait: step 1 - broadcasting");
         let result = async {
@@ -368,7 +389,7 @@ impl<'a> TransitionSubmission<'a> {
             }
         };
         let submission = Self::from_request(transition, request);
-        let result = submission.send(sdk, settings).await;
+        let result = submission.send(sdk, settings, Error::from).await;
         Ok((submission, result))
     }
 
@@ -386,13 +407,23 @@ impl<'a> TransitionSubmission<'a> {
         )
         .await?;
         let submission = Self::from_request(transition, request);
-        let result = submission.send(sdk, settings).await;
+        let convert = if matches!(transition, StateTransition::Batch(_)) {
+            batch_broadcast_error
+        } else {
+            Error::from
+        };
+        let result = submission.send(sdk, settings, convert).await;
         Ok((submission, result))
     }
 
     /// Send a checked request. Only `submit` and `submit_request` call it, after the network
     /// check.
-    async fn send(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error> {
+    async fn send(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        convert: fn(DapiClientError) -> Error,
+    ) -> Result<(), Error> {
         let request_settings = settings.map_or(sdk.dapi_client_settings, |settings| {
             sdk.dapi_client_settings
                 .override_by(settings.request_settings)
@@ -401,7 +432,16 @@ impl<'a> TransitionSubmission<'a> {
             self,
             sdk.address_list(),
             request_settings,
-            |request, settings| async move { sdk.execute(request, settings).await.inner_into() },
+            |request, settings| async move {
+                sdk.execute(request, settings)
+                    .await
+                    .map_err(|error| ExecutionError {
+                        inner: convert(error.inner),
+                        possibly_accepted: error.possibly_accepted,
+                        address: error.address,
+                        retries: error.retries,
+                    })
+            },
         )
         .await;
         if let Err(error) = &result {
@@ -415,6 +455,7 @@ impl<'a> TransitionSubmission<'a> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
+        guard_strict_wait(self.transition)?;
         let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
         require_execution_proved(outcome)
             .and_then(convert_proof_result::<T>)
@@ -428,6 +469,19 @@ impl<'a> TransitionSubmission<'a> {
     ) -> Result<(T, ResponseMetadata), Error> {
         let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
         convert_proof_result::<T>(accept_affected_state(outcome)).map(|c| (c, metadata))
+    }
+}
+
+/// Keep the CheckTx item hint until the batch reads it alongside the
+/// consensus cause. Other errors retain normal SDK conversion.
+pub(super) fn batch_broadcast_error(error: DapiClientError) -> Error {
+    match &error {
+        DapiClientError::Transport(TransportError::Grpc(status))
+            if status.metadata().contains_key("dash-batch-item-index") =>
+        {
+            Error::DapiClientError(error)
+        }
+        _ => Error::from(error),
     }
 }
 
@@ -574,6 +628,17 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
     }
 }
 
+/// Check that a strict execution wait is eligible before connecting or broadcasting.
+/// A merged proof can only authenticate the affected state.
+pub fn guard_strict_wait(transition: &StateTransition) -> Result<(), Error> {
+    if Drive::state_transition_may_have_merged_proof(transition) {
+        return Err(Error::ExecutionNotProved(
+            "a batch proves affected state only, use the batch wait".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Reject snapshot outcomes for the strict wait APIs with a typed error.
 pub fn require_execution_proved(
     outcome: StateTransitionProofOutcome,
@@ -641,6 +706,49 @@ impl TransitionSubmission<'_> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(StateTransitionProofOutcome, ResponseMetadata), Error> {
+        // Legacy waits drop the receipt, so only multi-item batches on versions
+        // with merged-proof support need version 1; single-item callers keep version 0.
+        let v1 = use_batch_wait_v1(self.transition, sdk.version())
+            && Drive::state_transition_may_have_merged_proof(self.transition);
+        match self.wait_verified(sdk, settings, v1).await? {
+            VerifiedWait::State {
+                outcome, metadata, ..
+            } => Ok((*outcome, metadata)),
+            VerifiedWait::Refusal { error, .. } => Err((*error).into()),
+        }
+    }
+
+    pub(super) async fn wait_verified(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        v1: bool,
+    ) -> Result<VerifiedWait, Error> {
+        self.wait_with_verifier(sdk, settings, v1, |request, response| async move {
+            let provider = sdk.context_provider_arc();
+            let (outcome, metadata, _) = sdk
+                .verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(
+                    request, response, provider.as_ref(), "wait_for_state_transition_result",
+                ).await?;
+            let outcome = outcome.ok_or_else(|| Error::InvalidProvedResponse(
+                "state transition result missing from verified proof".into()
+            ))?;
+            Ok((outcome, metadata))
+        }).await
+    }
+
+    pub(super) async fn wait_with_verifier<F, Fut>(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        v1: bool,
+        verify: F,
+    ) -> Result<VerifiedWait, Error>
+    where
+        F: Fn(BroadcastStateTransitionRequest, WaitForStateTransitionResultResponse) -> Fut + Sync,
+        Fut: Future<Output = Result<(StateTransitionProofOutcome, ResponseMetadata), Error>> + Send,
+    {
+        let verify = &verify;
         let transaction_id = hex::encode(self.id());
         trace!(%transaction_id, "wait: start");
 
@@ -649,7 +757,11 @@ impl TransitionSubmission<'_> {
             None => sdk.dapi_client_settings,
         };
 
-        let wait_request = self.wait_request();
+        let wait_request = if v1 {
+            self.wait_request_v1()
+        } else {
+            self.wait_request()
+        };
         let wait_request = &wait_request;
         let factory = |request_settings: RequestSettings| async move {
             trace!("wait: executing request");
@@ -661,10 +773,11 @@ impl TransitionSubmission<'_> {
             trace!("wait: received response");
 
             let grpc_response: &WaitForStateTransitionResultResponse = &response.inner;
-
-            // We use match here to have a compilation error if a new version of the response is introduced
-            let state_transition_broadcast_error = match &grpc_response.version {
-                Some(wait_for_state_transition_result_response::Version::V0(result)) => {
+            let mut state_response = grpc_response.clone();
+            let mut item_index = None;
+            let mut receipt = None;
+            let refusal = match &mut state_response.version {
+                Some(wait_for_state_transition_result_response::Version::V0(result)) if !v1 => {
                     match &result.result {
                         Some(wait_for_state_transition_result_response_v0::Result::Error(e)) => {
                             Some(e.clone())
@@ -672,9 +785,31 @@ impl TransitionSubmission<'_> {
                         _ => None,
                     }
                 }
-                Some(wait_for_state_transition_result_response::Version::V1(result)) => {
+                Some(wait_for_state_transition_result_response::Version::V1(result)) if v1 => {
+                    // Verify once over the exact transaction (without the sidecar). FromProof
+                    // below receives only the snapshot and the locally joined transition.
+                    if result.transaction_receipt.take().is_some() {
+                        let provider = sdk.context_provider_arc();
+                        let verified: Option<drive_proof_verifier::VerifiedTransactionReceipt> =
+                            verify_fetching_quorum_keys(provider.as_ref(), 1, || {
+                                verify_wait_transaction_receipt(
+                                    &self.request().state_transition,
+                                    grpc_response,
+                                    provider.as_ref(),
+                                )
+                            })
+                            .await
+                            .map_err(|failure| match failure {
+                                KeyFetchFailure::Refused(e) => Error::from(*e),
+                                KeyFetchFailure::Decided(e) => *e,
+                            })
+                            .wrap_to_execution_result(&response)?
+                            .inner;
+                        receipt = verified.map(Into::into);
+                    }
                     match &result.result {
                         Some(wait_for_state_transition_result_response_v1::Result::Error(e)) => {
+                            item_index = e.item_index;
                             Some(StateTransitionBroadcastErrorProto {
                                 code: e.code,
                                 message: e.message.clone(),
@@ -684,51 +819,49 @@ impl TransitionSubmission<'_> {
                         _ => None,
                     }
                 }
-                None => None,
+                _ => {
+                    return Err(Error::InvalidProvedResponse(
+                        "wrong wait response version".into(),
+                    ))
+                    .wrap_to_execution_result(&response)
+                }
             };
-
-            if let Some(e) = state_transition_broadcast_error {
-                warn!(error=?e, "wait: state transition broadcast error detected");
-                let state_transition_broadcast_error: StateTransitionBroadcastError =
-                    StateTransitionBroadcastError::try_from(e)
-                        .wrap_to_execution_result(&response)?
-                        .inner;
-
-                return Err(Error::from(state_transition_broadcast_error))
-                    .wrap_to_execution_result(&response);
+            if let Some(e) = refusal {
+                if !v1 {
+                    let error: StateTransitionBroadcastError =
+                        StateTransitionBroadcastError::try_from(e)
+                            .wrap_to_execution_result(&response)?
+                            .inner;
+                    return Err(Error::from(error)).wrap_to_execution_result(&response);
+                }
+                // The node's detail is outside the receipt. An unreadable hint
+                // cannot undo a verified inclusion or change its result code.
+                let error = StateTransitionBroadcastError::try_from(e.clone()).unwrap_or(
+                    StateTransitionBroadcastError {
+                        code: e.code,
+                        message: e.message,
+                        cause: None,
+                    },
+                );
+                return Ok::<_, Error>(VerifiedWait::Refusal {
+                    error: Box::new(error),
+                    item_index,
+                    receipt,
+                })
+                .wrap_to_execution_result(&response);
             }
 
-            let context_provider = sdk.context_provider().ok_or(ExecutionError {
-                possibly_accepted: false,
-                inner: Error::from(ContextProviderError::Config(
-                    "Context provider not initialized".to_string(),
-                )),
-                address: Some(response.address.clone()),
-                retries: response.retries,
-            })?;
-
-            // The verifier decodes the transition from the broadcast bytes and authenticates
-            // the response metadata with the quorum signature.
-            trace!("wait: verifying proof and quorum signature");
-            let (maybe_outcome, metadata, _proof) = sdk
-                .verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(
-                    self.request().clone(),
-                    grpc_response.clone(),
-                    &context_provider,
-                    "wait_for_state_transition_result",
-                )
+            let state_request: BroadcastStateTransitionRequest =
+                if self.request().state_transition.first() == Some(&ENVELOPE_MARKER) {
+                    self.transition
+                        .broadcast_request_for_state_transition()
+                        .wrap_to_execution_result(&response)?
+                        .inner
+                } else {
+                    self.request().clone()
+                };
+            let (outcome, metadata) = verify(state_request, state_response)
                 .await
-                .wrap_to_execution_result(&response)?
-                .inner;
-
-            // The current `FromProof` impl always yields `Some`; this guards only a future
-            // impl change, so it stays a typed error rather than an unwrap.
-            let outcome: StateTransitionProofOutcome = maybe_outcome
-                .ok_or_else(|| {
-                    Error::InvalidProvedResponse(
-                        "state transition result missing from verified proof".to_string(),
-                    )
-                })
                 .wrap_to_execution_result(&response)?
                 .inner;
 
@@ -739,7 +872,12 @@ impl TransitionSubmission<'_> {
                 "wait: result variant"
             );
 
-            Ok::<_, Error>((outcome, metadata)).wrap_to_execution_result(&response)
+            Ok::<_, Error>(VerifiedWait::State {
+                outcome: Box::new(outcome),
+                metadata,
+                receipt,
+            })
+            .wrap_to_execution_result(&response)
         };
 
         let future = retry(sdk.address_list(), retry_settings, factory);
@@ -775,8 +913,13 @@ impl TransitionSubmission<'_> {
         // the refusal by the switch of a key type can arrive here too. The read comes after
         // the wait's own time limit, so it cannot turn a refusal that arrived in time into
         // a timeout.
-        if let Err(error) = &result {
-            sdk.read_switches_after_refusal(error).await;
+        match &result {
+            Err(error) => sdk.read_switches_after_refusal(error).await,
+            Ok(VerifiedWait::Refusal { error, .. }) => {
+                sdk.read_switches_after_refusal(&Error::from((**error).clone()))
+                    .await
+            }
+            _ => {}
         }
         result
     }
@@ -788,6 +931,7 @@ mod address_nonce_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dapi_grpc::mock::Mockable;
     use dapi_grpc::tonic::Status;
     use dpp::consensus::signature::IdentityNotFoundError;
     #[cfg(feature = "mocks")]
@@ -801,9 +945,14 @@ mod tests {
     #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
-    use rs_dapi_client::transport::TransportError;
-    use rs_dapi_client::DapiClientError;
+    use rs_dapi_client::transport::{
+        AppliedRequestSettings, BoxFuture, RequestErrorClassification, TransportClient,
+        TransportError, TransportRequest,
+    };
+    use rs_dapi_client::{ConnectionPool, DapiClient, DapiClientError, DapiRequestExecutor, Uri};
+    use std::collections::VecDeque;
     use std::future::ready;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     #[tokio::test]
@@ -910,6 +1059,135 @@ mod tests {
                 result.expect_err("original rejection").to_string(),
                 expected
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_return_failed_precondition_without_polling_result_wait() {
+        for message in [
+            "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying",
+            "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed",
+        ] {
+            let error = Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                Status::failed_precondition(message),
+            )));
+            let expected = error.to_string();
+            let result: Result<(), Error> = wait_after_broadcast(Err(error), async {
+                panic!("a lone FailedPrecondition refusal must not poll the wait future")
+            })
+            .await;
+            assert_eq!(
+                result.expect_err("FailedPrecondition returned as is").to_string(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_wait_for_original_hash_after_uncertain_attempt_then_failed_precondition() {
+        struct DummyClient;
+
+        impl TransportClient for DummyClient {
+            fn with_uri(_uri: Uri, _pool: &ConnectionPool) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+
+            fn with_uri_and_settings(
+                _uri: Uri,
+                _settings: &AppliedRequestSettings,
+                _pool: &ConnectionPool,
+            ) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+        }
+
+        #[derive(Clone, Debug)]
+        struct ScriptedBroadcast {
+            outcomes:
+                Arc<Mutex<VecDeque<Result<BroadcastStateTransitionResponse, TransportError>>>>,
+        }
+
+        impl Mockable for ScriptedBroadcast {}
+
+        impl TransportRequest for ScriptedBroadcast {
+            type Client = DummyClient;
+            type Response = BroadcastStateTransitionResponse;
+            const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
+
+            fn method_name(&self) -> &'static str {
+                "broadcast_state_transition"
+            }
+
+            fn classify_error(&self, error: &TransportError) -> RequestErrorClassification {
+                BroadcastStateTransitionRequest::default().classify_error(error)
+            }
+
+            fn execute_transport<'c>(
+                self,
+                _client: &'c mut Self::Client,
+                _settings: &AppliedRequestSettings,
+            ) -> BoxFuture<'c, Result<Self::Response, TransportError>> {
+                let outcome = self
+                    .outcomes
+                    .lock()
+                    .expect("outcomes lock")
+                    .pop_front()
+                    .expect("scripted broadcast outcome");
+                Box::pin(ready(outcome))
+            }
+        }
+
+        for refusal_message in [
+            "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying",
+            "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed",
+        ] {
+            let client = DapiClient::new(addresses(), RequestSettings::default());
+            let scripted = ScriptedBroadcast {
+                outcomes: Arc::new(Mutex::new(VecDeque::from([
+                    Err(TransportError::Grpc(Status::deadline_exceeded(
+                        "node A timed out",
+                    ))),
+                    Err(TransportError::Grpc(Status::failed_precondition(
+                        refusal_message,
+                    ))),
+                ]))),
+            };
+            let execution_result = client
+                .execute(
+                    scripted,
+                    RequestSettings {
+                        retries: Some(3),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .inner_into();
+
+            let exec_err = execution_result
+                .as_ref()
+                .expect_err("second attempt refused after first timed out");
+            assert!(
+                exec_err.is_possibly_accepted(),
+                "earlier uncertain attempt must keep possibly_accepted set"
+            );
+            assert_eq!(exec_err.retries, 1);
+
+            let broadcast_err = finish_broadcast(execution_result)
+                .expect_err("finish_broadcast must preserve unconfirmed status");
+            assert!(
+                matches!(broadcast_err, Error::StateTransitionResultUnconfirmed(_)),
+                "expected StateTransitionResultUnconfirmed, got: {broadcast_err:?}"
+            );
+
+            let mut waited_for_original = false;
+            let waited = wait_after_broadcast(Err(broadcast_err), async {
+                waited_for_original = true;
+                Ok::<_, Error>("original-hash-result")
+            })
+            .await
+            .expect("wait_after_broadcast must wait for the original hash");
+            assert!(waited_for_original);
+            assert_eq!(waited, "original-hash-result");
         }
     }
 

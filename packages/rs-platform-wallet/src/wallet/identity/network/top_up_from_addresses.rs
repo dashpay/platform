@@ -30,6 +30,7 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
 use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::wallet::platform_addresses::ArchiveReserve;
 use crate::BlockTime;
 use tokio::sync::RwLockReadGuard;
 
@@ -122,45 +123,85 @@ pub(crate) fn top_up_size_for_inputs<'v>(
     &BTreeMap<PlatformAddress, KeyType>,
 ) -> Result<usize, PlatformWalletError> {
     move |inputs, p2pqkh_key_types| {
-        let input_witnesses = inputs
-            .keys()
-            .map(|address| {
-                AddressWitness::unsigned_placeholder(
-                    address,
-                    p2pqkh_key_types.get(address).copied(),
-                )
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| {
-                PlatformWalletError::AddressOperation(
-                    "Internal selection error: a selected input has no witness of a known size"
-                        .to_string(),
-                )
-            })?;
-        let top_up = StateTransition::from(IdentityTopUpFromAddressesTransition::from(
-            IdentityTopUpFromAddressesTransitionV0 {
-                inputs: inputs
-                    .iter()
-                    .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
-                    .collect(),
-                output: None,
-                identity_id,
-                fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-                user_fee_increase,
-                input_witnesses,
-            },
-        ));
+        let top_up =
+            top_up_with_full_witnesses(identity_id, user_fee_increase, inputs, p2pqkh_key_types)?;
         ensure_valid_state_transition_structure(&top_up, platform_version())
             .map_err(|e| top_up_error(e.into()))?;
-        top_up
-            .serialize_to_bytes()
-            .map(|bytes| bytes.len())
-            .map_err(|e| {
-                PlatformWalletError::AddressOperation(format!(
-                    "could not work out the size of the identity's top-up: {e}"
-                ))
-            })
+        serialized_top_up_size(&top_up)
     }
+}
+
+fn top_up_with_full_witnesses(
+    identity_id: Identifier,
+    user_fee_increase: UserFeeIncrease,
+    inputs: &BTreeMap<PlatformAddress, Credits>,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+) -> Result<StateTransition, PlatformWalletError> {
+    let input_witnesses = inputs
+        .keys()
+        .map(|address| {
+            AddressWitness::unsigned_placeholder(address, p2pqkh_key_types.get(address).copied())
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            PlatformWalletError::AddressOperation(
+                "Internal selection error: a selected input has no witness of a known size"
+                    .to_string(),
+            )
+        })?;
+    Ok(StateTransition::from(
+        IdentityTopUpFromAddressesTransition::from(IdentityTopUpFromAddressesTransitionV0 {
+            inputs: inputs
+                .iter()
+                .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
+                .collect(),
+            output: None,
+            identity_id,
+            fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            user_fee_increase,
+            input_witnesses,
+        }),
+    ))
+}
+
+fn serialized_top_up_size(top_up: &StateTransition) -> Result<usize, PlatformWalletError> {
+    top_up
+        .serialize_to_bytes()
+        .map(|bytes| bytes.len())
+        .map_err(|e| {
+            PlatformWalletError::AddressOperation(format!(
+                "could not work out the size of the identity's top-up: {e}"
+            ))
+        })
+}
+
+/// What the first input of an automatic address top-up keeps for a selection of `candidates`:
+/// [`top_up_fee_for_inputs`] for their number, and the archive fee of the top-up's bytes on top.
+/// The caller cannot name that part, as it does not know which inputs will be selected.
+pub(crate) fn top_up_fee_for_selection<'v>(
+    identity_id: Identifier,
+    fee_reserve: Credits,
+    user_fee_increase: UserFeeIncrease,
+    candidates: &[(PlatformAddress, Credits)],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &'v PlatformVersion,
+) -> Result<impl Fn(&Vec<(PlatformAddress, Credits)>) -> Credits + use<'v>, PlatformWalletError> {
+    let metered = top_up_fee_for_inputs(fee_reserve, user_fee_increase, platform_version);
+    let archive = ArchiveReserve::new(
+        candidates,
+        |inputs| {
+            serialized_top_up_size(&top_up_with_full_witnesses(
+                identity_id,
+                user_fee_increase,
+                inputs,
+                p2pqkh_key_types,
+            )?)
+        },
+        platform_version,
+    )?;
+    Ok(move |inputs: &Vec<(PlatformAddress, Credits)>| {
+        metered(inputs.len()).saturating_add(archive.for_inputs(inputs))
+    })
 }
 
 /// Which identities an address top-up accepts.

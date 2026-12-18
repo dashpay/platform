@@ -20,7 +20,12 @@ use crate::execution::validation::state_transition::test_helpers::{
 use dpp::address_funds::{
     AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, AddressWitness, P2pqkhWitnessForm, PlatformAddress,
 };
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::identity::core_script::CoreScript;
+use dpp::state_transition::identity_create_from_shielded_pool_transition::{
+    derive_identity_id_from_actions, IdentityCreateFromShieldedPoolTransition,
+};
+use dpp::state_transition::StateTransitionType;
 use dpp::state_transition::address_credit_withdrawal_transition::{
     methods::AddressCreditWithdrawalTransitionMethodsV0, AddressCreditWithdrawalTransition,
 };
@@ -41,7 +46,7 @@ use dpp::version::DefaultForPlatformVersion;
 use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
 use platform_version::version::{mocks::v7_test::TEST_PLATFORM_V7, v16::PLATFORM_V16};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn decoded_pair(mut raw: RawStateTransition) -> (SplitStateTransitionV0, SplitStateTransitionV0) {
     let complete = decode(&raw);
@@ -89,7 +94,7 @@ pub(super) fn script_input(
 async fn should_report_an_internal_error_when_asked_for_address_witnesses_without_inputs() {
     let (complete, _) = pair(&create(905, KeyType::ML_DSA_65).await);
     assert_matches!(
-        SplitStateTransitionAuthorization(&complete).authorize_address_witnesses(
+        SplitStateTransitionAuthorization::new(&complete, VERSION).authorize_address_witnesses(
             input(&complete).state_transition(),
             &[],
             complete.transaction_len(),
@@ -123,7 +128,18 @@ async fn should_commit_split_address_transfers_with_full_and_reduced_script_boun
             .await
             .unwrap();
         let (complete, pruned) = decoded_pair(signing.into_raw(VERSION).unwrap());
-        commit_pair(&platforms, &complete, &pruned, true, VERSION);
+        if let Some(bound) = checks {
+            // Both scripts have two signers. The declaration prices the checks.
+            for split in [&complete, &pruned] {
+                let operations = declared_verification_operations(
+                    input(split).address_input_declarations(),
+                    split.transaction_len(),
+                )
+                .unwrap();
+                assert_eq!(operations.ecdsa_signature_verifications, u16::from(bound));
+            }
+        }
+        commit_pair(&platforms, &complete, &pruned, true);
     }
 }
 
@@ -156,7 +172,8 @@ async fn should_charge_the_transaction_length_for_split_address_hashing_even_aft
         blocks(transaction_len),
         blocks(complete.signed_part.len()) + 1
     );
-    let auth: &dyn StateTransitionAuthorization = &SplitStateTransitionAuthorization(&complete);
+    let auth: &dyn StateTransitionAuthorization =
+        &SplitStateTransitionAuthorization::new(&complete, VERSION);
     for (split, authorization) in [(&complete, auth), (&pruned, &WitnessOmitted)] {
         let mut context =
             StateTransitionExecutionContext::default_for_platform_version(VERSION).unwrap();
@@ -182,7 +199,7 @@ async fn should_charge_the_transaction_length_for_split_address_hashing_even_aft
             .collect();
         assert_eq!(hashes, [blocks(transaction_len)]);
     }
-    commit_pair(&platforms, &complete, &pruned, true, VERSION);
+    commit_pair(&platforms, &complete, &pruned, true);
 }
 
 async fn sign_inputs(st: StateTransition, addresses: &Addresses) -> StateTransition {
@@ -209,7 +226,7 @@ fn commit_address(platforms: &[Platform; 2], st: &StateTransition) {
         assert_unpaid(&platforms[0], &bad),
         ConsensusError::SignatureError(_)
     );
-    commit_pair(platforms, &complete, &pruned, true, VERSION);
+    commit_pair(platforms, &complete, &pruned, true);
 }
 
 #[tokio::test]
@@ -271,7 +288,7 @@ async fn should_commit_split_post_quantum_transfers_and_use_the_key_stored_by_th
             addresses.signer.p2pqkh_public_key(&addresses.p2pqkh),
         )]),
     ] {
-        assert!(!SplitStateTransitionAuthorization(&split)
+        assert!(!SplitStateTransitionAuthorization::new(&split, VERSION)
             .authorize_address_witnesses(
                 execution.state_transition(),
                 execution.address_input_declarations(),
@@ -376,7 +393,7 @@ async fn should_record_the_split_tag_for_address_funding_and_require_both_signat
                 ConsensusError::SignatureError(_)
             );
         }
-        commit_pair(&platforms, &complete, &pruned, !short, VERSION);
+        commit_pair(&platforms, &complete, &pruned, !short);
         for platform in &platforms {
             let info = platform
                 .drive
@@ -470,7 +487,7 @@ async fn should_authorize_split_proofs_before_charging_address_key_structure_fai
                 &platform_ref,
                 &block,
                 &input(&complete),
-                &SplitStateTransitionAuthorization(&complete),
+                &SplitStateTransitionAuthorization::new(&complete, VERSION),
                 Some(&tx),
                 VERSION,
             )
@@ -513,7 +530,7 @@ async fn should_authorize_split_proofs_before_charging_address_key_structure_fai
             let proof = SignatureVerificationOperation::for_proof_of_possession(KeyType::ML_DSA_65);
             assert_eq!(signatures, [script, script, proof, proof]);
         }
-        commit_pair(&platforms, &complete, &pruned, success, VERSION);
+        commit_pair(&platforms, &complete, &pruned, success);
         assert_eq!(nonce_and_balance().0, 1);
     }
 }
@@ -535,7 +552,7 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
                      st: &StateTransition,
                      declared: &[AddressInputDeclaration],
                      length| {
-        SplitStateTransitionAuthorization(split)
+        SplitStateTransitionAuthorization::new(split, VERSION)
             .authorize_address_witnesses(st, declared, length, &BTreeMap::new(), VERSION)
             .unwrap()
             .is_valid()
@@ -563,7 +580,7 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
         assert!(ExecutionInput::from_split_form(&pruned, version).is_err());
         assert!(raw.decode(None, version).is_err());
         assert_matches!(
-            SplitStateTransitionAuthorization(&complete).authorize_address_witnesses(
+            SplitStateTransitionAuthorization::new(&complete, VERSION).authorize_address_witnesses(
                 transition,
                 declarations,
                 len,
@@ -574,7 +591,7 @@ async fn should_bind_the_split_address_message_and_declarations_and_keep_legacy_
                 ProtocolError::UnsupportedVersionMismatch { .. }
             ))
         );
-        let legacy_input = ExecutionInput::from_legacy_form(&legacy, version).unwrap();
+        let legacy_input = ExecutionInput::from_legacy_form(&legacy, 0, version).unwrap();
         assert_matches!(
             legacy_input.split_transaction_len(),
             Err(Error::Execution(ExecutionError::CorruptedCodeExecution(_)))
@@ -691,4 +708,100 @@ async fn should_refuse_distinct_valid_signatures_for_a_repeated_script_key() {
         ConsensusError::SignatureError(_)
     );
     commit_address(&platforms, &st);
+}
+
+#[tokio::test]
+async fn should_carry_billable_declarations_for_every_executable_split_kind() {
+    let pv = &TEST_PLATFORM_V8;
+    let mut p = platform();
+    let addresses = Addresses::funded(&mut p);
+    let signer = &addresses.signer;
+    let address = addresses.p2pkh;
+    let owner = sender(&mut p, 1100, dash_to_credits!(1.0));
+    let inputs = BTreeMap::from([(address, (1, dash_to_credits!(0.1)))]);
+    let mut transitions = transitions_with_a_moved_signature();
+    transitions.retain(|st| {
+        !matches!(
+            st,
+            StateTransition::ShieldFromAssetLock(_)
+                | StateTransition::ShieldFromIdentity(_)
+                | StateTransition::IdentityCreate(_)
+                | StateTransition::IdentityTopUp(_)
+                | StateTransition::AddressFundingFromAssetLock(_)
+        )
+    });
+    transitions.extend(transitions_with_a_bundle().into_iter().filter(|st| {
+        !matches!(
+            st,
+            StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V0(_))
+        )
+    }));
+    transitions.extend([
+        create(1104, KeyType::ML_DSA_65).await,
+        top_up(&owner.identity, 1105),
+        address_funding(1106).await,
+        identity_create_from_address(1101, KeyType::ML_DSA_65, signer, address, 1).await,
+        IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
+            &owner.identity,
+            inputs.clone(),
+            signer,
+            0,
+            pv,
+            None,
+        )
+        .await
+        .unwrap(),
+        address_transfer(signer, address, 1).await,
+        AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
+            inputs,
+            None,
+            AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(0)]),
+            1,
+            Pooling::Never,
+            CoreScript::new_p2pkh([9; 20]),
+            signer,
+            0,
+            pv,
+        )
+        .await
+        .unwrap(),
+    ]);
+    let mut covered = BTreeSet::new();
+    for mut st in transitions {
+        let kind = st.state_transition_type();
+        covered.insert(kind as u8);
+        clear_split_bundle_witnesses(&mut st);
+        if let StateTransition::IdentityCreateFromShieldedPool(
+            IdentityCreateFromShieldedPoolTransition::V0(create),
+        ) = &mut st
+        {
+            create.identity_id = derive_identity_id_from_actions(&create.actions);
+        }
+        let mut raw =
+            RawStateTransition::split(&st, None, pv).unwrap_or_else(|e| panic!("{kind:?}: {e}"));
+        let len = raw.witness.take().unwrap().len() as u64;
+        let split = decode(&raw);
+        let input = ExecutionInput::from_split_form(&split, pv).unwrap();
+        let ty = st
+            .signature_public_key_id()
+            .map(|_| KeyType::ECDSA_SECP256K1);
+        let declared = input.declared_witness_bytes().total(ty).unwrap();
+        assert_eq!(declared, len, "{kind:?}");
+        assert!(declared > 0, "{kind:?}");
+        let bytes = ArchiveBytes {
+            tx_bytes: input.tx_bytes(),
+            declared_witness_bytes: declared,
+        };
+        assert!(
+            archive_fee(bytes, pv).unwrap() > 6_750 * bytes.tx_bytes,
+            "{kind:?}"
+        );
+    }
+    // Adding a transition type requires a fixture so every transition kind stays covered.
+    assert_eq!(
+        covered,
+        (0..=u8::MAX)
+            .filter(|n| StateTransitionType::try_from(*n).is_ok())
+            .collect()
+    );
 }

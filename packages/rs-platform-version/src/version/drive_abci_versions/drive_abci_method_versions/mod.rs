@@ -234,6 +234,8 @@ pub struct DriveAbciProtocolUpgradeMethodVersions {
 pub struct DriveAbciStateTransitionProcessingMethodVersions {
     pub execute_event: FeatureVersion,
     pub process_raw_state_transitions: FeatureVersion,
+    /// Separate executor for multi-item batches, disabled when absent.
+    pub process_batch: OptionalFeatureVersion,
     /// Version of `process_validation_result`, the helper that turns a validated execution event into
     /// a `StateTransitionExecutionResult`. v0 records nothing for paid-invalid / unsuccessful-paid
     /// transitions (pre-v13 parity); v1 records their balance effects (charged fees, adjusted outputs,

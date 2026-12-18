@@ -176,6 +176,7 @@ impl IdentityTopUpStateTransitionTransformIntoActionV1 for IdentityTopUpTransiti
             // The signature is the authorization step's to verify: execution has read the
             // key it is checked against and charged for checking it.
             let authorization_result = authorization.authorize_asset_lock_signature(
+                self.into(),
                 signable_bytes_hasher.hash_bytes().as_slice(),
                 public_key_hash,
                 platform_version,

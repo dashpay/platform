@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
 use dpp::state_transition::{StateTransition, StateTransitionIdentityEstimatedFeeValidation};
 use dpp::validation::SimpleConsensusValidationResult;
@@ -44,6 +45,7 @@ pub(crate) trait StateTransitionIdentityBalanceValidationV0 {
     fn relies_on_gas_sponsor_to_pay(
         &self,
         identity: &PartialIdentity,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<bool, Error>;
 
@@ -59,6 +61,7 @@ pub(crate) trait StateTransitionIdentityBalanceValidationV0 {
         &self,
         identity: &PartialIdentity,
         action: &StateTransitionAction,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
 }
@@ -169,6 +172,7 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
     fn relies_on_gas_sponsor_to_pay(
         &self,
         identity: &PartialIdentity,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
         let StateTransition::Batch(st) = self else {
@@ -194,16 +198,21 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
                 )))?;
         // The floor an unsponsored batch would have been held to, shielded bundles included,
         // so the answer names the same shortfall the pre-check itself would have found.
-        Ok(!st
-            .validate_estimated_fee_with_shielded_compute(balance, platform_version)
-            .map_err(Error::Protocol)?
-            .is_valid())
+        Ok(balance < archive_fee
+            || !st
+                .validate_estimated_fee_with_shielded_compute(
+                    balance.saturating_sub(archive_fee),
+                    platform_version,
+                )
+                .map_err(Error::Protocol)?
+                .is_valid())
     }
 
     fn validate_identity_minimum_balance_once_gas_payer_is_known(
         &self,
         identity: &PartialIdentity,
         action: &StateTransitionAction,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let (StateTransition::Batch(st), StateTransitionAction::BatchAction(batch_action)) =
@@ -220,8 +229,11 @@ impl StateTransitionIdentityBalanceValidationV0 for StateTransition {
                 .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
                     "expected to have a balance on identity for the gas payer check",
                 )))?;
-        st.validate_estimated_fee_with_shielded_compute(balance, platform_version)
-            .map_err(Error::Protocol)
+        st.validate_estimated_fee_with_shielded_compute(
+            balance.saturating_sub(archive_fee),
+            platform_version,
+        )
+        .map_err(Error::Protocol)
     }
 
     fn has_identity_minimum_balance_pre_check_validation(&self) -> bool {
@@ -670,7 +682,7 @@ mod tests {
             // batch nobody can be charged for is validated against the state in full.
             let identity = identity_with_balance(0);
             assert!(st
-                .relies_on_gas_sponsor_to_pay(&identity, platform_version)
+                .relies_on_gas_sponsor_to_pay(&identity, 0, platform_version)
                 .expect("sponsor reliance should not error"));
         }
 

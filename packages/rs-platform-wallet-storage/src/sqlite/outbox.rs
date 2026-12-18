@@ -2,7 +2,7 @@
 //!
 //! [`SqliteOutboxStore`] is the [`OutboxStore`] of a [`SqlitePersister`]'s
 //! database: the operations a wallet sent, or is about to send, and does not
-//! know the outcome of, in the `outbox_*` tables (migration V028), on the
+//! know the outcome of, in the `outbox_*` tables (migration V029), on the
 //! persister's own connection.
 //!
 //! Every write is one transaction, committed at `synchronous=EXTRA` with

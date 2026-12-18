@@ -8,6 +8,8 @@
 //! after it. Processing a block's transitions writes no epoch record, so the state root covers
 //! every write the transitions make and nothing that holds the protocol version number.
 
+pub(in crate::execution::validation::state_transition) mod archive_settlement;
+
 use super::execute_state_transition;
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
@@ -812,8 +814,15 @@ pub(in crate::execution::validation::state_transition) async fn identity_create(
     seed: u64,
     key_type: KeyType,
 ) -> StateTransition {
+    identity_create_with_lock(seed, key_type, asset_lock(seed)).await
+}
+
+async fn identity_create_with_lock(
+    seed: u64,
+    key_type: KeyType,
+    (proof, private_key): (dpp::prelude::AssetLockProof, Vec<u8>),
+) -> StateTransition {
     let platform_version = PlatformVersion::latest();
-    let (proof, private_key) = asset_lock(seed);
     let mut rng = StdRng::seed_from_u64(seed + 1);
     let mut signer = SimpleSigner::default();
     let mut public_keys = BTreeMap::new();
@@ -1078,7 +1087,7 @@ async fn should_refuse_a_witness_of_another_transition() {
         execute_state_transition(
             &platform_ref,
             &BlockInfo::default(),
-            &ExecutionInput::from_legacy_form(transition, &TEST_PLATFORM_V7)
+            &ExecutionInput::from_legacy_form(transition, 0, &TEST_PLATFORM_V7)
                 .expect("expected the execution input"),
             authorization,
             None,

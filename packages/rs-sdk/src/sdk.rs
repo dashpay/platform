@@ -340,7 +340,7 @@ pub struct Sdk {
     proofs: bool,
 
     /// Nonce cache managed exclusively by the SDK.
-    nonce_cache: Arc<NonceCache>,
+    pub(crate) nonce_cache: Arc<NonceCache>,
 
     /// Where the emergency switches stood when this SDK last read them, which it does itself
     /// when a node refuses a state transition by the switch of a key type. Shared between

@@ -5,7 +5,8 @@ use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-    create_dummy_serialized_action, setup_address_with_balance, TestAddressSigner,
+    create_dummy_serialized_action, dummy_transfer_fee, setup_address_with_balance,
+    TestAddressSigner,
 };
 use crate::execution::validation::state_transition::state_transitions::tests::{
     setup_identity_with_withdrawal_key_and_system_credits, setup_masternode_voting_identity,
@@ -1074,8 +1075,7 @@ async fn should_refuse_a_shielded_transition_while_the_shielded_pools_switch_is_
     let shielded_transfer = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
         ShieldedTransferTransitionV0 {
             actions: vec![create_dummy_serialized_action()],
-            value_balance: dpp::shielded::compute_minimum_shielded_fee(1, platform_version)
-                .expect("expected the minimum shielded fee"),
+            value_balance: dummy_transfer_fee(1, platform_version),
             anchor: [42; 32],
             proof: vec![0; 100],
             binding_signature: [0; 64],
@@ -1276,4 +1276,52 @@ async fn should_do_nothing_before_the_switches_exist() {
         .expect("expected to commit transaction");
     assert_eq!(root_hash(), before);
     assert!(block_platform_state.emergency_switch_statuses().is_empty());
+}
+
+#[tokio::test]
+async fn should_exempt_an_emergency_flip_from_archive_settlement() {
+    let mut fees = vec![];
+    let mut closed = PlatformVersion::latest().clone();
+    closed.dpp.methods.archive_fee = None;
+    for pv in [&closed, PlatformVersion::latest()] {
+        let mut p = setup_platform();
+        let voters = add_voters(&mut p, 1, true, 10);
+        let voter = &voters[0];
+        let mut state = PlatformState::clone(&p.state.load());
+        state.set_current_protocol_version_in_consensus(pv.protocol_version);
+        p.state.store(Arc::new(state));
+        let raw = MasternodeVoteTransition::try_from_vote_with_signer(
+            Vote::EmergencySwitchVote(EmergencySwitchVote::new(SWITCH, true)),
+            &voter.signer,
+            voter.pro_tx_hash,
+            &voter.voting_key,
+            voter.nonce,
+            pv,
+            None,
+        )
+        .await
+        .unwrap()
+        .serialize_to_bytes()
+        .unwrap();
+        for (_, answer) in check_tx_at_all_levels(&p, &raw) {
+            assert!(answer.unwrap().is_valid());
+        }
+        let tx = p.drive.grove.start_transaction();
+        let block = p
+            .platform
+            .process_raw_state_transitions(
+                &[raw],
+                &p.state.load(),
+                &BlockInfo::default_with_time(now(&p)),
+                &tx,
+                pv,
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(block.valid_count(), 1);
+        assert_eq!(block.aggregated_fees().archive_fee, 0);
+        fees.push(block.aggregated_fees().clone());
+    }
+    assert_eq!(fees[0], fees[1]);
 }

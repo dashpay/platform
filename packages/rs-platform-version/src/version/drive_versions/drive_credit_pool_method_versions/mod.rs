@@ -4,6 +4,7 @@ pub mod v2;
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveCreditPoolMethodVersions {
+    pub add_update_epoch_storage_fee_pools_sequence_operations: FeatureVersion,
     pub archive_fee_distribution_pool: DriveCreditPoolArchiveFeeDistributionPoolMethodVersions,
     pub epochs: DriveCreditPoolEpochsMethodVersions,
     pub pending_epoch_refunds: DriveCreditPoolPendingEpochRefundsMethodVersions,

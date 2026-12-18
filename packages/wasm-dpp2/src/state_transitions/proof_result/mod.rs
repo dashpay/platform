@@ -1,4 +1,5 @@
 mod address_funds;
+mod batch;
 mod convert;
 mod data_contract;
 mod document;
@@ -9,6 +10,7 @@ mod token;
 mod voting;
 
 pub use address_funds::*;
+pub use batch::*;
 pub use convert::*;
 pub use data_contract::*;
 pub use document::*;

@@ -237,6 +237,7 @@ async fn ctx_with_persister(
     let sdk = Arc::new(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(sdk_network)
+            .with_initial_version(PlatformVersion::latest())
             .build()
             .unwrap(),
     );
@@ -287,6 +288,7 @@ async fn ctx_with_persister(
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction,
                 account_index: 0,
@@ -335,6 +337,8 @@ async fn ok_ctx(
 ) -> OkCtx {
     let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
     let mut manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -378,6 +382,7 @@ async fn ok_ctx(
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction,
                 account_index: 0,
@@ -514,6 +519,7 @@ mod chain_lock_fallback_submit {
     use super::*;
     use dash_sdk::platform::transition::put_settings::PutSettings;
     use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
+    use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use std::collections::VecDeque;
 
     fn oversized() -> dash_sdk::Error {
@@ -577,6 +583,23 @@ mod chain_lock_fallback_submit {
         .unwrap();
         let calls = calls.into_inner().unwrap();
         (ctx, result, calls)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_resubmit_an_archive_shortfall_with_the_persisted_chain_proof() {
+        let refusal = ConsensusError::from(IdentityInsufficientBalanceError::new(
+            Identifier::default(),
+            500_000_000,
+            500_000_001,
+        ));
+        let (ctx, result, calls) = run(vec![Err(refusal.into()), Ok(7)]).await;
+
+        let (submitted, effective) = result.unwrap();
+        assert_eq!(submitted.unwrap(), 7);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], (ctx.instant_proof, false));
+        assert_matches!(&effective, AssetLockProof::Chain(chain) if chain.out_point == ctx.out_point);
+        assert_eq!(calls[1], (effective, true));
     }
 
     #[tokio::test(start_paused = true)]

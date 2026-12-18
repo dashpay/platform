@@ -142,7 +142,7 @@ pub(crate) fn validate_address_witnesses(
             // The legacy form is its own authorization, and execution reads it without its
             // witnesses, as generation 1 of the processing does
             AddressWitnessesToCheck::LegacyForm(state_transition) => validate_address_witnesses_v2(
-                &ExecutionInput::from_legacy_form(state_transition, platform_version)?,
+                &ExecutionInput::from_legacy_form(state_transition, 0, platform_version)?,
                 state_transition,
                 drive,
                 transaction,

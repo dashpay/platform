@@ -6,6 +6,7 @@ pub mod asset_lock_submission;
 /// downstream crates (e.g. platform-wallet's shield path) reuse it
 /// instead of re-implementing the fetch-and-validate dance.
 pub use address_inputs::fetch_inputs_with_nonce;
+pub mod batch;
 pub mod broadcast;
 pub(crate) mod broadcast_identity;
 pub mod broadcast_request;

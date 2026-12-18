@@ -2,7 +2,11 @@
 pub mod builder;
 
 #[cfg(feature = "state-transitions")]
+pub mod archive_fee;
+#[cfg(feature = "state-transitions")]
 mod bundle_commitment;
+#[cfg(feature = "state-transitions")]
+pub use archive_fee::shielded_transition_archive_fee;
 mod compute_minimum_shielded_fee;
 #[cfg(feature = "state-transitions")]
 mod group_bundle_digests;

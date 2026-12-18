@@ -19,6 +19,7 @@ use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 
+use super::archive_reserve::{archive_fee_of_size, ArchiveReserve};
 pub use super::InputSelection;
 use super::{
     address_lookup_batches, checked_sum_credits, saturating_sum_credits, P2pqkhAddressBook,
@@ -356,6 +357,25 @@ impl PlatformAddressWallet {
 
         let indexed_fee_strategy = fee_strategy.to_indexed(&inputs_for_resolve, &final_outputs)?;
 
+        // With more steps than one, another row may pay what this output cannot.
+        let archive_reserve = match indexed_fee_strategy.as_slice() {
+            [AddressFundsFeeStrategyStep::ReduceOutput(_)] => {
+                let p2pqkh_key_types = self
+                    .p2pqkh_book()
+                    .records()
+                    .map(|record| (record.address(), record.slot.branch.key_type))
+                    .collect();
+                least_archive_fee(
+                    &inputs_for_resolve,
+                    &final_outputs,
+                    &indexed_fee_strategy,
+                    &p2pqkh_key_types,
+                    version,
+                )?
+            }
+            _ => 0,
+        };
+
         for step in indexed_fee_strategy.iter() {
             if let AddressFundsFeeStrategyStep::ReduceOutput(idx) = step {
                 let target = final_outputs
@@ -367,7 +387,8 @@ impl PlatformAddressWallet {
                     inputs_for_resolve.len(),
                     final_outputs.len(),
                     version,
-                );
+                )
+                .saturating_add(archive_reserve);
                 if target < estimated_fee {
                     return Err(PlatformWalletError::AddressOperation(format!(
                         "ReduceOutput target at index {} ({} credits) cannot absorb \
@@ -432,21 +453,33 @@ impl PlatformAddressWallet {
         )
     }
 
-    pub(crate) async fn auto_select_identity_funding_inputs<S: Signer<PlatformAddress>>(
+    /// Inputs of `account_index` that fund an identity with `amount` credits. `fees` is asked
+    /// once, with the candidates and the key type of each `P2pqkh` one among them, for the fee
+    /// the first input keeps for a selection of them: after the candidates were looked up, which
+    /// brings an SDK that tracks the network up to the network's version.
+    pub(crate) async fn auto_select_identity_funding_inputs<S, F>(
         &self,
         account_index: u32,
         amount: Credits,
         excluded: &BTreeMap<PlatformAddress, Credits>,
-        fee_for_inputs: impl Fn(usize) -> Credits,
+        fees: impl FnOnce(
+            &AutoSelectCandidates,
+            &BTreeMap<PlatformAddress, KeyType>,
+        ) -> Result<F, PlatformWalletError>,
         create_size: impl Fn(
             &BTreeMap<PlatformAddress, Credits>,
             &BTreeMap<PlatformAddress, KeyType>,
         ) -> Result<usize, PlatformWalletError>,
         address_signer: &S,
-    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError>
+    where
+        S: Signer<PlatformAddress>,
+        F: Fn(&AutoSelectCandidates) -> Credits,
+    {
         let (candidates, p2pqkh_key_types, platform_version) = self
             .auto_select_candidates(account_index, excluded, address_signer, None)
             .await?;
+        let fee_for_inputs = fees(&candidates, &p2pqkh_key_types)?;
         select_identity_funding_inputs_within_limits(
             candidates,
             amount,
@@ -662,12 +695,17 @@ fn names_a_p2pqkh_address(
     input_selection: &InputSelection,
     outputs: &BTreeMap<PlatformAddress, Credits>,
 ) -> bool {
-    let among_inputs = match input_selection {
+    names_a_p2pqkh_input(input_selection) || outputs.keys().any(PlatformAddress::is_p2pqkh)
+}
+
+/// Whether the caller chose a `P2pqkh` address as an input. Inputs the wallet is to choose name
+/// none.
+pub(super) fn names_a_p2pqkh_input(input_selection: &InputSelection) -> bool {
+    match input_selection {
         InputSelection::Explicit(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
         InputSelection::ExplicitWithNonces(inputs) => inputs.keys().any(PlatformAddress::is_p2pqkh),
         InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
-    };
-    among_inputs || outputs.keys().any(PlatformAddress::is_p2pqkh)
+    }
 }
 
 fn explicit_version_is_below(
@@ -694,6 +732,16 @@ fn select_auto_inputs_within_limits(
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    let size_of = |selected: &BTreeMap<PlatformAddress, Credits>| {
+        selected_transfer_size(
+            selected,
+            outputs,
+            fee_strategy,
+            p2pqkh_key_types,
+            platform_version,
+        )
+    };
+    let archive_reserve = ArchiveReserve::new(&candidates, size_of, platform_version)?;
     let select = |candidates: Vec<(PlatformAddress, Credits)>| {
         let selection = match fee_strategy {
             [AddressFundsFeeStrategyStep::DeductFromInput(0)] => select_inputs_deduct_from_input(
@@ -701,6 +749,7 @@ fn select_auto_inputs_within_limits(
                 outputs,
                 total_output,
                 fee_strategy,
+                &archive_reserve,
                 platform_version,
             ),
             [AddressFundsFeeStrategyStep::ReduceOutput(0)] => select_inputs_reduce_output(
@@ -708,6 +757,7 @@ fn select_auto_inputs_within_limits(
                 outputs,
                 total_output,
                 fee_strategy,
+                &archive_reserve,
                 platform_version,
             ),
             _ => Err(PlatformWalletError::AddressOperation(
@@ -720,21 +770,18 @@ fn select_auto_inputs_within_limits(
             enforce_max_address_inputs(&selected, platform_version).map(|()| selected)
         })
     };
-    let size_of = |selected: &BTreeMap<PlatformAddress, Credits>| {
-        selected_transfer_size(
-            selected,
-            outputs,
-            fee_strategy,
-            p2pqkh_key_types,
-            platform_version,
-        )
-    };
 
-    let preferred = select(candidates.clone())?;
-    let too_large = match transfer_size_refusal(&preferred, size_of(&preferred)?, platform_version)
-    {
-        None => return Ok(preferred),
-        Some(refusal) => refusal,
+    let refusal = match select(candidates.clone()) {
+        Ok(preferred) => {
+            match transfer_size_refusal(&preferred, size_of(&preferred)?, platform_version) {
+                None => return Ok(preferred),
+                Some(too_large) => too_large,
+            }
+        }
+        // The largest balances may not cover their own archive fee where inputs with smaller
+        // witnesses do.
+        Err(refusal) if archive_reserve.is_charged() => refusal,
+        Err(refusal) => return Err(refusal),
     };
     let first_input_pays_the_fee = matches!(
         fee_strategy,
@@ -749,7 +796,7 @@ fn select_auto_inputs_within_limits(
         size_of,
         platform_version,
     )?
-    .ok_or(too_large)
+    .ok_or(refusal)
 }
 
 fn smallest_selection_that_fits(
@@ -763,6 +810,9 @@ fn smallest_selection_that_fits(
     size_of: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
     platform_version: &PlatformVersion,
 ) -> Result<Option<BTreeMap<PlatformAddress, Credits>>, PlatformWalletError> {
+    if saturating_sum_credits(candidates.iter().map(|(_, balance)| *balance)) < total_output {
+        return Ok(None);
+    }
     let first_inputs: Vec<Option<(PlatformAddress, Credits)>> = if first_input_pays_the_fee {
         candidates.iter().copied().map(Some).collect()
     } else {
@@ -869,10 +919,29 @@ fn transfer_size_with_full_witnesses(
     else {
         return Ok(None);
     };
+    serialized_transfer_size(
+        inputs,
+        AddressNonce::MAX,
+        outputs,
+        fee_strategy,
+        input_witnesses,
+        platform_version,
+    )
+    .map(Some)
+}
+
+fn serialized_transfer_size(
+    inputs: &BTreeMap<PlatformAddress, Credits>,
+    nonce: AddressNonce,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    input_witnesses: Vec<AddressWitness>,
+    platform_version: &PlatformVersion,
+) -> Result<usize, PlatformWalletError> {
     AddressFundsTransferTransition::from_inputs_with_witnesses(
         inputs
             .iter()
-            .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
+            .map(|(address, credits)| (*address, (nonce, *credits)))
             .collect(),
         outputs.clone(),
         fee_strategy.to_vec(),
@@ -881,12 +950,54 @@ fn transfer_size_with_full_witnesses(
         platform_version,
     )
     .and_then(|transition| transition.serialize_to_bytes())
-    .map(|bytes| Some(bytes.len()))
+    .map(|bytes| bytes.len())
     .map_err(|e| {
         PlatformWalletError::AddressOperation(format!(
             "could not work out the size of the transfer: {e}"
         ))
     })
+}
+
+/// The least archive fee a transfer from inputs the caller named can be charged. How the caller's
+/// signer witnesses them is not known here: a `P2pqkh` input is counted without its public key,
+/// which Platform may already store, and one whose witness the address does not show with none, so
+/// that a transfer is refused over this only when the network would refuse it.
+fn least_archive_fee(
+    inputs: &BTreeMap<PlatformAddress, Credits>,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, PlatformWalletError> {
+    if platform_version.dpp.methods.archive_fee.is_none() {
+        return Ok(0);
+    }
+    let input_witnesses = inputs
+        .keys()
+        .filter_map(|address| {
+            AddressWitness::unsigned_placeholder(address, p2pqkh_key_types.get(address).copied())
+        })
+        .map(|witness| match witness {
+            AddressWitness::P2pqkh {
+                key_type,
+                signature,
+                ..
+            } => AddressWitness::P2pqkhStoredKey {
+                key_type,
+                signature,
+            },
+            witness => witness,
+        })
+        .collect();
+    let size = serialized_transfer_size(
+        inputs,
+        0,
+        outputs,
+        fee_strategy,
+        input_witnesses,
+        platform_version,
+    )?;
+    Ok(archive_fee_of_size(size as u64, platform_version))
 }
 
 #[cfg(test)]
@@ -990,6 +1101,7 @@ fn select_inputs_deduct_from_input(
     outputs: &BTreeMap<PlatformAddress, Credits>,
     total_output: Credits,
     fee_strategy: &[AddressFundsFeeStrategyStep],
+    archive_reserve: &ArchiveReserve,
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
     if !matches!(
@@ -1008,14 +1120,15 @@ fn select_inputs_deduct_from_input(
     select_inputs_paying_the_fee_from_the_first_input(
         candidates,
         total_output,
-        |input_count| {
+        |inputs| {
             PlatformAddressWallet::estimate_fee_for_inputs(
-                input_count,
+                inputs.len(),
                 output_count,
                 fee_strategy,
                 outputs,
                 platform_version,
             )
+            .saturating_add(archive_reserve.for_inputs(inputs))
         },
         platform_version,
     )
@@ -1024,7 +1137,7 @@ fn select_inputs_deduct_from_input(
 pub(crate) fn select_inputs_paying_the_fee_from_the_first_input(
     mut candidates: Vec<(PlatformAddress, Credits)>,
     total_output: Credits,
-    fee_for_inputs: impl Fn(usize) -> Credits,
+    fee_for_inputs: impl Fn(&AutoSelectCandidates) -> Credits,
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
@@ -1053,7 +1166,7 @@ pub(crate) fn select_inputs_paying_the_fee_from_the_first_input(
         prefix.push((address, balance));
         accumulated = accumulated.saturating_add(balance);
 
-        let estimated_fee = fee_for_inputs(prefix.len());
+        let estimated_fee = fee_for_inputs(&prefix);
         last_estimated_fee = estimated_fee;
         let required = total_output.saturating_add(estimated_fee);
 
@@ -1133,8 +1246,12 @@ pub(crate) fn select_inputs_paying_the_fee_from_the_first_input(
     // fee — over-estimating would reject feasible selections. If the
     // recomputed fee_target_min still fits within the recomputed
     // fee_target_max, keep going; otherwise we genuinely lack headroom.
-    let selected_input_count = selected.len() + 1; // + fee target
-    let estimated_fee = fee_for_inputs(selected_input_count);
+    let selected_inputs: AutoSelectCandidates = selected
+        .iter()
+        .map(|(address, credits)| (*address, *credits))
+        .chain([(fee_target_addr, fee_target_balance)])
+        .collect();
+    let estimated_fee = fee_for_inputs(&selected_inputs);
     let other_total: Credits = selected.values().copied().sum();
     let fee_target_consumed =
         std::cmp::max(min_input_amount, total_output.saturating_sub(other_total));
@@ -1184,7 +1301,7 @@ pub(crate) fn select_inputs_paying_the_fee_from_the_first_input(
 pub(crate) fn select_identity_funding_inputs(
     candidates: AutoSelectCandidates,
     amount: Credits,
-    fee_for_inputs: impl Fn(usize) -> Credits,
+    fee_for_inputs: impl Fn(&AutoSelectCandidates) -> Credits,
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
     let select = |candidates: AutoSelectCandidates| {
@@ -1222,17 +1339,47 @@ pub(crate) fn select_identity_funding_inputs(
 pub(crate) fn select_identity_funding_inputs_within_limits(
     candidates: AutoSelectCandidates,
     amount: Credits,
-    fee_for_inputs: impl Fn(usize) -> Credits,
+    fee_for_inputs: impl Fn(&AutoSelectCandidates) -> Credits,
     create_size: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> Result<usize, PlatformWalletError>,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
-    let preferred = select_identity_funding_inputs(
+    let select = |candidates: AutoSelectCandidates| {
+        select_inputs_paying_the_fee_from_the_first_input(
+            candidates,
+            amount,
+            &fee_for_inputs,
+            platform_version,
+        )
+        .and_then(|selected| {
+            enforce_max_address_inputs(&selected, platform_version).map(|()| selected)
+        })
+    };
+    let smallest_that_fits = || {
+        smallest_selection_that_fits(
+            &candidates,
+            amount,
+            true,
+            p2pqkh_key_types,
+            select,
+            &create_size,
+            platform_version,
+        )
+    };
+    let preferred = match select_identity_funding_inputs(
         candidates.clone(),
         amount,
         &fee_for_inputs,
         platform_version,
-    )?;
+    ) {
+        Ok(preferred) => preferred,
+        // The largest balances may not cover their own archive fee where inputs with smaller
+        // witnesses do.
+        Err(refusal) if platform_version.dpp.methods.archive_fee.is_some() => {
+            return smallest_that_fits()?.ok_or(refusal);
+        }
+        Err(refusal) => return Err(refusal),
+    };
     let size = create_size(&preferred)?;
     let Err(too_large) = validate_state_transition_size(size as u64, platform_version) else {
         return Ok(preferred);
@@ -1252,27 +1399,7 @@ pub(crate) fn select_identity_funding_inputs_within_limits(
         too_large.max_size_bytes(),
         preferred.len(),
     ));
-    let select = |candidates: AutoSelectCandidates| {
-        select_inputs_paying_the_fee_from_the_first_input(
-            candidates,
-            amount,
-            &fee_for_inputs,
-            platform_version,
-        )
-        .and_then(|selected| {
-            enforce_max_address_inputs(&selected, platform_version).map(|()| selected)
-        })
-    };
-    smallest_selection_that_fits(
-        &candidates,
-        amount,
-        true,
-        p2pqkh_key_types,
-        select,
-        create_size,
-        platform_version,
-    )?
-    .ok_or(refusal)
+    smallest_that_fits()?.ok_or(refusal)
 }
 
 fn select_inputs_reduce_output(
@@ -1280,6 +1407,7 @@ fn select_inputs_reduce_output(
     outputs: &BTreeMap<PlatformAddress, Credits>,
     total_output: Credits,
     fee_strategy: &[AddressFundsFeeStrategyStep],
+    archive_reserve: &ArchiveReserve,
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
@@ -1383,13 +1511,23 @@ fn select_inputs_reduce_output(
 
     // TODO(platform#3040): replace with chain-time fee API. Static estimate
     // can be ~2.3x below chain-time, leaving small `output[0]` at risk.
-    let estimated_fee = PlatformAddressWallet::estimate_fee_for_inputs(
-        selected.len(),
-        output_count,
-        fee_strategy,
-        outputs,
-        platform_version,
-    );
+    let estimated_fee = if archive_reserve.is_charged() {
+        let inputs = selected.iter().map(|(a, credits)| (*a, *credits)).collect();
+        AddressFundsTransferTransition::estimate_min_fee(
+            selected.len(),
+            output_count,
+            platform_version,
+        )
+        .saturating_add(archive_reserve.for_inputs(&inputs))
+    } else {
+        PlatformAddressWallet::estimate_fee_for_inputs(
+            selected.len(),
+            output_count,
+            fee_strategy,
+            outputs,
+            platform_version,
+        )
+    };
     let output_0 = outputs.values().next().copied().unwrap_or(0);
     if output_0 < estimated_fee {
         return Err(PlatformWalletError::AddressOperation(format!(
@@ -1494,6 +1632,9 @@ fn augment_outputs_with_change(
     user_outputs.insert(change_addr, change_amount);
     Ok(user_outputs)
 }
+
+#[cfg(test)]
+mod archive_fee_tests;
 
 #[cfg(test)]
 mod auto_select_tests;
