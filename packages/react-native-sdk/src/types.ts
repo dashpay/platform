@@ -19,7 +19,10 @@
 /** The networks this version supports. Devnets and regtest are left out. */
 export type Network = 'mainnet' | 'testnet';
 
-/** Bytes as a lowercase hexadecimal string, two characters per byte. */
+/**
+ * Bytes as a hexadecimal string, two characters per byte. Native always
+ * returns lowercase, and accepts either letter case as an argument.
+ */
 export type Hex = string;
 
 /** An unsigned 64-bit integer as a decimal string, for example `"100000000000"`. */
@@ -461,7 +464,8 @@ export type PaymentDelivery = 'notSent' | 'maybeSent' | 'lockHeld';
 
 /**
  * The family of a consensus rejection, as rs-dpp groups its codes. `unknown`
- * is a family this version of the SDK does not name.
+ * is a family this version of the Kotlin SDK does not name; the Swift SDK
+ * reports such a rejection without its consensus code, so iOS never sends it.
  */
 export type ConsensusErrorKind = 'basic' | 'signature' | 'fee' | 'state' | 'unknown';
 
@@ -471,8 +475,9 @@ export interface DashSdkErrorInfo {
   /**
    * The Rust result code for `wallet` and `sdk` errors, as Rust numbers it
    * (not the Kotlin SDK's offset form). `null` for `keystore` and `bridge`
-   * errors, and for a `wallet` or `sdk` error the Swift or Kotlin SDK raised
-   * itself before calling Rust: those carry no Rust code.
+   * errors. For a `wallet` or `sdk` error an SDK raised itself before calling
+   * Rust, Android reports `null` and iOS the code of the error's kind: the
+   * Swift SDK's errors do not record whether Rust or Swift raised them.
    */
   code: number | null;
   /**
