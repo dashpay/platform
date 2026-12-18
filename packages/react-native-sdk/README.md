@@ -16,10 +16,10 @@ JavaScript unchanged.
 
 ## Status
 
-This version holds the TypeScript API, the codegen spec and the packaging. The
-iOS and Android modules that implement the spec come in the next pull
-requests; until then the module is not registered and importing the package
-throws.
+This version holds the TypeScript API, the codegen spec, the packaging and
+the iOS module (`ios/`). The Android module comes in its own pull request;
+until then the module is not registered on Android and importing the package
+there throws.
 
 Each call needs an SDK call on each platform. Where one is missing:
 
@@ -27,7 +27,7 @@ Each call needs an SDK call on each platform. Where one is missing:
 |---|---|---|
 | `resolveName` | Ready | Waits on the SDK pull request that binds the wallet-scoped resolve |
 | `reserveContactPaymentAddress` | Ready | Waits on the SDK pull request that binds it |
-| `fetchProfile` | Waits on the SDK pull request that adds a typed, proved profile read | Same |
+| `fetchProfile` | Rejects with a `bridge` error until the Swift SDK has `PlatformWalletManager.fetchDashPayProfile(identityId:)` ([#7149](https://github.com/dashpay/platform/pull/7149)) | Waits on the SDK pull request that adds a typed, proved profile read |
 | Every other call | Ready | Ready |
 
 ## Example
@@ -197,6 +197,25 @@ is passed on unchanged.
 Where the two SDKs differ, the difference is passed on, not hidden:
 `getOwnProfile` and `contactLists` reject on iOS for an identity the wallet
 does not hold, and resolve `null` or empty lists on Android.
+
+On iOS the module itself rejects with `bridge`, before any SDK call, for:
+
+- an unknown manager id, and a wallet id its manager has not loaded
+  (`loadWallets` or `createWallet`) for a call made on the wallet;
+- a value that does not convert: hex that is not hex, bytes of the wrong length
+  for their type (32 for wallet and identity ids, 43 for a shielded address),
+  a decimal string that is not an unsigned 64-bit integer, a number that is
+  not an unsigned 32-bit integer, or a tag or network this version does not
+  know;
+- `acceptContactRequest` when the wallet holds no incoming request from that
+  sender;
+- `openManager` for a network that already has an open manager, when the SDK
+  itself takes the second one (an SDK built with `trusted`); with `adaptive`
+  the SDK's own refusal (wallet code 2) is passed on instead.
+
+A Swift `SDKError` that carries no Rust code (Platform's verdict, which
+replaces the coarse code, or a code the Swift SDK has no case for) is also
+reported as `bridge`.
 
 ## Left out of this version
 
