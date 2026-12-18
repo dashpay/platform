@@ -127,6 +127,12 @@ public enum ErrorFormatter {
         if let sdkError = error as? SDKError, case .stateTransitionResultUnconfirmed = sdkError {
             return sdkError.localizedDescription
         }
+        // Refused before anything was sent: its own text, never the text
+        // matching below (a refusal that mentions the network or a timeout is
+        // neither).
+        if let sdkError = error as? SDKError, case .identityCreateKeysRefused = sdkError {
+            return sdkError.localizedDescription
+        }
         if let walletError = error as? PlatformWalletError, case .transactionBroadcastUnconfirmed = walletError {
             return "Submission result is unconfirmed. Check history and reconcile the original operation before submitting again. \(walletError.localizedDescription)"
         }
@@ -292,6 +298,11 @@ public enum ErrorCategorizer {
         if let userFacing = error as? UserFacingError {
             return userFacing.category
         }
+        // Refused before anything was sent: the keys must change, whatever
+        // words the refusal's text holds.
+        if let sdkError = error as? SDKError, case .identityCreateKeysRefused = sdkError {
+            return .validation
+        }
 
         let errorString = String(describing: error).lowercased()
         let description = error.localizedDescription.lowercased()
@@ -346,6 +357,18 @@ public enum ErrorCategorizer {
                 title: "Submission unconfirmed",
                 message: sdkError.localizedDescription,
                 category: .unknown,
+                underlyingError: String(describing: sdkError),
+                isRetryable: false
+            )
+        }
+        // The keys were refused before anything was sent, so the same keys
+        // cannot succeed: no retry and no "try again" suggestion, whatever
+        // words the refusal's text holds.
+        if let sdkError = error as? SDKError, case .identityCreateKeysRefused = sdkError {
+            return UserFacingError(
+                title: "Identity keys refused",
+                message: sdkError.localizedDescription,
+                category: .validation,
                 underlyingError: String(describing: sdkError),
                 isRetryable: false
             )

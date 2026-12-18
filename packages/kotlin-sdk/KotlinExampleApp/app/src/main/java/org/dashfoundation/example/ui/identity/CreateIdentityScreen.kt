@@ -100,11 +100,14 @@ fun CreateIdentityScreen(navController: NavHostController) {
     val showsCoreFundingMinimum = fundingSource == CreateIdentityFundingSource.CoreBalance
     val coreIncludesDashPayKeys = CreateIdentityFundingSource.CoreBalance.includesDashPayKeys
 
-    // Ask Rust for the credits a lock funding the keys a new identity
-    // registers now must hold, DashPay pair included when the Core path adds
-    // it. A network call, run by the SDK on IO; a failure is shown, never
-    // replaced by a figure of the app's own. Asked again when the wallet, the
-    // funding source or the DashPay pair changes, as iOS does.
+    // Ask Rust whether a new identity on this network takes the classical
+    // DashPay pair (not from protocol version 16, where its keys include the
+    // two keys for key exchanges), then for the credits a lock funding the
+    // keys a new identity registers now must hold, the pair included when the
+    // Core path adds it and Rust says the network takes it. Network calls, run
+    // by the SDK on IO; a failure is shown, never replaced by a figure or an
+    // answer of the app's own. Asked again when the wallet, the funding source
+    // or the DashPay pair changes, as iOS does.
     LaunchedEffect(manager, selectedWallet, showsCoreFundingMinimum, coreIncludesDashPayKeys) {
         if (!showsCoreFundingMinimum) return@LaunchedEffect
         val mgr = manager
@@ -115,11 +118,17 @@ fun CreateIdentityScreen(navController: NavHostController) {
         }
         coreFundingMinimum = CoreFundingMinimum.Loading
         coreFundingMinimum = try {
+            val includesDashPayKeys = coreIncludesDashPayKeys &&
+                mgr.identityRegistration.newIdentityTakesClassicalDashPayKeys(wallet.handle)
             val credits = mgr.identityRegistration.newIdentityFundingMinimumCredits(
                 walletHandle = wallet.handle,
-                includeDashPayKeys = coreIncludesDashPayKeys,
+                includeDashPayKeys = includesDashPayKeys,
             )
-            CoreFundingMinimum.Known(duffs = creditsToDuffsRoundingUp(credits), credits = credits)
+            CoreFundingMinimum.Known(
+                duffs = creditsToDuffsRoundingUp(credits),
+                credits = credits,
+                includesDashPayKeys = includesDashPayKeys,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -239,7 +248,6 @@ fun CreateIdentityScreen(navController: NavHostController) {
                 },
                 onDenominationChange = { amountText = it.toString() },
                 coreFundingMinimum = coreFundingMinimum,
-                coreIncludesDashPayKeys = coreIncludesDashPayKeys,
                 recoveryLocks = recoveryLocks,
                 recoveryLoadError = recoveryLoadError,
                 selectedRecoveryLock = selectedRecoveryLock,
@@ -314,10 +322,12 @@ fun CreateIdentityScreen(navController: NavHostController) {
                         // security level) and returns them with their private
                         // keys; each private key goes to the Keystore and each
                         // row is registered unchanged. Fresh funding adds the
-                        // DashPay ENCRYPTION/DECRYPTION pair at the next two key
-                        // ids so the new identity can send contact requests
-                        // immediately; asset-lock resume registers the own keys
-                        // only (§ DashPay resume exclusion). Asking the network
+                        // classical DashPay ENCRYPTION/DECRYPTION pair at the
+                        // next two key ids where Rust says the network takes it
+                        // (below protocol version 16; from 16 the own keys
+                        // include the two keys for key exchanges); asset-lock
+                        // resume registers the own keys only (§ DashPay resume
+                        // exclusion). Asking the network
                         // for its version blocks, so this runs on IO inside the
                         // SDK call.
                         val keySet = mgr.identityRegistration.newIdentityKeys(
@@ -557,8 +567,16 @@ internal sealed interface CoreFundingMinimum {
     /** The network is being asked. */
     data object Loading : CoreFundingMinimum
 
-    /** Rust's minimum, in duffs (its credits rounded up) and in the credits it gave. */
-    data class Known(val duffs: Long, val credits: Long) : CoreFundingMinimum
+    /**
+     * Rust's minimum, in duffs (its credits rounded up) and in the credits it
+     * gave; [includesDashPayKeys] when it covers the classical DashPay pair:
+     * the Core path adds it and Rust said the network takes it.
+     */
+    data class Known(
+        val duffs: Long,
+        val credits: Long,
+        val includesDashPayKeys: Boolean = false,
+    ) : CoreFundingMinimum
 
     /** The network could not be asked; [message] says why. */
     data class Failed(val message: String) : CoreFundingMinimum
@@ -692,7 +710,6 @@ private fun FundingSection(
     onAmountChange: (String) -> Unit,
     onDenominationChange: (Long) -> Unit,
     coreFundingMinimum: CoreFundingMinimum?,
-    coreIncludesDashPayKeys: Boolean,
     recoveryLocks: List<TrackedAssetLock>,
     recoveryLoadError: String?,
     selectedRecoveryLock: TrackedAssetLock?,
@@ -784,7 +801,7 @@ private fun FundingSection(
                         modifier = Modifier.padding(top = 4.dp).testTag("createIdentity.fundingMinimum"),
                     )
                     is CoreFundingMinimum.Known -> Text(
-                        coreFundingMinimumNote(coreFundingMinimum.duffs, coreIncludesDashPayKeys),
+                        coreFundingMinimumNote(coreFundingMinimum.duffs, coreFundingMinimum.includesDashPayKeys),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp).testTag("createIdentity.fundingMinimum"),

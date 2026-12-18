@@ -1,28 +1,11 @@
 //! Identity domain — every aspect of how this wallet owns
 //! identities on Platform, including the DashPay contract state
 //! layered on top of each identity.
-//!
-//! Layered by architectural role — a reader can skim the top of
-//! any file and immediately know what role it plays:
-//!
-//! - [`types`] — pure data types (no logic, no network).
-//! - [`crypto`] — deterministic cryptographic helpers.
-//! - [`state`] — in-memory data + per-identity mutations +
-//!   the per-wallet collection manager.
-//! - [`network`] — the single `IdentityWallet<B>` SDK handle
-//!   covering both identity-lifecycle and DashPay operations.
-//!
-//! Every layer depends only on layers above it (reading down).
 
 pub mod crypto;
 pub mod network;
 pub mod state;
 pub mod types;
-
-// --- Flat re-exports for external crates + backward compatibility.
-// Consumers used `crate::wallet::identity::X` / `crate::wallet::dashpay::X`;
-// the merged re-export surface preserves the former and absorbs the
-// latter so `lib.rs`-level re-exports keep resolving.
 
 #[allow(deprecated)]
 pub use crypto::pubkey_binds_expected_key_data;
@@ -32,9 +15,12 @@ pub use crypto::{
     ContactXpubData, DEFAULT_CONTACT_GAP_LIMIT,
 };
 pub use network::{DashPayView, IdentityWallet};
+pub(crate) use state::BookIncarnation;
 pub use state::{
-    BlockTime, DashPayState, IdentityLocation, IdentityManager, ManagedIdentity, PrivateContact,
-    RegistrationIndex,
+    BlockTime, DashPayState, ExchangeWriter, IdentityLocation, IdentityManager, KeyExchangeBook,
+    KeyExchangeDocumentsRestore, ManagedIdentity, PrivateContact, PrivateContactRequestV2Contents,
+    RegistrationIndex, StoredKeyExchange, StoredPrivateContactRequestV2, WrappedKeyExchangeSecret,
+    WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
 pub use types::dashpay::profile::{calculate_avatar_hash, calculate_dhash_fingerprint};
 pub use types::{

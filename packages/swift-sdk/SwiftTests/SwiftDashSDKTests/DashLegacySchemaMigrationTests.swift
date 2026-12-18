@@ -11,20 +11,21 @@ private final class BridgeFutureMarker {
     var value: String = "future"
     init() {}
 }
-private enum BridgeFutureV7: VersionedSchema {
-    static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
-    static var models: [any PersistentModel.Type] { DashSchemaV6.models + [BridgeFutureMarker.self] }
+private enum BridgeFutureV8: VersionedSchema {
+    static var versionIdentifier: Schema.Version { Schema.Version(8, 0, 0) }
+    static var models: [any PersistentModel.Type] { DashSchemaV7.models + [BridgeFutureMarker.self] }
 }
 private enum BridgeFuturePlan: SchemaMigrationPlan {
     static var schemas: [any VersionedSchema.Type] {
-        [DashSchemaV1.self, DashSchemaV3.self, DashSchemaV4.self, DashSchemaV5.self, DashSchemaV6.self, BridgeFutureV7.self]
+        [DashSchemaV1.self, DashSchemaV3.self, DashSchemaV4.self, DashSchemaV5.self, DashSchemaV6.self, DashSchemaV7.self, BridgeFutureV8.self]
     }
     static var stages: [MigrationStage] {
         [.lightweight(fromVersion: DashSchemaV1.self, toVersion: DashSchemaV3.self),
          .lightweight(fromVersion: DashSchemaV3.self, toVersion: DashSchemaV4.self),
          .lightweight(fromVersion: DashSchemaV4.self, toVersion: DashSchemaV5.self),
          .lightweight(fromVersion: DashSchemaV5.self, toVersion: DashSchemaV6.self),
-         .custom(fromVersion: DashSchemaV6.self, toVersion: BridgeFutureV7.self,
+         .lightweight(fromVersion: DashSchemaV6.self, toVersion: DashSchemaV7.self),
+         .custom(fromVersion: DashSchemaV7.self, toVersion: BridgeFutureV8.self,
                  willMigrate: { context in
                      for wallet in try context.fetch(FetchDescriptor<PersistentWallet>()) {
                          wallet.name = "explicit future transformation"
@@ -775,7 +776,7 @@ final class DashLegacySchemaMigrationTests: XCTestCase {
 
     func testSkippingV3UsesFixedBridgeThenRegisteredCustomFutureStage() throws {
         try withStore { url in
-            let schema = Schema(versionedSchema: BridgeFutureV7.self)
+            let schema = Schema(versionedSchema: BridgeFutureV8.self)
             var checkedV3 = false
             let configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
             XCTAssertThrowsError(try DashLegacySchemaBridge.open(

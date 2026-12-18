@@ -57,8 +57,10 @@ pub mod token_perpetual_distribution_last_claim;
 pub mod token_pre_programmed_distributions;
 pub mod token_status;
 pub mod token_total_supply;
+pub mod wait_receipt;
 pub mod yes_no_vote_polls;
 
+use self::wait_receipt::verify_wait_transaction_receipt;
 use crate::from_request::TryFromRequest;
 use crate::proof::identity_with_keys::{
     identity_response_matches_request, keys_response_matches_request, non_unique_v2_proof,
@@ -83,6 +85,7 @@ use dapi_grpc::platform::v0::get_protocol_version_upgrade_vote_status_request::{
     self, GetProtocolVersionUpgradeVoteStatusRequestV0,
 };
 use dapi_grpc::platform::v0::security_level_map::KeyKindRequestType as GrpcKeyKind;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version as WaitResponseVersion;
 use dapi_grpc::platform::v0::{
     get_address_info_request, get_addresses_infos_request,
     get_contested_resource_identity_votes_request, get_data_contract_history_request, get_data_contract_request, get_data_contracts_request, get_document_history_request, get_epochs_info_request, get_evonodes_proposed_epoch_blocks_by_ids_request, get_evonodes_proposed_epoch_blocks_by_range_request, get_finalized_epoch_infos_request, get_identities_balances_request, get_identities_contract_keys_request, get_identity_balance_and_revision_request, get_identity_balance_request, get_identity_by_non_unique_public_key_hash_request,
@@ -506,18 +509,39 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
 // still verify at a location a newer protocol no longer uses, so relocating such an
 // index needs an SDK update. Reserved mock versions also sit above the newest one, so
 // their tables are never looked up.
+fn lookup_known_proof_query_platform_version(
+    protocol_version: u32,
+) -> Result<&'static PlatformVersion, Error> {
+    PlatformVersion::get(protocol_version).map_err(|_| Error::ResponseDecodeError {
+        error: format!("unsupported proof query protocol version {protocol_version}"),
+    })
+}
+
 fn proof_query_platform_version(
     metadata: &ResponseMetadata,
 ) -> Result<&'static PlatformVersion, Error> {
     if metadata.protocol_version > LATEST_VERSION {
         return Ok(PlatformVersion::latest());
     }
-    PlatformVersion::get(metadata.protocol_version).map_err(|_| Error::ResponseDecodeError {
-        error: format!(
-            "unsupported proof query protocol version {}",
-            metadata.protocol_version
-        ),
-    })
+    lookup_known_proof_query_platform_version(metadata.protocol_version)
+}
+
+// Multi-item batch proofs report explicit absence, which cannot safely fall back to
+// the newest known tables when the producer runs a newer protocol version that may
+// have relocated keys. Refuse unknown versions (including reserved mock versions
+// above `LATEST_VERSION`) before any fallback or root read.
+fn strict_proof_query_platform_version(
+    metadata: &ResponseMetadata,
+) -> Result<&'static PlatformVersion, Error> {
+    if metadata.protocol_version > LATEST_VERSION {
+        return Err(Error::ResponseDecodeError {
+            error: format!(
+                "unsupported multi-item batch proof producer protocol version {}",
+                metadata.protocol_version
+            ),
+        });
+    }
+    lookup_known_proof_query_platform_version(metadata.protocol_version)
 }
 
 /// A context provider's configuration error, kept aside while Drive, whose errors cannot
@@ -1979,6 +2003,7 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
             error: e.to_string(),
         })?;
 
+        verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
         let (outcome, metadata, proof) = verify_state_transition_proof_outcome(
             &state_transition,
             &response,
@@ -1987,6 +2012,15 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
         )?;
         Ok((Some(outcome), metadata.clone(), proof.clone()))
     }
+}
+
+/// Extract the proof and response metadata from a V0 or V1 wait response.
+fn extract_wait_response_proof(
+    response: &platform::WaitForStateTransitionResultResponse,
+) -> Result<(&Proof, &ResponseMetadata), Error> {
+    let proof = response.proof().or(Err(Error::NoProofInResult))?;
+    let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    Ok((proof, metadata))
 }
 
 /// Verifies the proof of a wait's response for a state transition the caller has decoded, as
@@ -1998,8 +2032,57 @@ fn verify_state_transition_proof_outcome<'r>(
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
-    let proof = response.proof().or(Err(Error::NoProofInResult))?;
-    let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    let (_proof, mtd) = extract_wait_response_proof(response)?;
+
+    let query_platform_version = if Drive::state_transition_may_have_merged_proof(state_transition)
+    {
+        strict_proof_query_platform_version(mtd)?
+    } else {
+        proof_query_platform_version(mtd)?
+    };
+
+    verify_state_transition_proof_outcome_for_query_version(
+        state_transition,
+        response,
+        provider,
+        query_platform_version,
+        platform_version,
+    )
+}
+
+/// Verifies a wait response proof against an already-resolved producer version.
+fn verify_state_transition_proof_outcome_for_query_version<'r>(
+    state_transition: &StateTransition,
+    response: &'r platform::WaitForStateTransitionResultResponse,
+    provider: &dyn ContextProvider,
+    query_platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
+    let (proof, mtd) = extract_wait_response_proof(response)?;
+
+    let has_state_before_block = match &response.version {
+        Some(WaitResponseVersion::V0(v0)) => v0.state_before_block.is_some(),
+        Some(WaitResponseVersion::V1(v1)) => v1.state_before_block.is_some(),
+        None => false,
+    };
+    if Drive::state_transition_may_have_merged_proof(state_transition) && has_state_before_block {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof must not include state_before_block".to_owned(),
+        });
+    }
+
+    let is_v0_response = matches!(response.version, Some(WaitResponseVersion::V0(_)));
+    let expected_merged = Drive::state_transition_expects_merged_proof(
+        state_transition,
+        query_platform_version,
+        platform_version,
+    )
+    .map_drive_error(proof, mtd)?;
+    if expected_merged && is_v0_response {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof requires waitForStateTransitionResult v1".to_owned(),
+        });
+    }
 
     let block_info = BlockInfo {
         time_ms: mtd.time_ms,
@@ -2011,11 +2094,10 @@ fn verify_state_transition_proof_outcome<'r>(
         epoch: Default::default(),
     };
 
-    let query_platform_version = proof_query_platform_version(mtd)?;
-
-    // The proof of a contract create or update carries the contract, which the verification
-    // below builds. Its root is read first, with nothing built, and checked against the
-    // signature, so that the contract is built from a proof the network signed
+    // The proof of a contract create, update, or merged multi-item batch carries
+    // state that full verification parses before returning. Its preliminary root
+    // is read first and checked against the quorum signature before contract
+    // construction or full batch verification.
     let signed_root_hash = match Drive::verify_state_transition_proof_root_before_contract_build(
         state_transition,
         supported_grovedb_proof_bytes(proof)?,
@@ -2033,12 +2115,12 @@ fn verify_state_transition_proof_outcome<'r>(
 
     // Transition families whose proof cannot be bound to execution
     // (balance top-ups, credit transfers/withdrawals, address funds
-    // movements, shields, no-history token operations) yield a verified
-    // snapshot of the affected keys at the proof's block, tagged
-    // `AffectedState` on the `StateTransitionProofOutcome`. The tag is
-    // preserved here so SDK callers can enforce their required
-    // guarantee: strict waits reject snapshots, snapshot waits treat
-    // them as height-pinned state, never as execution evidence.
+    // movements, shields, no-history token operations, multi-item batches)
+    // yield a verified snapshot of the affected keys at the proof's block,
+    // tagged `AffectedState` on the `StateTransitionProofOutcome`. The tag is
+    // preserved here so SDK callers can enforce their required guarantee:
+    // strict waits reject snapshots, snapshot waits treat them as
+    // height-pinned state, never as execution evidence.
     let (root_hash, outcome) =
         with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
             Drive::verify_state_transition_was_executed_with_proof_for_query_version(
@@ -2052,7 +2134,7 @@ fn verify_state_transition_proof_outcome<'r>(
             .map_proved_budget_error(proof, mtd, provider)
         })?;
 
-    // A root checked above is not checked again; any other is checked here
+    // A root checked above is not checked again; any other is checked here.
     if signed_root_hash != Some(root_hash) {
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
     }
@@ -2168,6 +2250,20 @@ impl FromProof<platform::GetEpochsInfoRequest> for ExtendedEpochInfos {
 impl FromProof<platform::GetFinalizedEpochInfosRequest> for FinalizedEpochInfos {
     type Request = platform::GetFinalizedEpochInfosRequest;
     type Response = platform::GetFinalizedEpochInfosResponse;
+
+    fn check_request(
+        request: &Self::Request,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let get_finalized_epoch_infos_request::Version::V0(request) =
+            request.version.as_ref().ok_or(Error::EmptyVersion)?;
+        if !request.prove {
+            return Err(Error::RequestError {
+                error: "a finalized epoch proof requires prove=true".to_string(),
+            });
+        }
+        Ok(())
+    }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
@@ -3619,6 +3715,9 @@ impl<L: Length> IntoOption for L {
         }
     }
 }
+
+#[cfg(test)]
+mod multi_item_batch_tests;
 
 #[cfg(test)]
 mod tests {

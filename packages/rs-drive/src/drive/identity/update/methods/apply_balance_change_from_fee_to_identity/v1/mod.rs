@@ -261,7 +261,10 @@ mod tests {
             fee_refunds: refunds([(payer, 300_000), (other, 20_000)]),
             ..Default::default()
         };
-        let balance_change = fee_result.clone().into_balance_change(payer.into());
+        let balance_change = fee_result
+            .clone()
+            .into_balance_change(payer.into())
+            .unwrap();
         assert_eq!(
             balance_change.change(),
             &BalanceChange::AddToBalance(200_000)
@@ -297,7 +300,7 @@ mod tests {
             fee_refunds: refunds([(payer, 100_000), (other, 20_000)]),
             ..Default::default()
         };
-        let balance_change = fee_result.into_balance_change(payer.into());
+        let balance_change = fee_result.into_balance_change(payer.into()).unwrap();
         assert_eq!(balance_change.change(), &BalanceChange::NoBalanceChange);
 
         drive
@@ -327,7 +330,7 @@ mod tests {
             fee_refunds: refunds([(payer, 300_000), (other, 20_000)]),
             ..Default::default()
         };
-        let balance_change = fee_result.into_balance_change(payer.into());
+        let balance_change = fee_result.into_balance_change(payer.into()).unwrap();
 
         drive
             .apply_balance_change_from_fee_to_identity(

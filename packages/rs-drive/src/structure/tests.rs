@@ -1,5 +1,5 @@
 use crate::config::DriveConfig;
-use crate::drive::RootTree;
+use crate::drive::{Drive, RootTree};
 use crate::structure::conformance::{check_conformance, Violation};
 use crate::structure::export::{StructureDocument, STRUCTURE_JSON_PATH};
 use crate::structure::lint::lint;
@@ -7,8 +7,14 @@ use crate::structure::shape::layer_shapes;
 use crate::structure::{drive_structure, ElementKind, FlagsKind, StructureNode};
 use crate::util::test_helpers::setup::{setup_drive, setup_drive_with_initial_state_structure};
 use dpp::block::block_info::BlockInfo;
+use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::DataContract;
 use dpp::identity::Identity;
-use dpp::version::PlatformVersion;
+use dpp::platform_value::string_encoding::Encoding;
+use dpp::platform_value::Identifier;
+use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
 use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
 use std::collections::BTreeSet;
 use std::fs;
@@ -137,8 +143,100 @@ fn should_record_a_contract_layer_with_its_documents_on_top() {
     assert_eq!(other["hex"], "80");
 }
 
+/// Registers, in `drive`, a contract whose private type `secret` spreads its entries over
+/// `buckets` buckets (protocol version 16): the stores at the keys `[0]` to `[buckets - 1]` of
+/// the type.
+fn register_bucketed_private_contract(
+    drive: &Drive,
+    buckets: u16,
+    platform_version: &PlatformVersion,
+) {
+    let contract = DataContract::from_value(
+        dpp::platform_value::to_value(serde_json::json!({
+            "$formatVersion": "1",
+            "id": Identifier::from([9; 32]).to_string(Encoding::Base58),
+            "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+            "version": 1,
+            "documentSchemas": {
+                "secret": {
+                    "type": "object",
+                    "private": { "entrySize": 585 },
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "properties": { "note": { "type": "string", "maxLength": 63, "position": 0 } },
+                    "additionalProperties": false
+                }
+            }
+        }))
+        .expect("the contract converts"),
+        true,
+        platform_version,
+    )
+    .expect("the contract registers");
+    let mut definitions =
+        DataContractInSerializationFormat::try_from_platform_versioned(contract, platform_version)
+            .expect("the contract serializes")
+            .try_as_definitions(platform_version)
+            .expect("the schemas read as definitions");
+    match definitions.document_definitions.get_mut("secret") {
+        Some(DocumentTypeDefinition::V0(secret)) => {
+            secret.private.as_mut().expect("private").buckets = Some(buckets)
+        }
+        other => panic!("expected the secret type's definition, got {other:?}"),
+    }
+    let contract = DataContract::try_from_platform_versioned(
+        DataContractInSerializationFormat::V3(definitions),
+        true,
+        &mut vec![],
+        platform_version,
+    )
+    .expect("the contract registers");
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            None,
+            platform_version,
+        )
+        .expect("expected to register the contract");
+}
+
 mod walker {
     use super::*;
+
+    /// A drive at the latest protocol version holding a contract whose private type spreads
+    /// its entries over 256 buckets: stores at the keys `[0]` to `[255]` of the type, among them
+    /// `[1]` and `[2]`, where a type that keeps history has its lifecycle and history trees.
+    /// The stores from `[3]` match the one-byte bucket template, never the index property's,
+    /// whose UTF-8 names cannot hold a lone byte from `0x80`.
+    #[test]
+    fn should_describe_every_bucket_store_of_a_private_type() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        register_bucketed_private_contract(&drive, 256, platform_version);
+
+        let report = check_conformance(&drive, &drive_structure(), None, platform_version)
+            .expect("expected to walk the state");
+        assert!(
+            report.violations.is_empty(),
+            "the description rejects a bucketed private type: {:?}",
+            report.violations
+        );
+        assert!(
+            report
+                .visited
+                .contains("contracts.contract.documents.document_type.private_bucket"),
+            "the bucket stores should match the bucket template"
+        );
+        assert!(
+            !report
+                .visited
+                .contains("contracts.contract.documents.document_type.index_property"),
+            "no bucket store should match the index property template"
+        );
+    }
 
     #[test]
     fn should_report_an_element_the_description_lacks() {
@@ -279,7 +377,9 @@ mod walker {
 mod fixtures {
     use super::*;
     use crate::drive::credit_pools::epochs::operations_factory::EpochOperations;
-    use crate::drive::credit_pools::operations::update_lifetime_storage_fee_pool_operation;
+    use crate::drive::credit_pools::operations::{
+        add_update_archive_fee_distribution_pool_operation, update_lifetime_storage_fee_pool_operation,
+    };
     use crate::drive::document::lifecycle::DocumentLifecycleState;
     use crate::drive::system::core_fork_activations::CoreFork;
     use crate::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
@@ -1434,8 +1534,8 @@ mod fixtures {
     }
 
     /// An epoch while it runs, then after it was paid out: payout deletes the
-    /// proposers and both fee items and keeps the epoch tree. The finished
-    /// epoch info is written at payout, so no epoch ever holds all nine keys.
+    /// proposers and fee items and keeps the epoch tree. Only a paid epoch
+    /// holds the finished epoch info.
     fn current_then_paid_epoch(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
@@ -1451,6 +1551,18 @@ mod fixtures {
             &mut batch,
         );
         batch.push(epoch.update_proposer_block_count_operation(&[7; 32], 3));
+        batch.push(
+            add_update_archive_fee_distribution_pool_operation(100)
+                .expect("expected the archive pool operation"),
+        );
+        drive
+            .add_update_epoch_archive_fee_pools_operations(
+                &mut batch,
+                [(epoch.index, 50)].into_iter().collect(),
+                None,
+                platform_version,
+            )
+            .expect("expected to spread archive fees");
         // The first block of an epoch starts it and pays its fees into the
         // pools in one batch, so a running epoch holds its processing fees
         // from the start. The shape of the layer depends on that.
@@ -1483,6 +1595,7 @@ mod fixtures {
         // Payout deletes and writes in one batch
         let mut batch = GroveDbOpBatch::new();
         epoch.add_mark_as_paid_operations(&mut batch);
+        batch.push(epoch.delete_archive_credits_for_distribution_operation());
         batch.push(
             drive
                 .add_epoch_final_info_operation(
@@ -2121,6 +2234,15 @@ mod fixtures {
         conformance_of(&drive, "expiring_documents", run);
     }
 
+    /// A private type of four buckets, whose store of bucket 3 is the first a bucket template
+    /// describes: buckets 0 to 2 sit at the primary key, lifecycle and history keys.
+    fn private_document_buckets(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        register_bucketed_private_contract(&drive, 4, platform_version);
+        conformance_of(&drive, "private_document_buckets", run);
+    }
+
     /// Runs every fixture
     pub(super) fn run_all() -> FixtureRun {
         let mut run = FixtureRun::default();
@@ -2147,6 +2269,7 @@ mod fixtures {
         spent_nullifiers(&mut run);
         token_shielded_pool(&mut run);
         token_order_escrow(&mut run);
+        private_document_buckets(&mut run);
         run
     }
 

@@ -1,5 +1,8 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::authorization::{
+    ExecutionInput, StateTransitionAuthorization,
+};
 use crate::execution::validation::state_transition::state_transitions::shielded_common::{
     reconstruct_and_verify_bundle, reconstruct_bundle, verify_bundle, FLAGS_OUTPUTS_ONLY,
     FLAGS_SPENDS_AND_OUTPUTS,
@@ -18,6 +21,8 @@ use dpp::consensus::state::shielded::insufficient_shielded_fee_error::Insufficie
 use dpp::consensus::state::shielded::nullifier_already_spent_error::NullifierAlreadySpentError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
+use dpp::fee::Credits;
+use dpp::withdrawal::min_withdrawal_amount_with_core_fee;
 use dpp::serialization::{PlatformMessageSignable, Signable};
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -34,7 +39,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 };
 use dpp::shielded::{
     compute_platform_sighash, compute_private_document_create_from_shielded_pool_fee,
-    private_document_create_from_shielded_pool_extra_sighash_data, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
+    private_document_create_from_shielded_pool_extra_sighash_data, private_document_create_in_bucket_extra_sighash_data, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
 };
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
@@ -47,6 +52,8 @@ use dpp::state_transition::batch_transition::token_mint_to_pool_transition::v0::
 use dpp::state_transition::batch_transition::token_burn_from_pool_transition::v0::v0_methods::TokenBurnFromPoolTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_direct_purchase_to_pool_transition::v0::v0_methods::TokenDirectPurchaseToPoolTransitionV0Methods;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::batch_transition::token_claim_to_pool_transition::v0::v0_methods::TokenClaimToPoolTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_claim_to_pool_transition::v1::claim_value_balance;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::tokens::token_payment_info::methods::v0::TokenPaymentInfoMethodsV0;
@@ -107,16 +114,16 @@ impl ShieldedProofAdmissionKey {
 
 /// A trait for checking whether a state transition requires shielded ZK proof validation.
 pub(crate) trait StateTransitionHasShieldedProofValidationV0 {
-    /// Returns true if this state transition has a ZK proof that must be verified
-    /// during validation.
+    /// Whether both forms use the processor's stateless shielded proof check.
+    /// A false result can mean the form or the funding path determines when to verify.
     fn has_shielded_proof_validation(&self) -> bool;
 
     /// Returns the number of Orchard actions whose proof work must be admitted.
     fn shielded_proof_action_count(&self) -> usize;
 
-    /// Returns the admission key that must not start repeated Orchard verification attempts
-    /// in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token shielded
-    /// transitions (identity contract nonce). Pool-paid shielded spends are already
+    /// Returns the admission key used to rate-limit repeated Orchard verification attempts
+    /// per nonce in CheckTx: `ShieldFromIdentity` (identity nonce) and batches carrying token
+    /// shielded transitions (identity contract nonce). Pool-paid shielded spends are already
     /// replay-protected by their nullifiers and return `None`.
     fn shielded_proof_identity_nonce_admission_key(&self) -> Option<ShieldedProofAdmissionKey>;
 
@@ -142,14 +149,15 @@ pub(crate) trait StateTransitionShieldedProofValidationV0 {
 
 impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
     fn has_shielded_proof_validation(&self) -> bool {
-        // Note: ShieldFromAssetLock is intentionally excluded. Its proof verification
-        // is done inside transform_into_action because a failed proof must penalize
-        // the asset lock (via PartiallyUseAssetLockAction). Moving it here would let
-        // attackers spam bad proofs without burning their asset lock.
-        // ShieldFromIdentity is excluded from the shared processor step for the same
-        // reason: block processing verifies it in its transform and turns a failure
-        // into a paid, nonce-consuming penalty. CheckTx invokes
-        // `validate_shielded_proof` explicitly after full fee admission.
+        // ShieldFromAssetLock waits for funding checks in the transform. A bad
+        // legacy proof must partially consume the lock so it cannot be retried
+        // for free. Split proof failures are unpaid. A legacy ShieldFromIdentity waits
+        // for the transform so a spent nullifier can be refused before proof work
+        // and an invalid proof can incur a nonce bump and penalty. CheckTx admits
+        // that proof work only after checking fees. Legacy batches verify per member.
+        // The processor separately selects split ShieldFromIdentity and shielded
+        // batches before any paid refusal, since the identity signature does not
+        // cover the bundle signatures.
         matches!(
             self,
             StateTransition::Shield(_)
@@ -214,6 +222,7 @@ impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
             },
             StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
                 PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => v0.actions.len(),
+                PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => v1.actions.len(),
             },
             StateTransition::ShieldFromAssetLock(st) => match st {
                 dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition::V0(v0) => {
@@ -336,6 +345,7 @@ impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
 pub(crate) trait StateTransitionShieldedMinimumFeeValidationV0 {
     fn validate_minimum_shielded_fee(
         &self,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
 }
@@ -394,6 +404,7 @@ enum ShieldedMinFeeKind {
 impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
     fn validate_minimum_shielded_fee(
         &self,
+        archive_fee: Credits,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -401,7 +412,9 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
             .validation_and_processing
             .validate_minimum_shielded_fee
         {
-            0 => {
+            generation @ (0 | 1) => {
+                // Generation zero prices only the flat fee, even if passed a byte charge.
+                let archive_fee = if generation == 0 { 0 } else { archive_fee };
                 // Destructure per shielded transition type:
                 // - `validated_amount`: the amount field this type carries. For ShieldedTransfer
                 //   it IS the fee (`value_balance`); for Unshield/ShieldedWithdrawal it is the
@@ -465,7 +478,14 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                             (
                                 v0.unshielding_amount as i64,
                                 v0.actions.len(),
-                                platform_version.system_limits.min_withdrawal_amount,
+                                if generation == 1 {
+                                    min_withdrawal_amount_with_core_fee(
+                                        v0.core_fee_per_byte,
+                                        platform_version,
+                                    )
+                                } else {
+                                    platform_version.system_limits.min_withdrawal_amount
+                                },
                                 // In-place change to a shipped generation, inert: the maximum
                                 // is read through `max_withdrawal_amount_with_core_fee`, whose
                                 // gate is `None` at every protocol version up to 15, where it
@@ -553,6 +573,22 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                                 entry_count: v0.entries.len(),
                                 // Basic structure caps an entry at a u32 size.
                                 entry_size: v0
+                                    .entries
+                                    .first()
+                                    .map(|entry| entry.len().min(u32::MAX as usize) as u32)
+                                    .unwrap_or(0),
+                            },
+                        ),
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => (
+                            v1.value_balance as i64,
+                            v1.actions.len(),
+                            0,
+                            u64::MAX,
+                            true,
+                            ShieldedMinFeeKind::PrivateDocumentCreate {
+                                entry_count: v1.entries.len(),
+                                // Basic structure caps an entry at a u32 size.
+                                entry_size: v1
                                     .entries
                                     .first()
                                     .map(|entry| entry.len().min(u32::MAX as usize) as u32)
@@ -658,6 +694,12 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                     )?,
                 };
 
+                let minimum_shielded_fee =
+                    minimum_shielded_fee
+                        .checked_add(archive_fee)
+                        .ok_or(Error::Execution(ExecutionError::Overflow(
+                            "shielded fee overflow",
+                        )))?;
                 if (validated_amount as u64) < minimum_shielded_fee {
                     return Ok(SimpleConsensusValidationResult::new_with_error(
                         StateError::InsufficientShieldedFeeError(
@@ -734,32 +776,88 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
             }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "StateTransition::validate_minimum_shielded_fee".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
     }
 }
 
+/// A transition in the legacy form carries its bundles' witness and authorizes itself.
 impl StateTransitionShieldedProofValidationV0 for StateTransition {
     fn validate_shielded_proof(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        match platform_version
-            .drive_abci
-            .validation_and_processing
-            .validate_shielded_proof
-        {
-            0 => validate_shielded_proof_v0(self, platform_version),
-            1 => validate_shielded_proof_v1(self, platform_version),
-            2 => validate_shielded_proof_v2(self, platform_version),
-            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "StateTransition::validate_shielded_proof".to_string(),
-                known_versions: vec![0, 1, 2],
-                received: version,
-            })),
+        validate_shielded_proof(ShieldedProofToCheck::LegacyForm(self), platform_version)
+    }
+}
+
+/// The transition whose shielded proof is checked, as the caller holds it.
+#[derive(Clone, Copy)]
+pub(crate) enum ShieldedProofToCheck<'a> {
+    /// A transition in the legacy form, which carries the witness of its bundles and authorizes
+    /// itself: what check tx admits and generation 0 of the processing executes
+    LegacyForm(&'a StateTransition),
+    /// The execution input of a transition, whose bundles `authorization` verifies
+    ExecutionInput {
+        execution_input: &'a ExecutionInput,
+        authorization: &'a dyn StateTransitionAuthorization,
+    },
+}
+
+impl<'a> ShieldedProofToCheck<'a> {
+    /// The transition in the legacy form, for the generations that verify the witness it
+    /// carries. An execution input carries none, and no protocol version selects such a
+    /// generation with the processing that executes one.
+    fn legacy_form(self) -> Result<&'a StateTransition, Error> {
+        match self {
+            ShieldedProofToCheck::LegacyForm(state_transition) => Ok(state_transition),
+            ShieldedProofToCheck::ExecutionInput { .. } => {
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "generations 0 to 2 of the shielded proof check verify the bundles a transition carries, and an execution input carries no bundle witness",
+                )))
+            }
         }
+    }
+}
+
+/// Checks the shielded proof of `to_check` by the generation `platform_version` selects.
+pub(crate) fn validate_shielded_proof(
+    to_check: ShieldedProofToCheck,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .validate_shielded_proof
+    {
+        0 => validate_shielded_proof_v0(to_check.legacy_form()?, platform_version),
+        1 => validate_shielded_proof_v1(to_check.legacy_form()?, platform_version),
+        2 => validate_shielded_proof_v2(to_check.legacy_form()?, platform_version),
+        3 => match to_check {
+            // Only admission asks for the stateless batch check. It needs the original
+            // witnessed form and keeps its skips for state-dependent bundles.
+            ShieldedProofToCheck::LegacyForm(StateTransition::Batch(batch)) => {
+                validate_batch_token_shielded_proofs(batch, platform_version)
+            }
+            // The legacy form is its own authorization, and execution reads it without the
+            // witness of its bundles, as generation 1 of the processing does
+            ShieldedProofToCheck::LegacyForm(state_transition) => validate_shielded_proof_v3(
+                &ExecutionInput::from_legacy_form(state_transition, 0, platform_version)?,
+                state_transition,
+                platform_version,
+            ),
+            ShieldedProofToCheck::ExecutionInput {
+                execution_input,
+                authorization,
+            } => validate_shielded_proof_v3(execution_input, authorization, platform_version),
+        },
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "StateTransition::validate_shielded_proof".to_string(),
+            known_versions: vec![0, 1, 2, 3],
+            received: version,
+        })),
     }
 }
 
@@ -1147,9 +1245,36 @@ fn validate_batch_token_shielded_proofs(
                     &extra_sighash_data,
                 )
             }
-            // The claimable amount is only known against state, so a claim into the pool is
-            // verified in block validation only; its proof is still admitted per nonce.
-            BatchedTransitionRef::Token(TokenTransition::ClaimToPool(_)) => continue,
+            // This check runs only in CheckTx, where V1 cannot decode below protocol version 16.
+            BatchedTransitionRef::Token(TokenTransition::ClaimToPool(t)) => {
+                let Some(amount) = t.amount() else {
+                    // Version 0 can only be verified against the distribution in state.
+                    continue;
+                };
+                let value_balance = match claim_value_balance(amount) {
+                    Ok(balance) => balance,
+                    Err(error) => {
+                        return Ok(SimpleConsensusValidationResult::new_with_error(
+                            error.into(),
+                        ))
+                    }
+                };
+                let extra_sighash_data = token_pool_output_only_extra_sighash_data(
+                    TokenTransitionActionType::ClaimToPool,
+                    t.base().token_id().as_bytes(),
+                    &owner_id,
+                    platform_version,
+                )?;
+                reconstruct_and_verify_bundle(
+                    t.actions(),
+                    FLAGS_OUTPUTS_ONLY,
+                    value_balance,
+                    t.anchor(),
+                    t.proof(),
+                    t.binding_signature(),
+                    &extra_sighash_data,
+                )
+            }
             BatchedTransitionRef::Token(TokenTransition::DirectPurchaseToPool(t)) => {
                 let extra_sighash_data = token_pool_output_only_extra_sighash_data(
                     TokenTransitionActionType::DirectPurchaseToPool,
@@ -1508,7 +1633,26 @@ fn validate_shielded_proof_v1(
                                 &v0.binding_signature,
                                 &extra_sighash_data,
                             )
-                        }
+                        },
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
+                            let extra_sighash_data =
+                                private_document_create_in_bucket_extra_sighash_data(
+                                    &v1.data_contract_id.to_buffer(),
+                                    &v1.document_type_name,
+                                    v1.bucket,
+                                    &v1.entries,
+                                    platform_version,
+                                )?;
+                            reconstruct_and_verify_bundle(
+                                &v1.actions,
+                                FLAGS_SPENDS_AND_OUTPUTS,
+                                v1.value_balance as i64,
+                                &v1.anchor,
+                                v1.proof.as_slice(),
+                                &v1.binding_signature,
+                                &extra_sighash_data,
+                            )
+                        },
                     },
                     StateTransition::ShieldedWithdrawal(st) => match st {
                         dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition::V0(v0) => {
@@ -1614,7 +1758,7 @@ fn validate_shielded_proof_v1(
 /// bind;
 /// `token_pool_paid_fee_binding_should_agree_with_the_selected_verifier_at_every_protocol_version`
 /// holds every protocol version that selects this generation to that field's version 0.
-fn validate_shielded_proof_v2(
+pub(in crate::execution::validation::state_transition) fn validate_shielded_proof_v2(
     state_transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
@@ -1865,7 +2009,26 @@ fn validate_shielded_proof_v2(
                                 &v0.binding_signature,
                                 &extra_sighash_data,
                             )
-                        }
+                        },
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
+                            let extra_sighash_data =
+                                private_document_create_in_bucket_extra_sighash_data(
+                                    &v1.data_contract_id.to_buffer(),
+                                    &v1.document_type_name,
+                                    v1.bucket,
+                                    &v1.entries,
+                                    platform_version,
+                                )?;
+                            reconstruct_and_verify_bundle(
+                                &v1.actions,
+                                FLAGS_SPENDS_AND_OUTPUTS,
+                                v1.value_balance as i64,
+                                &v1.anchor,
+                                v1.proof.as_slice(),
+                                &v1.binding_signature,
+                                &extra_sighash_data,
+                            )
+                        },
                     },
                     StateTransition::ShieldedWithdrawal(st) => match st {
                         dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition::V0(v0) => {
@@ -2009,6 +2172,82 @@ fn verify_token_bundle_bound_to_its_fee_bundle(
             &compute_platform_sighash(&fee_bundle_commitment, fee_extra_sighash_data),
         )
     })
+}
+
+/// Generation 3: generation 2 over the execution input, with the shielded bundles verified by
+/// the authorization step.
+///
+/// Execution refuses, in generation 2's order and with its errors, an identity create from the
+/// shielded pool adding a key bound to a contract group or carrying limits, and one whose keys
+/// do not have a valid structure. Split batches verify all bundles here before any paid
+/// outcome. Legacy batches verify each bundle during state validation after resolving
+/// its public inputs. Where generation 2 verified the proofs of possession
+/// of an identity create from the shielded pool and the bundles a transition carries of its
+/// own, it asks the authorization step, whose refusal is returned as it is, without a fee. A
+/// shield from asset lock verifies its bundle in its transform, so it is not asked here.
+fn validate_shielded_proof_v3(
+    execution_input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let state_transition = execution_input.state_transition();
+    if let Some(error) = key_not_allowed_in_shielded_creation(state_transition) {
+        return Ok(SimpleConsensusValidationResult::new_with_error(error));
+    }
+    if let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(v0),
+    ) = state_transition
+    {
+        let key_structure_result =
+            IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+                &v0.public_keys,
+                true,
+                platform_version,
+            )?;
+        if !key_structure_result.is_valid() {
+            return Ok(key_structure_result);
+        }
+    }
+
+    match state_transition {
+        StateTransition::Shield(_)
+        | StateTransition::ShieldFromIdentity(_)
+        | StateTransition::ShieldedTransfer(_)
+        | StateTransition::Unshield(_)
+        | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+        | StateTransition::TokenUnshieldWithShieldedFee(_)
+        | StateTransition::TokenPurchaseFromShieldedPool(_)
+        | StateTransition::IdentityTopUpFromShieldedPool(_)
+        | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
+        | StateTransition::ShieldedWithdrawal(_)
+        | StateTransition::IdentityCreateFromShieldedPool(_) => {
+            authorization.authorize_shielded_bundles(state_transition, platform_version)
+        }
+        StateTransition::Batch(_) if execution_input.has_split_batch_bundles() => {
+            authorization.authorize_shielded_bundles(state_transition, platform_version)
+        }
+        // Legacy batch members verify during state validation, and a shield from asset lock
+        // verifies in its transform. The remaining kinds carry no bundle.
+        StateTransition::ShieldFromAssetLock(_)
+        | StateTransition::DataContractCreate(_)
+        | StateTransition::DataContractUpdate(_)
+        | StateTransition::Batch(_)
+        | StateTransition::IdentityCreate(_)
+        | StateTransition::IdentityTopUp(_)
+        | StateTransition::IdentityCreditWithdrawal(_)
+        | StateTransition::IdentityUpdate(_)
+        | StateTransition::IdentityCreditTransfer(_)
+        | StateTransition::MasternodeVote(_)
+        | StateTransition::IdentityCreditTransferToAddresses(_)
+        | StateTransition::IdentityCreateFromAddresses(_)
+        | StateTransition::IdentityTopUpFromAddresses(_)
+        | StateTransition::AddressFundsTransfer(_)
+        | StateTransition::AddressFundingFromAssetLock(_)
+        | StateTransition::AddressCreditWithdrawal(_)
+        | StateTransition::IdentityKeyLimitsUpdate(_)
+        | StateTransition::ContractUserModeration(_)
+        | StateTransition::ContractFeeClaim(_) => Ok(SimpleConsensusValidationResult::new()),
+    }
 }
 
 #[cfg(test)]
@@ -2249,7 +2488,7 @@ mod tests {
             let platform_version = &platform_version::version::v9::PLATFORM_V9;
             let st = make_data_contract_create_st();
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(result.is_valid());
         }
@@ -2267,7 +2506,7 @@ mod tests {
             // net = min_withdrawal_amount - 1 → just below the Core dust floor.
             let st = shielded_withdrawal_with_amount(min_fee + min_withdrawal - 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             assert!(
@@ -2295,7 +2534,7 @@ mod tests {
             // net = min_withdrawal_amount exactly → at the floor, accepted.
             let st = shielded_withdrawal_with_amount(min_fee + min_withdrawal);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(
                 result.is_valid(),
@@ -2316,7 +2555,7 @@ mod tests {
             // net = max_withdrawal_amount + 1 → just over the per-transition policy cap.
             let st = shielded_withdrawal_with_amount(min_fee + max + 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             // Must reject with the amount-RANGE error, not the below-min error — locks in the
@@ -2346,7 +2585,7 @@ mod tests {
             // net = max_withdrawal_amount exactly → at the cap, accepted.
             let st = shielded_withdrawal_with_amount(min_fee + max);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(
                 result.is_valid(),
@@ -2378,14 +2617,14 @@ mod tests {
                     min_fee + largest,
                     core_fee_per_byte
                 )
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error")
                 .is_valid());
                 let result = shielded_withdrawal_with_amount_at_rate(
                     min_fee + largest + 1,
                     core_fee_per_byte,
                 )
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
                 assert!(
                     matches!(
@@ -2408,7 +2647,7 @@ mod tests {
             // u64 and sailing past the min-fee check).
             let st = shielded_withdrawal_with_amount((i64::MAX as u64) + 1);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("should not error");
             assert!(!result.is_valid());
             assert!(
@@ -2490,7 +2729,7 @@ mod tests {
             .expect("fee");
             let st = identity_create_from_shielded_pool(min_fee - 1, num_actions, num_keys);
             let result = st
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("no error");
             assert!(!result.is_valid());
             assert!(
@@ -2517,7 +2756,7 @@ mod tests {
             .expect("fee");
             let st = identity_create_from_shielded_pool(min_fee, num_actions, num_keys);
             assert!(
-                st.validate_minimum_shielded_fee(platform_version)
+                st.validate_minimum_shielded_fee(0, platform_version)
                     .expect("no error")
                     .is_valid(),
                 "a denomination equal to the min fee must be accepted"
@@ -2544,7 +2783,7 @@ mod tests {
             // A 1-key-sized denomination must be REJECTED for a 5-key identity (the fee scaled up).
             let st = identity_create_from_shielded_pool(one_key_fee, num_actions, 5);
             assert!(
-                !st.validate_minimum_shielded_fee(platform_version)
+                !st.validate_minimum_shielded_fee(0, platform_version)
                     .expect("no error")
                     .is_valid(),
                 "a 1-key-sized denomination must be rejected once the identity has 5 keys"
@@ -2552,7 +2791,7 @@ mod tests {
             // ...and accepted once the denomination covers the scaled fee.
             let st_ok = identity_create_from_shielded_pool(five_key_fee, num_actions, 5);
             assert!(st_ok
-                .validate_minimum_shielded_fee(platform_version)
+                .validate_minimum_shielded_fee(0, platform_version)
                 .expect("no error")
                 .is_valid());
         }

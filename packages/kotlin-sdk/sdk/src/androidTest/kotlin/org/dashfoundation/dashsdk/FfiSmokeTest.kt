@@ -39,6 +39,7 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -139,6 +140,16 @@ class FfiSmokeTest {
             )
         }
         assertEquals(1003, error.code)
+    }
+
+    /**
+     * The withdrawal fee-rate getter binds and reads the Rust SDK's default
+     * (`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`): the default Kotlin's shielded
+     * withdrawal passes when its caller omits the rate.
+     */
+    @Test
+    fun shouldBindTheWithdrawalFeeRateGetterAndReadTheRustDefault() {
+        assertEquals(144, WithdrawalFees.defaultCoreFeePerByte)
     }
 
     @Test
@@ -268,16 +279,17 @@ class FfiSmokeTest {
     fun identityPrivateKeySignerKeyTypeSymbolBindsAndNamesTheSigningKeyTypes() {
         NativeLoader.ensureLoaded()
         // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
-        // ML_DSA_65_HASH256 and ML_DSA_44.
-        for (keyType in listOf(0, 2, 5, 8, 9, 12)) {
+        // ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 (from its 80-byte seed and
+        // scalar) and ML_DSA_44.
+        for (keyType in listOf(0, 2, 5, 8, 9, 11, 12)) {
             assertTrue("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-        // ML_KEM_1024, ECDSA_P384 and ML_DSA_65_ECDSA_P384 (Rust does not
-        // sign either from a stored private key yet), ML_KEM_768_ECDH_P384
-        // (which signs nothing, as an ML-KEM key), a number that names no
-        // key type, the platform-address tag, and values outside a byte.
-        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 13, 200, 0xFF, 256, -1)) {
+        // ML_KEM_1024, ECDSA_P384 (Rust does not sign it from a stored
+        // private key yet), ML_KEM_768_ECDH_P384 (which signs nothing, as an
+        // ML-KEM key), a number that names no key type, the platform-address
+        // tag, and values outside a byte.
+        for (keyType in listOf(1, 3, 4, 6, 7, 10, 13, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
     }
@@ -527,17 +539,45 @@ class FfiSmokeTest {
 
     /**
      * `IdentityNative.newIdentityFundingMinimum` binds with its descriptor
-     * `(JZ)J` and `IdentityNative.registerIdentityFromAddressesAuto` with
+     * `(JZ)J`, `IdentityNative.newIdentityTakesClassicalDashPayKeys` with
+     * `(J)Z`, and `IdentityNative.registerIdentityFromAddressesAuto` with
      * `(JI[BJIJ)[B`, and their arguments arrive in order, without touching
      * the network or signing anything: an unknown wallet handle is `NotFound`
      * (98, shifted by the platform-wallet offset) for the minimum, with
-     * either value of the flag, before the network is asked; the
+     * either value of the flag, before the network is asked, and so is the
+     * classical DashPay pair query; the
      * registration refuses a negative identity index, a negative account
      * index and an amount that is not positive in the JNI layer (code 1,
      * each naming its argument), and, with every argument valid and the key
      * rows decoded, a null signer at the export's pointer check (3, shifted)
      * before any wallet handle is read.
      */
+    /**
+     * `IdentityNative.keyExchangeKeys` binds with its descriptor `(JJ[B)[B`
+     * and `IdentityNative.identityNeedsKeyExchangeKeys` with `(J[B)Z`, and
+     * their arguments arrive in order, without touching the network or a
+     * seed: an identity id that is not 32 bytes is refused in the JNI layer
+     * (code 1); with a 32-byte id, the key call refuses a null resolver at the
+     * export's pointer check (3, shifted) and the needs check an unknown
+     * wallet handle (98, shifted), before the network is asked.
+     */
+    @Test
+    fun keyExchangeKeySymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refusal(block: () -> Unit): DashSDKException = assertThrows(DashSDKException::class.java) { block() }
+        val unknownWallet = Long.MAX_VALUE
+        val shortId = ByteArray(31)
+        val identityId = ByteArray(32) { 1 }
+
+        assertEquals(1, refusal { IdentityNative.keyExchangeKeys(unknownWallet, 0L, shortId) }.code)
+        assertEquals(1, refusal { IdentityNative.identityNeedsKeyExchangeKeys(unknownWallet, shortId) }.code)
+        assertEquals(1000 + 3, refusal { IdentityNative.keyExchangeKeys(unknownWallet, 0L, identityId) }.code)
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.identityNeedsKeyExchangeKeys(unknownWallet, identityId) }.code,
+        )
+    }
+
     @Test
     fun newIdentityFundingSymbolsBindAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
@@ -549,6 +589,10 @@ class FfiSmokeTest {
                 refusal { IdentityNative.newIdentityFundingMinimum(unknownWallet, includeDashpayKeys) }.code,
             )
         }
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.newIdentityTakesClassicalDashPayKeys(unknownWallet) }.code,
+        )
 
         val keys = IdentityPubkeyCodec.encode(
             listOf(
@@ -1020,6 +1064,44 @@ class FfiSmokeTest {
     }
 
     /**
+     * The asset-lock identity recipients need every override they depend on,
+     * the same way as the shielded recipients: JNI wires the two slots only
+     * for a bridge that overrides the recipient store, the recipient load
+     * and the asset lock upsert, and Rust attests the capability only when
+     * the bridge declares it. An inherited no-op store would acknowledge an
+     * assignment it never kept, and an inherited load would answer "no
+     * recipient" for an unbound top-up built to pay one identity.
+     */
+    @Test
+    fun assetLockIdentityRecipientCapabilityNeedsEveryOverride() {
+        NativeLoader.ensureLoaded()
+        val bit = NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+        fun effective(bridge: NativePersistenceBridge): Boolean =
+            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+
+        assertTrue("every override", effective(IdentityRecipientBridge.Full()))
+        assertFalse("no recipient store", effective(IdentityRecipientBridge.WithoutStore()))
+        assertFalse("no recipient load", effective(IdentityRecipientBridge.WithoutLoad()))
+        assertFalse("no asset lock upsert", effective(IdentityRecipientBridge.WithoutUpsert()))
+        assertFalse(
+            "every override, not declared",
+            effective(object : IdentityRecipientBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long = TRACKED_ASSET_LOCKS or WALLET_RESTORE
+            }),
+        )
+
+        val db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        try {
+            val handlerBits = WalletManagerNative.nativeEffectivePersistenceCapabilityBits(
+                PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined),
+            )
+            assertEquals("the Room handler attests it", bit, handlerBits and bit)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
      * Rust↔Kotlin persistence-descriptor lockstep. The trampolines resolve
      * each bridge method by (name, descriptor) only when its slot first
      * fires — for the invitation upsert that would be mid-way through a
@@ -1450,3 +1532,90 @@ private abstract class ScanStateBridge : NativePersistenceBridge() {
 
 /** `PersistenceCapabilities::ATOMIC_CHANGESETS` (bit 0). */
 private const val ATOMIC_CHANGESETS: Long = 1L
+
+/**
+ * Bridges declaring the asset-lock identity recipients with some of the
+ * overrides they depend on, for
+ * [FfiSmokeTest.assetLockIdentityRecipientCapabilityNeedsEveryOverride].
+ * Each concrete class declares exactly the overrides its name says.
+ */
+private abstract class IdentityRecipientBridge : NativePersistenceBridge() {
+    override fun persistenceCapabilitiesVersion(): Int = 1
+
+    override fun persistenceCapabilitiesBits(): Long =
+        CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS or TRACKED_ASSET_LOCKS or WALLET_RESTORE
+
+    open class Full : IdentityRecipientBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockIdentityRecipient(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            identityId: ByteArray,
+        ): Int = 0
+
+        override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+            null
+    }
+
+    class WithoutStore : IdentityRecipientBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+            null
+    }
+
+    class WithoutLoad : IdentityRecipientBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockIdentityRecipient(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            identityId: ByteArray,
+        ): Int = 0
+    }
+
+    class WithoutUpsert : IdentityRecipientBridge() {
+        override fun onPersistAssetLockIdentityRecipient(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            identityId: ByteArray,
+        ): Int = 0
+
+        override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+            null
+    }
+}
