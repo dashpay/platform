@@ -346,7 +346,7 @@ impl TrackedLockCredits {
     }
 }
 
-async fn verified_network_version<Fut>(
+pub(crate) async fn verified_network_version<Fut>(
     network_version_now: impl FnOnce() -> Fut,
 ) -> WalletResult<&'static PlatformVersion>
 where

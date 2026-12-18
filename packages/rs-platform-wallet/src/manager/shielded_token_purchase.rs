@@ -462,6 +462,7 @@ impl ShieldedTokenPurchaser {
                 &data_contract_id.to_buffer(),
                 token_contract_position,
             )),
+            token_contract_position,
             kind,
             amount,
         )

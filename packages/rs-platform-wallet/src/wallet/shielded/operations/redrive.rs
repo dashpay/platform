@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -7,10 +8,12 @@ pub(in crate::wallet::shielded) async fn settle_affected_state_spend<S: Shielded
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     selected_notes: &[ShieldedNote],
+    execution: Option<ExecutionAmounts>,
     operation: &'static str,
 ) -> WalletResult<()> {
     let proved_failed =
-        confirm_unless_proved_failed(store, persister, wallet_id, id, pending_entry).await;
+        confirm_unless_proved_failed(store, persister, wallet_id, id, pending_entry, execution)
+            .await;
     if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
         warn!(
             account = id.account_index,
@@ -69,6 +72,12 @@ pub(super) async fn arm_pending_release<S: ShieldedStore>(
 
 pub(in crate::wallet::shielded) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
 
+pub(super) struct ProvedSpend {
+    pub(super) proof: StateTransitionProofResult,
+    pub(super) metadata: ResponseMetadata,
+    pub(super) execution: Option<ExecutionAmounts>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -83,8 +92,8 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     state_transition: &StateTransition,
     operation: &'static str,
     wait: SpendResultWait,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
-    save_spend_then_broadcast(
+) -> Result<ProvedSpend, SpendFailure> {
+    let (proof, metadata) = save_spend_then_broadcast(
         store,
         id,
         pending_entry,
@@ -102,7 +111,14 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
             })
         },
     )
-    .await
+    .await?;
+    let execution =
+        ExecutionAmounts::from_result(state_transition, dispatch_check.tx_len, &metadata);
+    Ok(ProvedSpend {
+        proof,
+        metadata,
+        execution,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -228,6 +244,7 @@ pub(super) async fn settle_failed_spend<S: ShieldedStore>(
     error
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -361,8 +378,6 @@ pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
 pub(crate) fn private_document_entries(
     state_transition: &StateTransition,
 ) -> Option<Vec<PrivatePaymentEntry>> {
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
-
     let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = state_transition
     else {
         return None;
@@ -383,8 +398,6 @@ pub(crate) fn private_document_entries(
 pub(crate) fn private_document_commitments(
     state_transition: &StateTransition,
 ) -> Option<Vec<[u8; 32]>> {
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
-
     let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = state_transition
     else {
         return None;
@@ -495,7 +508,7 @@ async fn claim_redrive_attempt<S: ShieldedStore>(
         return None;
     };
     if let Some(context) = &live.spend_context {
-        if !recovery_context_holds(sdk, context, live.nullifiers.len()) {
+        if !recovery_context_holds(sdk, context, live.nullifiers.len(), live.st_bytes.len()) {
             warn!(
                 saved = ?context,
                 "redrive: the context the spend was priced in stopped holding while the claim \
@@ -680,7 +693,12 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             continue;
         }
         if let Some(context) = &redrive.spend_context {
-            if !recovery_context_holds(sdk, context, redrive.nullifiers.len()) {
+            if !recovery_context_holds(
+                sdk,
+                context,
+                redrive.nullifiers.len(),
+                redrive.st_bytes.len(),
+            ) {
                 warn!(
                     saved = ?context,
                     "redrive: the context the spend was priced in no longer holds; keeping the \
@@ -700,6 +718,17 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
                 continue;
             }
         };
+        // Older creation records lack the original quote. Keep them for
+        // reconciliation or anchor expiry instead of guessing the payout.
+        if redrive.spend_context.is_none()
+            && matches!(
+                &st,
+                StateTransition::IdentityCreateFromShieldedPool(_)
+                    | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
+            )
+        {
+            continue;
+        }
         // A kind the network or this SDK does not run yet is refused by the broadcast
         // gate without being sent; check it before claiming an attempt, so local
         // refusals do not use up the record's budget.
@@ -729,7 +758,12 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
         let broadcast_result = match broadcast_tracking_delivery_checked(sdk, &st, None, || {
             match &redrive.spend_context {
                 Some(context)
-                    if !recovery_context_holds(sdk, context, redrive.nullifiers.len()) =>
+                    if !recovery_context_holds(
+                        sdk,
+                        context,
+                        redrive.nullifiers.len(),
+                        redrive.st_bytes.len(),
+                    ) =>
                 {
                     Err(())
                 }

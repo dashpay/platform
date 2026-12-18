@@ -6204,6 +6204,11 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
             .funding_type,
         AssetLockFundingType::AssetLockShieldedAddressTopUp
     );
+    manager
+        .core
+        .sdk
+        .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
     let result = manager
         .resume_asset_lock(&outpoint, Some(Duration::ZERO))
         .await;
@@ -6641,6 +6646,11 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
             .unwrap();
         assert_eq!(durable.transaction, original_tx);
         assert_eq!(broadcaster.calls(), 0);
+        manager
+            .core
+            .sdk
+            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
         let _ = manager
             .resume_asset_lock(&point, Some(Duration::ZERO))
             .await;

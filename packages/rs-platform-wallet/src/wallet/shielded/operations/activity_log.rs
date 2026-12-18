@@ -47,12 +47,8 @@ pub(in crate::wallet::shielded) fn shielded_actions(
     use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
     use dpp::state_transition::shield_transition::ShieldTransition;
     use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
-    use dpp::state_transition::shielded_withdrawal_transition::accessors::ShieldedWithdrawalTransitionAccessorsV0;
     use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
-    use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
     use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
-    use dpp::state_transition::unshield_transition::accessors::UnshieldTransitionAccessorsV0;
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
     use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
     use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::accessors::TokenShieldedTransferWithShieldedFeeTransitionAccessorsV0;
     use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessors::TokenUnshieldWithShieldedFeeTransitionAccessorsV0;
@@ -100,6 +96,40 @@ pub(super) async fn record_pending_activity<S: ShieldedStore>(
     Some(entry)
 }
 
+/// V0 binds the gross debit. Only a proved result identifies the fee
+/// schedule to apply to the exact bytes that were sent.
+#[derive(Clone, Copy)]
+pub(in crate::wallet::shielded) struct ExecutionAmounts {
+    amount: Credits,
+    fee: Credits,
+}
+
+impl ExecutionAmounts {
+    pub(super) fn from_result(
+        st: &StateTransition,
+        tx_len: usize,
+        metadata: &ResponseMetadata,
+    ) -> Option<Self> {
+        let (kind, gross) = match st {
+            StateTransition::IdentityTopUpFromShieldedPool(t) => {
+                (ShieldedFeeKind::IdentityTopUp, t.top_up_amount())
+            }
+            StateTransition::Unshield(t) => (ShieldedFeeKind::Unshield, t.unshielding_amount()),
+            StateTransition::ShieldedWithdrawal(t) => {
+                (ShieldedFeeKind::Withdrawal, t.unshielding_amount())
+            }
+            _ => return None,
+        };
+        let pv = PlatformVersion::get(metadata.protocol_version).ok()?;
+        let flat = kind.compute(shielded_actions(st).len(), pv).ok()?;
+        let fee = with_archive(flat, tx_len, pv).ok()?;
+        Some(Self {
+            amount: gross.checked_sub(fee)?,
+            fee,
+        })
+    }
+}
+
 pub(super) async fn record_activity_status<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -118,6 +148,7 @@ pub(super) async fn record_activity_status<S: ShieldedStore>(
         status,
         block_height,
         false,
+        None,
     )
     .await;
 }
@@ -128,6 +159,7 @@ pub(super) async fn confirm_unless_proved_failed<S: ShieldedStore>(
     wallet_id: WalletId,
     id: SubwalletId,
     entry: &Option<ShieldedActivityEntry>,
+    execution: Option<ExecutionAmounts>,
 ) -> bool {
     write_activity_status(
         store,
@@ -138,12 +170,13 @@ pub(super) async fn confirm_unless_proved_failed<S: ShieldedStore>(
         ShieldedActivityStatus::Confirmed,
         None,
         true,
+        execution,
     )
     .await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn write_activity_status<S: ShieldedStore>(
+pub(super) async fn write_activity_status<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
@@ -152,6 +185,7 @@ async fn write_activity_status<S: ShieldedStore>(
     status: ShieldedActivityStatus,
     block_height: Option<u64>,
     keep_failed: bool,
+    execution: Option<ExecutionAmounts>,
 ) -> bool {
     let Some(entry) = entry else {
         return false;
@@ -176,13 +210,23 @@ async fn write_activity_status<S: ShieldedStore>(
             }
         };
         let base = stored.as_ref().unwrap_or(entry);
-        if base.status == ShieldedActivityStatus::Confirmed && base.block_height.is_some() {
+        // A scan knows the inclusion height but can carry the quoted fee.
+        // Merge a proved correction into that row without losing scan data.
+        let correction = execution.filter(|actual| base.fee != Some(actual.fee));
+        if base.status == ShieldedActivityStatus::Confirmed
+            && base.block_height.is_some()
+            && correction.is_none()
+        {
             return false;
         }
         if keep_failed && base.status == ShieldedActivityStatus::Failed {
             return true;
         }
-        let next = with_status(base, status, block_height);
+        let mut next = with_status(base, status, block_height);
+        if let Some(actual) = correction {
+            next.amount = actual.amount;
+            next.fee = Some(actual.fee);
+        }
         if let Err(e) = store.save_activity(id, &next) {
             warn!(
                 entry_id = %hex::encode(next.id),

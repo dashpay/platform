@@ -5714,6 +5714,7 @@ dependencies = [
  "log",
  "orchard",
  "platform-encryption",
+ "platform-version",
  "rand 0.8.8",
  "rayon",
  "rs-sdk-trusted-context-provider",

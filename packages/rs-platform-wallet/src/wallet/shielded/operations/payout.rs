@@ -54,6 +54,30 @@ impl Payout<'_> {
         }
     }
 
+    fn script(&self) -> Option<CoreScript> {
+        match self {
+            Self::Withdrawal { address, .. } => {
+                Some(CoreScript::from_bytes(address.script_pubkey().to_bytes()))
+            }
+            _ => None,
+        }
+    }
+
+    fn shape<'s>(&self, script: Option<&'s CoreScript>) -> Option<PoolSpend<'s>> {
+        match (self, script) {
+            (Self::IdentityTopUp(_), _) => Some(PoolSpend::TopUp),
+            (Self::Transfer { .. }, _) => Some(PoolSpend::Transfer),
+            (Self::Unshield(address), _) => Some(PoolSpend::Unshield(*address)),
+            (
+                Self::Withdrawal {
+                    core_fee_per_byte, ..
+                },
+                Some(script),
+            ) => Some(note_selection::withdrawal_shape(script, *core_fee_per_byte)),
+            (Self::Withdrawal { .. }, None) => None,
+        }
+    }
+
     pub(super) fn memo(&self) -> [u8; 36] {
         match self {
             Self::Transfer { memo, .. } => *memo,
@@ -66,6 +90,7 @@ impl Payout<'_> {
         &self,
         spends: Vec<SpendableNote>,
         amount: u64,
+        gross: SpendAmount,
         change: &OrchardAddress,
         keys: &OrchardKeySet,
         anchor: Anchor,
@@ -78,7 +103,7 @@ impl Payout<'_> {
             Self::IdentityTopUp(identity) => build_identity_top_up_from_shielded_pool_transition(
                 spends,
                 *identity,
-                amount,
+                gross,
                 change,
                 viewing,
                 auth,
@@ -102,7 +127,7 @@ impl Payout<'_> {
             Self::Unshield(address) => build_unshield_transition(
                 spends,
                 *address,
-                amount,
+                gross,
                 change,
                 viewing,
                 auth,
@@ -116,7 +141,7 @@ impl Payout<'_> {
                 core_fee_per_byte,
             } => build_shielded_withdrawal_transition(
                 spends,
-                amount,
+                gross,
                 CoreScript::from_bytes(address.script_pubkey().to_bytes()),
                 *core_fee_per_byte,
                 Pooling::Never,
@@ -146,7 +171,7 @@ pub(super) async fn execute_payout<S: ShieldedStore, P: OrchardProver, Fut>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: impl FnOnce() -> Fut,
-) -> WalletResult<(StateTransitionProofResult, ResponseMetadata)>
+) -> WalletResult<ProvedSpend>
 where
     Fut: Future<Output = WalletResult<()>>,
 {
@@ -155,6 +180,7 @@ where
     let views = keys.viewing_keys();
     let (operation, spend_kind, kind) = payout.terms();
     let platform_version = sdk.version();
+    let script = payout.script();
     let (change, notes, total_input, exact_fee, mut reservation) = async {
         let change = default_orchard_address(&views)?;
         if let Payout::Unshield(address) = &payout {
@@ -170,12 +196,13 @@ where
             )
             .await?;
         }
-        let (notes, total_input, exact_fee, reservation) = reserve_unspent_notes(
+        let (notes, total_input, exact_fee, reservation) = reserve_priced_spend(
             sdk,
             store,
             id,
             amount,
             spend_kind,
+            payout.shape(script.as_ref()),
             expected_plan,
             platform_version,
         )
@@ -210,6 +237,7 @@ where
         let (transition, fee) = payout.build(
             spends,
             amount,
+            spend_amount(amount, total_input, exact_fee, platform_version),
             &change,
             keys,
             anchor,
@@ -217,6 +245,10 @@ where
             platform_version,
         )?;
         let dispatch_check = DispatchCheck {
+            tx_len: transition
+                .serialize_to_bytes()
+                .map_err(PlatformWalletError::shielded_build)?
+                .len(),
             sdk,
             platform_version,
             fee_kind: spend_kind.fee_kind(),
@@ -285,11 +317,20 @@ where
     };
     reservation.hand_over();
     if matches!(payout, Payout::IdentityTopUp(_)) {
-        settle_affected_state_spend(store, persister, wallet_id, id, &pending, &notes, operation)
-            .await?;
+        settle_affected_state_spend(
+            store,
+            persister,
+            wallet_id,
+            id,
+            &pending,
+            &notes,
+            receipt.execution,
+            operation,
+        )
+        .await?;
         return Ok(receipt);
     }
-    record_activity_status(
+    write_activity_status(
         store,
         persister,
         wallet_id,
@@ -297,6 +338,8 @@ where
         &pending,
         ShieldedActivityStatus::Confirmed,
         None,
+        false,
+        receipt.execution,
     )
     .await;
     if let Err(error) = finalize_pending(store, persister, wallet_id, id, &notes).await {

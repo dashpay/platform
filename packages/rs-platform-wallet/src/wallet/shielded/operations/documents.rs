@@ -20,8 +20,8 @@ use super::*;
 /// of the transition, which names the bucket and binds it into the bundle's
 /// sighash, from protocol version 16 (the builder refuses it before). `None`
 /// builds version 0, which appends to bucket 0, the one store a type without
-/// buckets has. The fee, the notes reserved, the saved record and the
-/// settlement are the same for both.
+/// buckets has. Reserve the fee for the selected encoding, including the
+/// bucket when present.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     S: ShieldedStore,
@@ -50,8 +50,25 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
         entry_size: entries.first().map_or(0, |entry| entry.len() as u32),
     };
 
-    let (selected_notes, total_input, exact_fee, reservation) =
-        reserve_notes_covering(sdk, store, id, 0, 2, fee_kind).await?;
+    let platform_version = sdk.version();
+    ensure_version_unchanged(sdk, platform_version, None)
+        .map_err(PlatformWalletError::before_dispatch)?;
+    let (selected_notes, total_input, exact_fee, reservation) = reserve_notes_covering(
+        store,
+        id,
+        0,
+        2,
+        SelectionFee(
+            fee_kind,
+            Some(PoolSpend::Document {
+                name: document_type_name,
+                bucket,
+                entries: &entries,
+            }),
+        ),
+        platform_version,
+    )
+    .await?;
 
     info!(
         account,
@@ -78,6 +95,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     let built = async {
         let (spends, anchor, anchor_height) =
             extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
+        ensure_version_unchanged(sdk, platform_version, None)?;
         let (state_transition, fee_used) = match bucket {
             None => build_private_document_create_from_shielded_pool_transition(
                 spends,
@@ -89,7 +107,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
                 &keys.spend_auth_key,
                 anchor,
                 prover,
-                sdk.version(),
+                platform_version,
             ),
             Some(bucket) => build_private_document_create_from_shielded_pool_transition_in_bucket(
                 spends,
@@ -102,14 +120,12 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
                 &keys.spend_auth_key,
                 anchor,
                 prover,
-                sdk.version(),
+                platform_version,
             ),
         }
         .map_err(PlatformWalletError::shielded_build)?;
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved private document create fee"
-        );
+        ensure_version_unchanged(sdk, platform_version, None)?;
+        ensure_built_fee(fee_used, exact_fee, exact_fee, None)?;
         Ok::<_, PlatformWalletError>((state_transition, fee_used, anchor.to_bytes(), anchor_height))
     }
     .await;
@@ -117,7 +133,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
         Ok(built) => built,
         Err(e) => {
             reservation.cancel().await;
-            return Err(e);
+            return Err(e.before_dispatch());
         }
     };
     let pending_entry = record_pending_private_document_create(
@@ -142,6 +158,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
             pending_entry,
             selected_notes: &selected_notes,
             reservation,
+            spend_context: SpendContext::capture(sdk, fee_kind, fee_used, platform_version),
             state_transition,
             anchor: anchor_bytes,
             anchor_height,
@@ -155,7 +172,10 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
                 &state_transition,
                 "private document create from shielded pool",
                 SpendResultWait::AffectedState,
-                || Ok(()),
+                || {
+                    ensure_version_unchanged(sdk, platform_version, None)
+                        .map_err(PlatformWalletError::before_dispatch)
+                },
             )
             .await
         },
@@ -257,6 +277,7 @@ pub(super) struct PrivateDocumentSubmission<'a, S: ShieldedStore> {
     pub(super) pending_entry: Option<ShieldedActivityEntry>,
     pub(super) selected_notes: &'a [ShieldedNote],
     pub(super) reservation: NoteReservation<S>,
+    pub(super) spend_context: SpendContext,
     pub(super) state_transition: StateTransition,
     pub(super) anchor: [u8; 32],
     pub(super) anchor_height: u64,
@@ -282,6 +303,7 @@ where
         pending_entry,
         selected_notes,
         mut reservation,
+        spend_context,
         state_transition,
         anchor,
         anchor_height,
@@ -300,7 +322,7 @@ where
             selected_notes,
         )
         .await?;
-        arm_redrive_before_broadcast(
+        arm_redrive_with_context(
             store,
             id,
             pending_entry.as_ref().map(|entry| entry.id),
@@ -311,6 +333,7 @@ where
             private_contact,
             Some(payment_started),
             anchor_height,
+            Some(spend_context),
         )
         .await?;
         pair_hold.saved();
@@ -417,6 +440,7 @@ pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
                 id,
                 pending_entry,
                 selected_notes,
+                None,
                 "private document create from shielded pool",
             )
             .await?;
@@ -494,6 +518,24 @@ pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
     }
 }
 
+#[cfg(test)]
+pub(super) fn test_document_context(st: &StateTransition) -> SpendContext {
+    let StateTransition::PrivateDocumentCreateFromShieldedPool(document) = st else {
+        panic!("expected a document")
+    };
+    let fee_kind = ShieldedFeeKind::PrivateDocumentCreate {
+        entry_count: document.entries().len(),
+        entry_size: document.entries()[0].len() as u32,
+    };
+    let pv = PlatformVersion::latest();
+    SpendContext {
+        operation_version: pv.protocol_version,
+        network_version: None,
+        fee_kind,
+        planned_fee: fee_kind.compute(document.actions().len(), pv).unwrap(),
+    }
+}
+
 /// How the broadcast of [`pay_private_document_with_outcome`]'s payment ends.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
@@ -535,6 +577,7 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
             pending_entry: Some(pending_entry),
             selected_notes: notes,
             reservation,
+            spend_context: test_document_context(&state_transition),
             state_transition,
             anchor: [7; 32],
             anchor_height: 0,

@@ -3458,6 +3458,7 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
         id,
         &entry,
         &notes,
+        None,
         "identity top up from shielded pool",
     ));
     assert!(futures::poll!(&mut settlement).is_pending());

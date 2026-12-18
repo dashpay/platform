@@ -15,9 +15,11 @@ use key_wallet::transaction_checking::TransactionContext;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
+use super::super::orchestration::verified_network_version;
 use crate::changeset::changeset::AssetLockChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::{asset_lock::shielded_fee::shield_from_asset_lock_num_actions, PlatformWallet};
 
 use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
@@ -36,6 +38,8 @@ struct PendingDispatch<'a> {
     claim: ResumeDispatchClaim<'a>,
     built: bool,
     conflict: bool,
+    proof: Option<AssetLockProof>,
+    shield_amount: Option<u64>,
 }
 
 /// How a host reports the failure of one [`AssetLockManager::catch_up_asset_lock`]
@@ -883,6 +887,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             mut claim,
             built,
             conflict,
+            ..
         } = pending;
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
             return Err(error);
@@ -1033,6 +1038,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         claim: self.claim_resume_dispatch(*out_point),
                         built: lock.status == AssetLockStatus::Built,
                         conflict: conflict.is_some(),
+                        proof: lock.proof.clone(),
+                        shield_amount: (lock.funding_type
+                            == AssetLockFundingType::AssetLockShieldedAddressTopUp
+                            || lock.shielded_recipient.is_some())
+                        .then_some(lock.amount),
                     })
                 }
                 AssetLockStatus::InstantSendLocked | AssetLockStatus::ChainLocked => {
@@ -1057,13 +1067,33 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut local_claim = None;
         let proof = match step {
             ResumeStep::Dispatch(mut pending) => {
-                if let Ok(proof) = self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
+                let local_finality = match pending.proof.take() {
+                    Some(proof) => Some(proof),
+                    None => self
+                        .wait_for_proof(out_point, Some(Duration::ZERO))
+                        .await
+                        .ok(),
+                };
+                if let Some(proof) = local_finality {
                     if pending.built {
                         pending.claim.preserve_on_drop();
                     }
                     local_claim = Some(pending.claim);
                     proof
                 } else {
+                    // Generic resume can relay a shield without going through the funding
+                    // planner. Only proofless rows need to fund a new Core send.
+                    if let Some(amount) = pending.shield_amount {
+                        let version = verified_network_version(|| {
+                            self.core.sdk.network_protocol_version_now()
+                        })
+                        .await?;
+                        PlatformWallet::checked_lock_floor_fee(
+                            shield_from_asset_lock_num_actions(0),
+                            Some(amount),
+                            version,
+                        )?;
+                    }
                     self.resume_pending(out_point, pending, timeout, transport_missed)
                         .await?
                 }

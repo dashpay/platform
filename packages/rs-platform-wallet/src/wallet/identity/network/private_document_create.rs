@@ -20,7 +20,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{Identity, KeyID, Purpose};
 use dpp::platform_value::{BinaryData, Value};
 use dpp::prelude::Identifier;
-use dpp::shielded::compute_private_document_create_from_shielded_pool_fee;
+use dpp::shielded::archive_fee;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::{DerivationPath, KeyDerivationType};
 use secp256k1::PublicKey;
@@ -157,8 +157,9 @@ pub fn private_document_create_fee_for(
             "a private document create appends 1 to {max_entries} entries, not {entry_count}"
         )));
     }
-    Ok(compute_private_document_create_from_shielded_pool_fee(
+    Ok(archive_fee::private_document_create_fee(
         PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
+        document_type_name,
         entry_count,
         entry_size,
         platform_version,
