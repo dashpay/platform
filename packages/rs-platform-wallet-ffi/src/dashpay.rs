@@ -40,22 +40,28 @@ use dash_sdk::platform::dashpay::PrivateContactRequest;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
-use dpp::identity::{Identity, KeyID};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use platform_wallet::{ContactRequest, PlatformWalletError, PrivateDocumentKeyPaths};
+use platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN;
+use platform_wallet::{
+    ContactRequest, KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeWrappingKey,
+    PlatformWalletError, PrivateDocumentKeyPaths,
+};
 use rs_sdk_ffi::{
     MnemonicResolverCoreSigner, MnemonicResolverHandle, MnemonicResolverSignerError, SignerHandle,
     VTableSigner,
 };
+use zeroize::Zeroizing;
 
 use crate::contact_request::CONTACT_REQUEST_STORAGE;
 use crate::core_wallet::classify_broadcast_result;
 use crate::error::*;
 use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
 use crate::handle::*;
+use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
 use crate::runtime::{block_on_worker, runtime};
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
@@ -1109,6 +1115,36 @@ pub extern "C" fn platform_wallet_prepared_dashpay_payment_free(payment_handle: 
 /// drain, the live send/accept flow, AND contactInfo publish.
 pub(crate) struct ResolverContactCryptoProvider {
     signer: MnemonicResolverCoreSigner,
+    /// The host's secure store for the key exchange wrapping key, for the
+    /// key exchange entry points ([`resolver_key_exchange_crypto_provider`]).
+    /// `None` for the contact-crypto ones, which never wrap: asked for the
+    /// wrapping key without a store, the provider refuses rather than invent
+    /// one.
+    key_exchange_secret_store: Option<KeyExchangeSecretStoreRef>,
+}
+
+/// A caller-owned store handle and the wallet it answers for.
+struct KeyExchangeSecretStoreRef {
+    handle: *const KeyExchangeSecretStoreHandle,
+    wallet_id: [u8; 32],
+}
+
+// The handle's callbacks are documented to be callable from any thread, and
+// the caller pins the handle for the provider's use.
+unsafe impl Send for KeyExchangeSecretStoreRef {}
+unsafe impl Sync for KeyExchangeSecretStoreRef {}
+
+impl ResolverContactCryptoProvider {
+    fn key_exchange_secret_store(
+        &self,
+    ) -> Result<(&KeyExchangeSecretStoreHandle, &[u8; 32]), PlatformWalletError> {
+        match &self.key_exchange_secret_store {
+            Some(store) => Ok((unsafe { &*store.handle }, &store.wallet_id)),
+            None => Err(PlatformWalletError::KeyDerivation(
+                "no secure store was given for the key exchange wrapping key".to_string(),
+            )),
+        }
+    }
 }
 
 /// Wrap a caller-owned resolver handle as a [`ContactCryptoProvider`] for a
@@ -1125,6 +1161,136 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
 ) -> ResolverContactCryptoProvider {
     ResolverContactCryptoProvider {
         signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
+        key_exchange_secret_store: None,
+    }
+}
+
+/// [`resolver_contact_crypto_provider`] with the host's secure store for the
+/// key exchange wrapping key: the construction the key exchange entry points
+/// share.
+///
+/// # Safety
+/// As [`resolver_contact_crypto_provider`]; `secret_store` must be a valid,
+/// non-destroyed handle from `dash_sdk_key_exchange_secret_store_create`,
+/// pinned for the duration of the provider's use.
+#[allow(dead_code)] // the key exchange entry points come with the hosts' sync export
+pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
+    core_signer_handle: *mut MnemonicResolverHandle,
+    wallet_id: [u8; 32],
+    network: key_wallet::Network,
+    secret_store: *const KeyExchangeSecretStoreHandle,
+) -> ResolverContactCryptoProvider {
+    ResolverContactCryptoProvider {
+        signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
+        key_exchange_secret_store: (!secret_store.is_null()).then_some(KeyExchangeSecretStoreRef {
+            handle: secret_store,
+            wallet_id,
+        }),
+    }
+}
+
+/// The key exchange half of the resolver-backed provider: the sender recovery
+/// secret and the `ML_KEM_768_ECDH_P384` private keys are derived inside the
+/// signer and never leave it; only a row and one exchange's secret do.
+#[async_trait::async_trait]
+impl KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
+    async fn key_exchange_row(
+        &self,
+        identity_index: u32,
+        identity_id: &Identifier,
+    ) -> Result<u8, PlatformWalletError> {
+        self.signer
+            .key_exchange_row(identity_index, identity_id.as_bytes())
+            .map_err(private_document_signer_error)
+    }
+
+    async fn open_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        entry: &[u8],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, PlatformWalletError> {
+        match self
+            .signer
+            .open_key_exchange_recovery(identity_index, entry)
+        {
+            Ok(secret) => Ok(secret),
+            // An entry the sync could not even split is not one this
+            // identity wrote.
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_)) => Ok(None),
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+
+    async fn key_exchange_decapsulate(
+        &self,
+        identity_index: u32,
+        key: &IdentityPublicKey,
+        kem_ciphertext: &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<KeyExchangeDecapsulation, PlatformWalletError> {
+        // The SDK decides whether the seed holds the key; the signer
+        // translates.
+        match self
+            .signer
+            .key_exchange_shared_secret(identity_index, key, kem_ciphertext)
+        {
+            Ok(secret) => Ok(KeyExchangeDecapsulation::Secret(secret)),
+            Err(MnemonicResolverSignerError::KeyNotHeld(_)) => {
+                Ok(KeyExchangeDecapsulation::KeyNotHeld)
+            }
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_)) => {
+                Ok(KeyExchangeDecapsulation::InvalidCiphertext)
+            }
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<KeyExchangeWrappingKey, PlatformWalletError> {
+        let (store, wallet_id) = self.key_exchange_secret_store()?;
+        store.read_wrapping_key(wallet_id)
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        let (store, wallet_id) = self.key_exchange_secret_store()?;
+        store.write_wrapping_key(wallet_id, key)
+    }
+}
+
+/// The writing half: the recovery block is sealed and the exchange signed
+/// inside the signer, from the mnemonic the resolver gives. Only the block and
+/// the signature, which the entry carries, leave it.
+#[async_trait::async_trait]
+impl platform_wallet::KeyExchangeWriterCryptoProvider for ResolverContactCryptoProvider {
+    async fn seal_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        shared_secret: &[u8; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN],
+    ) -> Result<
+        [u8; platform_encryption::KEY_EXCHANGE_RECOVERY_LEN],
+        platform_wallet::PlatformWalletError,
+    > {
+        self.signer
+            .seal_key_exchange_recovery(identity_index, kem_ciphertext, shared_secret)
+            .map_err(private_document_signer_error)
+    }
+
+    async fn sign_key_exchange(
+        &self,
+        identity_index: u32,
+        key: &dpp::identity::IdentityPublicKey,
+        message: &[u8; 32],
+    ) -> Result<platform_wallet::KeyExchangeSignature, platform_wallet::PlatformWalletError> {
+        use platform_wallet::KeyExchangeSignature;
+        match self.signer.sign_key_exchange(identity_index, key, message) {
+            Ok(signature) => Ok(KeyExchangeSignature::Signature(signature)),
+            Err(MnemonicResolverSignerError::KeyNotHeld(_)) => Ok(KeyExchangeSignature::KeyNotHeld),
+            Err(error) => Err(private_document_signer_error(error)),
+        }
     }
 }
 
@@ -1664,6 +1830,15 @@ pub unsafe extern "C" fn platform_wallet_verify_seed_binds_to_wallet(
 /// one in the Keychain and skips the resolver entirely — no mnemonic fetch,
 /// no derivation. A rewritten mnemonic item, a re-imported wallet, or a
 /// missing stamp all fall through to the full resolver check.
+///
+/// The stamp must cover everything the seed is read from. A host whose
+/// resolver has a passphrase callback
+/// (`dash_sdk_mnemonic_resolver_create_with_passphrase`) derives the seed from
+/// two stored items, so its stamp must change when either is written or
+/// deleted, and must tell a wallet with a passphrase from one without. A
+/// mnemonic-only stamp there would let a marker match after the passphrase
+/// was replaced or removed. A host that cannot build such a stamp passes
+/// null, and the full check runs every time.
 ///
 /// Contract: `*out_marker` is set to a heap C string (free with
 /// [`platform_wallet_string_free`](crate::platform_wallet_string_free)) ONLY

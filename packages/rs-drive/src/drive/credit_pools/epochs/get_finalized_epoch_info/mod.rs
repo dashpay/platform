@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -16,7 +17,7 @@ impl Drive {
     /// and `end_epoch_index` (inclusive or exclusive) and returns them as a collection.
     ///
     /// The method first determines the correct versioned implementation to invoke, based on the
-    /// provided `platform_version`. Currently, only version `0` is supported.
+    /// provided `platform_version`.
     ///
     /// ## Parameters
     ///
@@ -73,9 +74,18 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            1 => self.get_finalized_epoch_infos_v1(
+                start_epoch_index,
+                start_epoch_index_included,
+                end_epoch_index,
+                end_epoch_index_included,
+                limit,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "get_finalized_epoch_infos".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

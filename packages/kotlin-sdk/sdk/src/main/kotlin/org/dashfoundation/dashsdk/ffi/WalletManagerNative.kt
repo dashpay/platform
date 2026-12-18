@@ -442,10 +442,41 @@ internal object WalletManagerNative {
     external fun coreDefaultFeeRateSatPerKb(): Long
 
     /**
+     * `platform_wallet_default_withdrawal_core_fee_per_byte` — the Core fee
+     * rate in duffs/byte a credit withdrawal pays when its caller does not
+     * choose one.
+     */
+    external fun defaultWithdrawalCoreFeePerByte(): Int
+
+    /**
      * `core_wallet_default_fee_for_size` — the fee in duffs of a transaction
      * of `sizeBytes` bytes at the default rate, rounded as the builder rounds.
      */
     external fun coreDefaultFeeForSize(sizeBytes: Long): Long
+
+    /**
+     * `core_wallet_pooled_spendable_balance` — the gross balance a build
+     * funded by [accountType] (0 BIP44, 1 BIP32, 2 CoinJoin, 3 AllSpendable)
+     * could select from. Takes the CORE-wallet handle
+     * (`platformWalletGetCore`).
+     */
+    external fun coreWalletPooledSpendableBalance(
+        coreHandle: Long,
+        accountType: Int,
+        accountIndex: Int,
+    ): Long
+
+    /**
+     * `core_wallet_pooled_max_sendable` — the largest amount a build funded
+     * by [accountType] could pay out, net of fee, at [feeRateSatPerKb]
+     * duffs/kB (0 = the default rate; negative is rejected).
+     */
+    external fun coreWalletPooledMaxSendable(
+        coreHandle: Long,
+        accountType: Int,
+        accountIndex: Int,
+        feeRateSatPerKb: Long,
+    ): Long
 
     /** `core_wallet_tx_builder_set_fee_rate` — fee rate in duffs/kB (> 0). */
     external fun coreTxBuilderSetFeeRate(builder: Long, satPerKb: Long)

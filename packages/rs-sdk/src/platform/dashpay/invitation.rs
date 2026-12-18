@@ -2558,7 +2558,11 @@ mod tests {
             );
         }
 
-        for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+        for key_type in [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ML_KEM_768_ECDH_P384,
+        ] {
             assert!(!key_type.is_unique_key_type(), "{key_type}");
             let keys: BTreeMap<KeyID, IdentityPublicKey> = [
                 (0, hash_key(0, 1)),

@@ -2,8 +2,8 @@ use crate::error::Error;
 use serde_json::Value;
 
 // Document-type name and property constants live in `crate::v1::document_types`;
-// v4 is v3 with one change, to `profile`: the Platform address a profile publishes
-// is a post-quantum one.
+// v4 is v3 with two changes: the Platform address a profile publishes is a
+// post-quantum one, and `privateContactRequestV2` is a new private type.
 //
 // From protocol version 16 no state transition credits a `P2pkh` or a `P2sh`
 // Platform address, the two types v3's `platformPaymentAddress` holds, so a v3
@@ -23,8 +23,15 @@ use serde_json::Value;
 //   create, which has no stored profile, cannot carry one, and a replace cannot
 //   add or change one. An address kept this way has the type byte v3 held it to.
 //
+// `privateContactRequestV2`: a contact request nobody else can see, keyed by a key
+// exchange between the two identities (version 2 of the private document envelope),
+// 784-byte entries in 256 buckets. Its plaintext carries the 16 script tree roots of
+// Core post-quantum addresses the recipient pays the sender to, in place of
+// `privateContactRequest`'s extended public key. 784 bytes is the largest valid
+// request exactly, every optional field at its longest, plus the envelope's 51.
+//
 // `corePaymentAddress` and `shieldedAddress` are as v3 has them, and so is every
-// other document type.
+// other document type, `privateContactRequest` included.
 
 pub fn load_documents_schemas() -> Result<Value, Error> {
     serde_json::from_str(include_str!("../../schema/v4/dashpay.schema.json"))

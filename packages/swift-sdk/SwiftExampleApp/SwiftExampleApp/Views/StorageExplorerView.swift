@@ -141,6 +141,9 @@ struct StorageExplorerView: View {
             ) {
                 PlatformAddressStorageListView(network: network)
             }
+            modelRow("Post-Quantum Platform Addresses", icon: "shield.lefthalf.filled", type: PersistentPlatformP2pqkhAddress.self) {
+                PlatformP2pqkhAddressStorageListView(network: network)
+            }
             modelRow("Platform Addresses Sync State", icon: "arrow.triangle.2.circlepath", type: PersistentPlatformAddressesSyncState.self) {
                 PlatformAddressesSyncStateStorageListView(network: network)
             }
@@ -325,6 +328,7 @@ struct StorageExplorerView: View {
         directCount(PersistentWallet.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentWalletManagerMetadata.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentLockedOutpoint.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentPlatformP2pqkhAddress.self, predicate: #Predicate { $0.networkRaw == raw })
 
         // Models that derive their network through a relationship —
         // SwiftData's predicate compiler can't follow optional

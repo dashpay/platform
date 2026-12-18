@@ -55,29 +55,9 @@ where
     }
 }
 
-// ---------------------------------------------------------------------------
-// Transfer credits to platform addresses
-// ---------------------------------------------------------------------------
-
 impl IdentityWallet {
     /// Transfer credits from an identity to multiple platform
     /// addresses using an externally-supplied signer.
-    ///
-    /// Signing is routed through the supplied `&S: Signer<IdentityPublicKey>`.
-    /// Required for external-signable wallets.
-    ///
-    /// Returns the proof-attested post-transfer `AddressInfos` for the
-    /// recipient addresses alongside the sender's new balance. Prefer the
-    /// composite [`PlatformWallet::transfer_credits_to_addresses_with_external_signer`],
-    /// which feeds the returned `AddressInfos` through
-    /// [`PlatformAddressWallet::reconcile_address_infos`] so recipients
-    /// owned by this wallet see their new balance immediately instead of
-    /// waiting for the next BLAST sync round.
-    ///
-    /// [`PlatformWallet::transfer_credits_to_addresses_with_external_signer`]:
-    /// crate::wallet::PlatformWallet::transfer_credits_to_addresses_with_external_signer
-    /// [`PlatformAddressWallet::reconcile_address_infos`]:
-    /// crate::wallet::PlatformAddressWallet::reconcile_address_infos
     pub async fn transfer_credits_to_addresses_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -102,10 +82,9 @@ impl IdentityWallet {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
 
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let (identity, recipient_addresses) = (&identity, &recipient_addresses);
+        let stopped = &self.sdk.stopped_key_types();
         let (address_infos, mut new_balance, metadata) = signer
             .sign_with_a_usable_key(
                 || {
@@ -114,6 +93,7 @@ impl IdentityWallet {
                             identity,
                             signer,
                             "a credit transfer to addresses",
+                            stopped,
                         )
                         .cloned(),
                     )
@@ -166,10 +146,6 @@ impl IdentityWallet {
             }
         }
 
-        // Recipient platform-address balances are reconciled by the
-        // composite `PlatformWallet::transfer_credits_to_addresses_with_external_signer`,
-        // which routes the returned `AddressInfos` through the
-        // platform-address wallet's shared reconciliation seam.
         Ok((address_infos, new_balance, proof_height))
     }
 }

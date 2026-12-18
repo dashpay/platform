@@ -202,10 +202,10 @@ export class IdentitiesFacade {
    * Finds the identities a wallet's BIP39 seed (or its mnemonic) registered: it looks up the
    * identity holding the MASTER key of each identity index in turn, by the key's unique hash,
    * and stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up
-   * by the `ML_DSA_65` key `wallet.newIdentityKeys` registers, by the secp256k1 key of a
-   * wallet's BIP32 identity path (every identity a wallet registered before protocol version
-   * 16 carries it), and by a MASTER key of each other post-quantum signature type the seed
-   * derives (`SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`). Resolves to the
+   * by the `ML_DSA_65_ECDSA_P384` MASTER key `wallet.newIdentityKeys` registers, by the
+   * secp256k1 key of a wallet's BIP32 identity path (every identity a wallet registered before
+   * protocol version 16 carries it), and by a MASTER key of each other post-quantum signature
+   * type the seed derives (`ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_44`). Resolves to the
    * identities found, each with its index. Identities registered at the same index with
    * MASTER keys of different types are all returned, under that index.
    *

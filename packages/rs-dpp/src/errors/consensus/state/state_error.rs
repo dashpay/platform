@@ -87,6 +87,8 @@ use crate::consensus::state::document::referenced_document_type_private_error::R
 use crate::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use crate::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
 use crate::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
+use crate::consensus::state::document::private_document_bucket_not_found_error::PrivateDocumentBucketNotFoundError;
+use crate::consensus::state::document::document_action_not_permitted_error::DocumentActionNotPermittedError;
 use crate::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use crate::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
 use crate::consensus::state::document::referenced_document_rule_read_invalid_error::ReferencedDocumentRuleReadInvalidError;
@@ -112,7 +114,7 @@ use crate::consensus::state::identity::identity_public_key_limit_not_raised_erro
 use crate::consensus::state::document::document_immutable_property_changed_error::DocumentImmutablePropertyChangedError;
 use crate::consensus::state::identity::identity_public_key_limit_not_set_error::IdentityPublicKeyLimitNotSetError;
 use crate::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
-use crate::consensus::state::token::{GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
+use crate::consensus::state::token::{TokenClaimToPoolAmountMismatchError, GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
 use crate::consensus::state::identity::identity_to_freeze_does_not_exist_error::IdentityToFreezeDoesNotExistError;
 use crate::consensus::state::identity::invalid_identity_contract_nonce_error::InvalidIdentityNonceError;
 use crate::consensus::state::identity::missing_transfer_key_error::MissingTransferKeyError;
@@ -819,6 +821,18 @@ pub enum StateError {
     // fewer total credits than such a withdrawal needs (protocol version 16).
     #[error(transparent)]
     LargeWithdrawalTotalCreditsTooLowError(LargeWithdrawalTotalCreditsTooLowError),
+
+    // A private document create naming a bucket its private document type does not have
+    // (protocol version 16).
+    #[error(transparent)]
+    PrivateDocumentBucketNotFoundError(PrivateDocumentBucketNotFoundError),
+
+    // A document type's `permissions` refuse a document action (protocol version 16).
+    #[error(transparent)]
+    DocumentActionNotPermittedError(DocumentActionNotPermittedError),
+
+    #[error(transparent)]
+    TokenClaimToPoolAmountMismatchError(TokenClaimToPoolAmountMismatchError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -833,6 +847,7 @@ mod tests {
     use crate::block::block_info::BlockInfo;
     use crate::consensus::basic::document::PropertyConstraintViolation;
     use crate::consensus::state::contract_moderation::ContractModerationCounterpartyRole;
+    use crate::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
     use crate::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
     use crate::data_contract::config::moderation::{ContractModerationList, ModerationAbility};
     use crate::data_contract::document_type::action_fees::agreement::{
@@ -1840,13 +1855,37 @@ mod tests {
             )),
             189
         );
-        // A large withdrawal from a Platform that holds too little (protocol version 16): the
-        // tail of the enum.
+        // A large withdrawal from a Platform that holds too little (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::LargeWithdrawalTotalCreditsTooLowError(
                 LargeWithdrawalTotalCreditsTooLowError::new(4, 3, 1, 2)
             )),
             190
+        );
+        assert_eq!(
+            discriminant_of(StateError::PrivateDocumentBucketNotFoundError(
+                PrivateDocumentBucketNotFoundError::new(Identifier::default(), String::new(), 1, 1)
+            )),
+            191
+        );
+        // A document action its type's permissions refuse (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::DocumentActionNotPermittedError(
+                DocumentActionNotPermittedError::new(
+                    identity_id,
+                    "page".to_string(),
+                    "replace".to_string(),
+                    identity_id,
+                    DocumentActionRefusal::NotPermitted,
+                )
+            )),
+            192
+        );
+        assert_eq!(
+            discriminant_of(StateError::TokenClaimToPoolAmountMismatchError(
+                TokenClaimToPoolAmountMismatchError::new(identity_id, 444, 445)
+            )),
+            193
         );
     }
 }

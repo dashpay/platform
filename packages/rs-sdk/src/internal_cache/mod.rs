@@ -1,3 +1,4 @@
+mod ranges;
 use crate::error::Error;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::{Fetch, Identifier};
@@ -6,6 +7,8 @@ use dpp::identity::identity_nonce::{IDENTITY_NONCE_VALUE_FILTER, MAX_MISSING_IDE
 use dpp::prelude::IdentityNonce;
 use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 use lru::LruCache;
+pub(crate) use ranges::NonceRange;
+use ranges::Reservations;
 use std::fmt::Debug;
 use std::future::Future;
 use std::hash::Hash;
@@ -102,8 +105,8 @@ pub(crate) struct IdentityContractPair {
 /// `Sdk`. Uses per-map locking so identity
 /// and contract nonce queries don't block each other.
 ///
-/// Backed by [`LruCache`] to bound memory usage and automatically
-/// evict least-recently-used entries.
+/// Singleton entries use an [`LruCache`]. Batch reservations keep a separate
+/// watermark per identity and contract across expiry, refresh and eviction.
 ///
 /// # LRU eviction
 ///
@@ -145,6 +148,7 @@ pub(crate) struct IdentityContractPair {
 ///
 /// `None` from Platform → nonce `0` (matches Drive's `unwrap_or_default()`).
 pub(crate) struct NonceCache {
+    reservations: Reservations,
     identity_nonces: Mutex<LruCache<Identifier, NonceCacheEntry>>,
     contract_nonces: Mutex<LruCache<IdentityContractPair, NonceCacheEntry>>,
     default_stale_time_s: u64,
@@ -161,6 +165,7 @@ impl Debug for NonceCache {
 impl Default for NonceCache {
     fn default() -> Self {
         Self {
+            reservations: Default::default(),
             identity_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
             contract_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
             default_stale_time_s: DEFAULT_IDENTITY_NONCE_STALE_TIME_S,
@@ -352,15 +357,17 @@ impl NonceCache {
         settings: &PutSettings,
     ) -> Result<(IdentityNonce, Option<NonceReservation>), Error> {
         let request_settings = settings.request_settings;
-        Self::get_or_fetch_nonce(
+        let key = IdentityContractPair {
+            identity_id,
+            contract_id,
+        };
+        Self::get_or_fetch_above(
             &self.contract_nonces,
-            IdentityContractPair {
-                identity_id,
-                contract_id,
-            },
+            key,
             bump_first,
             settings,
             self.default_stale_time_s,
+            || self.reservations.highest(key),
             || async move {
                 // Same as get_identity_nonce: None → 0.
                 let nonce = IdentityContractNonceFetcher::fetch_with_settings(
@@ -503,6 +510,33 @@ impl NonceCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<u64, Error>>,
     {
+        Self::get_or_fetch_above(
+            cache,
+            key,
+            bump_first,
+            settings,
+            default_stale_time_s,
+            || 0,
+            fetch_from_platform,
+        )
+        .await
+    }
+
+    // Read the reservation floor while holding the same lock as a range allocation.
+    // A stale refresh or LRU eviction must never reopen a pending batch.
+    async fn get_or_fetch_above<K: Hash + Eq + Copy + Debug, F, Fut>(
+        cache: &Mutex<LruCache<K, NonceCacheEntry>>,
+        key: K,
+        bump_first: bool,
+        settings: &PutSettings,
+        default_stale_time_s: u64,
+        floor: impl Fn() -> u64,
+        fetch_from_platform: F,
+    ) -> Result<(IdentityNonce, Option<NonceReservation>), Error>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<u64, Error>>,
+    {
         let current_time_s = get_current_time_seconds()?;
 
         // Phase 1: Check cache under lock
@@ -523,7 +557,7 @@ impl NonceCache {
                 if !stale_by_time && !drifted {
                     // Fresh hit — serve from cache, mutate in place.
                     if bump_first {
-                        let insert_nonce = bump_nonce(entry.current_nonce)?;
+                        let insert_nonce = bump_nonce(entry.current_nonce.max(floor()))?;
                         let reservation = NonceReservation {
                             nonce: insert_nonce,
                             id: next_reservation_id(),
@@ -599,7 +633,7 @@ impl NonceCache {
             None => (platform_nonce, platform_nonce, None),
         };
         let insert_nonce = if bump_first {
-            bump_nonce(base_nonce)?
+            bump_nonce(base_nonce.max(floor()))?
         } else {
             base_nonce
         };

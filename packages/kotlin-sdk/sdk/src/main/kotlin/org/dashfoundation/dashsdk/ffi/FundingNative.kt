@@ -430,7 +430,8 @@ internal object FundingNative {
      * `platform_wallet_manager_shielded_withdraw`). [toCoreAddress] is a
      * Base58Check string; [amount] is in credits (converted to duffs at
      * 1000:1 by the network); [coreFeePerByte] is the L1 fee rate in
-     * duffs/byte (1 = the dashmate default).
+     * duffs/byte: a non-zero Fibonacci number, usually
+     * [org.dashfoundation.dashsdk.wallet.WithdrawalFees.defaultCoreFeePerByte].
      */
     external fun shieldedWithdraw(
         managerHandle: Long,

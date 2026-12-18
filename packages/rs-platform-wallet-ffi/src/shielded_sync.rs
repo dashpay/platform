@@ -2146,6 +2146,7 @@ mod identity_account_tests {
         let mut vtable = Box::new(MnemonicResolverVTable {
             resolve: resolve_test_mnemonic,
             destroy: destroy_test_resolver,
+            resolve_passphrase: None,
         });
         let handle = MnemonicResolverHandle {
             ctx: std::ptr::null_mut(),
@@ -2198,6 +2199,7 @@ mod identity_account_tests {
             manager
                 .create_wallet_from_mnemonic(
                     TEST_MNEMONIC,
+                    "",
                     dashcore::Network::Testnet,
                     WalletAccountCreationOptions::Default,
                     Some(0),

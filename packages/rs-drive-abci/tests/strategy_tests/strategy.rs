@@ -362,6 +362,10 @@ pub struct NetworkStrategy {
     pub independent_process_proposal_verification: bool,
     pub sign_chain_locks: bool,
     pub sign_instant_locks: bool,
+    /// Prebuilt transitions for families without a random operation generator.
+    pub scheduled_transitions: BTreeMap<BlockHeight, Vec<StateTransition>>,
+    /// One vote from the first masternode at the given height.
+    pub scheduled_votes: BTreeMap<BlockHeight, Vote>,
     /// Timestamp of the first block. Defaults to a fixed 2023 instant so runs
     /// are reproducible; tests exercising behaviour that keys on how old a
     /// block is relative to the wall clock (checkpoints) set it near now.
@@ -390,6 +394,8 @@ impl Default for NetworkStrategy {
             independent_process_proposal_verification: false,
             sign_chain_locks: false,
             sign_instant_locks: false,
+            scheduled_transitions: BTreeMap::new(),
+            scheduled_votes: BTreeMap::new(),
             start_time_ms: GENESIS_TIME_MS,
         }
     }
@@ -1078,6 +1084,119 @@ impl NetworkStrategy {
                                 .expect(
                                     "the identity should already have a nonce for that contract",
                                 );
+                            *identity_contract_nonce += 1;
+
+                            let document_replace_transition: DocumentReplaceTransition =
+                                DocumentReplaceTransitionV0 {
+                                    base: DocumentBaseTransitionV0 {
+                                        id: document.id(),
+                                        identity_contract_nonce: *identity_contract_nonce,
+                                        document_type_name: document_type.name().clone(),
+                                        data_contract_id: contract.id(),
+                                    }
+                                    .into(),
+                                    revision: document
+                                        .revision()
+                                        .expect("expected to unwrap revision")
+                                        + 1,
+                                    data: random_new_document.properties_consumed(),
+                                }
+                                .into();
+
+                            let document_batch_transition: BatchTransition = BatchTransitionV0 {
+                                owner_id: identity.id,
+                                transitions: vec![document_replace_transition.into()],
+                                user_fee_increase: 0,
+                                signature_public_key_id: 0,
+                                signature: BinaryData::default(),
+                            }
+                            .into();
+
+                            let mut document_batch_transition: StateTransition =
+                                document_batch_transition.into();
+
+                            let identity_public_key = identity
+                                .loaded_public_keys
+                                .values()
+                                .next()
+                                .expect("expected a key");
+
+                            document_batch_transition
+                                .sign_external(
+                                    identity_public_key,
+                                    signer,
+                                    Some(|_data_contract_id, _document_type_name| {
+                                        Ok(SecurityLevel::HIGH)
+                                    }),
+                                )
+                                .await
+                                .expect("expected to sign");
+
+                            operations.push(document_batch_transition);
+                        }
+                    }
+                    OperationType::Document(DocumentOp {
+                        action: DocumentAction::DocumentActionReplaceRandomByAnotherIdentity,
+                        document_type,
+                        contract,
+                    }) => {
+                        let any_item_query =
+                            DriveDocumentQuery::any_item_query(contract, document_type.as_ref());
+                        let mut items = platform
+                            .drive
+                            .query_documents(
+                                any_item_query,
+                                Some(&block_info.epoch),
+                                false,
+                                None,
+                                Some(platform_version.protocol_version),
+                            )
+                            .expect("expect to execute query")
+                            .documents_owned();
+
+                        items.retain(|item| !deleted.contains(&item.id()));
+
+                        items.retain(|item| !replaced.contains(&item.id()));
+
+                        items.retain(|item| !transferred.contains(&item.id()));
+
+                        let others: Vec<Identifier> = match items.first() {
+                            Some(document) => current_identities
+                                .iter()
+                                .map(|identity| identity.id())
+                                .filter(|id| *id != document.owner_id())
+                                .collect(),
+                            None => vec![],
+                        };
+                        if !others.is_empty() {
+                            let document = items.remove(0);
+
+                            replaced.push(document.id());
+
+                            let signer_id = others[rng.gen_range(0..others.len())];
+
+                            let random_new_document = document_type
+                                .random_document_with_rng(rng, platform_version)
+                                .unwrap();
+                            let request = IdentityKeysRequest {
+                                identity_id: signer_id.to_buffer(),
+                                request_type: KeyRequestType::SpecificKeys(vec![1]),
+                                limit: Some(1),
+                                offset: None,
+                            };
+                            // An identity this block adds is not in state yet
+                            let Some(identity) = platform
+                                .drive
+                                .fetch_identity_balance_with_keys(request, None, platform_version)
+                                .expect("expected to be able to get identity")
+                            else {
+                                replaced.retain(|id| *id != document.id());
+                                continue;
+                            };
+                            // The signer may never have written to the contract
+                            let identity_contract_nonce = contract_nonce_counter
+                                .entry((identity.id, contract.id()))
+                                .or_default();
                             *identity_contract_nonce += 1;
 
                             let document_replace_transition: DocumentReplaceTransition =
@@ -2168,6 +2287,23 @@ impl NetworkStrategy {
             state_transitions.append(&mut contract_update_state_transitions);
         }
 
+        if let Some(vote) = self.scheduled_votes.remove(&block_info.height) {
+            let (hash, masternode) = platform_state.full_masternode_list().iter().next().unwrap();
+            state_transitions.push(
+                signed_masternode_vote(
+                    vote,
+                    hash.to_byte_array(),
+                    masternode.state.voting_address,
+                    signer,
+                    identity_nonce_counter,
+                    platform_version,
+                )
+                .await,
+            );
+        }
+        if let Some(extra) = self.scheduled_transitions.remove(&block_info.height) {
+            state_transitions.extend(extra);
+        }
         (state_transitions, finalize_block_operations)
     }
 
@@ -3182,6 +3318,7 @@ pub struct ValidatorVersionMigration {
 
 #[derive(Debug)]
 pub struct ChainExecutionOutcome<'a> {
+    pub archive_fees: Credits,
     pub init_chain_consensus_params: Option<ConsensusParams>,
     pub consensus_param_updates: BTreeMap<u64, ConsensusParams>,
     pub abci_app: FullAbciApplication<'a, MockCoreRPCLike>,

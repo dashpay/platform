@@ -7,6 +7,7 @@ use crate::version::dpp_versions::dpp_method_versions::DPPMethodVersions;
 /// `None` → `Some(0)` binds a kind tag and an owner into the credit pool's outputs-only bundles.
 /// Everything else matches V2.
 pub const DPP_METHOD_VERSIONS_V3: DPPMethodVersions = DPPMethodVersions {
+    archive_fee: None,
     epoch_core_reward_credits_for_distribution: 0,
     daily_withdrawal_limit: 2,
     max_withdrawal_amount_with_core_fee: None,

@@ -95,6 +95,7 @@ fn create_test_mn_share_document(
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     }
     .into();
 

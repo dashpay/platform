@@ -1090,40 +1090,46 @@ impl DocumentReferenceLookup {
     /// the property became required (`requiredSince`) or one the schema
     /// validation refuses anyway; a create whose preimage cannot be assembled
     /// is refused before any read (`DocumentReferencePreimageInvalidError`).
-    /// Either way a key with a missing part finds no document. An internal error
-    /// where a source reads the actor, which no generation evaluating a key is handed.
+    /// Either way a key with a missing part finds no document. `actor_id` is the identity
+    /// signing the transition, read for `"$actorId"`; an internal error where a source reads
+    /// it and none is handed, since only the generations evaluating keys that protocol
+    /// versions reading the actor select hand it.
     pub fn key_values(
         &self,
         reference_value: &Value,
         document_data: &BTreeMap<String, Value>,
         owner_id: Identifier,
+        actor_id: Option<Identifier>,
         computed_key: Option<&Value>,
     ) -> Result<Option<BTreeMap<String, Value>>, ProtocolError> {
         let mut values = BTreeMap::new();
         for (index_property, source) in &self.keys {
-            let value =
-                match source {
-                    LookupKeySource::ReferenceValue => reference_value.clone(),
-                    LookupKeySource::OwnerId => Value::Identifier(owner_id.to_buffer()),
-                    // Only `apply_property_reference` 2 parses the actor, and no generation
-                    // evaluating a key is handed it yet, only the writer: it is never read as the
-                    // writer
-                    LookupKeySource::ActorId => return Err(ProtocolError::CorruptedCodeExecution(
-                        "a lookup key reads the actor, which no generation evaluating a key is \
-                         handed yet"
-                            .to_string(),
-                    )),
-                    LookupKeySource::Property(path) => {
-                        match document_data.get_optional_at_path(path).ok().flatten() {
-                            Some(value) => value.clone(),
-                            None => return Ok(None),
-                        }
+            let value = match source {
+                LookupKeySource::ReferenceValue => reference_value.clone(),
+                LookupKeySource::OwnerId => Value::Identifier(owner_id.to_buffer()),
+                // Only `apply_property_reference` 2 parses the actor, and a caller not
+                // handed it never reads the writer in its place
+                LookupKeySource::ActorId => match actor_id {
+                    Some(actor_id) => Value::Identifier(actor_id.to_buffer()),
+                    None => {
+                        return Err(ProtocolError::CorruptedCodeExecution(
+                            "a lookup key reads the actor, which the generation evaluating \
+                                 it is not handed"
+                                .to_string(),
+                        ))
                     }
-                    LookupKeySource::Hash(_) => match computed_key {
-                        Some(key) => key.clone(),
+                },
+                LookupKeySource::Property(path) => {
+                    match document_data.get_optional_at_path(path).ok().flatten() {
+                        Some(value) => value.clone(),
                         None => return Ok(None),
-                    },
-                };
+                    }
+                }
+                LookupKeySource::Hash(_) => match computed_key {
+                    Some(key) => key.clone(),
+                    None => return Ok(None),
+                },
+            };
             values.insert(index_property.clone(), value);
         }
         Ok(Some(values))
@@ -1768,8 +1774,8 @@ mod tests {
         }
     }
 
-    /// No generation evaluating a key is handed the actor yet, only the writer: a source
-    /// reading `$actorId` is an internal error, never the writer's id.
+    /// A source reading `$actorId` reads the actor the caller hands, the identity signing the
+    /// transition, and is an internal error for a caller handing none, never the writer's id.
     #[test]
     fn should_not_read_the_actor_into_a_key_as_the_writer() {
         let lookup = DocumentReferenceLookup::new(BTreeMap::from([(
@@ -1777,10 +1783,32 @@ mod tests {
             LookupKeySource::ActorId,
         )]));
         let owner = Identifier::from([4; 32]);
+        let actor = Identifier::from([6; 32]);
         assert!(matches!(
-            lookup.key_values(&Value::Identifier([3; 32]), &BTreeMap::new(), owner, None),
+            lookup.key_values(
+                &Value::Identifier([3; 32]),
+                &BTreeMap::new(),
+                owner,
+                None,
+                None
+            ),
             Err(ProtocolError::CorruptedCodeExecution(_))
         ));
+        assert_eq!(
+            lookup
+                .key_values(
+                    &Value::Identifier([3; 32]),
+                    &BTreeMap::new(),
+                    owner,
+                    Some(actor),
+                    None
+                )
+                .expect("the actor is handed"),
+            Some(BTreeMap::from([(
+                "$ownerId".to_string(),
+                Value::Identifier(actor.to_buffer())
+            )]))
+        );
     }
 
     #[test]
@@ -1795,7 +1823,13 @@ mod tests {
 
         assert_eq!(
             lookup
-                .key_values(&Value::Identifier(member.to_buffer()), &data, owner, None)
+                .key_values(
+                    &Value::Identifier(member.to_buffer()),
+                    &data,
+                    owner,
+                    None,
+                    None
+                )
                 .expect("expected no actor in the key"),
             Some(BTreeMap::from([
                 ("$ownerId".to_string(), Value::Identifier([3; 32])),
@@ -1808,6 +1842,7 @@ mod tests {
                     &Value::Identifier(member.to_buffer()),
                     &BTreeMap::new(),
                     owner,
+                    None,
                     None
                 )
                 .expect("expected no actor in the key"),

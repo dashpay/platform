@@ -39,8 +39,6 @@ fn assert_already_open<T>(result: Result<T, FileShieldedStoreError>, path: &Path
     }
 }
 
-/// Run in a child process by `should_refuse_another_process_opening_a_live_store`;
-/// a no-op otherwise.
 #[test]
 fn store_lock_probe_child() {
     let Ok(path) = std::env::var(PROBE_PATH) else {
@@ -50,7 +48,7 @@ fn store_lock_probe_child() {
     let opened = FileBackedShieldedStore::open_path(&path, 100);
     match std::env::var(PROBE_EXPECT).as_deref() {
         Ok("refused") => assert_already_open(opened, &path),
-        _ => drop(opened.expect("the file is free")),
+        _ => drop(opened.unwrap()),
     }
 }
 
@@ -68,7 +66,7 @@ fn should_refuse_another_process_opening_a_live_store() {
             .env(PROBE_PATH, &path)
             .env(PROBE_EXPECT, expect)
             .output()
-            .expect("spawn the test binary");
+            .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
@@ -76,7 +74,7 @@ fn should_refuse_another_process_opening_a_live_store() {
             String::from_utf8_lossy(&output.stderr)
         );
     };
-    let store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     probe("refused");
     drop(store);
     probe("opens");
