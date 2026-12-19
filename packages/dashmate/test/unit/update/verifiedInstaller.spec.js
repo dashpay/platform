@@ -12,9 +12,11 @@ import { DASHMATE_VERSION } from '../../../src/constants.js';
 import { withPackageLock } from '../../../src/commands/package-upgrade.js';
 import resolveUpdateCandidate from '../../../src/update/resolveUpdateCandidate.js';
 import { parseManifest } from '../../../src/update/release/manifest.js';
-import {
-  configuredPackage, exactPrerelease, installedPackage, packageFailure, previewPackage, runVerifiedTransaction,
+import installVerifiedPackage, {
+  configuredPackage, emptyPrivateDirectory, exactPrerelease, installedPackage, packageFailure, previewPackage,
+  publishEvidence, runVerifiedTransaction,
 } from '../../../src/update/installVerifiedPackage.js';
+import { verifyAptInstall } from '../../../src/update/release/aptHook.js';
 import manualPackageUpgrade from '../../../src/update/manualPackageUpgrade.js';
 import { defaultRunTransaction } from '../../../src/update/upgradePackage.js';
 import { assertFallbackAllowed, dashSources } from '../../../src/update/release/aptPolicy.js';
@@ -573,7 +575,8 @@ describe('verified package transaction', () => {
       assert.equal((await install(timer)).outcome, 'upgraded');
       assert.ok(calls.some((call) => call.includes('github.com') && call.endsWith('.deb')));
       assert.ok(calls.includes('pin check'));
-      assert.deepEqual(calls.slice(-6), ['tick lock', 'pin check', 'leases held', 'tick lock', 'apt install', 'released']);
+      // checked again after the evidence is staged, right before apt starts
+      assert.deepEqual(calls.slice(-8), ['tick lock', 'pin check', 'leases held', 'tick lock', 'leases held', 'tick lock', 'apt install', 'released']);
     });
   });
 
@@ -1039,6 +1042,253 @@ describe('verified package transaction', () => {
         'https://github.com/dashpay/platform/releases/download/v5.3.0-rc.2/dashmate_5.3.0.rc.2-1_amd64.deb',
       ));
       assert.ok(!calls.includes('pin check'));
+    });
+  });
+
+  describe('evidence staged for the apt hook', () => {
+    const alice = { id: 'alice', openpgp: ['A'.repeat(40)], slhDsaSha2128s: ['a'.repeat(64)] };
+    const layout = () => path.join(directory, 'evidence', 'v1');
+    const mode = (file) => fs.statSync(file).mode % 0o1000;
+    let atInstall;
+
+    beforeEach(() => {
+      services.signers = [alice];
+      const { fetch, run } = services;
+      services.fetch = async (url, settings) => {
+        if (url.endsWith('/SHA256SUMS.alice.asc')) { return Buffer.from('alice openpgp'); }
+        if (url.endsWith('/SHA256SUMS.alice.slhdsa')) {
+          throw Object.assign(new Error('Release source returned HTTP 404'), { status: 404 });
+        }
+        return fetch(url, settings);
+      };
+      atInstall = async () => {};
+      services.run = async (bin, args) => {
+        if (args[0] === 'install') { await atInstall(args); }
+        return run(bin, args);
+      };
+    });
+
+    it('should publish the verified evidence by package digest while apt runs and remove it afterwards', async () => {
+      atInstall = async () => {
+        assert.deepEqual(fs.readdirSync(layout()), [digest]);
+        const staged = path.join(layout(), digest);
+        for (const part of [path.join(directory, 'evidence'), layout(), staged]) { assert.equal(mode(part), 0o700); }
+        assert.deepEqual(fs.readdirSync(staged).sort(), ['SHA256SUMS', 'SHA256SUMS.alice.asc']);
+        assert.equal(fs.readFileSync(path.join(staged, 'SHA256SUMS'), 'utf8'), `${digest}  dashmate_${packageVersion}_amd64.deb\n`);
+        assert.equal(fs.readFileSync(path.join(staged, 'SHA256SUMS.alice.asc'), 'utf8'), 'alice openpgp');
+        for (const file of fs.readdirSync(staged)) { assert.equal(mode(path.join(staged, file)), 0o600); }
+        calls.push('evidence staged');
+      };
+      assert.equal((await install()).outcome, 'upgraded');
+      assert.ok(calls.includes('evidence staged'));
+      assert.deepEqual(fs.readdirSync(layout()), []);
+    });
+
+    it('should let the apt hook verify the package from the staged evidence without the network', async () => {
+      atInstall = async (args) => {
+        const deb = args.at(-1);
+        const hookRun = async (bin, hookArgs) => {
+          if (hookArgs[0] === '--print-architecture') { return 'amd64\n'; }
+          assert.deepEqual(hookArgs, ['--field', deb, 'Package', 'Architecture', 'Version']);
+          return `Package: dashmate\nArchitecture: amd64\nVersion: ${packageVersion}\n`;
+        };
+        const checked = await verifyAptInstall(Buffer.from(`dashmate ${current} amd64 none < ${packageVersion} amd64 none ${deb}\n`), {
+          run: hookRun,
+          fetch: async () => { throw new Error('offline'); },
+          verify: (manifest, signatures) => {
+            assert.equal(signatures.get('alice').asc.toString(), 'alice openpgp');
+            return { files: parseManifest(manifest) };
+          },
+          signers: [alice],
+          stateDir: directory,
+          base: directory,
+          uid: process.getuid(),
+          currentUid: process.getuid(),
+        });
+        assert.equal(checked.hash, digest);
+        calls.push('hook passed');
+      };
+      assert.equal((await install()).outcome, 'upgraded');
+      assert.ok(calls.includes('hook passed'));
+    });
+
+    it('should remove the staged evidence when apt fails', async () => {
+      atInstall = async () => {
+        assert.deepEqual(fs.readdirSync(layout()), [digest]);
+        throw new Error('Failure running script /usr/lib/dashmate/apt-hook');
+      };
+      await assert.rejects(install(), /apt-hook/);
+      assert.deepEqual(fs.readdirSync(layout()), []);
+    });
+
+    it('should defer without starting apt when staging the evidence uses up the tick', async () => {
+      const approve = {
+        mode: 'unattended',
+        policy: 'patch',
+        deadline: Date.now() + 30000,
+        assertLock() {},
+        authorize: async () => ({ assertHeld() {}, release: () => calls.push('leases released') }),
+      };
+      assert.equal((await install(approve)).outcome, 'soaking');
+      const observations = path.join(directory, 'releases.json');
+      const history = JSON.parse(fs.readFileSync(observations));
+      Object.values(history.seen)[0].firstSeenAt -= 7 * 3600000;
+      fs.writeFileSync(observations, JSON.stringify(history));
+      const { renameSync } = fs;
+      fs.renameSync = (from, to) => {
+        renameSync(from, to);
+        if (to === path.join(layout(), digest)) {
+          approve.deadline = Date.now() - 1;
+          calls.push('evidence published');
+        }
+      };
+      let result;
+      try {
+        result = await install(approve);
+      } finally {
+        fs.renameSync = renameSync;
+      }
+      assert.equal(result.outcome, 'deferred');
+      assert.match(result.message, /ran out of time before package installation/);
+      assert.ok(calls.includes('evidence published'));
+      assert.ok(!calls.includes('apt install'));
+      assert.deepEqual(fs.readdirSync(layout()), []);
+      assert.ok(!fs.existsSync(path.join(directory, 'package-install.json')));
+      assert.equal(calls.filter((call) => call === 'leases released').length, 1);
+    });
+
+    describe('when removing the staged evidence fails', () => {
+      const { rmSync } = fs;
+      beforeEach(() => {
+        fs.rmSync = (target, settings) => {
+          // only the removal of evidence already published, not the clearing before publishing
+          if (target === path.join(layout(), digest) && fs.existsSync(target)) {
+            throw Object.assign(new Error(`EBUSY: resource busy, rmdir '${target}'`), { code: 'EBUSY' });
+          }
+          return rmSync(target, settings);
+        };
+      });
+      afterEach(() => { fs.rmSync = rmSync; });
+
+      it('should still report the upgrade, with a warning', async () => {
+        const result = await install();
+        assert.equal(result.outcome, 'upgraded');
+        assert.match(result.message, /Could not remove the evidence staged for the apt hook .*EBUSY/);
+      });
+
+      it('should keep the apt failure and what dpkg reports after it', async () => {
+        services.transaction = async (bin, args, { onSpawn }) => {
+          if (args[0] === '--audit') { return { exitCode: 0, stdout: '', stderr: '' }; }
+          onSpawn();
+          state = `install ok installed\t${packageVersion}\tamd64\n`;
+          return { exitCode: 100, stdout: '', stderr: 'E: Sub-process /usr/bin/dpkg returned an error code (1)' };
+        };
+        await assert.rejects(install(), (error) => {
+          assert.match(error.message, /apt-get failed\. E: Sub-process/);
+          assert.doesNotMatch(error.message, /EBUSY/);
+          assert.equal(packageFailure(error).packageState, 'uncertain');
+          return true;
+        });
+      });
+
+      it('should release the leases when apt never started', async () => {
+        const approve = {
+          mode: 'unattended',
+          policy: 'patch',
+          deadline: Date.now() + 30000,
+          assertLock() {},
+          authorize: async () => ({ assertHeld() {}, release: () => calls.push('leases released') }),
+        };
+        assert.equal((await install(approve)).outcome, 'soaking');
+        const observations = path.join(directory, 'releases.json');
+        const history = JSON.parse(fs.readFileSync(observations));
+        Object.values(history.seen)[0].firstSeenAt -= 7 * 3600000;
+        fs.writeFileSync(observations, JSON.stringify(history));
+        services.transaction = async (bin, args) => {
+          if (args[0] === '--audit') { return { exitCode: 0, stdout: '', stderr: '' }; }
+          throw new Error('could not start apt-get');
+        };
+        await assert.rejects(install(approve), /could not start apt-get/);
+        assert.equal(calls.filter((call) => call === 'leases released').length, 1);
+      });
+    });
+
+    it('should remove the published evidence when syncing its directory fails after the rename', () => {
+      const root = path.join(directory, 'evidence');
+      const { renameSync, fsyncSync } = fs;
+      let renamed = false;
+      fs.renameSync = (...args) => {
+        renameSync(...args);
+        renamed = true;
+      };
+      fs.fsyncSync = (fd) => {
+        if (renamed) { throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }); }
+        return fsyncSync(fd);
+      };
+      try {
+        assert.throws(() => publishEvidence(root, digest, { manifest: Buffer.from('manifest'), signatures: new Map() }), /EIO/);
+      } finally {
+        fs.renameSync = renameSync;
+        fs.fsyncSync = fsyncSync;
+      }
+      assert.ok(renamed);
+      assert.deepEqual(fs.readdirSync(path.join(root, 'v1')), []);
+    });
+
+    it('should report the original failure when removing the published evidence also fails', () => {
+      const root = path.join(directory, 'evidence');
+      const { renameSync, fsyncSync, rmSync } = fs;
+      let renamed = false;
+      fs.renameSync = (...args) => {
+        renameSync(...args);
+        renamed = true;
+      };
+      fs.fsyncSync = (fd) => {
+        if (renamed) { throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }); }
+        return fsyncSync(fd);
+      };
+      fs.rmSync = (target, settings) => {
+        if (renamed) { throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }); }
+        return rmSync(target, settings);
+      };
+      try {
+        assert.throws(() => publishEvidence(root, digest, { manifest: Buffer.from('manifest'), signatures: new Map() }), /EIO/);
+      } finally {
+        fs.renameSync = renameSync;
+        fs.fsyncSync = fsyncSync;
+        fs.rmSync = rmSync;
+      }
+    });
+
+    it('should purge what a crashed run left before its entry point stages new evidence', async () => {
+      const leftovers = [
+        path.join(layout(), '.new-crashed'),
+        path.join(layout(), 'f'.repeat(64)),
+        path.join(directory, 'transaction', 'package-crashed'),
+      ];
+      for (const leftover of leftovers) { fs.mkdirSync(leftover, { recursive: true, mode: 0o700 }); }
+      fs.writeFileSync(path.join(leftovers[1], 'SHA256SUMS'), 'stale\n', { mode: 0o600 });
+      atInstall = async () => {
+        assert.deepEqual(fs.readdirSync(layout()), [digest]);
+        assert.equal(fs.readdirSync(path.join(directory, 'transaction')).length, 1);
+        calls.push('purged before staging');
+      };
+      const result = await installVerifiedPackage(manual, { ...services, stateDir: directory, uid: process.getuid() });
+      assert.equal(result.outcome, 'upgraded');
+      assert.ok(calls.includes('purged before staging'));
+      assert.deepEqual(fs.readdirSync(layout()), []);
+      assert.deepEqual(fs.readdirSync(path.join(directory, 'transaction')), []);
+    });
+
+    it('should empty what a crashed run left, including unfinished evidence', () => {
+      const evidence = path.join(directory, 'evidence');
+      fs.mkdirSync(path.join(evidence, 'v1', '.new-abc'), { recursive: true, mode: 0o700 });
+      fs.mkdirSync(path.join(evidence, 'v1', digest), { mode: 0o700 });
+      fs.chmodSync(evidence, 0o700);
+      emptyPrivateDirectory(evidence, process.getuid());
+      assert.deepEqual(fs.readdirSync(evidence), []);
+      fs.chmodSync(evidence, 0o755);
+      assert.throws(() => emptyPrivateDirectory(evidence, process.getuid()), /Unsafe/);
     });
   });
 });

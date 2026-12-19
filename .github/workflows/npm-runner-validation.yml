@@ -10,6 +10,8 @@ on:
       - 'packages/dashmate/deb/**'
       - 'packages/dashmate/src/update/release/**'
       - 'packages/dashmate/src/update/installVerifiedPackage.js'
+      - 'packages/dashmate/src/update/debVersion.js'
+      - 'packages/dashmate/src/commands/apt-verify.js'
       - 'packages/dashmate/release-keys/**'
       - 'packages/dashmate/src/update/images/**'
       - 'packages/dashmate/image-lock.json'

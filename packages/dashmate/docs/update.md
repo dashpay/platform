@@ -8,7 +8,7 @@ For a dashnet-managed host, follow dashnet's update procedure.
 
 Run `dashmate update` in a terminal. Dashmate checks the installation channel and asks before installing a newer release and restarting the selected node. If the package is current but the node still runs older services, the offer is for a restart only. Press Enter to decline and check the gateway certificate and pull images as usual. A bare non-interactive invocation does the usual check and pull, with no package lookup or restart.
 
-Use `dashmate update --upgrade` to authorize a final release within the current major version. On a Debian installation, Dashmate checks the locally installed release keys. Two distinct maintainers out of three must each approve the same manifest with OpenPGP and SLH-DSA. Dashmate verifies the hash and control fields of the downloaded package before installing it. Dashmate installs the local file with archive sources disabled so apt cannot substitute another file at the same version. If dependencies are missing, Dashmate first downloads them using the host's apt policy. A plain `apt upgrade` trusts the online archive key alone.
+Use `dashmate update --upgrade` to authorize a final release within the current major version. On a Debian installation, Dashmate checks the locally installed release keys. Two distinct maintainers out of three must each approve the same manifest with OpenPGP and SLH-DSA. Dashmate verifies the hash and control fields of the downloaded package before installing it. Dashmate installs the local file with archive sources disabled so apt cannot substitute another file at the same version. If dependencies are missing, Dashmate first downloads them using the host's apt policy. Once a package with [the apt hook](#the-apt-hook) is installed, a plain `apt upgrade` passes the same two-of-three check; installing that first package trusts the online archive key alone.
 
 Use the terminal offer to approve a new major version. To request a particular beta or release candidate, enable the [testing suite](installation.md#prereleases) and run, for example, `dashmate update --upgrade --prerelease 5.3.0-rc.2`. Manual installs honor package holds and can proceed with the timer disabled, as soon as any active tick finishes. On npm, manual upgrades require a terminal and trust the configured npm registry.
 
@@ -71,6 +71,51 @@ The timer checks every six hours at a host-specific offset. Two-of-three hybrid 
 Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart already underway can finish after the pre-stop window. On Debian packages, systemd caps the entire tick at 5 hours 45 minutes. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, follow the config-specific `dashmate start` or `dashmate restart` command it prints.
 
 To preview a tick, run `sudo dashmate auto-update --user <user> --dry-run --format json` with the same user as the timer instance. Use `dashmate update --upgrade` for an urgent manual upgrade.
+
+## The apt hook
+
+The Debian package registers a check with apt in `/etc/apt/apt.conf.d/90dashmate-verify`. Before apt hands a dashmate package to dpkg, through `apt upgrade`, `apt install`, unattended-upgrades or Dashmate's own installs, the installed dashmate checks the package. Two distinct maintainers out of three must each have approved, with OpenPGP and SLH-DSA, a release manifest that names the package's SHA-256 under the version apt announced. Only then does the check read the package, and its control fields must match that version exactly. Whoever signs the apt index cannot upgrade a host that runs the hook to a package the maintainers did not sign, nor relabel an older signed package as a newer one.
+
+For a plain apt run, the check downloads the release signatures from GitHub and gives up after 60 seconds. Dashmate's own installs leave the signatures they verified for the check, so it needs no network for them.
+
+The check refuses:
+
+- a package whose SHA-256 is not in a manifest that two maintainers signed, or a manifest with fewer than two complete approvals;
+- a downgrade. To roll back on purpose, check the older package by hand with the `gpgv` steps of the [installation guide](installation.md#debian-package-from-the-github-releases-page) and install it with `sudo dpkg --install`;
+- dev and alpha builds: they are never signed by two maintainers, so the check has no exception for them. Install them with `sudo dpkg --install` after checking them by hand;
+- a package file that a user other than root owns, or that its group or other users can write, even when the group is root's, or a package file in a directory that a user other than root can write or owns, such as a download under `/tmp`. dpkg opens the file again after the check, so only root may be able to replace it. Copy a downloaded package into a directory that only root can write and install it from there:
+
+  ```bash
+  sudo install -d -m 0700 /root/dashmate-deb \
+    && sudo install -m 0644 "$DASHMATE_DEB" /root/dashmate-deb/ \
+    && sudo apt install "/root/dashmate-deb/$(basename "$DASHMATE_DEB")"
+  ```
+
+- anything it cannot read with certainty: another hook protocol than version 3, a malformed or truncated line, or two dashmate packages in one run.
+
+A refusal prints one line naming what failed and stops the whole apt run, so apt installs none of the run's packages. To install the other packages, hold dashmate, run apt again and release the hold:
+
+```bash
+sudo apt-mark hold dashmate
+sudo apt upgrade
+sudo apt-mark unhold dashmate
+```
+
+Then upgrade dashmate with `sudo dashmate update --upgrade`.
+
+Removing dashmate is never checked, so a broken installation stays removable. `apt remove dashmate` deletes the hook together with the package. `90dashmate-verify` is part of the package and not a configuration file: every install of dashmate replaces it, even an edited copy.
+
+`dpkg --install` runs no apt hook, so the check does not cover it. That is the manual path for a package checked by hand. Neither does the check protect the first install of dashmate, or the upgrade from a version without the hook to the first version with it.
+
+The check does not read apt's proxy settings, such as `Acquire::https::Proxy`. On a host that reaches GitHub only through a proxy that apt alone is configured for, the check cannot download the signatures, so it refuses a plain apt upgrade of dashmate. Install dashmate there with `sudo dpkg --install` after checking the package by hand.
+
+If the installed check itself fails on every run and blocks apt, turn it off:
+
+```bash
+sudo rm /etc/apt/apt.conf.d/90dashmate-verify
+```
+
+While the file is gone, apt installs dashmate on the strength of the archive key alone. The next dashmate install restores the file.
 
 ## Update with the node stopped
 
