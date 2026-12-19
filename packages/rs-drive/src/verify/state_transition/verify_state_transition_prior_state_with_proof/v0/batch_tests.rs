@@ -232,10 +232,10 @@ fn should_read_a_batch_only_when_the_caller_and_the_producer_both_read_one() {
     );
     assert!(read_with(&fixture.version, &fixture.version).is_some());
 
-    // A caller at protocol version 15 reads the three kinds it always read
+    // A caller at protocol version 15 reads no state before a block
     assert!(!Drive::state_transition_prior_state_is_readable(&state_transition, before).unwrap());
     assert!(read_with(&fixture.version, before).is_none());
-    // A node at protocol version 15 proves no batch before its block, so a proof it is said to
+    // A node at protocol version 15 proves no state before a block, so a proof it is said to
     // have made of one is not read
     assert!(read_with(before, &fixture.version).is_none());
 }

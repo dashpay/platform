@@ -413,15 +413,22 @@ fn should_verify_a_recipient_created_in_the_block_as_absent_before_it() {
 }
 
 #[test]
-fn should_verify_a_state_before_the_block_signed_at_an_older_protocol_version() {
-    // The network upgraded between the two blocks
-    let fixture = fixture_with(true, 13);
-    let sender_balance = fixture.sender_balance;
-    let recipient_balance = fixture.recipient_balance;
+fn should_not_read_a_state_before_the_block_that_a_node_at_protocol_version_15_signed() {
+    // A node proves the state before a block from protocol version 16 on. A proof one at an
+    // earlier version is said to have made is not read, and the response's own proof is
+    // still verified
+    let fixture = fixture_with(true, 15);
 
-    let (before, _) = verified_balances(fixture);
+    let verified = verify(
+        fixture.request,
+        response(fixture.after, Some(fixture.before)),
+    )
+    .expect("expected the response's own proof to verify");
 
-    assert_eq!(before, (Some(sender_balance), recipient_balance));
+    assert!(matches!(
+        verified.state_before_block,
+        StateBeforeBlockVerification::NotReadable
+    ));
 }
 
 #[test]
@@ -781,8 +788,8 @@ fn should_verify_a_document_as_absent_before_the_block_that_creates_it() {
 
 #[test]
 fn should_not_read_the_state_before_a_batch_that_a_node_at_protocol_version_15_signed() {
-    // A node at protocol version 15 proves no batch before its block. A proof it is said to
-    // have made of one is not read, and the response's own proof is still verified
+    // A node at protocol version 15 proves no state before a block. A proof it is said to
+    // have made of a batch is not read, and the response's own proof is still verified
     let fixture = note_fixture(15);
 
     let verified = verify_with(

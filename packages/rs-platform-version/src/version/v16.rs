@@ -1004,14 +1004,15 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     with `max_transitions_in_documents_batch: 1` and `process_batch: None`.
 ///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
 ///
-/// 36. **State before a batch**. Not consensus: it selects what a node proves for a waiting
-///     client and what that client reads. `verify_state_transition_prior_state_with_proof` 1
-///     (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) reads, beside the state before a credit transfer, a
-///     top-up and a credit withdrawal, the state before a batch of one document or token item:
-///     each key the item names as a value or as absent, and the credit balance of the batch's
-///     owner. A node proves the state before a block for the kinds the generation of the
-///     block's protocol version reads, so one at protocol version 15 proves the three kinds
-///     it did, and a client reads a batch only from a node at this version.
+/// 36. **State before a block**. Not consensus: it selects what a node proves for a waiting
+///     client and what that client reads. `verify_state_transition_prior_state_with_proof`
+///     `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`, `None` in every earlier table) reads the
+///     state a state transition's keys held at the block before the one that executed it: the
+///     balances a credit transfer, a top-up and a credit withdrawal move, and for a batch of
+///     one document or token item each key the item names, as a value or as absent, with the
+///     credit balance of the batch's owner. A node proves the state before a block for the
+///     kinds the generation of the block's protocol version reads, so a node at protocol
+///     version 15 or earlier proves none, and a client reads none from it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

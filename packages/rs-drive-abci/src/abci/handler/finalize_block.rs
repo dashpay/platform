@@ -2312,22 +2312,34 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_not_prove_the_state_before_a_registered_batch_before_protocol_version_16() {
+        async fn should_not_prove_the_state_before_a_block_before_protocol_version_16() {
             let mut platform = platform();
+            let alice = sender(&mut platform, 236);
+            let bob = sender(&mut platform, 237);
             let app = FullAbciApplication::new(&platform.platform);
 
             finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
                 .expect("the first block must finalize");
 
-            let (_, raw) = registered_preorder_creates(&platform, 1);
+            let (_, batch) = registered_preorder_creates(&platform, 1);
+            let mut block = registered_transfers(&platform, &alice, bob.identity.id(), 1).await;
+            block.push(batch);
+
+            // The node proves both kinds at the protocol version that introduces the proof
+            assert_eq!(
+                platform
+                    .prove_registered_state_transitions_before_block(&block)
+                    .len(),
+                2
+            );
 
             let mut platform_state = (**platform.state.load()).clone();
             platform_state.set_current_protocol_version_in_consensus(15);
             platform.state.store(Arc::new(platform_state));
 
-            // A node at protocol version 15 proves the three kinds it always proved
+            // And none of any kind before it
             assert!(platform
-                .prove_registered_state_transitions_before_block(&[raw])
+                .prove_registered_state_transitions_before_block(&block)
                 .is_empty());
         }
 

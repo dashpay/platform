@@ -230,17 +230,19 @@ fn verify_state_before_block(
 
     // The same refusal as for the response's own proof: a producer version this build does not
     // have is refused unless it is newer than the newest one, which is read with the newest
-    // tables. The proof of the state before the block needs no producer's tables: it reads an
+    // tables. A credit transfer, a top-up and a credit withdrawal are read so: they read an
     // identity's balance and revision at paths no protocol version has moved. That is what
     // makes it sound, not the signed root alone: the balance query accepts an absence proof,
     // so a balance moved elsewhere would prove absent at its old path under a genuine root.
     // Moving either path needs a client that reads the new one first.
     //
-    //
     // A batch is read with its producer's tables: its keys follow from them, and its proof
     // reports explicit absence. A producer newer than this build may keep those keys
     // elsewhere, so its proof is not read with the newest tables this build has: nothing of
     // it is verified, as for a kind without a reader.
+    //
+    // A producer older than the protocol version that introduces the proof makes none, and
+    // the reader below answers that nothing is read for it.
     if matches!(state_transition, StateTransition::Batch(_))
         && metadata.protocol_version > LATEST_VERSION
     {
