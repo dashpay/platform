@@ -17,8 +17,10 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use crate::broadcaster::SpvBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::ledger::WalletLedger;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use crate::wallet::ledger::{Registered, WalletLedger};
+#[cfg(test)]
+use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::WalletId;
 
 use crate::wallet::persister::WalletPersister;
 
@@ -144,9 +146,12 @@ impl PlatformAddressWallet {
         Ok(Some(guard))
     }
 
+    /// Write to the store under `_registered`, the ledger guard that proves the wallet is still
+    /// the one registered under its id: a removal waits for the guard, so the write cannot land
+    /// in a replacement's rows.
     pub(crate) fn store_registered<T>(
         &self,
-        _registered: &PlatformWalletInfo,
+        _registered: &impl Registered,
         write: impl FnOnce(&WalletPersister) -> T,
     ) -> T {
         write(&self.persister)

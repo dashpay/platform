@@ -204,6 +204,14 @@ impl std::fmt::Debug for WalletLedger {
     }
 }
 
+/// Proof that a registration is still the one under its id: a ledger guard, for as long as it
+/// is held.
+pub(crate) trait Registered {}
+
+impl Registered for WalletRead<'_> {}
+
+impl Registered for WalletWrite<'_> {}
+
 /// Shared access to one registration's state, with its key material.
 pub(crate) struct WalletRead<'a> {
     manager: RwLockReadGuard<'a, WalletManager<PlatformWalletInfo>>,
