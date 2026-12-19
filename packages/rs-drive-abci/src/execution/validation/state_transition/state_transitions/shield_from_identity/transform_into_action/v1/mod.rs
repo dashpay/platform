@@ -5,7 +5,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization,
+    ExecutionInput, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::state_transitions::shielded_common::{
     read_pool_total_balance, validate_nullifiers,
@@ -14,6 +14,7 @@ use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use dpp::block::block_info::BlockInfo;
 use dpp::fee::fee_result::FeeResult;
 use dpp::prelude::ConsensusValidationResult;
+use dpp::shielded::compute_shielded_verification_fee;
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -23,16 +24,11 @@ use drive::state_transition_action::shielded::shield_from_identity::ShieldFromId
 use drive::state_transition_action::system::bump_identity_nonce_action::BumpIdentityNonceAction;
 use drive::state_transition_action::StateTransitionAction;
 
-/// Generation 1: generation 0 over the execution input, with the shielded bundle verified by
-/// the authorization step.
-///
-/// Execution reads the pool total, checks and records the nullifiers and charges the reads,
-/// refusing a nullifier already recorded or repeated with a nonce bump, and returns the action
-/// to check tx before the bundle, in generation 0's order. Where generation 0 verified the
-/// bundle it asks the authorization step, and a bundle that does not verify bumps the nonce and
-/// charges the penalty, as in generation 0: the identity signature, verified first, covers the
-/// proof and the bundle signatures of the legacy form, so only the identity can make the bundle
-/// fail.
+/// Both forms meter the pool and nullifier reads and bump the nonce on a repeated
+/// nullifier. Only split inputs have already authorized the bundle at that point,
+/// so their paid refusal also charges for verification. On success the shield action
+/// carries that fee instead. Legacy inputs verify after the nullifier checks and
+/// charge a penalty if the bundle fails under a valid identity signature.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::execution::validation::state_transition::state_transitions::shield_from_identity) fn transform_into_action_v1(
     execution_input: &ExecutionInput,
@@ -73,9 +69,22 @@ pub(in crate::execution::validation::state_transition::state_transitions::shield
     )?;
     execution_context.add_operation(ValidationOperation::PrecalculatedOperation(state_read_fee));
 
-    // Refused before CheckTx returns and before the bundle: CheckTx rejects the result (it
-    // carries an error), block processing charges the reads and bumps the nonce.
     if let Some(refusal) = nullifier_refusal {
+        match execution_input.form() {
+            TransitionForm::Legacy => {}
+            TransitionForm::Split => {
+                // A nonce bump carries no fixed shield fee. Meter the authorized
+                // bundle here from its action count, including on pruned replay.
+                let verification_fee =
+                    compute_shielded_verification_fee(v0.actions.len(), platform_version)?;
+                execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+                    FeeResult {
+                        processing_fee: verification_fee,
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
         let bump_action = StateTransitionAction::BumpIdentityNonceAction(
             BumpIdentityNonceAction::from_borrowed_shield_from_identity_transition(transition),
         );
@@ -95,10 +104,16 @@ pub(in crate::execution::validation::state_transition::state_transitions::shield
         .map(|action| action.into()));
     }
 
-    // The bundle, bound to the kind and to the funding identity as generation 0 verifies it
-    let bundle_result = authorization
-        .authorize_shielded_bundles(execution_input.state_transition(), platform_version)?;
-    if !bundle_result.is_valid() {
+    let failure = match execution_input.form() {
+        TransitionForm::Legacy => {
+            let result = authorization
+                .authorize_shielded_bundles(execution_input.state_transition(), platform_version)?;
+            (!result.is_valid()).then_some(result.errors)
+        }
+        // The processor authorized the split bundle before the paid nullifier check.
+        TransitionForm::Split => None,
+    };
+    if let Some(errors) = failure {
         // Paid penalty: the same versioned amount a shield from asset lock burns from its asset
         // lock, charged as a processing operation of the identity-paid failure
         let penalty = platform_version
@@ -117,7 +132,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::shield
 
         return Ok(ConsensusValidationResult::new_with_data_and_errors(
             bump_action,
-            bundle_result.errors,
+            errors,
         ));
     }
 

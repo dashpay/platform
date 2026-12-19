@@ -11,6 +11,7 @@ use super::super::{
 use crate::{
     changeset::IdentityKeyDerivationIndices, events::EventHandler, test_support::prelude::*,
 };
+use dash_sdk::platform::identity_keys::NEW_IDENTITY_MASTER_KEY_TYPE;
 use key_wallet::bip32::ExtendedPrivKey;
 
 const SEED: [u8; 64] = [7; 64];
@@ -41,7 +42,7 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
         &SEED,
         NETWORK,
         0,
-        &[(KeyType::ML_DSA_65, on_chain.clone())],
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, on_chain.clone())],
     )
     .await;
     let (wallet, store) = restored_wallet(sdk).await;
@@ -60,10 +61,10 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
         .find_map(|changeset| changeset.identity_keys.as_ref())
         .unwrap()
         .upserts;
-    assert_eq!(upserts.len(), 4);
-    for key_id in 0..4 {
+    assert_eq!(upserts.len(), on_chain.public_keys().len());
+    for (&key_id, key) in on_chain.public_keys() {
         let row = &upserts[&(on_chain.id(), key_id)];
-        assert_eq!(row.public_key.key_type(), KeyType::ML_DSA_65);
+        assert_eq!(row.public_key.key_type(), key.key_type());
         assert_eq!(
             row.derivation_indices,
             Some(IdentityKeyDerivationIndices {
@@ -129,14 +130,14 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
         NETWORK,
         0,
         &[
-            (KeyType::ML_DSA_65, post_quantum.clone()),
+            (NEW_IDENTITY_MASTER_KEY_TYPE, post_quantum.clone()),
             (KeyType::ECDSA_SECP256K1, bip32.clone()),
         ],
     )
     .await;
     let (wallet, _) = restored_wallet(sdk).await;
     {
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity_unstored(bip32.clone(), 0, wallet.wallet_id())
@@ -149,7 +150,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
         .unwrap();
     assert_eq!(loaded.map(|identity| identity.id()), Some(bip32.id()));
     {
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         let info = wm.info(&wallet.wallet_id());
         assert!(info.identity_manager.identity(&post_quantum.id()).is_none());
         assert_eq!(
@@ -166,7 +167,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
         NETWORK,
         0,
         &[
-            (KeyType::ML_DSA_65, post_quantum.clone()),
+            (NEW_IDENTITY_MASTER_KEY_TYPE, post_quantum.clone()),
             (KeyType::ECDSA_SECP256K1, bip32.clone()),
         ],
     )
@@ -204,7 +205,7 @@ async fn should_load_an_identity_found_though_other_lookups_went_unanswered() {
         .await
         .unwrap();
     assert_eq!(loaded.map(|identity| identity.id()), Some(bip32.id()));
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let info = wm.info(&wallet.wallet_id());
     assert_eq!(
         info.identity_manager
@@ -223,12 +224,12 @@ async fn should_not_load_another_identity_over_the_one_held_at_an_index() {
         &SEED,
         NETWORK,
         0,
-        &[(KeyType::ML_DSA_65, post_quantum.clone())],
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, post_quantum.clone())],
     )
     .await;
     let (wallet, _) = restored_wallet(sdk).await;
     {
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity_unstored(bip32.clone(), 0, wallet.wallet_id())
@@ -240,7 +241,7 @@ async fn should_not_load_another_identity_over_the_one_held_at_an_index() {
         .load_identity_by_index_from_seed(0, &SEED)
         .await;
     assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let info = wm.info(&wallet.wallet_id());
     assert_eq!(
         info.identity_manager
@@ -370,7 +371,7 @@ async fn should_refuse_a_load_through_a_handle_whose_wallet_was_recreated() {
         )
     };
     let stale = create().await.unwrap().identity().clone();
-    let wallet_id = stale.wallet_id;
+    let wallet_id = stale.core.wallet_id;
     manager.remove_wallet(&wallet_id).await.unwrap();
     let replacement = create().await.unwrap();
     assert_eq!(replacement.wallet_id(), wallet_id);

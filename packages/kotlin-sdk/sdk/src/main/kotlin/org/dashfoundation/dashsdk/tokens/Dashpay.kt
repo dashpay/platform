@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.tokens
 import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
@@ -660,6 +661,56 @@ class Dashpay internal constructor(private val walletHandle: Long,
             mapNativeErrors { DashpayNative.searchDpnsNames(walletHandle, prefix, limit) }
         }
 
+    /**
+     * Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the 32-byte id of
+     * the identity that owns it, against Platform with proof
+     * (wallet-scoped). Returns null when the name is unregistered; a network
+     * or proof failure throws. Blocking network call; runs on IO.
+     *
+     * Counted by the teardown gate although it borrows no handle teardown
+     * frees: the native call holds the wallet registry's read lock for the
+     * whole network round trip, so a close that destroyed the wallet
+     * meanwhile would wait on that lock and hold up every other registry
+     * reader. Under the gate the close waits for the resolve first, holding
+     * no lock, and a resolve started during a close fails fast.
+     * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
+     */
+    suspend fun resolveDpnsName(name: String): ByteArray? = gate.op {
+        mapNativeErrors { DashpayNative.resolveDpnsName(walletHandle, name) }
+    }
+
+    /**
+     * Reserve a fresh Core payout address of the established contact
+     * [toContactIdentityId] for [fromIdentityId], to send them a Platform or
+     * shielded withdrawal, keying the contact's account through
+     * [coreSignerHandle] (the manager's `MnemonicResolverHandle`,
+     * `PlatformWalletManager.mnemonicResolverHandle`). Call it only after
+     * the user confirmed the withdrawal: the wallet persists the reservation
+     * before returning, so each successful call consumes an address for
+     * good, shared with Core sends. It submits no payment and records no
+     * history. Returns the address string. Blocking; runs on IO.
+     *
+     * A caller cancelled while the native call runs still gets the address
+     * once the call returns, instead of a `CancellationException` (see
+     * `opReturningCompletedResult`): the reservation is already saved, so an
+     * address dropped here would be used up without anyone being told. Swift's
+     * detached task hands its value back the same way. Handle the address
+     * before suspending again: the coroutine stays cancelled.
+     * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
+     */
+    suspend fun reservePaymentAddress(
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        coreSignerHandle: Long,
+    ): String = gate.opReturningCompletedResult {
+        val address = mapNativeErrors {
+            DashpayNative.reservePaymentAddress(
+                walletHandle, fromIdentityId, toContactIdentityId, coreSignerHandle,
+            )
+        }
+        checkNotNull(address) { "native reservePaymentAddress returned no address" }
+    }
+
     // ── DIP-15 auto-accept QR (upstream #3841 parity) ──────────────────
 
     /**
@@ -731,6 +782,21 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * The smallest amount, in duffs, [createInvitation] funds a voucher with
+     * from this wallet, for a screen to show and check first. Rust's figure:
+     * what a claim needs to register a new identity's keys at the protocol
+     * version the network proves now, or at the latest this build knows when
+     * that costs more. Needs no seed. Asks the network; runs on IO.
+     * ← Swift `ManagedPlatformWallet.invitationMinimumDuffs()`.
+     *
+     * Throws `DashSdkError` when the network's protocol version cannot be
+     * proved or is one this build does not know. Nothing is sent.
+     */
+    suspend fun invitationMinimumDuffs(): Long = gate.op {
+        mapNativeErrors { DashpayNative.invitationMinimumDuffs(walletHandle) }
+    }
+
+    /**
      * Create a DashPay invitation voucher and return the shareable
      * `dashpay://invite` link. Blocking (builds + broadcasts an L1 asset
      * lock at the DIP-13 invitation path and waits for its InstantSend
@@ -740,9 +806,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * ← Swift `ManagedPlatformWallet.createInvitation`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift).
      *
-     * Amount bounds ([minInvitationDuffs], [maxInvitationDuffs]) are
-     * enforced in Rust — a voucher below the floor could fund neither a
-     * claim nor a reclaim.
+     * Amount bounds ([invitationMinimumDuffs], [maxInvitationDuffs]) are
+     * enforced in Rust: a smaller voucher is refused with
+     * `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum` before
+     * anything is funded.
      *
      * Pass a non-null [inviterIdentityId] (32 bytes) + [inviterUsername]
      * to opt into the contact-bootstrap (the link then carries the
@@ -920,9 +987,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
         val maxInvitationDuffs: Long get() = DashpayNative.invitationMaxDuffs()
 
         /**
-         * Lower bound, in duffs, on the amount an invitation voucher may
-         * lock — the Rust-enforced floor [createInvitation] rejects below
-         * (a smaller voucher can fund neither a claim nor a reclaim).
+         * Fixed floor, in duffs, under every invitation voucher. Not the
+         * minimum a new one needs, which depends on the network: ask
+         * [invitationMinimumDuffs] for the amount [createInvitation] takes.
          * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
          */
         val minInvitationDuffs: Long get() = DashpayNative.invitationMinDuffs()

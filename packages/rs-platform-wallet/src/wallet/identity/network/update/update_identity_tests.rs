@@ -1,16 +1,19 @@
 use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
 use super::*;
+use crate::error::PaymentDelivery;
 use crate::test_support::prelude::*;
 use crate::test_support::RecordingPersister;
+use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dpp::address_funds::AddressWitness;
 use dpp::{
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0, ProtocolError,
 };
 use std::sync::atomic::Ordering;
 
 async fn cached_identity(wallet: &IdentityWallet, identity_id: &Identifier) -> Identity {
-    let wm = wallet.wallet_manager.read().await;
-    wm.info(&wallet.wallet_id)
+    let wm = wallet.core.wallet_manager.read().await;
+    wm.info(&wallet.core.wallet_id)
         .identity_manager
         .identity(identity_id)
         .unwrap()
@@ -29,9 +32,9 @@ async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
     let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), persistence).await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .info_mut(&identity_wallet.wallet_id)
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -49,6 +52,137 @@ async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
         managed.identity.set_revision(revision);
     }
     wallet
+}
+
+/// A signer an update must not reach: it fails the test if asked to sign.
+#[derive(Debug)]
+struct NeverSigns;
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for NeverSigns {
+    async fn sign(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        panic!("the update is refused before anything is signed")
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &IdentityPublicKey,
+        _data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("the update is refused before anything is signed")
+    }
+
+    fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+/// An update is checked against the identity as the network holds it now, read at its
+/// start: one that adds a key at an id the identity holds there (another device added a
+/// key at it since the addition was planned, or an earlier update that landed without its
+/// confirmation added this one), or a key the identity holds under another id, is refused
+/// before anything is signed. The network would refuse it in a block, after the fee.
+#[tokio::test]
+async fn should_refuse_an_update_adding_a_key_the_identity_already_holds() {
+    let identity_id = Identifier::default();
+    let wallet = wallet_at_revision(4).await;
+    let mut on_the_network = cached_identity(wallet.identity(), &identity_id).await;
+    // The secp256k1 generator, a point a hash can be taken of
+    let point = hex::decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+        .expect("hex");
+    let mut added_elsewhere = key_3();
+    added_elsewhere.set_data(point.clone().into());
+    let held_hash = added_elsewhere
+        .public_key_hash()
+        .expect("a secp256k1 key has a hash");
+    on_the_network.add_public_key(added_elsewhere);
+    on_the_network.set_revision(5);
+    let mut sdk = dash_sdk::Sdk::clone(&wallet.identity().core.sdk);
+    sdk.mock()
+        .expect_fetch(identity_id, Some(on_the_network))
+        .await
+        .expect("the identity read");
+
+    // A key at an id taken since
+    let refused = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &identity_id,
+            vec![key_3()],
+            vec![],
+            &NeverSigns,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld { key_ids, .. })
+                if key_ids == &vec![3]
+        ),
+        "{refused:?}"
+    );
+
+    // The key it holds at 3, added again under another id
+    let mut same_key_elsewhere = key_3();
+    same_key_elsewhere.set_id(7);
+    same_key_elsewhere.set_data(point.into());
+    let refused = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &identity_id,
+            vec![same_key_elsewhere],
+            vec![],
+            &NeverSigns,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld { key_ids, .. })
+                if key_ids == &vec![7]
+        ),
+        "{refused:?}"
+    );
+
+    // The same key as an ECDSA_HASH160 key carrying its hash, at a free id: Drive
+    // indexes keys by that hash
+    let as_its_hash: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 8,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        key_type: KeyType::ECDSA_HASH160,
+        data: held_hash.to_vec().into(),
+        ..Default::default()
+    }
+    .into();
+    let refused_hash = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &identity_id,
+            vec![as_its_hash],
+            vec![],
+            &NeverSigns,
+            None,
+        )
+        .await;
+    assert!(
+        matches!(
+            &refused_hash,
+            Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld { key_ids, .. })
+                if key_ids == &vec![8]
+        ),
+        "{refused_hash:?}"
+    );
+    assert_eq!(
+        refused.expect_err("refused").payment_delivery(),
+        PaymentDelivery::NotSent
+    );
 }
 
 fn key_3() -> IdentityPublicKey {
@@ -91,8 +225,8 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
         let wallet = wallet_at_revision(cached).await;
         let wallet = wallet.identity();
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.info_mut(&wallet.core.wallet_id)
                 .managed_mut(&identity_id)
                 .identity
                 .add_public_key(added.clone());
@@ -119,8 +253,8 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     let mut disabled = key_3();
     disabled.set_disabled_at(1);
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        wm.info_mut(&wallet.wallet_id)
+        let mut wm = wallet.core.wallet_manager.write().await;
+        wm.info_mut(&wallet.core.wallet_id)
             .managed_mut(&identity_id)
             .identity
             .add_public_key(disabled.clone());
@@ -134,7 +268,7 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     assert_eq!(identity.public_keys()[&3], disabled);
     let stored = store.stored_key(identity_id, 3).unwrap();
     assert_eq!(stored.public_key, disabled);
-    assert_eq!(stored.wallet_id, Some(wallet.wallet_id));
+    assert_eq!(stored.wallet_id, Some(wallet.core.wallet_id));
     assert_eq!(
         stored
             .derivation_indices
@@ -278,7 +412,14 @@ async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb()
 #[tokio::test]
 async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
     let identity_id = Identifier::default();
-    for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+    // `ML_KEM_768_ECDH_P384` is the key a key exchange is written to, which an identity
+    // that predates key exchanges adds this way. The wallet opens an exchange at the slot
+    // of the key id the exchange names, so it needs no breadcrumb for it either.
+    for key_type in [
+        KeyType::ML_KEM_768,
+        KeyType::ML_KEM_1024,
+        KeyType::ML_KEM_768_ECDH_P384,
+    ] {
         let ml_kem_key: IdentityPublicKey = IdentityPublicKeyV0 {
             id: 3,
             purpose: Purpose::ENCRYPTION,
@@ -415,8 +556,10 @@ async fn should_store_a_disabled_key_without_the_breadcrumb_of_the_wallet_slot()
         let wallet = wallet_at_revision_on(cached, store.clone()).await;
         let wallet = wallet.identity();
         if cached == 5 {
-            let mut wm = wallet.wallet_manager.write().await;
-            let managed = wm.info_mut(&wallet.wallet_id).managed_mut(&identity_id);
+            let mut wm = wallet.core.wallet_manager.write().await;
+            let managed = wm
+                .info_mut(&wallet.core.wallet_id)
+                .managed_mut(&identity_id);
             let mut disabled = managed.identity.public_keys()[&1].clone();
             disabled.set_disabled_at(1);
             managed.identity.add_public_key(disabled);
@@ -442,8 +585,10 @@ async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_co
     let wallet = wallet_at_revision_on(5, store.clone()).await;
     let wallet = wallet.identity();
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        let managed = wm.info_mut(&wallet.wallet_id).managed_mut(&identity_id);
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let managed = wm
+            .info_mut(&wallet.core.wallet_id)
+            .managed_mut(&identity_id);
         let mut key = managed.identity.public_keys()[&1].clone();
         key.set_disabled_at(7);
         managed.identity.add_public_key(key);

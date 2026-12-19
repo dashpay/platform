@@ -190,7 +190,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetPrivateDocumentEntriesRequest",
         "GetOwnerTransactionsInBlockRequest",
         "GetBlocksRequest",
-        "SubscribeToStateTransitionsRequest",
+        "SubscribeToEventsRequest",
     ];
 
     const PROOF_ONLY_VERSIONED_REQUESTS: [&str; 1] = ["GetAddressesTrunkStateRequest"];
@@ -304,20 +304,22 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     //   - Bumping the matching `FeatureVersionBounds.max_version`
     //     to 1 in `rs-platform-version`.
     //   - Implementing the v1 dispatch arm in `drive-abci`.
-    const VERSIONED_AT_V1_REQUESTS: [&str; 6] = [
+    const VERSIONED_AT_V1_REQUESTS: [&str; 7] = [
         "GetDocumentsRequest",
         "GetDocumentHistoryRequest",
         "GetIdentityRequest",
         "GetIdentityKeysRequest",
         "GetIdentityByPublicKeyHashRequest",
         "GetPrivateDocumentEntriesRequest",
+        "WaitForStateTransitionResultRequest",
     ];
-    const VERSIONED_AT_V1_RESPONSES: [&str; 5] = [
+    const VERSIONED_AT_V1_RESPONSES: [&str; 6] = [
         "GetDocumentsResponse",
         "GetDocumentHistoryResponse",
         "GetIdentityResponse",
         "GetIdentityKeysResponse",
         "GetIdentityByPublicKeyHashResponse",
+        "WaitForStateTransitionResultResponse",
     ];
     // Messages whose latest version is v2.
     const VERSIONED_AT_V2_REQUESTS: [&str; 1] = ["GetIdentityByNonUniquePublicKeyHashRequest"];
@@ -472,7 +474,7 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         .field_attribute("Proof.signature", SERDE_WITH_BYTES)
         .field_attribute("Proof.block_id_hash", SERDE_WITH_BYTES)
         // A shared buffer, so DAPI sends one block's transaction to every subscriber uncopied.
-        .bytes(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.state_transition");
+        .bytes(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.state_transition");
 
     #[allow(clippy::let_and_return)]
     platform

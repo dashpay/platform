@@ -4,107 +4,48 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dashcore::OutPoint;
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::Notify;
+#[cfg(test)]
+use tokio::sync::RwLock;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::changeset::AssetLockChangeSet;
+use crate::wallet::core::CoreWallet;
+#[cfg(test)]
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+#[cfg(test)]
+use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::WalletId;
 
 use super::sync::locate::{MinedHeightLocator, NoMinedHeightLocator};
 use super::tracked::TrackedAssetLock;
+#[cfg(test)]
 use key_wallet_manager::WalletManager;
 
 /// Manages the full asset lock lifecycle: build, broadcast, proof, and tracking.
 pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
-    pub(super) sdk: Arc<dash_sdk::Sdk>,
-    /// The shared wallet manager lock for all mutable wallet state.
-    pub(super) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    /// Identifies which wallet within the manager this manager operates on.
-    pub(super) wallet_id: WalletId,
+    pub(in crate::wallet) core: Arc<CoreWallet<B>>,
     pub(super) lock_notify: Arc<Notify>,
-    /// Transaction broadcaster — pluggable so the same `AssetLockManager`
-    /// works with different broadcast backends:
-    ///
-    /// - [`DapiBroadcaster`](crate::broadcaster::DapiBroadcaster) — gRPC via
-    ///   Platform DAPI (default for standalone wallets without SPV).
-    /// - [`SpvBroadcaster`](crate::broadcaster::SpvBroadcaster) — P2P via SPV
-    ///   peers (used when managed by `PlatformWalletManager` with SPV enabled).
-    ///
-    /// Injected at construction by `PlatformWallet::new()`. The caller
-    /// (typically `PlatformWalletManager`) decides which implementation to use.
-    pub(super) broadcaster: Arc<B>,
-    /// Per-wallet persistence handle. Cloned from the parent
-    /// `PlatformWallet` at construction so asset lock mutations can
-    /// queue their own `AssetLockChangeSet`s into the changeset flush
-    /// boundary without round-tripping through the parent wallet.
-    ///
-    /// Invariant: no mutation drops its `AssetLockChangeSet` — every
-    /// emitted changeset goes straight to `queue_asset_lock_changeset`,
-    /// which stores it through this handle.
-    pub(super) persister: WalletPersister,
-    /// Serializes the funding-index-critical section of
-    /// [`broadcast_funded_asset_lock`](Self::broadcast_funded_asset_lock) —
-    /// build (index allocation + in-memory mark-used) through the address-pool
-    /// persist/flush. Without it, two concurrent builds can interleave so that
-    /// the FIRST build's pool snapshot (collected before the second build
-    /// marked its index) is persisted LAST, rolling the durable snapshot back
-    /// to a state where the second index reads unused — after a restart the
-    /// next invitation re-selects that index and re-exports the same bearer
-    /// voucher key. A dedicated mutex (never held while awaiting
-    /// `wallet_manager`'s lock from outside this section, and never acquired
-    /// by code that already holds it) avoids the self-deadlock a
-    /// `wallet_manager.write()` guard would cause across the build→persist
-    /// span. Deliberately NOT held across the broadcast/proof-wait — only the
-    /// snapshot ordering needs serialization.
-    ///
-    /// Shared (`Arc`) so a [`shared_handle`](Self::shared_handle) sees the
-    /// same gate.
+    pub(in crate::wallet) persister: WalletPersister,
+    pub(super) mined_height_locator: Arc<dyn MinedHeightLocator>,
+    pub(super) operations: Arc<AssetLockOperations>,
+}
+
+#[derive(Default)]
+pub(super) struct AssetLockOperations {
+    /// Serialize funding index allocation through pool persistence. Reordered snapshots could
+    /// reuse an exported voucher key after restart. Take before the manager lock; release before
+    /// broadcast or proof waits.
     pub(super) build_persist_serial: Arc<tokio::sync::Mutex<()>>,
-    /// Outpoints whose `Built` row is excluded from rejected-build cleanup,
-    /// counted so concurrent resumes of the same lock each hold their own
-    /// claim. A live resume releases its claim on pre-dispatch exit. Once a
-    /// send may have had side effects or local finality has been observed,
-    /// cancellation leaves the claim sticky until the row advances beyond
-    /// `Built`.
-    ///
-    /// The claim is what keeps a parked resume from broadcasting a
-    /// transaction whose inputs the rejection cleanup has already released.
-    /// A resume snapshots the row, then waits for the broadcast transport,
-    /// sends, and only then records the send by advancing the row —
-    /// suspension points the whole way. The claim remains after an ambiguous
-    /// cancellation in that interval. The initial build's definite
-    /// pre-send rejection removes the still-`Built` row and releases both
-    /// the funding reservation and the in-broadcast fence, and its
-    /// removal-guard (row still `Built`) cannot see a resume that has not
-    /// reached its status advance yet. So without a claim the release can
-    /// land inside the resume's dispatch window, and the resume then puts
-    /// the original transaction on the wire from inputs a rebuild is free
-    /// to reselect. [`untrack_asset_lock`](Self::untrack_asset_lock)
-    /// therefore refuses the removal while a claim stands, which leaves the
-    /// reservation and fence held and downgrades the build's verdict to the
-    /// unknown outcome — exactly what it already reports when its guard
-    /// fires on an advanced row.
-    ///
-    /// Atomicity comes from the wallet lock, not from this mutex: the claim
-    /// is taken while the resume still holds the read guard it snapshotted
-    /// the row under, and read while the cleanup holds the write guard it
-    /// removes the row under. The two guards exclude each other, so either
-    /// the cleanup sees the claim and keeps the row, or it removed the row
-    /// before the resume could snapshot it and the resume finds nothing to
-    /// resume. This mutex is only ever held for map arithmetic — never
-    /// across an await.
-    ///
-    /// Per-manager rather than per-wallet state because a registered wallet
-    /// has exactly one `AssetLockManager`, shared as `Arc<AssetLockManager>`
-    /// across every sub-wallet, so a build and a resume of the same lock
-    /// always meet here — the same reasoning that puts
-    /// `build_persist_serial` above on the manager. A manager handle that
-    /// outlives its registration keeps its own map, which claims nothing
-    /// about outpoints: a re-registration allocates a fresh funding index
-    /// and therefore a different funding transaction, so no build and resume
-    /// of ONE outpoint can end up on two maps.
-    pub(super) resume_dispatch_claims: Arc<std::sync::Mutex<BTreeMap<OutPoint, usize>>>,
+    /// Serializes recipient assignments
+    /// ([`assign_identity_top_up_recipient`](AssetLockManager::assign_identity_top_up_recipient))
+    /// from the check through the backend's assignment and the in-memory
+    /// publication, so two assignments of one lock cannot interleave their
+    /// publications. Taken after the generation's lifecycle gate and never
+    /// while holding the wallet manager's lock.
+    pub(super) recipient_assignment_serial: tokio::sync::Mutex<()>,
+    pub(super) resume_dispatch_claims: std::sync::Mutex<BTreeMap<OutPoint, usize>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,
     /// Outpoints whose resume gave up on the broadcast transport and now has a readiness-deferred
@@ -113,17 +54,26 @@ pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
     /// one retry per attempt: a second deferral while the first is still waiting is a no-op. Held
     /// only for set arithmetic, never across an await.
     pub(super) deferred_resumes: Arc<std::sync::Mutex<BTreeSet<OutPoint>>>,
-    /// Finds the block a funding transaction was mined in when its wallet
-    /// record carries no height, so the ChainLock-proof wait can resolve
-    /// without a record promotion. Defaults to a locator that knows nothing;
-    /// [`PlatformWallet::new`](crate::wallet::PlatformWallet) installs the
-    /// DAPI + SPV one.
-    pub(super) mined_height_locator: Arc<dyn MinedHeightLocator>,
     #[cfg(test)]
-    pub(super) build_serial_gate: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) build_serial_gate: std::sync::atomic::AtomicUsize,
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
+    pub(crate) fn for_core(
+        core: Arc<CoreWallet<B>>,
+        lock_notify: Arc<Notify>,
+        persister: WalletPersister,
+    ) -> Self {
+        Self {
+            core,
+            lock_notify,
+            persister,
+            operations: Arc::default(),
+            mined_height_locator: Arc::new(NoMinedHeightLocator),
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn new(
         sdk: Arc<dash_sdk::Sdk>,
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -131,22 +81,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         lock_notify: Arc<Notify>,
         broadcaster: Arc<B>,
         persister: WalletPersister,
+        generation: Arc<WalletGeneration>,
     ) -> Self {
-        Self {
-            sdk,
-            wallet_manager,
-            wallet_id,
-            lock_notify,
-            broadcaster,
-            persister,
-            build_persist_serial: Arc::new(tokio::sync::Mutex::new(())),
-            resume_dispatch_claims: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            drain_operations: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            deferred_resumes: Arc::new(std::sync::Mutex::new(BTreeSet::new())),
-            mined_height_locator: Arc::new(NoMinedHeightLocator),
-            #[cfg(test)]
-            build_serial_gate: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        }
+        let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, generation);
+        Self::for_core(Arc::new(core), lock_notify, persister)
     }
 
     pub(crate) fn with_mined_height_locator(
@@ -159,19 +97,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     pub(super) fn shared_handle(&self) -> Self {
         Self {
-            sdk: Arc::clone(&self.sdk),
-            wallet_manager: Arc::clone(&self.wallet_manager),
-            wallet_id: self.wallet_id,
+            core: Arc::clone(&self.core),
             lock_notify: Arc::clone(&self.lock_notify),
-            broadcaster: Arc::clone(&self.broadcaster),
             persister: self.persister.clone(),
-            build_persist_serial: Arc::clone(&self.build_persist_serial),
-            resume_dispatch_claims: Arc::clone(&self.resume_dispatch_claims),
-            drain_operations: Arc::clone(&self.drain_operations),
-            deferred_resumes: Arc::clone(&self.deferred_resumes),
+            operations: Arc::clone(&self.operations),
             mined_height_locator: Arc::clone(&self.mined_height_locator),
-            #[cfg(test)]
-            build_serial_gate: Arc::clone(&self.build_serial_gate),
         }
     }
 
@@ -199,13 +129,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// `MnemonicResolverCoreSigner` (or similar) on demand can thread the wallet id through to the
     /// resolver callback without reaching into private fields.
     pub fn wallet_id(&self) -> WalletId {
-        self.wallet_id
+        self.core.wallet_id
     }
 
     /// Network the SDK was constructed with. Same rationale as [`Self::wallet_id`] — needed by FFI
     /// callers that build a `key_wallet::signer::Signer` per call.
     pub fn network(&self) -> dashcore::Network {
-        self.sdk.network
+        self.core.sdk.network
     }
 
     /// List all tracked asset locks (blocking version for UI / synchronous contexts).
@@ -213,24 +143,27 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Uses `tokio::sync::RwLock::blocking_read` — must NOT be called from
     /// within a tokio async context.
     pub fn list_tracked_locks_blocking(&self) -> Vec<TrackedAssetLock> {
-        let wm = self.wallet_manager.blocking_read();
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core.wallet_manager.blocking_read();
+        self.core
+            .registered_info(&wm)
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
     }
 
     /// List all tracked asset locks (async version).
     pub async fn list_tracked_locks(&self) -> Vec<TrackedAssetLock> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core.wallet_manager.read().await;
+        self.core
+            .registered_info(&wm)
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
     }
 
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_lock_amount(&self, out_point: &OutPoint) -> Option<u64> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core.wallet_manager.read().await;
+        self.core
+            .registered_info(&wm)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .map(|lock| lock.amount)
     }
@@ -239,7 +172,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 impl<B: TransactionBroadcaster + ?Sized> std::fmt::Debug for AssetLockManager<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AssetLockManager")
-            .field("network", &self.sdk.network)
+            .field("network", &self.core.sdk.network)
             .finish()
     }
 }

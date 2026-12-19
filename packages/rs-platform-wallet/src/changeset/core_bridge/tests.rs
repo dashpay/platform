@@ -1396,7 +1396,7 @@ async fn block_processed_asset_lock_record_reconstructs_and_persists() {
     use super::spawn_wallet_event_adapter;
     use crate::test_support::{AlwaysRejectedBroadcaster, NoopTestPersister};
 
-    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let asset_lock_manager = AssetLockManager::new(
         sdk,
@@ -1408,6 +1408,7 @@ async fn block_processed_asset_lock_record_reconstructs_and_persists() {
             wallet_id,
             Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
+        Arc::clone(&generation),
     );
     let (tx, _path) = asset_lock_manager
         .build_asset_lock_transaction(
@@ -1495,7 +1496,7 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
     use super::spawn_wallet_event_adapter;
     use crate::test_support::{AlwaysRejectedBroadcaster, NoopTestPersister};
 
-    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let asset_lock_manager = AssetLockManager::new(
         sdk,
@@ -1507,6 +1508,7 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
             wallet_id,
             Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
+        Arc::clone(&generation),
     );
     let (tx, _path) = asset_lock_manager
         .build_asset_lock_transaction(
@@ -1609,7 +1611,7 @@ async fn a_reinstating_reconstruction_folded_after_a_sweep_cancels_its_tombstone
     use crate::test_support::{AlwaysRejectedBroadcaster, NoopTestPersister};
     use crate::wallet::asset_lock::sync::reconstruction;
 
-    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let asset_lock_manager = AssetLockManager::new(
         sdk,
@@ -1621,6 +1623,7 @@ async fn a_reinstating_reconstruction_folded_after_a_sweep_cancels_its_tombstone
             wallet_id,
             Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
+        Arc::clone(&generation),
     );
     let (tx, _path) = asset_lock_manager
         .build_asset_lock_transaction(
@@ -1686,7 +1689,7 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
     use super::spawn_wallet_event_adapter;
     use crate::test_support::{AlwaysRejectedBroadcaster, NoopTestPersister};
 
-    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let asset_lock_manager = AssetLockManager::new(
         sdk,
@@ -1698,6 +1701,7 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
             wallet_id,
             Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
+        Arc::clone(&generation),
     );
     let (tx, _path) = asset_lock_manager
         .build_asset_lock_transaction(
@@ -1813,8 +1817,10 @@ fn asset_locks_only_batch_reaches_store() {
     asset_locks.asset_locks.insert(
         out_point,
         AssetLockEntry {
+            identity_recipient: None,
             operation_id: None,
             shielded_recipient: None,
+            minimum_recipient_credits: None,
             out_point,
             transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,

@@ -120,6 +120,17 @@ data class PlatformWalletPersistenceCapabilities(
          */
         const val ASSET_LOCK_OPERATION_IDS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_OPERATION_IDS
+
+        /**
+         * The identity an unbound identity top-up pays survives store and
+         * load with its row. Required before native builds a top-up lock for
+         * an identity this wallet does not manage
+         * ([org.dashfoundation.dashsdk.credits.IdentityCredits.topUpExternalIdentityFromCore])
+         * or assigns one a recipient. Mirrors
+         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 18).
+         */
+        const val ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
     }
 }
 
@@ -1886,6 +1897,23 @@ class PlatformWalletManager(
      */
     suspend fun accountBalances(walletId: ByteArray): String? = withContext(Dispatchers.IO) {
         mapNativeErrors { DashpayNative.walletManagerAccountBalances(managerHandle, walletId) }
+    }
+
+    /**
+     * The DashPay profile [identityId] (32 bytes) publishes on Platform now,
+     * fetched with proof: any identity, not only one a wallet holds, so it
+     * needs no wallet and no key. Returns a JSON object string in the shape
+     * of `Dashpay.getProfile` (the same fields, published payment addresses
+     * included, sanitized the same way by `platform-wallet`), or null when
+     * the identity has no profile, which is also the answer for an identity
+     * the network does not hold. A network or proof failure throws. Nothing
+     * is read from or written to the wallets' profile caches. Blocking
+     * network call; runs on IO. Port of Swift
+     * `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
+     */
+    suspend fun fetchDashPayProfile(identityId: ByteArray): String? = teardownGate.op {
+        require(identityId.size == 32) { "identityId must be exactly 32 bytes, got ${identityId.size}" }
+        mapNativeErrors { DashpayNative.walletManagerFetchDashPayProfile(managerHandle, identityId) }
     }
 
     /**

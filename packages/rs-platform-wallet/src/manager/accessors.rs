@@ -118,11 +118,27 @@ pub struct TrackedAssetLockSnapshot {
     /// 0 = `AssetLockBuilder` index funding type variant; project the upstream
     /// `AssetLockFundingType` enum into a u8 lazily — see [`asset_lock_funding_type_to_u8`].
     pub lock_type: u8,
-    /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked.
+    /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
+    /// 4=Consumed, 5=RecoveredFromChain, 6=DrainCompleted.
     pub status: u8,
     pub registration_index: u32,
     pub instant_lock_present: bool,
     pub chain_lock_height: u32,
+    /// The identity an unbound identity top-up (lock type 2) pays; a resume
+    /// pays it and refuses any other (`TrackedAssetLock::identity_recipient`).
+    pub identity_recipient: Option<dpp::prelude::Identifier>,
+    /// An unbound top-up that records no identity and has a live status
+    /// (never `RecoveredFromChain`, which Platform has most likely used): no
+    /// resume pays it until the user assigns a recipient, with the
+    /// acknowledgement that Platform may already have used it
+    /// (`TrackedAssetLock::is_unassigned_identity_top_up`).
+    ///
+    /// `false` does not mean the lock records an identity: an unbound top-up
+    /// at status 5 with no `identity_recipient` is left unflagged, so it stays
+    /// out of the ordinary pending list, yet it can still be assigned with
+    /// that acknowledgement. Test `identity_recipient` for a missing
+    /// recipient.
+    pub identity_recipient_unassigned: bool,
 }
 
 /// Snapshot of the per-account metadata for a single account.
@@ -868,6 +884,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     registration_index: lock.identity_index,
                     instant_lock_present,
                     chain_lock_height,
+                    identity_recipient: lock.identity_recipient,
+                    identity_recipient_unassigned: lock.is_unassigned_identity_top_up(),
                 }
             })
             .collect()
@@ -1273,34 +1291,30 @@ fn tx_record_snapshot(rec: &TransactionRecord) -> AccountTransactionSnapshot {
 
 #[cfg(test)]
 mod spv_rescan_tests {
+    use crate::test_support::{NoopTestEventHandler as NoopEventHandler, NoopTestPersister};
     use std::sync::Arc;
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::events::PlatformEventHandler;
 
-    use crate::test_support::NoopTestPersister;
     use crate::PlatformWalletManager;
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
-    pub(super) struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
-
     #[tokio::test]
     async fn spv_rescan_only_rewinds_known_wallets() {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
             Arc::new(NoopTestPersister),
             event_handler,
         ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
         let wallet = manager
             .create_wallet_from_seed_bytes(
                 Network::Testnet,
@@ -1309,13 +1323,13 @@ mod spv_rescan_tests {
                 Some(100),
             )
             .await
-            .expect("wallet registration");
+            .unwrap();
         let wallet_id = wallet.wallet_id();
 
         tokio::task::spawn_blocking(move || {
             let initial_height = manager
                 .core_wallet_state_blocking(&wallet_id)
-                .expect("known wallet")
+                .unwrap()
                 .synced_height;
             let rewound_height = initial_height - 20;
             assert!(manager.spv_rescan_filters_blocking(&wallet_id, rewound_height));
@@ -1340,7 +1354,7 @@ mod spv_rescan_tests {
             assert!(!manager.spv_rescan_filters_blocking(&[0xFF; 32], 40));
         })
         .await
-        .expect("blocking accessor task");
+        .unwrap();
     }
 }
 

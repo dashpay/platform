@@ -143,20 +143,20 @@ mod claimant {
     }
 
     async fn record(wallet: &IdentityWallet, identity: &Identity, identity_index: u32) {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id).unwrap();
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
         info.identity_manager
             .add_identity(
                 identity.clone(),
                 identity_index,
-                wallet.wallet_id,
+                wallet.core.wallet_id,
                 &wallet.persister,
             )
             .unwrap();
         info.identity_manager
             .managed_identity_mut(&identity.id())
             .unwrap()
-            .wallet_id = Some(wallet.wallet_id);
+            .wallet_id = Some(wallet.core.wallet_id);
     }
 
     #[tokio::test]
@@ -224,15 +224,15 @@ mod claimant {
         let wallet = wallet().await;
         let observed = claimed_at(2);
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet.wallet_id).unwrap();
+            let mut wm = wallet.core.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
             info.identity_manager
                 .add_out_of_wallet_identity(observed.clone(), &wallet.persister)
                 .unwrap();
             info.identity_manager
                 .managed_identity_mut(&observed.id())
                 .unwrap()
-                .wallet_id = Some(wallet.wallet_id);
+                .wallet_id = Some(wallet.core.wallet_id);
         }
 
         assert_eq!(
@@ -284,9 +284,9 @@ mod claimant {
     async fn should_not_read_a_replacement_wallets_identities_through_a_stale_handle() {
         let (manager, old) = wallet_in_manager().await;
         let ours = claimed_at(2);
-        manager.remove_wallet(&old.wallet_id).await.unwrap();
+        manager.remove_wallet(&old.core.wallet_id).await.unwrap();
         let replacement = recreate(&manager).await;
-        assert_eq!(replacement.wallet_id, old.wallet_id);
+        assert_eq!(replacement.core.wallet_id, old.core.wallet_id);
         record(&replacement, &ours, 2).await;
 
         std::assert_matches!(
@@ -317,10 +317,21 @@ mod durability_gate {
     use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use std::sync::Arc;
 
+    use crate::changeset::PersistenceCapabilities;
     use crate::events::PlatformEventHandler;
+    use crate::test_support::{
+        pinned_mock_sdk_on_network_at, test_platform_wallet_manager_on, RecordingPersister,
+        TEST_PLATFORM_WALLET_MNEMONIC,
+    };
     use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
     use crate::wallet::persister::NoPlatformPersistence;
-    use crate::PlatformWalletError;
+    use crate::{
+        invitation_minimum_duffs, new_identity_funding_minimum, PaymentDelivery,
+        PlatformWalletError,
+    };
+    use dash_sdk::platform::dashpay::{MAX_INVITATION_DUFFS, MIN_INVITATION_DUFFS};
+    use dpp::balances::credits::CREDITS_PER_DUFF;
+    use dpp::version::PlatformVersion;
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::signer::{Signer, SignerMethod};
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -415,6 +426,182 @@ mod durability_gate {
             format!("{err}").contains("persistence capabilities"),
             "the error must explain the missing capability contract, got: {err}"
         );
+    }
+
+    /// A voucher is sized by what a claim registers: a new identity's keys, paid from the voucher
+    /// alone. At the latest version that is the six keys, 696,739 duffs. A network still at
+    /// version 15 asks the same, although the 300,000-duff floor covers its own keys: the invitee
+    /// may claim after it upgrades.
+    #[test]
+    fn should_size_the_voucher_minimum_by_the_keys_a_claim_registers() {
+        for version in [15, PlatformVersion::latest().protocol_version] {
+            let minimum = invitation_minimum_duffs(Network::Testnet, version).expect("a minimum");
+            assert_eq!(minimum, 696_739, "network at version {version}");
+            assert!(minimum < MAX_INVITATION_DUFFS);
+        }
+        assert!(
+            new_identity_funding_minimum(Network::Testnet, true, 15)
+                .expect("a minimum")
+                .div_ceil(CREDITS_PER_DUFF)
+                <= MIN_INVITATION_DUFFS
+        );
+    }
+
+    /// A network newer than this build registers keys it cannot price: no figure is given.
+    #[test]
+    fn should_give_no_voucher_minimum_for_a_version_this_build_does_not_know() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let unknown = latest + 1;
+        let error = invitation_minimum_duffs(Network::Testnet, unknown).expect_err("refused");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        std::assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network,
+                latest_supported,
+            } if *network == unknown && *latest_supported == latest
+        );
+    }
+
+    /// Before and after the upgrade, every amount below the minimum a screen shows is refused
+    /// before anything is funded, as not sent and naming that minimum, amounts under the
+    /// 300,000-duff floor included. The minimum itself passes the check: the wallet holds no
+    /// coins, so the send then fails for another reason.
+    #[tokio::test]
+    async fn should_enforce_the_voucher_minimum_it_gives_a_screen() {
+        for version in [15, PlatformVersion::latest().protocol_version] {
+            let (manager, wallet_id) = test_platform_wallet_manager_on(
+                pinned_mock_sdk_on_network_at(version),
+                Arc::new(
+                    RecordingPersister::new()
+                        .attesting(PersistenceCapabilities::INVITATION_CREATION),
+                ),
+            )
+            .await;
+            let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+            let identity = wallet.identity();
+            let seed = Mnemonic::from_phrase(TEST_PLATFORM_WALLET_MNEMONIC)
+                .unwrap()
+                .to_seed("");
+            let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+            let minimum = identity
+                .invitation_minimum_duffs_now()
+                .await
+                .expect("a minimum");
+            assert_eq!(minimum, 696_739);
+
+            for amount in [0, 299_999, 300_000, 450_000, minimum - 1] {
+                let error = identity
+                    .create_invitation(amount, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+                    .await
+                    .expect_err("refused");
+                std::assert_matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::IdentityFundingBelowMinimum {
+                        funding_duffs,
+                        minimum_duffs,
+                    } if *funding_duffs == amount && *minimum_duffs == minimum
+                );
+                assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+            }
+
+            let error = identity
+                .create_invitation(minimum, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+                .await
+                .expect_err("the wallet holds no coins");
+            assert!(
+                !matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::IdentityFundingBelowMinimum { .. }
+                ),
+                "{error}"
+            );
+        }
+    }
+
+    /// The voucher is priced whatever version this SDK is pinned to: the invitee's wallet
+    /// registers the keys, so an inviter whose SDK builds at protocol version 15 still prices
+    /// the six keys of a network at 16, instead of being refused for its own pin.
+    #[tokio::test]
+    async fn should_price_a_voucher_at_the_networks_version_whatever_the_sdk_builds_at() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(PlatformVersion::get(15).expect("version 15"))
+            .build()
+            .expect("a mock SDK");
+        sdk.mock_verified_protocol_version(latest)
+            .expect("a mock SDK takes a verified version");
+        let (manager, wallet_id) = test_platform_wallet_manager_on(
+            sdk,
+            Arc::new(
+                RecordingPersister::new().attesting(PersistenceCapabilities::INVITATION_CREATION),
+            ),
+        )
+        .await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+        let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+
+        let error = wallet
+            .identity()
+            .create_invitation(450_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+            .await
+            .expect_err("refused");
+
+        std::assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::IdentityFundingBelowMinimum {
+                funding_duffs: 450_000,
+                minimum_duffs: 696_739,
+            }
+        );
+    }
+
+    /// A wallet removed and loaded again under its id while the voucher is priced: the old
+    /// handle funds nothing from the new wallet, and says so before anything is built.
+    #[tokio::test]
+    async fn should_fund_no_voucher_from_a_wallet_replaced_while_it_was_priced() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let (manager, wallet_id) = test_platform_wallet_manager_on(
+            pinned_mock_sdk_on_network_at(latest),
+            Arc::new(
+                RecordingPersister::new().attesting(PersistenceCapabilities::INVITATION_CREATION),
+            ),
+        )
+        .await;
+        let original = manager
+            .get_wallet(&wallet_id)
+            .await
+            .expect("the wallet")
+            .identity()
+            .clone();
+        manager.remove_wallet(&wallet_id).await.expect("removed");
+        let seed = Mnemonic::from_phrase(TEST_PLATFORM_WALLET_MNEMONIC)
+            .unwrap()
+            .to_seed("");
+        let replacement = manager
+            .create_wallet_from_seed_bytes(
+                Network::Testnet,
+                &seed,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("loaded again");
+        assert_eq!(replacement.wallet_id(), wallet_id);
+        let crypto_provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+
+        let error = original
+            .create_invitation(800_000, 0, None, 1, 1, &UnreachableSigner, &crypto_provider)
+            .await
+            .expect_err("refused");
+
+        std::assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::WalletRemovedBeforeSend(_)
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }
 
@@ -730,5 +917,133 @@ mod funded_record {
             invitations_in(&persistence.durable),
             vec![voucher.out_point]
         );
+    }
+}
+
+// --- the classical DashPay pair a new identity no longer registers ---
+
+mod classical_dashpay_pair {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use dpp::data_contracts::SystemDataContract;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+    use dpp::version::PlatformVersion;
+    use key_wallet::bip32::ExtendedPrivKey;
+    use key_wallet::Network;
+    use simple_signer::signer::SimpleSigner;
+
+    use crate::test_support::{
+        pinned_mock_sdk_on_network_at, test_platform_wallet_manager_on, NoopTestPersister,
+    };
+    use crate::wallet::identity::crypto::parse_invitation_uri;
+    use crate::wallet::identity::network::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
+    use crate::{PaymentDelivery, PlatformWalletError};
+
+    fn key(
+        id: KeyID,
+        key_type: KeyType,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        bounds: Option<ContractBounds>,
+        data: Vec<u8>,
+    ) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose,
+            security_level,
+            contract_bounds: bounds,
+            key_type,
+            read_only: false,
+            data: data.into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// Where the network has the key exchange contract, a claim whose keys include the
+    /// classical DashPay pair is refused before the invitation's transaction is fetched or
+    /// anything is broadcast, naming the pair's keys, as not sent. The mock SDK answers no
+    /// lookup, so a claim that went on would fail with another error.
+    #[tokio::test]
+    async fn should_refuse_a_claim_with_the_classical_dashpay_pair_before_anything_is_sent() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let (manager, wallet_id) = test_platform_wallet_manager_on(
+            pinned_mock_sdk_on_network_at(latest),
+            Arc::new(NoopTestPersister),
+        )
+        .await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+
+        let voucher = dashcore::PrivateKey::from_byte_array(&[0x11; 32], Network::Testnet)
+            .expect("a voucher key")
+            .to_wif();
+        let invitation =
+            parse_invitation_uri(&format!("dashpay://invite?assetlocktx=aa&pk={voucher}"))
+                .expect("an invitation");
+
+        let master = ExtendedPrivKey::new_master(Network::Testnet, &[7; 64]).expect("a master");
+        let point = |index| {
+            derive_ecdsa_identity_auth_keypair_from_master(&master, Network::Testnet, 0, index)
+                .expect("a key")
+                .public_key
+                .to_vec()
+        };
+        let bounds = Some(ContractBounds::SingleContractDocumentType {
+            id: SystemDataContract::Dashpay.id(),
+            document_type_name: "contactRequest".to_string(),
+        });
+        let keys = BTreeMap::from([
+            (
+                0,
+                key(
+                    0,
+                    KeyType::ML_DSA_65,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MASTER,
+                    None,
+                    dpp::util::ml_dsa_65::public_key_from_seed(&[3; 32]),
+                ),
+            ),
+            (
+                4,
+                key(
+                    4,
+                    KeyType::ECDSA_SECP256K1,
+                    Purpose::ENCRYPTION,
+                    SecurityLevel::MEDIUM,
+                    bounds.clone(),
+                    point(4),
+                ),
+            ),
+            (
+                5,
+                key(
+                    5,
+                    KeyType::ECDSA_SECP256K1,
+                    Purpose::DECRYPTION,
+                    SecurityLevel::MEDIUM,
+                    bounds,
+                    point(5),
+                ),
+            ),
+        ]);
+
+        let error = wallet
+            .identity()
+            .claim_invitation(invitation, 0, keys, &SimpleSigner::default(), None)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::NewIdentityClassicalDashPayKeys { key_ids, network_version }
+                    if *key_ids == vec![4, 5] && *network_version == latest
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }

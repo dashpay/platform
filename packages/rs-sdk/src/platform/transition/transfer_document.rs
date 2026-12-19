@@ -1,7 +1,7 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
-use super::waitable::{proof_binds_document_write, Waitable};
+use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -12,6 +12,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -35,7 +36,10 @@ pub trait TransferDocument<S: Signer<IdentityPublicKey>>: Waitable {
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error>;
 
-    /// Transfers a document on platform and waits for the response
+    /// Transfers a document on platform and waits for the response. On a document type with
+    /// permissions, or when the token cost is paid from a shielded pool, the proof shows the
+    /// document at the proof's block, not that this transfer wrote it: no stronger proof exists
+    /// for such a write.
     #[allow(clippy::too_many_arguments)]
     async fn transfer_document_to_identity_and_wait_for_response(
         &self,
@@ -87,7 +91,6 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
-        let proves_execution = proof_binds_document_write(document_type.as_ref(), true);
         let state_transition = prepare_transfer_state_transition(
             self,
             recipient_id,
@@ -104,7 +107,11 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
             TransitionSubmission::submit(&state_transition, sdk, settings).await?;
         wait_after_broadcast(
             broadcast,
-            submission.wait_for_document(sdk, settings, proves_execution),
+            submission.wait_for_document(
+                sdk,
+                settings,
+                StateTransitionProofGuarantee::AffectedState,
+            ),
         )
         .await
     }

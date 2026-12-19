@@ -1,5 +1,6 @@
 //! A wallet's notes in token shielded pools.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use async_trait::async_trait;
@@ -133,7 +134,7 @@ pub trait TokenPoolNoteSource: Send + Sync {
         token_id: Identifier,
         start_index: u64,
         count: u32,
-    ) -> Result<TokenPoolChunk, PlatformWalletError>;
+    ) -> WalletResult<TokenPoolChunk>;
 
     /// How many notes one request may ask for.
     fn token_pool_chunk_capacity(&self) -> u32;
@@ -146,7 +147,7 @@ impl TokenPoolNoteSource for dash_sdk::Sdk {
         token_id: Identifier,
         start_index: u64,
         count: u32,
-    ) -> Result<TokenPoolChunk, PlatformWalletError> {
+    ) -> WalletResult<TokenPoolChunk> {
         let (notes, metadata) = ShieldedEncryptedNotes::fetch_with_metadata(
             self,
             TokenShieldedEncryptedNotesQuery {
@@ -195,7 +196,7 @@ pub(super) fn storage(context: &str) -> impl Fn(rusqlite::Error) -> PlatformWall
     move |e| PlatformWalletError::ShieldedStoreError(format!("token pool {context}: {e}"))
 }
 
-pub(super) fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
+pub(super) fn to_sql_u64(value: u64, what: &str) -> WalletResult<i64> {
     i64::try_from(value).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!(
             "token pool {what} {value} is past SQLite's integers"
@@ -203,13 +204,13 @@ pub(super) fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletEr
     })
 }
 
-pub(super) fn from_sql_u64(value: i64, what: &str) -> Result<u64, PlatformWalletError> {
+pub(super) fn from_sql_u64(value: i64, what: &str) -> WalletResult<u64> {
     u64::try_from(value).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!("token pool {what} {value} is negative"))
     })
 }
 
-fn bytes32(bytes: Vec<u8>, what: &str) -> Result<[u8; 32], PlatformWalletError> {
+fn bytes32(bytes: Vec<u8>, what: &str) -> WalletResult<[u8; 32]> {
     <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!(
             "token pool {what} is {} bytes, not 32",
@@ -292,6 +293,8 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             PRIMARY KEY (wallet_id, account_index, token_id, marker)
         );",
     )?;
+    // The deposit judgment reads which nonces an unresolved batch holds.
+    super::pending_batches::create_tables(conn)?;
     let scan_columns = conn
         .prepare("PRAGMA table_info(shielded_token_pool_scans)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -350,7 +353,7 @@ pub(super) fn insert_watch(
     conn: &Connection,
     wallet_id: WalletId,
     watch: &ShieldedTokenPoolWatch,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     conn.execute(
         "INSERT OR REPLACE INTO shielded_token_pool_watches \
          (wallet_id, token_id, data_contract_id, token_contract_position) \
@@ -370,7 +373,7 @@ pub(super) fn remove_watch(
     conn: &mut Connection,
     wallet_id: WalletId,
     token_id: Identifier,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let tx = conn.transaction().map_err(storage("unwatch"))?;
     if has_held_notes(&tx, wallet_id, token_id)? {
         return Err(PlatformWalletError::TokenShieldedPoolSpendPending { token_id });
@@ -391,8 +394,7 @@ pub(super) fn remove_watch(
     Ok(())
 }
 
-/// Drop the leaves and scan state of every pool no wallet watches.
-fn drop_unwatched_pools(conn: &Connection) -> Result<(), PlatformWalletError> {
+fn drop_unwatched_pools(conn: &Connection) -> WalletResult<()> {
     for table in ["shielded_token_pool_scans", "shielded_token_pool_leaves"] {
         conn.execute(
             &format!(
@@ -464,7 +466,7 @@ pub(super) fn purge_all(conn: &mut Connection) -> rusqlite::Result<()> {
 
 pub(super) fn watches(
     conn: &Connection,
-) -> Result<BTreeMap<WalletId, Vec<ShieldedTokenPoolWatch>>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<WalletId, Vec<ShieldedTokenPoolWatch>>> {
     let mut statement = conn
         .prepare(
             "SELECT wallet_id, token_id, data_contract_id, token_contract_position \
@@ -500,7 +502,7 @@ pub(super) fn watermark(
     conn: &Connection,
     id: SubwalletId,
     token_id: Identifier,
-) -> Result<Option<u64>, PlatformWalletError> {
+) -> WalletResult<Option<u64>> {
     conn.query_row(
         "SELECT scanned_through FROM shielded_token_pool_watermarks \
          WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3",
@@ -532,7 +534,7 @@ fn spendable_notes(
     conn: &Connection,
     id: SubwalletId,
     token_id: Identifier,
-) -> Result<Vec<TokenPoolNote>, PlatformWalletError> {
+) -> WalletResult<Vec<TokenPoolNote>> {
     notes_where(conn, id, token_id, " AND spent = 0 AND reserved_by IS NULL")
 }
 
@@ -541,7 +543,7 @@ fn notes_where(
     id: SubwalletId,
     token_id: Identifier,
     filter: &'static str,
-) -> Result<Vec<TokenPoolNote>, PlatformWalletError> {
+) -> WalletResult<Vec<TokenPoolNote>> {
     let mut statement = conn
         .prepare(&format!(
             "SELECT position, cmx, nullifier, value, note_data, block_height, spent, \
@@ -604,7 +606,7 @@ fn unspent_values(
     conn: &Connection,
     id: SubwalletId,
     token_id: Identifier,
-) -> Result<Vec<(u64, bool)>, PlatformWalletError> {
+) -> WalletResult<Vec<(u64, bool)>> {
     let mut statement = conn
         .prepare(
             "SELECT value, reserved_by IS NOT NULL FROM shielded_token_pool_notes \
@@ -642,8 +644,7 @@ struct ScanState {
     last_error: Option<String>,
 }
 
-/// What is known of a pool's last scan, empty before any.
-fn scan_state(conn: &Connection, token_id: Identifier) -> Result<ScanState, PlatformWalletError> {
+fn scan_state(conn: &Connection, token_id: Identifier) -> WalletResult<ScanState> {
     let row = conn
         .query_row(
             "SELECT pool_note_count, scanned_height, last_error \
@@ -673,12 +674,7 @@ fn scan_state(conn: &Connection, token_id: Identifier) -> Result<ScanState, Plat
     })
 }
 
-/// Record why a pool's scan stopped early.
-fn record_scan_error(
-    conn: &Connection,
-    token_id: Identifier,
-    error: &str,
-) -> Result<(), PlatformWalletError> {
+fn record_scan_error(conn: &Connection, token_id: Identifier, error: &str) -> WalletResult<()> {
     conn.execute(
         "INSERT INTO shielded_token_pool_scans (token_id, last_error) VALUES (?1, ?2) \
          ON CONFLICT(token_id) DO UPDATE SET last_error = excluded.last_error",
@@ -692,7 +688,7 @@ pub(super) fn balances(
     conn: &Connection,
     wallet_id: WalletId,
     accounts: &[u32],
-) -> Result<Vec<ShieldedTokenPoolBalance>, PlatformWalletError> {
+) -> WalletResult<Vec<ShieldedTokenPoolBalance>> {
     let watches = watches(conn)?.remove(&wallet_id).unwrap_or_default();
     let mut out = Vec::with_capacity(watches.len() * accounts.len());
     for watch in watches {
@@ -769,7 +765,7 @@ impl TokenNoteReservation {
         store: &S,
         activity_id: [u8; 32],
         signed_bound: bool,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         store.with_token_pool_conn(|conn| {
             conn.execute(
                 "UPDATE shielded_token_pool_notes SET reserved_by = ?1, signed_bound = ?3 \
@@ -832,7 +828,7 @@ pub(crate) fn reserve_token_notes<S: TokenPoolConnection>(
     token_id: Identifier,
     amount: u64,
     max_notes: usize,
-) -> Result<(Vec<TokenPoolNote>, TokenNoteReservation), PlatformWalletError> {
+) -> WalletResult<(Vec<TokenPoolNote>, TokenNoteReservation)> {
     store.with_token_pool_conn(|conn| {
         let selected = select_token_notes(conn, id, token_id, amount, max_notes)?;
         let marker = new_reservation_marker();
@@ -871,7 +867,7 @@ pub(crate) fn select_token_notes(
     token_id: Identifier,
     amount: u64,
     max_notes: usize,
-) -> Result<Vec<TokenPoolNote>, PlatformWalletError> {
+) -> WalletResult<Vec<TokenPoolNote>> {
     let mut free = spendable_notes(conn, id, token_id)?;
     free.sort_by(|a, b| b.value.cmp(&a.value).then(a.position.cmp(&b.position)));
     let available = free
@@ -940,16 +936,7 @@ pub(crate) struct OrphanedReservation {
     pub scanned_protocol_version: Option<u32>,
 }
 
-/// The height the sweep requires a token pool's scan to have reached: the
-/// highest height a credit pool scan has read, `credit_height` or one kept
-/// from an earlier pass. A saved record a credit scan dropped stays dropped,
-/// so the height that dropped it is kept, across restarts, until a token pool
-/// scan reaches it: a later credit scan answered from a lower height does not
-/// lower it.
-pub(crate) fn raise_sweep_height(
-    conn: &Connection,
-    credit_height: u64,
-) -> Result<u64, PlatformWalletError> {
+pub(crate) fn raise_sweep_height(conn: &Connection, credit_height: u64) -> WalletResult<u64> {
     let credit_height = to_sql_u64(credit_height, "credit scan height")?;
     conn.execute(
         "INSERT INTO shielded_token_pool_sweep (id, credit_height) VALUES (0, ?1) \
@@ -964,6 +951,25 @@ pub(crate) fn raise_sweep_height(
             |row| row.get(0),
         )
         .map_err(storage("read sweep height"))?;
+    u64::try_from(height).map_err(|_| {
+        PlatformWalletError::ShieldedStoreError(format!("sweep height {height} is negative"))
+    })
+}
+
+/// The height [`raise_sweep_height`] keeps: the highest height a credit pool
+/// scan has read before it marked notes spent, 0 when none has. Read by a
+/// payment that must know how far the chain had got when a saved record of
+/// its kind was last dropped.
+pub(crate) fn sweep_height(conn: &Connection) -> Result<u64, PlatformWalletError> {
+    let height: Option<i64> = conn
+        .query_row(
+            "SELECT credit_height FROM shielded_token_pool_sweep WHERE id = 0",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage("read sweep height"))?;
+    let height = height.unwrap_or(0);
     u64::try_from(height).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!("sweep height {height} is negative"))
     })
@@ -984,7 +990,7 @@ pub(crate) fn orphaned_reservations(
     scanned: &BTreeSet<Identifier>,
     scanned_from: u64,
     live_records: &BTreeSet<[u8; 32]>,
-) -> Result<BTreeSet<OrphanedReservation>, PlatformWalletError> {
+) -> WalletResult<BTreeSet<OrphanedReservation>> {
     let in_flight: BTreeSet<[u8; 32]> = in_flight().clone();
     let mut statement = conn
         .prepare(
@@ -1065,7 +1071,7 @@ pub(crate) fn mark_fee_anchor_pruned(
     conn: &Connection,
     id: SubwalletId,
     activity_id: &[u8; 32],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     conn.execute(
         "UPDATE shielded_token_pool_notes SET fee_anchor_pruned = 1 \
          WHERE wallet_id = ?1 AND account_index = ?2 AND reserved_by = ?3",
@@ -1082,7 +1088,7 @@ pub(crate) fn mark_fee_anchor_pruned(
 pub(crate) fn release_reservations<'a>(
     conn: &Connection,
     releases: impl IntoIterator<Item = &'a OrphanedReservation>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let tx = conn
         .unchecked_transaction()
         .map_err(storage("begin release"))?;
@@ -1108,7 +1114,7 @@ fn has_held_notes(
     conn: &Connection,
     wallet_id: WalletId,
     token_id: Identifier,
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     conn.query_row(
         "SELECT 1 FROM shielded_token_pool_notes \
          WHERE wallet_id = ?1 AND token_id = ?2 AND reserved_by IS NOT NULL LIMIT 1",
@@ -1124,7 +1130,7 @@ pub(crate) fn spend_paths(
     conn: &Connection,
     token_id: Identifier,
     selected: &[TokenPoolNote],
-) -> Result<(Vec<(u64, MerklePath)>, Anchor), PlatformWalletError> {
+) -> WalletResult<(Vec<(u64, MerklePath)>, Anchor)> {
     let positions: BTreeSet<u64> = selected.iter().map(|note| note.position).collect();
     let mut statement = conn
         .prepare(
@@ -1227,12 +1233,7 @@ struct ChunkOutcome {
     covered: bool,
 }
 
-/// Whether `wallet_id` watches `token_id`'s pool.
-fn is_watched(
-    conn: &Connection,
-    wallet_id: WalletId,
-    token_id: Identifier,
-) -> Result<bool, PlatformWalletError> {
+fn is_watched(conn: &Connection, wallet_id: WalletId, token_id: Identifier) -> WalletResult<bool> {
     conn.query_row(
         "SELECT 1 FROM shielded_token_pool_watches WHERE wallet_id = ?1 AND token_id = ?2",
         params![wallet_id.as_slice(), token_id.as_slice()],
@@ -1248,7 +1249,7 @@ fn apply_chunk(
     scanner: &mut PoolScanner<'_>,
     start_index: u64,
     chunk: &TokenPoolChunk,
-) -> Result<ChunkOutcome, PlatformWalletError> {
+) -> WalletResult<ChunkOutcome> {
     let token = scanner.token_id;
     let end = start_index
         .checked_add(chunk.notes.len() as u64)
@@ -1383,7 +1384,7 @@ pub trait TokenPoolConnection: Send + Sync {
     fn with_token_pool_conn<T>(
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T, PlatformWalletError>,
-    ) -> Result<T, PlatformWalletError>;
+    ) -> WalletResult<T>;
 }
 
 async fn scan_pool<F, S>(
@@ -1391,7 +1392,7 @@ async fn scan_pool<F, S>(
     store: &RwLock<S>,
     mut scanner: PoolScanner<'_>,
     cancel: &CancellationToken,
-) -> Result<ChunkOutcome, PlatformWalletError>
+) -> WalletResult<ChunkOutcome>
 where
     F: TokenPoolNoteSource + ?Sized,
     S: TokenPoolConnection,

@@ -24,7 +24,7 @@ async fn wallet_with_built_asset_lock(
     WalletId,
     Transaction,
 ) {
-    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
@@ -36,6 +36,7 @@ async fn wallet_with_built_asset_lock(
             wallet_id,
             Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
+        Arc::clone(&generation),
     );
     let (tx, _path) = manager
         .build_asset_lock_transaction(1_000_000, 0, funding_type, identity_index, &signer)
@@ -169,8 +170,10 @@ async fn live_tracked_lock_is_not_overwritten() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction: tx.clone(),
                 account_index: 0,
@@ -342,8 +345,10 @@ async fn enrichment_leaves_built_and_consumed_entries_alone() {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     shielded_recipient: None,
+                    minimum_recipient_credits: None,
                     out_point,
                     transaction: tx.clone(),
                     account_index: 0,
@@ -449,6 +454,7 @@ async fn recovered_lock_resumes_from_attached_proof() {
             wallet_id,
             Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
+        crate::test_support::wallet_generation(&wallet_manager, &wallet_id),
     );
     let out_point = OutPoint::new(tx.txid(), 0);
     let (proof, _path) = manager
@@ -510,6 +516,7 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
             wallet_id,
             Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
+        crate::test_support::wallet_generation(&wallet_manager, &wallet_id),
     );
     let live_proof = dpp::prelude::AssetLockProof::Chain(chain_proof(78, out_point));
     manager

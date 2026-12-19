@@ -706,6 +706,68 @@ async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
     assert_eq!(retained[0].attempts, MAX_REDRIVE_ATTEMPTS + 1);
 }
 
+async fn assert_retained_after_fee_change(
+    path: &std::path::Path,
+    id: SubwalletId,
+    st: &StateTransition,
+) {
+    let store = Arc::new(RwLock::new(restarted_store(path, id)));
+    let saved = store.read().await.pending_redrives(id).unwrap();
+    assert_eq!(saved.len(), 1);
+    let context = saved[0].spend_context.unwrap();
+    let changed = if context.operation_version == 16 {
+        15
+    } else {
+        16
+    };
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(changed).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(changed).unwrap();
+    let handle = Arc::new(sdk.clone());
+    let original = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(context.operation_version).unwrap())
+        .build()
+        .unwrap();
+    assert!(
+        recovery_context_holds(
+            &Arc::new(original),
+            &context,
+            saved[0].nullifiers.len(),
+            saved[0].st_bytes.len()
+        ),
+        "{context:?}"
+    );
+    let recorded = [saved[0].anchor].into_iter().collect();
+    redrive_pending_spends(&handle, &store, id, &recorded, &CancellationToken::new()).await;
+    let request = st.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+    assert_eq!(store.read().await.pending_redrives(id).unwrap(), saved);
+
+    // Only creations require a quote for legacy records. Older transfers
+    // retain their existing recovery behavior.
+    if matches!(context.fee_kind, ShieldedFeeKind::Base) {
+        return;
+    }
+    let legacy = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+    let unpriced = PendingRedrive {
+        spend_context: None,
+        ..saved[0].clone()
+    };
+    legacy
+        .write()
+        .await
+        .arm_redrive(id, unpriced.clone())
+        .unwrap();
+    redrive_pending_spends(&handle, &legacy, id, &recorded, &CancellationToken::new()).await;
+    assert_eq!(sdk.mock().request_count(&request).await, 0);
+    assert_eq!(
+        legacy.read().await.pending_redrives(id).unwrap(),
+        vec![unpriced]
+    );
+}
+
 #[tokio::test]
 async fn should_save_a_private_payment_durably_before_its_broadcast() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -733,7 +795,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
         let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
         store.write().await.save_note(id, &note).unwrap();
         let (selected, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
                 .await
                 .unwrap();
         if save_fails {
@@ -771,7 +833,8 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 }),
                 selected_notes: &selected,
                 reservation,
-                state_transition: transition,
+                spend_context: test_document_context(&transition),
+                state_transition: transition.clone(),
                 anchor: [7; 32],
                 anchor_height: 0,
                 private_contact: Some(payment),
@@ -819,6 +882,8 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
             );
             assert!(broadcast.load(Ordering::SeqCst));
             assert_eq!(unspent, 0);
+            drop(store);
+            assert_retained_after_fee_change(&path, id, &transition).await;
         }
     }
 }
@@ -842,7 +907,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
     let note = fixtures::note([1; 32], [0x5E; 32], 1_000_000_000_000, vec![]);
     store.write().await.save_note(id, &note).unwrap();
     let (selected, _, _, reservation) =
-        reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+        reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
             .await
             .unwrap();
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
@@ -873,6 +938,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
             }),
             selected_notes: &selected,
             reservation,
+            spend_context: test_document_context(&transition),
             state_transition: transition,
             anchor: [7; 32],
             anchor_height: 0,
@@ -930,7 +996,7 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
         ));
         store.write().await.save_note(id, &note).unwrap();
         let (_, _, _, stale) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
                 .await
                 .unwrap();
         let mut held = store.write().await;
@@ -1049,7 +1115,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
         let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
         store.write().await.save_note(id, &note).unwrap();
         let (selected, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
                 .await
                 .unwrap();
         let started = PaymentStarted::default();
@@ -1206,6 +1272,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
         0,
         identifier(0x44),
         "privateContactRequest",
+        None,
         vec![BinaryData::new(vec![1; 589])],
         PrivateDocumentPurpose::Entry,
         &started,
@@ -1252,7 +1319,7 @@ async fn should_release_a_dropped_reservation_once_the_store_frees() {
     let unspent = || async { store.read().await.get_unspent_notes(id).unwrap().len() };
 
     let (_, _, _, reservation) =
-        reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+        reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
             .await
             .unwrap();
     assert_eq!(unspent().await, 0);
@@ -1267,9 +1334,10 @@ async fn should_release_a_dropped_reservation_once_the_store_frees() {
     }
     assert_eq!(unspent().await, 1);
 
-    let (_, _, _, mut kept) = reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
-        .await
-        .unwrap();
+    let (_, _, _, mut kept) =
+        reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
+            .await
+            .unwrap();
     kept.hand_over();
     drop(kept);
     assert_eq!(unspent().await, 0);
@@ -1385,6 +1453,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
             0,
             identifier(0x44),
             "privateContactRequest",
+            None,
             vec![BinaryData::new(vec![1; 589])],
             PrivateDocumentPurpose::Entry,
             &started,
@@ -1763,13 +1832,20 @@ impl SpendPath {
         id: SubwalletId,
     ) -> Result<(), SpendFailure> {
         let transition = self.transition();
-        let fee = ShieldedFeeKind::Base
+        let fee_kind = match self {
+            Self::Shared => ShieldedFeeKind::Base,
+            Self::IdentityCreate => ShieldedFeeKind::IdentityCreate { num_keys: 0 },
+        };
+        let fee = fee_kind
             .compute(spend.notes.len().max(SPEND_MIN_ACTIONS), sdk.version())
             .unwrap();
+        let tx_len = transition.serialize_to_bytes().unwrap().len();
+        let fee = with_archive(fee, tx_len, sdk.version()).unwrap();
         let dispatch_check = DispatchCheck {
+            tx_len,
             sdk,
             platform_version: sdk.version(),
-            fee_kind: ShieldedFeeKind::Base,
+            fee_kind,
             note_count: spend.notes.len(),
             selected_fee: fee,
             built_fee: fee,
@@ -1804,6 +1880,8 @@ impl SpendPath {
                 &transition,
                 Identifier::from(CREATED_IDENTITY),
                 BTreeMap::new(),
+                fee,
+                sdk.version(),
             )
             .await
             .map(|_| ()),
@@ -1887,7 +1965,7 @@ impl ReservedSpend {
         let store = Arc::new(RwLock::new(fixtures::open_store(path)));
         store.write().await.save_note(id, &spend_note()).unwrap();
         let (notes, _, _, reservation) =
-            reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
+            reserve_notes_covering(&store, id, 1, 2, ShieldedFeeKind::Base, sdk.version())
                 .await
                 .unwrap();
         let entry = pending_entry(activity_id);
@@ -2160,6 +2238,7 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
         );
         drop(store);
 
+        assert_retained_after_fee_change(&path, id, &transition).await;
         let restarted = Arc::new(RwLock::new(restarted_store(&path, id)));
         {
             let store = restarted.read().await;
@@ -2171,14 +2250,20 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
             assert_eq!(saved.len(), 1, "{spend_path:?}");
             assert_eq!(
                 saved[0].spend_context.map(|context| context.planned_fee),
-                match spend_path {
-                    SpendPath::Shared => Some(
-                        ShieldedFeeKind::Base
-                            .compute(SPEND_MIN_ACTIONS, sdk_handle.version())
-                            .unwrap()
-                    ),
-                    SpendPath::IdentityCreate => None,
-                }
+                Some(
+                    with_archive(
+                        match spend_path {
+                            SpendPath::Shared => ShieldedFeeKind::Base,
+                            SpendPath::IdentityCreate =>
+                                ShieldedFeeKind::IdentityCreate { num_keys: 0 },
+                        }
+                        .compute(SPEND_MIN_ACTIONS, sdk_handle.version())
+                        .unwrap(),
+                        saved[0].st_bytes.len(),
+                        sdk_handle.version()
+                    )
+                    .unwrap()
+                )
             );
             assert_eq!(
                 saved[0].st_bytes,
@@ -2890,8 +2975,9 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
     let path = dir.path().join("tree.sqlite");
     let mut spend = ReservedSpend::at(&path, id, activity_id).await;
     let transition = identity_create_spending(&spend.notes);
+    let sdk = fixtures::mock_sdk();
     broadcast_identity_create_with_redrive(
-        &fixtures::mock_sdk(),
+        &sdk,
         &spend.store,
         id,
         &spend.entry,
@@ -2902,6 +2988,10 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
         &transition,
         Identifier::from(CREATED_IDENTITY),
         BTreeMap::new(),
+        ShieldedFeeKind::IdentityCreate { num_keys: 0 }
+            .compute(SPEND_MIN_ACTIONS, sdk.version())
+            .unwrap(),
+        sdk.version(),
     )
     .await
     .unwrap_err();

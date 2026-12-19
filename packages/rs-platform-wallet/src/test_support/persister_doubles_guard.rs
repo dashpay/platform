@@ -167,8 +167,8 @@ const ALLOWED: &[(&str, usize, &str)] = &[
     ),
     (
         "src/wallet/persister/tests.rs",
-        21,
-        "the flush races of the wallet persister's own tests",
+        23,
+        "the flush races of the wallet persister's own tests, and recipient assignments a backend refuses before or after committing its buffer",
     ),
     (
         "src/wallet/platform_addresses/lock_order_tests.rs",

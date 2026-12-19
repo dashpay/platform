@@ -31,7 +31,7 @@ internal object WalletDrainNative {
 
     /**
      * Run the drain under the 16-byte [operationId] the caller already
-     * stored (bridges `platform_wallet_manager_shielded_fund_from_wallet_drain`).
+     * stored (bridges `platform_wallet_manager_shielded_fund_from_wallet_drain_v2`).
      * [coreSignerHandle] is the manager's `MnemonicResolverHandle`.
      *
      * Returns the outcome AND the error beside it in one packed array,
@@ -44,19 +44,19 @@ internal object WalletDrainNative {
      * the outpoint. Throws only for an argument that could not be read,
      * before any wallet code runs.
      *
-     * `V3` names this layout and argument list: a native library that packs
-     * the earlier 50-byte header, or takes no [minimumLockDuffs], exports no
-     * `fundFromWalletDrainV3`, so pairing this SDK with it fails at link time,
+     * V4 takes both [minimumLockDuffs] and [minimumRecipientCredits]. Older libraries export no
+     * `fundFromWalletDrainV4`, so pairing this SDK with it fails at link time,
      * before any funds move, instead of running the drain with misread
      * arguments or decoding its outcome wrongly.
      */
-    external fun fundFromWalletDrainV3(
+    external fun fundFromWalletDrainV4(
         managerHandle: Long,
         walletId: ByteArray,
         operationId: ByteArray,
         accountIndex: Int,
         recipientRaw43: ByteArray,
         minimumLockDuffs: Long,
+        minimumRecipientCredits: Long,
         coreSignerHandle: Long,
     ): ByteArray
 
@@ -64,7 +64,7 @@ internal object WalletDrainNative {
      * Read one operation by its id (bridges
      * `platform_wallet_manager_shielded_wallet_drain_status`). Throws when
      * the read fails; otherwise returns the outcome packed as
-     * [fundFromWalletDrainV3] does, with no error. `V2` names the outcome
+     * [fundFromWalletDrainV4] does, with no error. `V2` names the outcome
      * layout, as for the drain.
      */
     external fun statusV2(managerHandle: Long, walletId: ByteArray, operationId: ByteArray): ByteArray

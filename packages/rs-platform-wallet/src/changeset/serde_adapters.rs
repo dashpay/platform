@@ -45,6 +45,71 @@ pub mod private_shielded_addresses {
     }
 }
 
+/// Adapter for a DashPay contact request through a key exchange (`PrivateContactRequestV2`,
+/// which derives no serde): its fields, the roots and the shielded address as byte strings,
+/// their lengths checked on the way back.
+pub mod private_contact_request_v2 {
+    use super::*;
+    use dash_sdk::platform::dashpay::{
+        PrivateContactRequestV2, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS,
+    };
+    use serde::de::Error as _;
+
+    #[derive(Serialize, Deserialize)]
+    struct Fields {
+        account_reference: u32,
+        address_roots: Vec<[u8; 32]>,
+        account_label: Option<String>,
+        auto_accept_proof: Option<Vec<u8>>,
+        shielded_address: Option<Vec<u8>>,
+    }
+
+    pub fn serialize<S: Serializer>(
+        request: &PrivateContactRequestV2,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Fields {
+            account_reference: request.account_reference,
+            address_roots: request.address_roots.to_vec(),
+            account_label: request.account_label.clone(),
+            auto_accept_proof: request.auto_accept_proof.clone(),
+            shielded_address: request.shielded_address.map(|address| address.to_vec()),
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PrivateContactRequestV2, D::Error> {
+        let fields = Fields::deserialize(deserializer)?;
+        let roots = fields.address_roots.len();
+        let address_roots = fields.address_roots.try_into().map_err(|_| {
+            D::Error::custom(format!(
+                "a contact request through a key exchange carries \
+                 {PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS} address roots, not {roots}"
+            ))
+        })?;
+        let shielded_address = fields
+            .shielded_address
+            .map(|address| {
+                <[u8; 43]>::try_from(address.as_slice()).map_err(|_| {
+                    D::Error::custom(format!(
+                        "a shielded address is 43 bytes, not {}",
+                        address.len()
+                    ))
+                })
+            })
+            .transpose()?;
+        Ok(PrivateContactRequestV2 {
+            account_reference: fields.account_reference,
+            address_roots,
+            account_label: fields.account_label,
+            auto_accept_proof: fields.auto_accept_proof,
+            shielded_address,
+        })
+    }
+}
+
 /// Adapter for `AssetLockFundingType` (upstream has no serde derive).
 pub mod asset_lock_funding_type {
     use super::*;
@@ -194,26 +259,23 @@ mod optional_asset_lock_proof_tests {
             },
             dpp::bincode::config::standard(),
         )
-        .expect("encode");
+        .unwrap();
         let (decoded, _): (Carrier, _) =
             dpp::bincode::serde::decode_from_slice(&encoded, dpp::bincode::config::standard())
-                .expect("exact payload decodes");
+                .unwrap();
         assert_eq!(decoded.proof, chain_proof());
 
         let proof_bytes =
             dpp::bincode::encode_to_vec(chain_proof().unwrap(), dpp::bincode::config::standard())
-                .expect("proof bytes");
+                .unwrap();
         let mut padded = proof_bytes;
         padded.push(0xAA);
         let tampered =
             dpp::bincode::serde::encode_to_vec(&(Some(padded),), dpp::bincode::config::standard())
-                .expect("encode tampered carrier");
+                .unwrap();
         let result: Result<(Carrier, _), _> =
             dpp::bincode::serde::decode_from_slice(&tampered, dpp::bincode::config::standard());
-        assert!(
-            result.is_err(),
-            "a proof blob with trailing bytes must be rejected"
-        );
+        assert!(result.is_err());
     }
 }
 

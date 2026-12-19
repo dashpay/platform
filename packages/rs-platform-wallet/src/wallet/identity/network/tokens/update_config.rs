@@ -3,6 +3,7 @@
 //! config. Group-gateable. The variant enum stays open-ended so this
 //! entry point doesn't have to grow a new method per setting.
 
+use crate::WalletResult;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,6 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
-use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
@@ -185,9 +185,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk
+        let result = self
+            .core
+            .sdk
             .token_update_contract_token_configuration_with_metadata(builder, signing_key, signer)
-            .await
+            .await;
+        self.refresh_balance_after_operation(&identity_id, result.is_ok())
+            .await;
+        result
     }
 
     /// Update config with an external signer.
@@ -201,8 +206,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::ConfigUpdateResult, PlatformWalletError>
-    {
+    ) -> WalletResult<dash_sdk::platform::tokens::transitions::ConfigUpdateResult> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signer = &SigningAttempts::new(signer);
         let (data_contract, config_change, public_note, group_info) =
@@ -252,7 +256,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<TokenConfigUpdateOutcome, PlatformWalletError> {
+    ) -> WalletResult<TokenConfigUpdateOutcome> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let minimum_version = data_contract.version().saturating_add(1);
         let signer = &SigningAttempts::new(signer);
@@ -299,7 +303,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             CONFIG_UPDATE_REFRESH_DELAY,
             || {
                 DataContractWithSerialization::fetch_with_metadata(
-                    &self.sdk,
+                    &self.core.sdk,
                     token_contract_id,
                     None,
                 )
@@ -308,7 +312,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         .await;
         Ok(match refreshed {
             Ok((contract, serialization)) => {
-                if let Some(provider) = self.sdk.context_provider() {
+                if let Some(provider) = self.core.sdk.context_provider() {
                     provider.register_data_contract(Arc::new(contract.clone()));
                 }
                 TokenConfigUpdateOutcome::Applied {
@@ -432,7 +436,7 @@ mod tests {
             }
         })
         .await
-        .expect("the retry succeeds");
+        .unwrap();
         assert_eq!(fetched.0.version(), 3);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }

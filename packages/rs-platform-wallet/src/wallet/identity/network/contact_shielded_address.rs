@@ -5,6 +5,7 @@ use super::identity_handle::IdentityWallet;
 #[cfg(feature = "shielded")]
 use super::identity_handle::{identity_auth_derivation_path_for_type, MASTER_KEY_INDEX};
 use crate::broadcaster::TransactionBroadcaster;
+#[cfg(feature = "shielded")]
 use crate::error::PlatformWalletError;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::ManagedIdentity;
@@ -14,6 +15,7 @@ use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::shielded::shielded_identity_account_index;
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::tips::carries_master_key;
+use crate::WalletResult;
 #[cfg(feature = "shielded")]
 use dash_sdk::platform::dashpay::dashpay_contact_requests_carry_shielded_address;
 #[cfg(feature = "shielded")]
@@ -74,7 +76,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         to_user_id: &Identifier,
         account_reference: u32,
         crypto: &C,
-    ) -> Result<Option<ContactShieldedAddress>, PlatformWalletError>
+    ) -> WalletResult<Option<ContactShieldedAddress>>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -94,13 +96,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         #[cfg(feature = "shielded")]
         {
             let held = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self.core.wallet_manager.read().await;
                 let Some((held, _)) = self.held_identity_account(&wm, owner_id) else {
                     return Ok(None);
                 };
                 held
             };
             if self
+                .operations
                 .contact_shielded_addresses
                 .account_keys(held.account)
                 .await
@@ -115,7 +118,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 return Ok(None);
             };
             {
-                let wm = self.wallet_manager.read().await;
+                let wm = self.core.wallet_manager.read().await;
                 if self
                     .proved_identity(&wm, owner_id, held, &master_key_hash)
                     .is_none()
@@ -135,6 +138,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // derivation key for a final binding check before dispatch. Do not hold a read lock
             // across another read: a queued writer can deadlock it.
             let Some(keys) = self
+                .operations
                 .contact_shielded_addresses
                 .account_keys(held.account)
                 .await
@@ -146,7 +150,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 return Ok(None);
             };
             let others = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self.core.wallet_manager.read().await;
                 let Some(managed) = self.proved_identity(&wm, owner_id, held, &master_key_hash)
                 else {
                     return Ok(None);
@@ -182,7 +186,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) async fn check_contact_shielded_address(
         &self,
         address: &ContactShieldedAddress,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         #[cfg(not(feature = "shielded"))]
         {
             let _ = address;
@@ -194,6 +198,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 return Ok(());
             };
             let still_bound = self
+                .operations
                 .contact_shielded_addresses
                 .account_keys(derived_from.account)
                 .await
@@ -218,9 +223,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         owner_id: &Identifier,
     ) -> Option<(IdentityShieldedAccount, &'a ManagedIdentity)> {
         let Some(managed) = wm
-            .get_wallet_info(&self.wallet_id)
+            .get_wallet_info(&self.core.wallet_id)
             .and_then(|info| info.identity_manager.managed_identity(owner_id))
-            .filter(|identity| identity.wallet_id == Some(self.wallet_id))
+            .filter(|identity| identity.wallet_id == Some(self.core.wallet_id))
         else {
             without_address(owner_id, "the wallet does not hold the identity");
             return None;
@@ -274,7 +279,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: ContactCryptoProvider + Sync,
     {
         let derived = match identity_auth_derivation_path_for_type(
-            self.sdk.network,
+            self.core.sdk.network,
             KeyDerivationType::ECDSA,
             slot,
             MASTER_KEY_INDEX,
@@ -297,8 +302,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     #[cfg(feature = "shielded")]
-    async fn contact_requests_carry_shielded_address(&self) -> Result<bool, PlatformWalletError> {
-        let contract = DataContract::fetch(&self.sdk, SystemDataContract::Dashpay.id())
+    async fn contact_requests_carry_shielded_address(&self) -> WalletResult<bool> {
+        let contract = DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
             .await?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(

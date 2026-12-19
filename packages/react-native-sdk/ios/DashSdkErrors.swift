@@ -1,0 +1,121 @@
+import Foundation
+
+/// `createWallet` created a wallet, could not store its mnemonic, and could
+/// not remove the wallet again either. Reported as the storage error, with
+/// the removal's failure added to its message: the wallet may remain on the
+/// device without its mnemonic.
+struct DashSdkWalletRemovalFailed: Error {
+    let storageError: Error
+    let removalError: Error
+}
+
+/// Builds the rejection every promise of the module uses: code
+/// `DASH_SDK_ERROR` and an `NSError` whose `userInfo` holds the fields of
+/// `DashSdkErrorInfo` in `src/types.ts`.
+///
+/// The fields are read off the SDK error unchanged: the Rust result code from
+/// the error's `resultCode`, the consensus verdict from its `consensusError`,
+/// the delivery and the retry from its own classification, and the message
+/// from its description. Nothing is mapped or defaulted here.
+enum DashSdkErrors {
+    /// `NATIVE_ERROR_CODE` in `src/errors.ts`.
+    static let rejectionCode = "DASH_SDK_ERROR"
+
+    static func reject(_ error: Error, with reject: DashSdkReject) {
+        let info = fields(of: error)
+        let message = (info["message"] as? String) ?? String(describing: error)
+        reject(
+            rejectionCode,
+            message,
+            NSError(domain: "DashSdk", code: 0, userInfo: info)
+        )
+    }
+
+    /// The `DashSdkErrorInfo` fields of `error`.
+    static func fields(of error: Error) -> [String: Any] {
+        switch error {
+        case let error as DashSdkWalletRemovalFailed:
+            var info = fields(of: error.storageError)
+            let stored = (info["message"] as? String) ?? String(describing: error.storageError)
+            let removal = (fields(of: error.removalError)["message"] as? String)
+                ?? String(describing: error.removalError)
+            info["message"] = "\(stored). The wallet could not be removed again and may remain "
+                + "without its mnemonic: \(removal)"
+            return info
+        case let error as PlatformWalletError:
+            return info(
+                domain: "wallet",
+                code: NSNumber(value: error.resultCode.rawValue),
+                consensus: error.consensusError,
+                delivery: delivery(error.delivery),
+                retryable: error.isRetryable,
+                message: error.localizedDescription
+            )
+        case let error as SDKError:
+            // `SDKError` carries no retry or delivery classification.
+            return info(
+                domain: "sdk",
+                code: error.resultCode.map { NSNumber(value: $0) },
+                consensus: error.consensusError,
+                delivery: nil,
+                retryable: false,
+                message: error.localizedDescription
+            )
+        case let error as WalletStorageError:
+            return info(
+                domain: "keystore", code: nil, consensus: nil, delivery: nil, retryable: false,
+                message: error.localizedDescription)
+        case let error as KeychainSigner.Error:
+            return info(
+                domain: "keystore", code: nil, consensus: nil, delivery: nil, retryable: false,
+                message: error.localizedDescription)
+        case let error as DashSdkBridgeError:
+            return info(
+                domain: "bridge", code: nil, consensus: nil, delivery: nil, retryable: false,
+                message: error.message)
+        default:
+            return info(
+                domain: "bridge", code: nil, consensus: nil, delivery: nil, retryable: false,
+                message: error.localizedDescription)
+        }
+    }
+
+    private static func delivery(_ delivery: PlatformPaymentDelivery?) -> String? {
+        switch delivery {
+        case nil: return nil
+        case .notSent?: return "notSent"
+        case .maybeSent?: return "maybeSent"
+        case .lockHeld?: return "lockHeld"
+        }
+    }
+
+    /// `ConsensusErrorKind`. The Swift SDK reads no verdict of a family it
+    /// does not name, so `unknown` never occurs here.
+    private static func consensusKind(_ kind: PlatformConsensusError.Kind) -> String {
+        switch kind {
+        case .basic: return "basic"
+        case .signature: return "signature"
+        case .fee: return "fee"
+        case .state: return "state"
+        }
+    }
+
+    private static func info(
+        domain: String,
+        code: NSNumber?,
+        consensus: PlatformConsensusError?,
+        delivery: String?,
+        retryable: Bool,
+        message: String
+    ) -> [String: Any] {
+        [
+            "domain": domain,
+            "code": code ?? NSNull(),
+            "consensusCode": consensus.map { NSNumber(value: $0.code) } ?? NSNull(),
+            "consensusKind": consensus.map { consensusKind($0.kind) } ?? NSNull(),
+            "delivery": delivery ?? NSNull(),
+            "retryable": retryable,
+            "message": message,
+        ]
+    }
+}
