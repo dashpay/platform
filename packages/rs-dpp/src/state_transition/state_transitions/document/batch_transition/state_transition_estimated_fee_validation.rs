@@ -63,8 +63,9 @@ impl BatchTransition {
     /// Measure the legacy envelope before signing. The key scheme and action counts
     /// determine the final signature and proof lengths, including their wire prefixes.
     pub fn legacy_archive_bytes(&self, key_type: KeyType) -> Result<ArchiveBytes, ProtocolError> {
-        let size = identity_entry_len(key_type)
-            .ok_or_else(|| ProtocolError::InvalidSigningKeyTypeError(format!("{key_type:?}")))?;
+        let size = identity_entry_len(key_type).ok_or_else(|| {
+            ProtocolError::NotSupported(format!("unsupported signing key type {key_type:?}"))
+        })?;
         let mut batch = self.clone();
         batch.set_signature(vec![0; size].into());
         let mut transition = StateTransition::Batch(batch);
