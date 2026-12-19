@@ -16,6 +16,7 @@ use crate::execution::validation::state_transition::tests::{
 };
 use crate::platform_types::event_execution_result::EventExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
+use crate::test::helpers::contract_groups::{register_group, single_owner_info};
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use dpp::consensus::signature::SignatureError;
 use dpp::consensus::state::state_error::StateError;
@@ -106,14 +107,37 @@ impl Fixture {
     }
 
     fn limited(balance: u64, budget: Option<u64>, expiry: Option<u64>) -> Self {
+        Self::with_key(balance, budget, expiry, None)
+    }
+
+    fn with_key(
+        balance: u64,
+        budget: Option<u64>,
+        expiry: Option<u64>,
+        group: Option<Identifier>,
+    ) -> Self {
         let mut platform = TestPlatformBuilder::new()
             .with_latest_protocol_version()
             .build_with_mock_rpc()
             .set_genesis_state();
         let (mut identity, signer, key) = setup_identity_without_adding_it(721, balance);
-        if budget.is_some() || expiry.is_some() {
-            identity.add_public_key(key.clone().with_limits(budget, expiry));
+        let mut stored = key.clone();
+        if let Some(id) = group {
+            register_group(
+                &platform,
+                id,
+                &single_owner_info(identity.id(), None, None),
+                PlatformVersion::latest(),
+            );
+            let IdentityPublicKey::V0(ref mut inner) = stored else {
+                panic!()
+            };
+            inner.contract_bounds = Some(ContractBounds::ContractGroup { id });
         }
+        if budget.is_some() || expiry.is_some() {
+            stored = stored.with_limits(budget, expiry);
+        }
+        identity.add_public_key(stored);
         platform
             .drive
             .add_new_identity(
