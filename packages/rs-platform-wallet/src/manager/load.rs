@@ -97,8 +97,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         self.load_tracked_masternodes_from_persistence();
 
-        let persister_dyn: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
-
         // Track every wallet successfully inserted into
         // `wallet_manager` and `self.wallets` during this call so the
         // batch is transactional: if any later iteration fails (id
@@ -194,10 +192,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 core_balance.locked(),
             );
             let mut platform_info = PlatformWalletInfo {
-                observed_input_conflicts: Default::default(),
-                finalized_spends: Default::default(),
-                core_wallet: wallet_info,
-                generation: Arc::clone(&generation),
                 identity_manager: {
                     if !self
                         .persister
@@ -218,11 +212,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     identity_manager
                 },
                 tracked_asset_locks,
-                dpns_name_states: std::collections::BTreeMap::new(),
                 dashpay_backfill,
-                rewind_barrier: Default::default(),
-                tracked_collaterals: Default::default(),
                 funding_issuance_floors,
+                ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
             let mut load_locks = replay_locks;
             load_locks.extend(platform_info.lock_known_masternode_collaterals(
@@ -363,9 +355,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
             inserted_in_manager.push(wallet_id);
 
-            let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(Arc::clone(
-                &self.spv_manager,
-            )));
+            let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation));
 
             // Replay accounting before returning sends to SPV's rebroadcast timer, or another
             // transaction could spend the same inputs. Registration is idempotent per txid. Do
@@ -373,23 +363,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             if !unconfirmed_outgoing_txs.is_empty() {
                 pending_resends.push((
                     wallet_id,
-                    Arc::clone(&generation),
-                    Arc::clone(&broadcaster),
+                    generation,
+                    Arc::clone(&platform_wallet.core().broadcaster),
                     unconfirmed_outgoing_txs,
                 ));
             }
-
-            let platform_wallet = PlatformWallet::new(
-                Arc::clone(&self.sdk),
-                wallet_id,
-                Arc::clone(&self.wallet_manager),
-                generation,
-                Arc::clone(&self.lock_notify),
-                Arc::clone(&persister_dyn),
-                broadcaster,
-                Arc::clone(&self.sync_fault),
-                Arc::clone(&self.durable_cursors),
-            );
 
             if let Some(persisted) = platform_addresses.remove(&wallet_id) {
                 if let Err(e) = platform_wallet

@@ -1,40 +1,31 @@
-use crate::test_support::prelude::*;
-
 use crate::changeset::SHIELDED_RECIPIENT_SIZE;
 use crate::wallet::core::WalletGeneration;
-
+use crate::{test_support::prelude::*, WalletResult};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-
 use dpp::{
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
     prelude::AssetLockProof,
 };
-
 use key_wallet::bip32::DerivationPath;
-
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Mutex,
 };
 
 use async_trait::async_trait;
-
 use dashcore::{
     bls_sig_utils::BLSSignature, ephemerealdata::chain_lock::ChainLock, prelude::CoreBlockHeight,
     BlockHash, OutPoint, Transaction, TxIn, Txid,
 };
-
 use key_wallet::{
     account::{account_collection::AccountCollection, Account},
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
     transaction_checking::TransactionType,
     wallet::{managed_wallet_info::ManagedWalletInfo, Wallet},
 };
-
 use tokio::sync::{Notify, RwLock};
 
 use super::{BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT};
-
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
     broadcaster::{BroadcastError, TransactionBroadcaster},
@@ -46,7 +37,7 @@ use crate::{
         manager::AssetLockManager,
         tracked::{AssetLockStatus, TrackedAssetLock},
     },
-    AssetLockFundingType,
+    AssetLockFundingType, PaymentDelivery,
 };
 
 /// Captures the exact transaction passed to the resumed `Built` branch.
@@ -246,6 +237,7 @@ async fn should_refuse_to_resume_through_a_manager_of_a_replaced_generation() {
         .is_empty());
     assert!(
         stale
+            .operations
             .resume_dispatch_claims
             .lock()
             .expect("claims mutex")
@@ -343,9 +335,9 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction: transaction.clone(),
@@ -446,9 +438,9 @@ async fn resume_built_lock_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -588,9 +580,9 @@ async fn topup_credit_output_path_rederives_after_restart() {
         PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(&restored_wallet, 0));
     let out_point = OutPoint::new(tx.txid(), 0);
     let lock = TrackedAssetLock {
+        identity_recipient: None,
         operation_id: None,
         shielded_recipient: None,
-        identity_recipient: None,
         minimum_recipient_credits: None,
         out_point,
         transaction: tx,
@@ -622,8 +614,8 @@ async fn topup_credit_output_path_rederives_after_restart() {
     let queued_writer = {
         use std::future::Future;
 
-        let wallet_manager = Arc::clone(&restored_manager.wallet_manager);
-        let guard = restored_manager.wallet_manager.read().await;
+        let wallet_manager = Arc::clone(&restored_manager.core.wallet_manager);
+        let guard = restored_manager.core.wallet_manager.read().await;
         let mut writer = Box::pin(async move {
             let _w = wallet_manager.write().await;
         });
@@ -656,7 +648,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
             },
         );
         {
-            let mut wm = restored_manager.wallet_manager.write().await;
+            let mut wm = restored_manager.core.wallet_manager.write().await;
             let tracked = wm
                 .info_mut(&wallet_id)
                 .tracked_asset_locks
@@ -668,7 +660,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
 
         let contend = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let writer = {
-            let wallet_manager = Arc::clone(&restored_manager.wallet_manager);
+            let wallet_manager = Arc::clone(&restored_manager.core.wallet_manager);
             let contend = Arc::clone(&contend);
             tokio::spawn(async move {
                 while contend.load(std::sync::atomic::Ordering::Relaxed) {
@@ -813,9 +805,9 @@ impl ConflictFixture {
         info.tracked_asset_locks.insert(
             self.out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point: self.out_point,
                 transaction: self.transaction.clone(),
@@ -864,7 +856,7 @@ impl ConflictFixture {
     }
 
     async fn remember_conflict(&self, spender: Txid, height: u32) {
-        let wm = self.manager.wallet_manager.read().await;
+        let wm = self.manager.core.wallet_manager.read().await;
         let info = wm.info(&self.wallet_id);
         info.observed_input_conflicts.lock().unwrap().insert(
             self.funded_input(),
@@ -873,7 +865,7 @@ impl ConflictFixture {
     }
 
     async fn evict_record(&self, txid: Txid) {
-        let mut wm = self.manager.wallet_manager.write().await;
+        let mut wm = self.manager.core.wallet_manager.write().await;
         let info = wm.info_mut(&self.wallet_id);
         info.core_wallet
             .accounts
@@ -1394,7 +1386,7 @@ async fn seeding_survives_a_pre_resume_promotion_eviction() {
         .file_record(record_for(spender, confirmed_at(1_234)))
         .await;
     {
-        let wm = fixture.manager.wallet_manager.read().await;
+        let wm = fixture.manager.core.wallet_manager.read().await;
         let info = wm.info(&fixture.wallet_id);
         super::seed_observed_input_conflicts(info);
     }
@@ -1737,6 +1729,7 @@ impl TrackedLockFixture {
 
     fn retry_deferred(&self) -> bool {
         self.manager
+            .operations
             .deferred_resumes
             .lock()
             .unwrap()
@@ -1799,9 +1792,9 @@ async fn tracked_lock_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -2155,6 +2148,86 @@ async fn should_stand_down_a_deferred_retry_when_the_row_was_replaced_meanwhile(
 }
 
 #[tokio::test(start_paused = true)]
+async fn should_end_funding_without_dispatch_if_teardown_queued_before_reconnect() {
+    for (status, reconnect) in [
+        (AssetLockStatus::Built, true),
+        (AssetLockStatus::Broadcast, true),
+        (AssetLockStatus::Built, false),
+    ] {
+        let broadcaster = Arc::new(if reconnect {
+            StartingUpBroadcaster::comes_up_after(2)
+        } else {
+            StartingUpBroadcaster::never_comes_up()
+        });
+        let fixture = tracked_lock_with(
+            mock_testnet(),
+            broadcaster.clone(),
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            status.clone(),
+        )
+        .await;
+        fixture
+            .manager
+            .core
+            .sdk
+            .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+            .unwrap();
+        let mut resume = Box::pin(fixture.manager.resume_asset_lock(&fixture.out_point, None));
+        assert!(futures::poll!(resume.as_mut()).is_pending());
+        let generation = fixture.manager.core.generation();
+        let binding = generation.payment_guard().await;
+        let mut removal = Box::pin(generation.teardown_guard());
+        assert!(futures::poll!(removal.as_mut()).is_pending());
+        let error = tokio::time::timeout(
+            BROADCAST_TRANSPORT_READY_WAIT + Duration::from_secs(1),
+            resume,
+        )
+        .await
+        .expect("reconnect does not wait on teardown")
+        .unwrap_err();
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::WalletRemovedBeforeSend(_)
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point)
+        );
+        assert_eq!(broadcaster.ready.load(Ordering::SeqCst), reconnect);
+        assert!(broadcaster.attempts().is_empty());
+        assert_eq!(fixture.status().await, Some(status));
+        assert!(!fixture.retry_deferred());
+        drop(binding);
+        drop(removal.await);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_dispatch_a_previous_registrations_lock_after_reconnecting() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(2));
+        let fixture = tracked_lock_at(broadcaster.clone(), status.clone()).await;
+        let mut resume = Box::pin(
+            fixture
+                .manager
+                .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(30))),
+        );
+        assert!(futures::poll!(resume.as_mut()).is_pending());
+        assert_eq!(broadcaster.readiness_budgets().len(), 1);
+        fixture
+            .wallet_manager
+            .write()
+            .await
+            .info_mut(&fixture.wallet_id)
+            .generation = Arc::default();
+        assert!(resume.await.is_err());
+        assert!(broadcaster.attempts().is_empty());
+        assert_eq!(fixture.status().await, Some(status));
+        assert!(!fixture.retry_deferred());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombstone() {
     let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
         TRANSPORT_COMES_UP_AFTER_POLLS,
@@ -2182,6 +2255,7 @@ async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombsto
     assert!(fixture.proof().await.is_none());
     assert!(fixture
         .manager
+        .operations
         .resume_dispatch_claims
         .lock()
         .unwrap()
@@ -2373,9 +2447,9 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -2458,9 +2532,9 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -2793,9 +2867,9 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -2877,9 +2951,9 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -3068,9 +3142,9 @@ async fn locally_final_resume_over_a_down_transport(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -3183,9 +3257,9 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,
@@ -3322,6 +3396,7 @@ impl SmallCoinRow {
             wm.info_mut(&wallet_id).tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     out_point,
                     transaction: transaction.clone(),
@@ -3332,7 +3407,6 @@ impl SmallCoinRow {
                     status,
                     proof: None,
                     shielded_recipient: None,
-                    identity_recipient: None,
                     minimum_recipient_credits: None,
                 },
             );
