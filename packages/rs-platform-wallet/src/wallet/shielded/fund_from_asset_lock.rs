@@ -42,6 +42,7 @@ use crate::wallet::asset_lock::orchestration::{
     FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
+use crate::wallet::shielded::NetworkShieldedCoordinator;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletError;
 
@@ -114,7 +115,7 @@ impl PlatformWallet {
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_fund_from_asset_lock<AS, P>(
         &self,
-        coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
         funding: AssetLockFunding,
         recipients: Vec<(OrchardAddress, Option<Credits>)>,
         asset_lock_signer: &AS,
@@ -190,7 +191,7 @@ impl PlatformWallet {
     #[allow(clippy::too_many_arguments)]
     async fn shielded_fund_from_asset_lock_inner<AS, P>(
         &self,
-        coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
         funding: AssetLockFunding,
         confirmed_recipient_minimum: Option<Credits>,
         recipients: Vec<(OrchardAddress, Option<Credits>)>,
@@ -792,7 +793,7 @@ impl PlatformWallet {
     #[cfg(feature = "shielded")]
     pub(super) async fn shield_funding_binding(
         &self,
-        coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<Option<u64>> {
         let _admission = self.admit_current_generation(coordinator).await?;
         let _config = self.shielded().config.lock().await;
@@ -811,7 +812,7 @@ impl PlatformWallet {
     #[cfg(feature = "shielded")]
     pub(super) async fn record_shield_from_asset_lock_activity(
         &self,
-        coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
         actions: &[dpp::shielded::SerializedAction],
         shield_amount: Credits,
         funding_binding: Option<u64>,
