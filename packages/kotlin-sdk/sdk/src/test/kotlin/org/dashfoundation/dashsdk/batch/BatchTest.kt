@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertEquals
@@ -96,9 +97,10 @@ class BatchTest {
     @Test
     fun should_not_treat_a_missing_record_as_proof_that_a_batch_was_never_sent() = runTest {
         try {
-            null.batchCall(BatchJson::resolved, recovering = true) { throw DashSDKException(1109, "unknown intent") }
+            null.batchCall(BatchJson::resolved, recovering = true) { throw DashSDKException(1111, "unknown intent") }
             error("Expected a lookup failure")
         } catch (e: BatchException) {
+            assertEquals(DashSdkError.PlatformWallet.PendingBatchNotFound::class, e.underlying::class)
             assertNull(e.error.intent)
             assertEquals(true, e.mayStillExecute)
         }
@@ -110,11 +112,12 @@ class BatchTest {
         try {
             null.batchCall(BatchJson::resolved) { slot ->
                 slot[0] = envelope
-                throw DashSDKException(1111, "proof unavailable", null, PaymentDelivery.MAYBE_SENT)
+                throw DashSDKException(1113, "proof unavailable", null, PaymentDelivery.MAYBE_SENT)
             }
             error("Expected a recovery failure")
         } catch (e: BatchException) {
             assertEquals(true, e.mayStillExecute)
+            assertEquals(DashSdkError.PlatformWallet.PendingBatchResolution::class, e.underlying::class)
             assertEquals(envelope, e.errorJson)
             assertEquals(BatchJson.resolved(pending), e.error.intent)
         }

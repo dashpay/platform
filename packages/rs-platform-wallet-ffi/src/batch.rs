@@ -362,8 +362,8 @@ pub unsafe extern "C" fn platform_wallet_batch_resolve_pending(
     out_error_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_result_json);
-    check_ptr!(out_error_json);
     *out_result_json = ptr::null_mut();
+    check_ptr!(out_error_json);
     *out_error_json = ptr::null_mut();
     check_ptr!(identity_id);
     check_ptr!(intent_id);

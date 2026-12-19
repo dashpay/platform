@@ -1175,13 +1175,13 @@ pub enum PlatformWalletFFIResultCode {
     ErrorP2pqkhAddressStorageUnsupported = 107,
 
     /// The wallet has no durable pending-batch store.
-    ErrorPendingBatchStoreUnavailable = 108,
+    ErrorPendingBatchStoreUnavailable = 110,
     /// No stored batch matches this wallet, identity and intent.
-    ErrorPendingBatchNotFound = 109,
+    ErrorPendingBatchNotFound = 111,
     /// The store could not list the identity's pending batches.
-    ErrorPendingBatchLookup = 110,
+    ErrorPendingBatchLookup = 112,
     /// Proof lookup or nonce reconciliation failed, or the result could not be persisted.
-    ErrorPendingBatchResolution = 111,
+    ErrorPendingBatchResolution = 113,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every

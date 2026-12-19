@@ -1389,7 +1389,7 @@ class DashSdkErrorTest {
             DashSdkError.PlatformWallet.PendingBatchResolution::class,
         )
         expected.forEachIndexed { index, type ->
-            val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 108 + index, "batch")
+            val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 110 + index, "batch")
             assertEquals(type, DashSdkError.fromNative(native)::class)
         }
     }

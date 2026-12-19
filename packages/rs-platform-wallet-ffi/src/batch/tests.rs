@@ -653,6 +653,10 @@ fn should_sign_nothing_for_a_wallet_without_a_durable_store() {
             &mut error_json,
         )
     };
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
+    );
     assert!(
         unsafe { message(&result) }.contains("durable pending-batch store"),
         "{}",
@@ -957,10 +961,15 @@ fn should_guard_pending_batch_inputs_and_report_a_missing_store() {
             settle(handle, ptr::null(), id, &mut output, &mut error),
             settle(handle, id, ptr::null(), &mut output, &mut error),
             settle(handle, id, id, ptr::null_mut(), &mut error),
-            settle(handle, id, id, &mut output, ptr::null_mut()),
         ] {
             assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         }
+        output = ptr::dangling_mut();
+        assert_eq!(
+            settle(handle, id, id, &mut output, ptr::null_mut()).code,
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert!(output.is_null());
         for result in [
             list(handle, id, &mut output),
             settle(handle, id, id, &mut output, &mut error),
@@ -988,10 +997,10 @@ fn should_guard_pending_batch_inputs_and_report_a_missing_store() {
 #[test]
 fn should_pin_pending_batch_codes() {
     use PlatformWalletFFIResultCode::*;
-    assert_eq!(ErrorPendingBatchStoreUnavailable as i32, 108);
-    assert_eq!(ErrorPendingBatchNotFound as i32, 109);
-    assert_eq!(ErrorPendingBatchLookup as i32, 110);
-    assert_eq!(ErrorPendingBatchResolution as i32, 111);
+    assert_eq!(ErrorPendingBatchStoreUnavailable as i32, 110);
+    assert_eq!(ErrorPendingBatchNotFound as i32, 111);
+    assert_eq!(ErrorPendingBatchLookup as i32, 112);
+    assert_eq!(ErrorPendingBatchResolution as i32, 113);
     assert_eq!(
         lookup_error(PlatformWalletError::ShieldedStoreError(
             "read failed".into()

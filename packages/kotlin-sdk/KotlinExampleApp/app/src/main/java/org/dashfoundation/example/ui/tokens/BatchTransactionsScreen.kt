@@ -279,7 +279,7 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
 @Composable
 internal fun PendingBatchRow(record: BatchIntent, enabled: Boolean, onResolve: (String) -> Unit) {
     Text("Intent ${record.intentId}")
-    Text("First contract ${record.firstContract}")
+    record.firstContract?.let { Text("First contract $it") }
     record.heldNonces.orEmpty().forEach { Text("Held nonces ${it.first}–${it.last} · ${it.contractId}") }
     record.attempts.forEach { Text("${it.form} · ${it.id}") }
     Warning("The signed batch may still execute.")
