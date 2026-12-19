@@ -586,8 +586,7 @@ async fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() 
     .await
     .unwrap();
     let raw = pair(append_member(decode(&first).transition, next), &buyer).await;
-    let mut v = batch_version();
-    v.fee_version.batch_witness_byte_fee = 37;
+    let v = batch_version();
     let minimum = floor(&raw, &v);
     assert!(minimum > compute_shielded_verification_fee(2, &v).unwrap());
     set_balance(&platforms[0], &buyer, minimum - 1);

@@ -55,17 +55,6 @@ impl StateTransitionIdentityEstimatedFeeValidation for BatchTransition {
 }
 
 impl BatchTransition {
-    /// Processing for the declared witness, separate from the unscaled archive charge.
-    pub fn witness_processing_fee(
-        bytes: ArchiveBytes,
-        platform_version: &PlatformVersion,
-    ) -> Result<Credits, ProtocolError> {
-        bytes
-            .declared_witness_bytes
-            .checked_mul(platform_version.fee_version.batch_witness_byte_fee)
-            .ok_or(ProtocolError::Overflow("batch witness processing fee"))
-    }
-
     /// Generation 2 of the signer floor. A single item keeps its sponsorship exemption.
     /// For a longer batch the signer alone must fund a refusal, even if every item
     /// requests sponsorship. The envelope lengths belong to the entire signed batch.
@@ -84,8 +73,7 @@ impl BatchTransition {
         }
         let processing = self
             .calculate_min_required_fee(platform_version)?
-            .saturating_add(self.shielded_bundle_compute_fee(platform_version)?)
-            .saturating_add(Self::witness_processing_fee(bytes, platform_version)?);
+            .saturating_add(self.shielded_bundle_compute_fee(platform_version)?);
         let fees = self
             .fees_raised_by_the_chosen_increase(processing)
             .saturating_add(self.multiple_choice_proposal_fees(platform_version)?)

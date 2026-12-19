@@ -219,7 +219,6 @@ mod batch_transition_tests {
     fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() {
         let mut v = PlatformVersion::latest().clone();
         v.fee_version.batch_rewind_fee = 101;
-        v.fee_version.batch_witness_byte_fee = 3;
         let bytes = ArchiveBytes {
             tx_bytes: 200,
             declared_witness_bytes: 5191,
@@ -255,8 +254,7 @@ mod batch_transition_tests {
             .fee_version
             .state_transition_min_fees
             .document_batch_sub_transition
-            + 62_000_000
-            + 3 * 5191;
+            + 62_000_000;
         let required = raw + raw * 17 / 100 + 101 + archive_fee(bytes, &v).unwrap();
         for balance in [0, required - 1, required] {
             assert_eq!(

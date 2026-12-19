@@ -1482,7 +1482,7 @@ async fn should_charge_only_a_rewound_prefix_the_flat_fee_and_raise_it_once() {
 }
 
 #[tokio::test]
-async fn should_bill_the_witness_byte_charge_in_the_batchs_own_operations() {
+async fn should_bill_witness_bytes_only_at_the_unscaled_archive_rate() {
     let f = Fixture::funded(100_000_000_000, Some(100_000_000_000));
     for (first, second) in [(1, 1), (100_001, 1), (1, 100_001)] {
         let mut st = f
@@ -1495,16 +1495,16 @@ async fn should_bill_the_witness_byte_charge_in_the_batchs_own_operations() {
         let signed = sign(st, &f.signer, &f.key).await;
         let raw = RawStateTransition::split(&signed, None, &version()).unwrap();
         let mut v = version();
-        let expected_archive = archive_fee(
-            ArchiveBytes {
-                tx_bytes: raw.transaction.len() as u64,
-                declared_witness_bytes: 66,
-            },
-            &v,
-        )
-        .unwrap();
         let prices = [0, 13].map(|rate| {
-            v.fee_version.batch_witness_byte_fee = rate;
+            v.fee_version.archive.witness_credit_per_byte = rate;
+            let expected_archive = archive_fee(
+                ArchiveBytes {
+                    tx_bytes: raw.transaction.len() as u64,
+                    declared_witness_bytes: 66,
+                },
+                &v,
+            )
+            .unwrap();
             let tx = f.platform.drive.grove.start_transaction();
             let result = f
                 .run(
@@ -1527,9 +1527,9 @@ async fn should_bill_the_witness_byte_charge_in_the_batchs_own_operations() {
             let debit = fees.checked_total_fee().unwrap();
             assert_eq!(f.balance(&tx) as u64, 100_000_000_000 - debit);
             assert_eq!(f.budget(&tx), 100_000_000_000 - debit);
-            fees.processing_fee
+            debit
         });
-        assert_eq!(prices[1] - prices[0], 66 * 13 * 2);
+        assert_eq!(prices[1] - prices[0], 66 * 13);
     }
 }
 
