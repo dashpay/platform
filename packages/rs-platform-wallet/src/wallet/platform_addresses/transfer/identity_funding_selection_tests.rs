@@ -173,6 +173,47 @@ fn should_keep_the_archive_fee_only_of_the_witness_bytes_the_estimate_does_not_c
     }
 }
 
+/// P2PKH inputs, which the estimate counts with their witnesses, keep exactly the estimate,
+/// with or without an output, at any fee increase and for any number of inputs.
+#[test]
+fn should_keep_exactly_the_estimate_for_p2pkh_inputs_in_every_shape() {
+    let latest = LATEST_PLATFORM_VERSION;
+    let keys = new_identitys_keys();
+    let counted_archive =
+        identity_funding_counted_archive_for_inputs(&keys, latest.protocol_version).unwrap();
+    let key_types = BTreeMap::new();
+    for output in [None, Some((p2pkh(0xEE), DASH))] {
+        for user_fee_increase in [0, 2_000] {
+            let fee_for_inputs = identity_funding_fee_for_inputs(
+                &keys,
+                output.is_some(),
+                user_fee_increase,
+                latest.protocol_version,
+            )
+            .unwrap();
+            let create_size = identity_create_size_for_inputs(&keys, output, user_fee_increase);
+            for input_count in 1..=4u8 {
+                let candidates: AutoSelectCandidates =
+                    (1..=input_count).map(|byte| (p2pkh(byte), DASH)).collect();
+                let kept = identity_funding_fee_for_selection(
+                    &fee_for_inputs,
+                    &counted_archive,
+                    &create_size,
+                    &candidates,
+                    &key_types,
+                    latest.protocol_version,
+                )
+                .unwrap();
+                assert_eq!(
+                    kept(&candidates),
+                    fee_for_inputs(candidates.len()),
+                    "{input_count} inputs, output {output:?}, increase {user_fee_increase}"
+                );
+            }
+        }
+    }
+}
+
 /// Where the archive fee is charged, a `P2pqkh` address holding the identity's credits and the
 /// estimate for one input, but not the archive fee of the witness bytes the estimate does not
 /// count, is refused before anything is signed, while a P2PKH address holding as much is taken.

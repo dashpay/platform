@@ -161,3 +161,71 @@ impl StateTransitionAddressEstimatedFeeValidation for IdentityCreateFromAddresse
         amount
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use crate::identity::{KeyType, Purpose, SecurityLevel};
+    use platform_value::BinaryData;
+
+    fn key(id: u32, key_type: KeyType) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: BinaryData::new(vec![1; key_type.default_size()]),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// The estimate archives exactly the bytes [`IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys`]
+    /// reports, so a client reserving the archive fee of the bytes above them counts none twice.
+    #[test]
+    fn should_charge_the_archive_fee_of_exactly_the_transaction_bytes_it_reports() {
+        let latest = PlatformVersion::latest();
+        assert!(latest.dpp.methods.archive_fee.is_some());
+        let mut dearer = latest.clone();
+        dearer.fee_version.archive.transaction_credit_per_byte += 1;
+        let key_sets = [
+            vec![key(0, KeyType::ECDSA_SECP256K1)],
+            vec![key(0, KeyType::ML_DSA_65), key(1, KeyType::ML_DSA_65)],
+            vec![
+                key(0, KeyType::ML_DSA_65),
+                key(1, KeyType::BLS12_381),
+                key(2, KeyType::ECDSA_HASH160),
+            ],
+        ];
+        for keys in &key_sets {
+            for input_count in 1..=3 {
+                for has_output in [false, true] {
+                    for user_fee_increase in [0, 2_000] {
+                        let fee_at = |version: &PlatformVersion| {
+                            IdentityCreateFromAddressesTransition::estimated_fee_for_keys(
+                                keys,
+                                input_count,
+                                has_output,
+                                user_fee_increase,
+                                version,
+                            )
+                            .unwrap()
+                        };
+                        assert_eq!(
+                            fee_at(&dearer) - fee_at(latest),
+                            IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys(
+                                keys,
+                                input_count,
+                            )
+                            .unwrap(),
+                            "{keys:?} {input_count} inputs, output {has_output}, increase {user_fee_increase}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
