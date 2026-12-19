@@ -57,7 +57,16 @@ internal object BatchJson {
     // or any non-BatchException failure during or after submission means the
     // batch may have been signed and sent. Do not re-sign until resolved.
     fun failure(text: String?, message: String): BatchError {
-        val root = text?.let { json.parseToJsonElement(it).jsonObject } ?: return BatchError.SdkError(message)
+        if (text == null) return BatchError.SdkError(message)
+        return try {
+            decodeFailure(json.parseToJsonElement(text).jsonObject, message)
+        } catch (_: Exception) {
+            BatchError.UnreadableOutcome(message)
+        }
+    }
+
+    private fun decodeFailure(root: JsonObject, message: String): BatchError {
+        require("error" in root && "intent" in root)
         val intent = root.intent()
         val error = root.optional<JsonObject>("error")
         if (error == null) {
@@ -84,9 +93,16 @@ internal object BatchJson {
         }
     }
 
-    private fun JsonObject.intent(): BatchIntent? = optional<JsonObject>("intent")?.run {
+    fun pending(text: String): List<BatchIntent> =
+        json.parseToJsonElement(text).jsonArray.map { it.jsonObject.record() }
+
+    fun resolved(text: String): BatchIntent = json.parseToJsonElement(text).jsonObject.record()
+
+    private fun JsonObject.intent(): BatchIntent? = optional<JsonObject>("intent")?.record()
+
+    private fun JsonObject.record(): BatchIntent {
         val state = field<JsonObject>("state")
-        BatchIntent(
+        return BatchIntent(
             intentId = field("intent_id"),
             attempts = field("attempts"),
             state = when (state.kind) {
@@ -96,6 +112,7 @@ internal object BatchJson {
                 else -> BatchIntent.State.Other(state.kind.first, state)
             },
             identityId = optional("identity_id"),
+            firstContract = optional("first_contract"),
             nonces = optional("nonces"),
             heldNonces = optional("held_nonces"),
             consumedNonces = optional("consumed_nonces"),

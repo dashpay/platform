@@ -64,6 +64,29 @@ import org.junit.runner.RunWith
 class FfiSmokeTest {
 
     @Test
+    fun should_bind_pending_batch_exports_and_reject_invalid_ids_and_slots() {
+        NativeLoader.ensureLoaded()
+        val id = ByteArray(32)
+        val error = arrayOfNulls<String>(1)
+        assertEquals(1, assertThrows(DashSDKException::class.java) {
+            BatchNative.listPendingBatches(1L, ByteArray(31))
+        }.code)
+        assertEquals(1, assertThrows(DashSDKException::class.java) {
+            BatchNative.resolvePendingBatch(1L, id, ByteArray(33), error)
+        }.code)
+        assertEquals(1, assertThrows(DashSDKException::class.java) {
+            BatchNative.resolvePendingBatch(1L, id, id, emptyArray())
+        }.code)
+        assertEquals(DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND, assertThrows(DashSDKException::class.java) {
+            BatchNative.listPendingBatches(-1L, id)
+        }.code)
+        assertEquals(DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND, assertThrows(DashSDKException::class.java) {
+            BatchNative.resolvePendingBatch(-1L, id, id, error)
+        }.code)
+        assertNull(error.single())
+    }
+
+    @Test
     fun should_bind_batch_exports_and_reject_bad_inputs_before_signing() {
         NativeLoader.ensureLoaded()
         val error = arrayOfNulls<String>(1)

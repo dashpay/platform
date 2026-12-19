@@ -609,6 +609,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedKeyDerivation(..)
         | E::ShieldedNotBound
         | E::PendingBatchStoreUnavailable
+        | E::PendingBatchResolution(_)
         | E::ShieldedTooManyNotes { .. }
         | E::ShieldedProtocolVersionMismatch { .. }
         | E::TokenShieldedPoolDisabled { .. }
