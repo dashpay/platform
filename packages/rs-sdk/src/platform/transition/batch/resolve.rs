@@ -282,11 +282,11 @@ fn note(
 }
 
 /// The token transition a token item describes, or `None` for a document item.
-pub(super) fn token_transition(
-    item: BatchItemRequest,
-    group: Option<GroupStateTransitionInfoStatus>,
-) -> Option<TokenTransition> {
-    Some(match item {
+pub(super) fn token_transition(item: BatchItemRequest) -> Result<Option<TokenTransition>, Error> {
+    let group = item
+        .group_status()
+        .map_err(|message| Error::InvalidRequest(message.into()))?;
+    Ok(Some(match item {
         BatchItemRequest::TokenMint {
             contract_id,
             token_position,
@@ -435,8 +435,8 @@ pub(super) fn token_transition(
         | BatchItemRequest::DocumentDelete { .. }
         | BatchItemRequest::DocumentTransfer { .. }
         | BatchItemRequest::DocumentUpdatePrice { .. }
-        | BatchItemRequest::DocumentPurchase { .. } => return None,
-    })
+        | BatchItemRequest::DocumentPurchase { .. } => return Ok(None),
+    }))
 }
 
 fn random_entropy() -> Result<[u8; 32], Error> {
@@ -495,15 +495,11 @@ impl ResolvedBatch {
                 receipt: None,
             })));
         }
-        let groups = requests
-            .iter()
-            .enumerate()
-            .map(|(index, request)| {
-                request.group_status().map_err(|message| {
-                    Error::InvalidRequest(format!("batch item {index}: {message}"))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        for (index, request) in requests.iter().enumerate() {
+            request.group_status().map_err(|message| {
+                Error::InvalidRequest(format!("batch item {index}: {message}"))
+            })?;
+        }
         let contract_ids: BTreeSet<Identifier> = requests
             .iter()
             .flat_map(|item| [Some(item.contract_id()), item.payment_contract_id()])
@@ -524,7 +520,7 @@ impl ResolvedBatch {
         }
 
         let mut items = Vec::with_capacity(requests.len());
-        for (index, (request, group)) in requests.into_iter().zip(groups).enumerate() {
+        for (index, request) in requests.into_iter().enumerate() {
             let contract_id = request.contract_id();
             let contract = contracts.get(&contract_id).ok_or_else(|| {
                 Error::Generic(format!("batch item {index}: contract not fetched"))
@@ -686,7 +682,7 @@ impl ResolvedBatch {
                         Default::default(),
                     )
                 }
-                token => ResolvedItem::Token(token_transition(token, group).ok_or_else(|| {
+                token => ResolvedItem::Token(token_transition(token)?.ok_or_else(|| {
                     Error::Generic(format!("batch item {index} is not a token item"))
                 })?),
             });

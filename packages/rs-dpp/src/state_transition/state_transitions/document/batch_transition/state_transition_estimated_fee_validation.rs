@@ -17,7 +17,7 @@ use crate::state_transition::batch_transition::document_base_transition::v1::v1_
 use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
 use crate::state_transition::batch_transition::BatchTransition;
-use crate::state_transition::split_form::fill_proof_lengths;
+use crate::state_transition::split_form::{fill_proof_lengths, StateTransitionForm};
 use crate::state_transition::StateTransitionHasUserFeeIncrease;
 use crate::state_transition::{StateTransition, StateTransitionSingleSigned};
 use crate::state_transition::{
@@ -69,7 +69,7 @@ impl BatchTransition {
         let mut batch = self.clone();
         batch.set_signature(vec![0; size].into());
         let mut transition = StateTransition::Batch(batch);
-        fill_proof_lengths(&mut transition);
+        fill_proof_lengths(&mut transition, StateTransitionForm::Legacy);
         legacy_bytes(&transition)
     }
 

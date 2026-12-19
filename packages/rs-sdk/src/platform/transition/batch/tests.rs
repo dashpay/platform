@@ -1,4 +1,5 @@
 use super::*;
+use super::resolve::token_transition;
 use crate::internal_cache::IdentityContractPair;
 use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
@@ -53,6 +54,7 @@ use dpp::state_transition::batch_transition::token_mint_to_pool_transition::Toke
 use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
 use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransitionV0;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::batch_transition::TokenMintTransition;
 use dpp::state_transition::batch_transition::TokenUnshieldTransition;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::proof_result::{
@@ -507,6 +509,10 @@ async fn should_reject_a_group_confirmation_without_an_action_id_before_contract
             action_id: None,
         }),
     };
+    assert!(matches!(
+        token_transition(request.clone()),
+        Err(Error::InvalidRequest(message)) if message.contains("action")
+    ));
     let result = ResolvedBatch::resolve(&sdk(0).await, OWNER, vec![request]).await;
     assert!(
         matches!(result, Err(BatchError::Sdk(error)) if matches!(*error, Error::InvalidRequest(ref message) if message.contains("batch item 0") && message.contains("action")))
@@ -1776,8 +1782,6 @@ async fn should_send_no_fallback_the_caller_could_not_keep() {
 
 #[test]
 fn should_leave_the_public_note_off_a_group_co_sign() {
-    use super::resolve::token_transition;
-    use dpp::state_transition::batch_transition::TokenMintTransition;
     let mint = |group| BatchItemRequest::TokenMint {
         contract_id: CONTRACT,
         token_position: 0,
@@ -1786,11 +1790,7 @@ fn should_leave_the_public_note_off_a_group_co_sign() {
         public_note: Some("for the team".into()),
         group,
     };
-    let transition = |group| {
-        let item = mint(group);
-        let status = item.group_status().unwrap();
-        token_transition(item, status).unwrap()
-    };
+    let transition = |group| token_transition(mint(group)).unwrap().unwrap();
     let note = |group| match transition(group) {
         TokenTransition::Mint(TokenMintTransition::V0(mint)) => mint.public_note,
         other => panic!("{other:?}"),
