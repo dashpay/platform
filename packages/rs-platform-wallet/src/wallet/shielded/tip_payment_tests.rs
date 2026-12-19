@@ -2981,11 +2981,16 @@ async fn should_send_nothing_when_the_recipient_cannot_be_staged() {
             &(before.identity_id.to_buffer(), before.address),
         )
         .expect("confirmed before");
+    // The staged table still reads; only a write to it fails.
     let path = coordinator.store().read().await.path().to_path_buf();
     rusqlite::Connection::open(&path)
         .expect("open the store file")
-        .execute("DROP TABLE shielded_tip_staged_recipients", [])
-        .expect("drop the staged table");
+        .execute(
+            "CREATE TRIGGER refuse_stage BEFORE INSERT ON shielded_tip_staged_recipients \
+             BEGIN SELECT RAISE(ABORT, 'stage refused'); END",
+            [],
+        )
+        .expect("refuse every stage");
 
     let plan = [0xEE; 32];
     for plan in [None, Some(&plan)] {
@@ -3008,12 +3013,10 @@ async fn should_send_nothing_when_the_recipient_cannot_be_staged() {
             "{error:?}"
         );
         assert!(
-            !matches!(
-                error.dispatched_source(),
-                PlatformWalletError::ShieldedPlanChanged { .. }
-            ),
+            error.to_string().contains("stage tip recipient"),
             "refused at the stage, before the plan: {error:?}"
         );
+        assert_eq!(staged_on_file(&coordinator, &wallet, "a11ce").await, None);
         assert_eq!(
             on_file(&coordinator, &wallet, "a11ce").await,
             Some(before.clone())
