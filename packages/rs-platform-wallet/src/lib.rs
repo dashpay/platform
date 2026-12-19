@@ -26,7 +26,8 @@ pub mod wallet;
 pub mod spv_context_provider;
 
 pub use error::{
-    handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
+    handback_failure_payment_class, panicked_payment_class,
+    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
     ShieldedFreshSelection,
 };
 pub use events::{PlatformEventHandler, PlatformEventManager};
@@ -77,7 +78,6 @@ pub use masternode::{
     MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
-pub use wallet::identity::network::IdentityFundingInputs;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
     check_signing_key, contract_fee_claim_eligibility, contract_moderation_offer,
@@ -106,6 +106,7 @@ pub use wallet::identity::network::{
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
+pub use wallet::identity::network::{IdentityFundingInputs, PendingBatchRecoveryError};
 pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
     KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,
