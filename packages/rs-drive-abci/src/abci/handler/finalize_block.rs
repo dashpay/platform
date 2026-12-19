@@ -1869,7 +1869,7 @@ mod tests {
 
             let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 5).await;
             let budget = BlockProvingBudget {
-                time: Duration::from_millis(3),
+                before: Duration::from_millis(3),
                 ..BlockProvingBudget::NODE
             };
 
@@ -1910,7 +1910,7 @@ mod tests {
             let registered = registered_transfers(&platform, &alice, bob.identity.id(), 1).await;
             block.extend(registered);
             let budget = |milliseconds| BlockProvingBudget {
-                time: Duration::from_millis(milliseconds),
+                before: Duration::from_millis(milliseconds),
                 ..BlockProvingBudget::NODE
             };
             let clock = || stepping_clock(Instant::now(), Duration::from_millis(1));
@@ -2028,7 +2028,7 @@ mod tests {
                 pending,
                 2,
                 BlockProvingBudget {
-                    time: Duration::from_millis(2),
+                    after: Duration::from_millis(2),
                     ..BlockProvingBudget::NODE
                 },
                 stepping_clock(Instant::now(), Duration::from_millis(1)),
@@ -2121,7 +2121,7 @@ mod tests {
                 .collect::<Vec<_>>();
             block.push(transfer);
             let budget = |milliseconds| BlockProvingBudget {
-                time: Duration::from_millis(milliseconds),
+                before: Duration::from_millis(milliseconds),
                 ..BlockProvingBudget::NODE
             };
             let clock = || stepping_clock(Instant::now(), Duration::from_millis(1));

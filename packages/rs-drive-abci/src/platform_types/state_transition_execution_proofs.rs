@@ -61,17 +61,14 @@ pub const REGISTRATION_LIFETIME: Duration = Duration::from_secs(15 * 60);
 pub const PROOF_RETENTION_BLOCKS: u64 = 64;
 
 /// How long finding and proving the state before one block may take: hashing the block's
-/// transactions, decoding the registered ones and proving their keys. It bounds what
-/// registrations add to finalizing a block. Once it is spent, the rest of the block is not
-/// proved, in block order. It is read between two transactions, so the proof being made when
-/// it runs out is finished.
+/// transactions, decoding the registered ones and proving their keys. Once it is spent, the
+/// rest of the block is not proved, in block order. It is read between two transactions, so
+/// the proof being made when it runs out is finished.
 ///
-/// Proving the state after the block, for the transitions the first pass admitted, may take
-/// this long again. It has less to do, with nothing to hash or decode, so it ends in time
-/// unless the node reads more slowly after the commit than before it. A transition it does
-/// not reach gets no pair, and the proof made of the state before it is dropped. The two
-/// passes together add at most twice this to finalizing a block, and the proof each was making
-/// when its time ran out.
+/// It and [`AFTER_BLOCK_PROVING_TIME_BUDGET`] bound what registrations add to finalizing a
+/// block: at most the two together, and the proof each pass was making when its time ran out.
+/// Finalizing holds up the node's next block, so a node that spends them all every block is
+/// that much slower to start the next one.
 ///
 /// It is counted on this node's clock, which like the rest of the registry is outside
 /// consensus: it only decides which pairs the node makes. A transition counts whoever
@@ -80,10 +77,21 @@ pub const PROOF_RETENTION_BLOCKS: u64 = 64;
 /// its pair: see the module documentation.
 ///
 /// One proof of a credit transfer took 35 microseconds on a fast machine with a warm state of
-/// 20,000 identities, at protocol version 16. The budget is the time of several hundred such
-/// proofs there, so a node ten times slower, or one that reads from disk, still proves tens
-/// of transitions per block.
-pub const BLOCK_PROVING_TIME_BUDGET: Duration = Duration::from_millis(20);
+/// 20,000 identities, at protocol version 16. The budget is the time of several thousand such
+/// proofs there, more than the [`MAX_REGISTERED_STATE_TRANSITIONS`] a node holds, so there it
+/// is not what stops a block. It is for slower nodes: one ten times slower, or one that reads
+/// from disk, still proves hundreds of transitions per block.
+pub const BEFORE_BLOCK_PROVING_TIME_BUDGET: Duration = Duration::from_millis(200);
+
+/// How long proving the state after one block may take, for the transitions the pass before
+/// it admitted, counted from the start of this pass. A transition it does not reach gets no
+/// pair, and the proof made of the state before it is dropped.
+///
+/// The pass has less to do than the one before it, with nothing to hash or decode, so it
+/// normally ends well within [`BEFORE_BLOCK_PROVING_TIME_BUDGET`]. It is given more, so that a
+/// node that reads more slowly after the commit than before it still finishes the pairs it
+/// started, rather than throw away the proofs of the state before them.
+pub const AFTER_BLOCK_PROVING_TIME_BUDGET: Duration = Duration::from_millis(500);
 
 /// How many bytes of proofs the pairs of one block may hold, both sides together. It bounds
 /// what one block's proving keeps, which the time does not: a proof of a large value is made
@@ -99,34 +107,37 @@ pub const BLOCK_PROVING_TIME_BUDGET: Duration = Duration::from_millis(20);
 /// when they are made, and one whose second side is far larger than its first may then not
 /// fit: the state after a block can hold a value the state before it did not.
 ///
-/// The pair of a credit transfer is about 2.5 kB, so the time stops a block of the kinds
-/// proved today long before this does. It is set for proofs that hold a large value: the
-/// proof of a data contract was measured at about 2.4 times the contract it stores, a quarter
-/// of a megabyte for the largest contract Drive stores.
-pub const MAX_PROVED_BYTES_PER_BLOCK: usize = 4 * 1024 * 1024;
+/// The pair of a credit transfer is about 2.5 kB, so the [`MAX_REGISTERED_STATE_TRANSITIONS`]
+/// a node holds make about 2.5 MB at most, and the kinds proved today never fill this. It is
+/// set for proofs that hold a large value: the proof of a data contract was measured at about
+/// 2.4 times the contract it stores, a quarter of a megabyte for the largest contract Drive
+/// stores, so a block can keep the pairs of about thirty of those.
+pub const MAX_PROVED_BYTES_PER_BLOCK: usize = 16 * 1024 * 1024;
 
 /// How many bytes of proofs are kept at once. A pair that would go past this is not kept, and
-/// its client gets a proof of current state instead. It holds the pairs of 16 blocks that
-/// each fill [`MAX_PROVED_BYTES_PER_BLOCK`], out of the [`PROOF_RETENTION_BLOCKS`] blocks
-/// pairs are kept for: within its time a block of credit transfers can make over a megabyte
-/// of pairs on a fast machine, where 32 transitions a block made 90 kB at most.
+/// its client gets a proof of current state instead. It is the most this node's memory holds
+/// for them. It holds the pairs of 4 blocks that each fill [`MAX_PROVED_BYTES_PER_BLOCK`], out
+/// of the [`PROOF_RETENTION_BLOCKS`] blocks pairs are kept for, and the pairs of about 25
+/// blocks in which every registration a node holds is a credit transfer.
 pub const MAX_RETAINED_PROOF_BYTES: usize = 64 * 1024 * 1024;
 
 /// What proving the registered state transitions of one block may cost this node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BlockProvingBudget {
-    /// How long finding and proving the state before the block may take, and how long proving
-    /// the state after it may take.
-    pub(crate) time: Duration,
+    /// How long finding and proving the state before the block may take.
+    pub(crate) before: Duration,
+    /// How long proving the state after the block may take.
+    pub(crate) after: Duration,
     /// How many bytes the block's pairs may hold, both sides together.
     pub(crate) bytes: usize,
 }
 
 impl BlockProvingBudget {
-    /// The budget a node proves with: [`BLOCK_PROVING_TIME_BUDGET`] and
-    /// [`MAX_PROVED_BYTES_PER_BLOCK`].
+    /// The budget a node proves with: [`BEFORE_BLOCK_PROVING_TIME_BUDGET`],
+    /// [`AFTER_BLOCK_PROVING_TIME_BUDGET`] and [`MAX_PROVED_BYTES_PER_BLOCK`].
     pub(crate) const NODE: Self = Self {
-        time: BLOCK_PROVING_TIME_BUDGET,
+        before: BEFORE_BLOCK_PROVING_TIME_BUDGET,
+        after: AFTER_BLOCK_PROVING_TIME_BUDGET,
         bytes: MAX_PROVED_BYTES_PER_BLOCK,
     };
 }
@@ -610,7 +621,7 @@ impl<C> Platform<C> {
     /// block's signature.
     ///
     /// Only the kinds [`is_captured`] admits are proved, in block order, for as long as
-    /// [`BLOCK_PROVING_TIME_BUDGET`] lasts and within [`MAX_PROVED_BYTES_PER_BLOCK`]. A
+    /// [`BEFORE_BLOCK_PROVING_TIME_BUDGET`] lasts and within [`MAX_PROVED_BYTES_PER_BLOCK`]. A
     /// transition skipped for any of these reasons, or one that cannot be proved, stays
     /// registered until its client releases it.
     pub(crate) fn prove_registered_state_transitions_before_block(
@@ -665,7 +676,7 @@ impl<C> Platform<C> {
         let mut bytes = 0;
         let mut pending = Vec::new();
         for raw_state_transition in raw_state_transitions {
-            if now().saturating_duration_since(started) >= budget.time {
+            if now().saturating_duration_since(started) >= budget.before {
                 tracing::debug!(
                     proved = pending.len(),
                     bytes,
@@ -734,11 +745,11 @@ impl<C> Platform<C> {
     /// state the block at `height` left.
     ///
     /// The transitions in `pending` are proved again in their order, for as long as
-    /// [`BLOCK_PROVING_TIME_BUDGET`] lasts, counted anew from this call. One that is not
-    /// reached gets no pair, and stays registered until its client releases it. A pair that
-    /// does not fit in what is left of [`MAX_PROVED_BYTES_PER_BLOCK`] is not kept: the state
-    /// after a block can hold a value the state before it did not, so a pair can be far larger
-    /// than its first side.
+    /// [`AFTER_BLOCK_PROVING_TIME_BUDGET`] lasts, counted from the start of this call. One that
+    /// is not reached gets no pair, and stays registered until its client releases it. A pair
+    /// that does not fit in what is left of [`MAX_PROVED_BYTES_PER_BLOCK`] is not kept: the
+    /// state after a block can hold a value the state before it did not, so a pair can be far
+    /// larger than its first side.
     pub(crate) fn prove_registered_state_transitions_after_block(
         &self,
         pending: Vec<PendingStateTransitionExecutionProof>,
@@ -773,7 +784,7 @@ impl<C> Platform<C> {
                 before,
             } in pending
             {
-                if now().saturating_duration_since(started) >= budget.time {
+                if now().saturating_duration_since(started) >= budget.after {
                     tracing::debug!(
                         height,
                         proved = proved.len(),
