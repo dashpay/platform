@@ -4363,6 +4363,32 @@ async fn should_skip_network_and_cooldown_when_cancelled_before_scan() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn should_end_a_pass_cancelled_while_a_writer_holds_the_store() {
+    let dir = temp_dir("cancel_while_store_held");
+    let coordinator = Arc::new(coordinator_with_one_wallet(&dir).await);
+    let cancel = CancellationToken::new();
+    let writer = coordinator.store().write().await;
+
+    let pass = tokio::spawn({
+        let coordinator = Arc::clone(&coordinator);
+        let cancel = cancel.clone();
+        async move { coordinator.sync(true, &cancel).await }
+    });
+    tokio::task::yield_now().await;
+    cancel.cancel();
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(5), pass)
+        .await
+        .expect("a cancelled pass must not wait for the store's writer")
+        .unwrap();
+    drop(writer);
+
+    assert!(summary.is_empty());
+    assert!(coordinator.last_caught_up_at.lock().unwrap().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 async fn sdk_with_recorded_anchors(anchors: &[[u8; 32]]) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()

@@ -1583,7 +1583,12 @@ impl NetworkShieldedCoordinator {
         // Read before the scan snapshots the watermarks, and again for each
         // retry: no other pass can complete a scan in between (`sync_pass`),
         // and a restore that adds evidence supersedes the scan.
-        let mut scanned_before = self.subwallets_with_a_completed_scan(&subwallets).await;
+        let Some(mut scanned_before) = self
+            .subwallets_with_a_completed_scan(&subwallets, cancel)
+            .await
+        else {
+            return self.cut_short_pass_summary("cancelled");
+        };
         let notes = loop {
             match super::sync::sync_notes_across(
                 &self.sdk,
@@ -1612,7 +1617,13 @@ impl NetworkShieldedCoordinator {
                     superseded_retries += 1;
                     epoch = self.store_epoch.watch();
                     subwallets = self.subwallet_snapshot().await;
-                    scanned_before = self.subwallets_with_a_completed_scan(&subwallets).await;
+                    let Some(scanned) = self
+                        .subwallets_with_a_completed_scan(&subwallets, cancel)
+                        .await
+                    else {
+                        return self.cut_short_pass_summary("cancelled after a supersession");
+                    };
+                    scanned_before = scanned;
                     if subwallets.is_empty() {
                         summary.sync_unix_seconds = Self::now_unix();
                         return summary;
@@ -2273,17 +2284,20 @@ impl NetworkShieldedCoordinator {
     /// The subwallets whose store holds evidence of a completed scan (see
     /// `FileBackedShieldedStore::has_completed_a_scan`). A watermark of 0
     /// alone does not tell, since a completed scan of an empty pool leaves
-    /// it there.
+    /// it there. `None` when `cancel` trips while waiting for the store.
     async fn subwallets_with_a_completed_scan(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
-    ) -> BTreeSet<SubwalletId> {
-        let store = self.store.read().await;
-        subwallets
-            .iter()
-            .filter(|(id, _)| store.has_completed_a_scan(*id))
-            .map(|(id, _)| *id)
-            .collect()
+        cancel: &CancellationToken,
+    ) -> Option<BTreeSet<SubwalletId>> {
+        let store = cancel.run_until_cancelled(self.store.read()).await?;
+        Some(
+            subwallets
+                .iter()
+                .filter(|(id, _)| store.has_completed_a_scan(*id))
+                .map(|(id, _)| *id)
+                .collect(),
+        )
     }
 
     /// The store generations as of now, as a pass takes them.
