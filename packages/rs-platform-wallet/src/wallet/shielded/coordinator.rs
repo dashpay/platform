@@ -107,6 +107,11 @@ pub struct NetworkShieldedCoordinator {
     /// row such a skipped entry held: it is derived undated.
     undated_sightings: std::sync::Mutex<BTreeMap<SubwalletId, Vec<FirstSeen>>>,
 
+    /// Runs once on the store between a derivation's snapshot and its
+    /// write phase, as a live recorder's save can.
+    #[cfg(test)]
+    pub(super) before_derivation_write: std::sync::Mutex<Option<StoreHook>>,
+
     progress_handler: std::sync::Mutex<Option<ShieldedProgressCallback>>,
 
     tree_progress_handler: std::sync::Mutex<Option<ShieldedTreeProgressCallback>>,
@@ -265,6 +270,10 @@ impl ShieldedClearAdmission<'_> {
 /// keeps per subwallet while its derivation keeps leaving entries unsaved.
 pub(super) const MAX_UNDATED_SIGHTINGS: usize = 64;
 
+/// A test's write to the store at a fixed point of a pass.
+#[cfg(test)]
+pub(super) type StoreHook = Box<dyn FnOnce(&mut FileBackedShieldedStore) + Send>;
+
 /// How one subwallet's activity derivation ended.
 enum SubwalletDerivation {
     /// Every derived entry was saved.
@@ -387,6 +396,8 @@ impl NetworkShieldedCoordinator {
             last_caught_up_at: std::sync::Mutex::new(None),
             landed_private_payments: std::sync::Mutex::new(BTreeSet::new()),
             undated_sightings: std::sync::Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            before_derivation_write: std::sync::Mutex::new(None),
             progress_handler: std::sync::Mutex::new(None),
             tree_progress_handler: std::sync::Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
@@ -2555,6 +2566,15 @@ impl NetworkShieldedCoordinator {
         }
 
         let mut store = self.store.write().await;
+        #[cfg(test)]
+        if let Some(hook) = self
+            .before_derivation_write
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            hook(&mut store);
+        }
         // A failed clear holds back only that debit's own row, for the next
         // pass to retry from the observed outputs; the pass's other rows
         // still reach the host.
@@ -2575,6 +2595,13 @@ impl NetworkShieldedCoordinator {
             .into_iter()
             .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
             .collect();
+        // The derivation holds only for the ownership it read: a row a live
+        // recorder saved since can own an output that made a receipt of a
+        // shared cluster look like change, and that receipt was left out.
+        // Derive again against the new rows.
+        if current_cmxs != existing_cmxs {
+            raced = true;
+        }
         let confirmations = derived.confirmations;
         for entry in derived.new_entries {
             let overlapped: std::collections::BTreeSet<[u8; 32]> = entry

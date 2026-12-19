@@ -871,6 +871,98 @@ async fn should_hold_back_a_stored_row_holding_an_unretired_debits_output() {
 }
 
 #[tokio::test]
+async fn should_derive_again_when_a_live_row_changes_ownership_before_the_write() {
+    use super::super::activity::FirstSeen;
+    use super::super::store::ShieldedOutgoingNote;
+
+    let dir = temp_dir("ownership_changed_before_write");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let keys = coordinator.accounts.read().await[&id].clone();
+    let subwallets = vec![(id, keys)];
+    let row = |tag: u8, cmx: [u8; 32]| ShieldedActivityEntry {
+        id: [tag; 32],
+        kind: ShieldedActivityKind::ShieldFromIdentity {
+            identity_id: [0x42; 32],
+        },
+        direction: ShieldedDirection::In,
+        amount: 1_000,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Pending,
+        created_at_ms: 1,
+        min_note_position: None,
+        note_cmxs: vec![cmx],
+        spent_nullifiers: Vec::new(),
+    };
+    // One batch after a completed scan: a note a stored row owns, a payment
+    // no row owns, and an outgoing note no row owns yet, which makes the
+    // payment look like part of an unrecorded operation.
+    let owned_cmx = [0xA0; 32];
+    let payment_cmx = [0xA1; 32];
+    let outgoing_cmx = [0xB0; 32];
+    {
+        let mut store = coordinator.store().write().await;
+        store.save_activity(id, &row(0x70, owned_cmx)).unwrap();
+        let mut owned = test_note([0x01; 32], 0, false);
+        owned.cmx = owned_cmx;
+        store.save_note(id, &owned).unwrap();
+        let mut payment = test_note([0x02; 32], 1, false);
+        payment.cmx = payment_cmx;
+        payment.value = 500;
+        store.save_note(id, &payment).unwrap();
+        store
+            .record_outgoing_note(
+                id,
+                &ShieldedOutgoingNote {
+                    cmx: outgoing_cmx,
+                    recipient: vec![0x09; 43],
+                    value: 300,
+                    memo: Vec::new(),
+                    block_height: 100,
+                },
+            )
+            .unwrap();
+    }
+    // A live recorder saves the outgoing note's row after the derivation
+    // read the store and before it writes.
+    *coordinator.before_derivation_write.lock().unwrap() = Some(Box::new(move |store| {
+        store.save_activity(id, &row(0x71, outgoing_cmx)).unwrap();
+    }));
+    let first_seen = BTreeMap::from([(
+        id,
+        vec![FirstSeen {
+            from_position: 0,
+            at_ms: 5_000,
+        }],
+    )]);
+
+    let mut changeset = ShieldedChangeSet::default();
+    let saved = coordinator
+        .derive_activity_into_changeset(&subwallets, &first_seen, &mut changeset)
+        .await;
+
+    // The payment is no longer next to an unowned note: it gets its dated
+    // row in this pass, and only then are its sightings done with.
+    assert!(saved.contains(&id));
+    let rows = coordinator
+        .store()
+        .read()
+        .await
+        .get_activity(id, 0, usize::MAX)
+        .unwrap();
+    let payment = rows
+        .iter()
+        .find(|entry| entry.note_cmxs == vec![payment_cmx])
+        .unwrap_or_else(|| panic!("no row for the payment in {rows:?}"));
+    assert_eq!(payment.kind, ShieldedActivityKind::Received);
+    assert_eq!(payment.created_at_ms, 5_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn should_not_report_a_subwallet_saved_when_retiring_a_confirmed_entrys_redrive_fails() {
     let dir = temp_dir("confirmed_redrive_clear_fails");
     let (coordinator, id, keys, row) = coordinator_with_pending_purchase(&dir).await;
