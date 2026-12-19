@@ -878,7 +878,9 @@ pub(crate) struct Consolidation {
     /// The wallet's fee of spending all those coins to one output.
     pub(crate) fee: u64,
     /// The smallest single coin that funds the lock: the lock and the fee
-    /// of an asset lock spending that coin.
+    /// of an asset lock spending that coin. Beside the fragmented coins,
+    /// exactly this value: a larger coin leaves change, and key-wallet's
+    /// selection prefers coins that need none, however many.
     pub(crate) needed: u64,
 }
 
@@ -1142,8 +1144,9 @@ mod tests {
     /// Coins whose largest 100 cover the lock can still be ones key-wallet's selection spends
     /// 101 of, past its cap: the preflight then asks for consolidation, not readiness, as the
     /// build fails on the cap. It reports the single coin that funds the lock, which here one
-    /// transaction consolidating all the coins falls short of; funding that coin instead lets
-    /// the next preflight and build through.
+    /// transaction consolidating all the coins falls short of. Funding a coin of exactly that
+    /// value beside them lets the next preflight and build through; one duff more lets the
+    /// selection prefer the fragmented coins again, which fund the lock without change.
     #[tokio_shared_rt::test(shared, flavor = "multi_thread", worker_threads = 4)]
     async fn should_ask_for_consolidation_when_the_selection_exceeds_the_input_cap() {
         const LOCK: u64 = 350_000;
@@ -1181,9 +1184,16 @@ mod tests {
             panic!("a coin one duff short of {needed} does not fund the lock");
         };
         let (AssetLockFunding::Ready, Ok(())) =
-            lock_from(&[coins, vec![needed]].concat(), LOCK).await
+            lock_from(&[coins.clone(), vec![needed]].concat(), LOCK).await
         else {
             panic!("a coin of {needed} duffs beside the fragmented coins funds the lock");
+        };
+        let (AssetLockFunding::Consolidate(_), Err(_)) =
+            lock_from(&[coins, vec![needed + 1]].concat(), LOCK).await
+        else {
+            panic!(
+                "beside a coin of one duff more, 101 fragmented coins fund the lock without change"
+            );
         };
     }
 

@@ -541,8 +541,8 @@ async fn self_fund_bootstrap(
 /// The operator's way out when key-wallet would spend more of the bank's
 /// coins on the bootstrap's asset lock of `lock_duff` than its input limit
 /// admits, `top_up_addr` being the bank's Core address: consolidating them
-/// when one transaction sending them all there leaves the coin the lock
-/// needs, otherwise funding that coin.
+/// when one transaction sending them all there leaves at least the coin the
+/// lock needs, otherwise funding a coin of exactly that value beside them.
 fn consolidation_advice(
     lock_duff: u64,
     consolidation: &Consolidation,
@@ -559,21 +559,23 @@ fn consolidation_advice(
     let cause = format!(
         "bank Core coins cover the bank-identity bootstrap's asset-lock of {lock_duff} \
          duffs, but key-wallet would spend {inputs} of them on it, over its limit of \
-         {MAX_STANDARD_ASSET_LOCK_INPUTS} inputs for an asset lock. The lock needs one coin \
-         of at least {needed} duffs, its fee included."
+         {MAX_STANDARD_ASSET_LOCK_INPUTS} inputs for an asset lock."
     );
     if consolidated >= needed {
         format!(
             "{cause}\nConsolidate: send all {coins} final coins ({total} duffs) in one \
              transaction to the bank's own Core address {top_up_addr}; its {fee}-duff fee \
-             leaves a coin of {consolidated} duffs. Then re-run."
+             leaves a coin of {consolidated} duffs, at least the {needed} the lock needs with \
+             its fee. Then re-run."
         )
     } else {
         format!(
             "{cause}\nConsolidating all {coins} final coins ({total} duffs) in one transaction \
-             would leave {consolidated} duffs after its {fee}-duff fee, {short} short. Send one \
-             coin of at least {needed} duffs to the bank's Core address {top_up_addr} instead, \
-             then re-run.",
+             would leave {consolidated} duffs after its {fee}-duff fee, {short} short of the \
+             {needed} the lock needs with its fee. Send one coin of exactly {needed} duffs to \
+             the bank's Core address {top_up_addr} instead, then re-run: beside these coins, a \
+             larger one leaves change, and key-wallet then prefers these coins if they need \
+             none.",
             short = needed - consolidated
         )
     }
@@ -659,10 +661,10 @@ pub fn persisted_path(workdir: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// The consolidation advice states the coin the lock needs, fee included,
-    /// and recommends consolidating only when one transaction sending all the
-    /// coins leaves that much; otherwise it asks for that coin and says how
-    /// far consolidation falls short.
+    /// The consolidation advice recommends consolidating only when one
+    /// transaction sending all the coins leaves at least the coin the lock
+    /// needs, fee included; otherwise it says how far consolidation falls
+    /// short and asks for a coin of exactly that value beside the others.
     #[test]
     fn should_advise_a_consolidation_only_when_it_leaves_the_coin_the_lock_needs() {
         let short = Consolidation {
@@ -674,13 +676,14 @@ mod tests {
         };
         let advice = consolidation_advice(350_000, &short, "yBank");
         for part in [
-            "one coin of at least 372900 duffs",
-            "leave 357200 duffs after its 1514000-duff fee, 15700 short",
-            "to the bank's Core address yBank instead",
+            "leave 357200 duffs after its 1514000-duff fee, 15700 short of the 372900",
+            "Send one coin of exactly 372900 duffs to the bank's Core address yBank instead",
         ] {
             assert!(advice.contains(part), "{part:?} in {advice}");
         }
-        assert!(!advice.contains("Consolidate:"), "{advice}");
+        for wrong in ["Consolidate:", "at least"] {
+            assert!(!advice.contains(wrong), "{wrong:?} in {advice}");
+        }
 
         let enough = Consolidation {
             total: 1_886_900,
@@ -688,9 +691,9 @@ mod tests {
         };
         let advice = consolidation_advice(350_000, &enough, "yBank");
         for part in [
-            "one coin of at least 372900 duffs",
             "Consolidate: send all 102 final coins (1886900 duffs) in one transaction",
-            "own Core address yBank; its 1514000-duff fee leaves a coin of 372900 duffs",
+            "own Core address yBank; its 1514000-duff fee leaves a coin of 372900 duffs, at \
+             least the 372900",
         ] {
             assert!(advice.contains(part), "{part:?} in {advice}");
         }
