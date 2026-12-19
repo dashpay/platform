@@ -13,9 +13,9 @@ Drive rewinds the trial, discarding the earlier items' writes before settling a
 paid refusal. The refusal can still debit fees and consume the first nonce in
 each affected contract's reserved range.
 
-The current safety cap is one item per batch. While
-`max_transitions_in_documents_batch` is `1`, Platform refuses larger batches
-at admission. The PV16 activation target is `10` items per batch.
+`SystemLimits::max_transitions_in_documents_batch` sets the item cap to
+`1` while the multi-item executor is inactive. Platform refuses batches
+above the cap at admission.
 
 ## Fees and gas sponsorship
 
@@ -24,15 +24,17 @@ credits per transaction byte plus 844 credits per declared witness byte.
 The witness archive rate covers those bytes in the split form, and the
 separate `batch_witness_byte_fee` rate is zero.
 
-On success, if the batch has exactly one gas sponsor, that sponsor pays both
-the shared processing charge (`O`) and the archive fee when its remaining
-balance covers their sum. Otherwise the signer pays both. Before execution,
-the signer must always have enough to cover the archive fee and the refusal
-floor, even when a sponsor is expected to pay on success. This reserve lets
-Drive settle a late paid refusal after it has rewound the trial.
+On success, a single gas sponsor that pays for every item also pays the
+shared processing charge (`O`) and the archive fee if its remaining balance
+covers both. Otherwise the signer pays both. The signer always pays the fee
+bid. Before execution, the signer must have enough to cover the archive fee
+and the refusal floor, even when a sponsor is expected to pay on success.
+This reserve lets Drive settle a late paid refusal after it has rewound the
+trial.
 
-For a split-form batch, the bundle can be verified before the item loop.
-The paid refusal rule (Option A+) charges the bundle compute fee (`c_m`)
+For a split-form batch, the bundle is verified once, after the first item
+is prepared and before any item writes, when witnesses are present.
+A paid refusal charges the bundle compute fee (`c_m`)
 once. If the bundle item reached its charge point, its fee is already in
 the refusal calculation. If execution stopped before that point, the
 calculation adds the declared bundle's compute charge. This gives the same

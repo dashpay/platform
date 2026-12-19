@@ -125,7 +125,7 @@ describe('Platform', () => {
       }
     });
 
-    it('should enforce the active cap or verify a merged success and atomic paid refusal', async () => {
+    it('should enforce the active cap or verify a merged success and atomic paid refusal', async function checkActiveCap() {
       const tags = ['first', 'second'];
       const notes = tags.map(document);
       const currentNonce = await sdk.identities.contractNonce(ownerId, contractId) ?? 0n;
@@ -145,11 +145,13 @@ describe('Platform', () => {
         if (error.getCode?.() !== MAX_BATCH_ITEMS_EXCEEDED) {
           throw error;
         }
+        this.test.title += ' (cap = 1)';
         const after = await proofQuery(tags[0]);
         expect([...after.data.values()].filter(Boolean)).to.have.lengthOf(0);
         return;
       }
 
+      this.test.title += ' (cap > 1)';
       const wait = await sdk.stateTransitions.waitForResponse(transition);
       expect(wait.executionProved).to.equal(true);
       expect(wait.receipt.code).to.equal(0);
