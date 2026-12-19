@@ -197,7 +197,7 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         )?.let { map(Results.profile(it)) }
     }
 
-    /** `PlatformWalletManager.fetchDashPayProfile(identityId)`, the same JSON as `getProfile`; `null` when it publishes none. */
+    /** `PlatformWalletManager.fetchDashPayProfile(identityId)`, the same JSON as `getProfile`; `null` when there is no usable profile. */
     override fun fetchProfile(managerId: String?, identityId: String?, promise: Promise) = call(promise) {
         manager(managerId).fetchDashPayProfile(identityIdBytes(identityId, "identityId"))
             ?.let { map(Results.profile(it)) }

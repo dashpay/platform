@@ -155,10 +155,11 @@ while it is locked.
 
 Until `org.dashj:dash-sdk-android` is published (see Status), this is the only
 way to build the Android module. The module needs the Kotlin SDK of this
-branch, not the last release: every wallet, shielded and DashPay call it makes
-has the same signature in the Kotlin SDK at tag `v5.1.1`, but the error fields
-it reads are newer (`DashSdkError.delivery` and Rust's own retry flag, and
-`DashSdkError.nativeResultCode`, added for this module).
+branch, not the last release: the Kotlin SDK at tag `v5.1.1` has neither
+three of the calls it makes (`Dashpay.resolveDpnsName`,
+`Dashpay.reservePaymentAddress` and `PlatformWalletManager.fetchDashPayProfile`)
+nor the error fields it reads (`DashSdkError.delivery` and Rust's own retry
+flag, and `DashSdkError.nativeResultCode`, added for this module).
 
 Build the native library and publish the Kotlin SDK to the local Maven
 repository (`~/.m2`) under a version of your own:

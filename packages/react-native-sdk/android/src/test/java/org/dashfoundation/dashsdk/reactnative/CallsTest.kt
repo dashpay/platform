@@ -94,7 +94,34 @@ class CallsTest {
         assertTrue(target.calls.single(), target.calls.single().startsWith("reject:"))
     }
 
-    /** A call made after teardown never starts, and still rejects, once. */
+    /**
+     * A call cancelled while its block runs, whose block still returns (as the
+     * Kotlin SDK's `opReturningCompletedResult` does for a reserved contact
+     * address), resolves with that value, once, and is not rejected.
+     */
+    @Test
+    fun shouldResolveWithTheValueABlockReturnsAfterItsCallWasCancelled() {
+        val target = RecordingTarget()
+        val running = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val scope = scope()
+        scope.launchSettlingOnce(target, report) {
+            running.countDown()
+            // Blocks the worker without suspending, so the cancellation below
+            // cannot interrupt the block.
+            release.await(5, TimeUnit.SECONDS)
+            "XaddressOfTheContact"
+        }
+        assertTrue("running", running.await(5, TimeUnit.SECONDS))
+        scope.cancel()
+        release.countDown()
+        target.awaitSettled()
+        awaitCallsFinished()
+        assertEquals(listOf("resolve:XaddressOfTheContact"), target.calls)
+        assertEquals(emptyList<String>(), reports)
+    }
+
+        /** A call made after teardown never starts, and still rejects, once. */
     @Test
     fun shouldRejectACallMadeAfterTeardown() {
         val target = RecordingTarget()

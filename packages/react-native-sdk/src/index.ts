@@ -259,8 +259,11 @@ export function getContactProfile(
 }
 
 /**
- * Reads any identity's profile from the network, with proof, or `null` when
- * it publishes none or the network holds no such identity. Needs no wallet.
+ * Reads any identity's profile from the network, with proof. `null` when the
+ * network holds no such identity, when it publishes no profile, or when its
+ * profile keeps no field once the SDK has sanitized it (an untrusted avatar
+ * URL is dropped, for example): `null` means no usable profile, not proof
+ * that no profile document exists. Needs no wallet.
  * iOS: `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
  * Android: `PlatformWalletManager.fetchDashPayProfile(identityId)`.
  */
