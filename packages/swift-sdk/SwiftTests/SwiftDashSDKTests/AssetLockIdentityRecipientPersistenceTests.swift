@@ -114,10 +114,13 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
                 try round(handler, status: 1, recipient: recipient)
                 try round(handler, status: terminal, proof: storedProof)
                 let stored = try XCTUnwrap(handler.loadCachedAssetLocks(walletId: walletId).first)
-                // Every column the upsert writes differs from the stored row.
+                let storedUpdatedAt = try XCTUnwrap(
+                    ModelContext(container).fetch(FetchDescriptor<PersistentAssetLock>()).first?.updatedAt)
+                // Every column the upsert writes differs from the stored row
+                // (funding type 2), and the upsert stamps `updatedAt` anew.
                 var stale = PlatformWalletPersistenceHandler.AssetLockEntrySnapshot(
                     outPointHex: outPointHex, transactionBytes: Data([3, 0, 0, 0, 9, 9, 9, 9, 9, 9]),
-                    fundingTypeRaw: 2, identityIndexRaw: 7, accountIndexRaw: 3,
+                    fundingTypeRaw: 3, identityIndexRaw: 7, accountIndexRaw: 3,
                     amountDuffs: 99_999, statusRaw: terminal, proofBytes: Data([2, 2, 2]))
                 handler.beginChangeset(walletId: walletId)
                 if inline {
@@ -137,7 +140,11 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
                 XCTAssertEqual(row.amountDuffs, stored.amountDuffs, label)
                 XCTAssertEqual(row.identityIndexRaw, stored.identityIndexRaw, label)
                 XCTAssertEqual(row.accountIndexRaw, stored.accountIndexRaw, label)
+                XCTAssertEqual(row.fundingTypeRaw, stored.fundingTypeRaw, label)
                 XCTAssertEqual(row.identityRecipient, recipient, label)
+                let updatedAt = try XCTUnwrap(
+                    ModelContext(container).fetch(FetchDescriptor<PersistentAssetLock>()).first?.updatedAt)
+                XCTAssertEqual(updatedAt, storedUpdatedAt, label)
             }
         }
     }
