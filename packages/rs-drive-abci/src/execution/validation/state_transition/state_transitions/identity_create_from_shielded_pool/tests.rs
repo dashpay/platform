@@ -22,7 +22,6 @@
 //! `strategy.rs`).
 
 use super::state::v2::IdentityCreateFromShieldedPoolStateTransitionStateValidationV2;
-use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::fee::fee_result::FeeResult;
 use crate::execution::types::execution_operation::ValidationOperation;
@@ -481,7 +480,7 @@ fn failure_path_charge_executes_through_execute_event() {
 
 #[test]
 fn should_book_archive_before_capping_the_shielded_fallback_penalty() {
-    let pv = &TEST_PLATFORM_V9;
+    let pv = PlatformVersion::latest();
     let base = fallback_charge(pv, 0, DENOMINATION);
     let bytes = 15000;
     let archive = bytes * 6750;

@@ -14,7 +14,9 @@ use dash_async::ThreadRegistry;
 
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
-use crate::manager::sync_loop::{start_sync_loop, Admission, SyncCoordinator, SyncLoop};
+use crate::manager::sync_loop::{
+    start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
+};
 use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -101,17 +103,7 @@ impl PlatformAddressSyncManager {
         }
     }
 
-    /// Set the polling interval. Clamped to a minimum of 1s.
-    ///
-    /// The running loop picks this up on its next sleep.
-    pub fn set_interval(&self, interval: Duration) {
-        self.sync.set_interval(interval);
-    }
-
-    /// Current polling interval.
-    pub fn interval(&self) -> Duration {
-        self.sync.interval()
-    }
+    sync_controls!();
 
     /// Replace the shared [`AddressSyncConfig`] used on every pass.
     ///
@@ -125,22 +117,6 @@ impl PlatformAddressSyncManager {
         self.config.load().as_ref().map(|arc| (**arc).clone())
     }
 
-    /// Whether the background loop is currently running.
-    pub fn is_running(&self) -> bool {
-        self.sync.is_running()
-    }
-
-    /// Whether a sync pass is in flight right now.
-    pub fn is_syncing(&self) -> bool {
-        self.sync.is_syncing()
-    }
-
-    /// Unix seconds of the last completed pass, or `None` if no pass
-    /// has ever completed.
-    pub fn last_sync_unix_seconds(&self) -> Option<u64> {
-        self.sync.last_sync_unix_seconds()
-    }
-
     /// Start the background sync loop. Idempotent — calling while
     /// already running is a no-op.
     pub fn start(self: Arc<Self>) {
@@ -150,50 +126,6 @@ impl PlatformAddressSyncManager {
     /// Stop the background sync loop. No-op if not running.
     pub fn stop(&self) {
         self.sync.cancel_loop();
-    }
-
-    /// Cancel the background loop **and wait for any in-flight sync pass
-    /// to fully drain** before returning — a real quiescence barrier,
-    /// unlike cancel-only [`stop`](Self::stop).
-    ///
-    /// After this returns, no sync pass is running and none can start
-    /// until the next [`start`](Self::start) / `sync_now`, so a caller
-    /// that immediately tears the manager down (and frees the host-owned
-    /// event-handler context the FFI handed to us) cannot be raced by a
-    /// pass that fires `on_platform_address_sync_completed` through a
-    /// now-dangling pointer.
-    ///
-    /// Mechanism: close the `quiescing` gate so any pass that hasn't yet
-    /// taken the `is_syncing` slot bails, cancel the loop, then wait for
-    /// `is_syncing` to clear. `is_syncing` is held for the whole pass
-    /// including the completion-event dispatch (`sync_now` clears it only
-    /// after `on_platform_address_sync_completed` returns), so its
-    /// falling edge (with the gate closed) is a sound "fully drained" signal.
-    /// The gate is reopened before returning so a later start/sync works
-    /// normally.
-    ///
-    /// **Bounded** by `COORDINATOR_DRAIN_BUDGET`: returns `false` if
-    /// the in-flight pass did not drain in time — see
-    /// `quiesce_within` for the timeout contract.
-    #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
-    pub async fn quiesce(&self) -> bool {
-        self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
-    }
-
-    /// [`quiesce`](Self::quiesce) with an explicit drain budget.
-    ///
-    /// Returns `true` when the drain completed. Returns `false` when
-    /// `is_syncing` was still held at the deadline — a wedged pass. On
-    /// that path the `quiescing` gate is deliberately **left closed** so the
-    /// wedged pass cannot be followed by a fresh one; the caller must
-    /// treat the coordinator as non-clean. A later successful `quiesce`
-    /// reopens the gate, as does [`start`](Self::start), the running
-    /// loop, or a one-shot `sync_now`, once the wedged pass has released
-    /// `is_syncing`.
-    pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
-        // The guard drops here, reopening the gate — this is the
-        // "drain only" flavor.
-        self.quiesce_held_within(budget).await.is_some()
     }
 
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
@@ -217,15 +149,11 @@ impl PlatformAddressSyncManager {
             return PlatformAddressSyncSummary::default();
         };
 
-        let snapshot: Vec<(WalletId, Arc<PlatformWallet>)> = {
-            let wallets = self.wallets.load();
-            wallets.iter().map(|(id, w)| (*id, Arc::clone(w))).collect()
-        };
-
+        let snapshot = self.wallets.load_full();
         let config = self.current_config();
 
         let mut summary = PlatformAddressSyncSummary::default();
-        for (wallet_id, wallet) in snapshot {
+        for (&wallet_id, wallet) in snapshot.iter() {
             let outcome = match wallet.platform().sync_balances(config.clone()).await {
                 Ok(result) => WalletSyncOutcome::Ok(result),
                 Err(e) => {
@@ -248,29 +176,6 @@ impl PlatformAddressSyncManager {
             .on_platform_address_sync_completed(&summary);
 
         summary
-    }
-
-    /// Test-only: claim the `is_syncing` slot and never release it,
-    /// standing in for a pass wedged in a network / persister await.
-    /// Returns `false` if the slot was already taken.
-    #[cfg(test)]
-    pub(crate) fn wedge_sync_slot_for_test(&self) -> bool {
-        self.sync.wedge_slot_for_test()
-    }
-
-    /// Test-only: release a slot taken by
-    /// [`wedge_sync_slot_for_test`](Self::wedge_sync_slot_for_test), as the
-    /// wedged pass finally draining would.
-    #[cfg(test)]
-    pub(crate) fn release_sync_slot_for_test(&self) {
-        self.sync.release_slot_for_test();
-    }
-
-    /// Test-only: whether new sync passes are currently barred — a drain in
-    /// flight, a latched timeout, or the terminal seal `shutdown` applies.
-    #[cfg(test)]
-    pub(crate) fn sync_admission_closed(&self) -> bool {
-        self.sync.admission_closed()
     }
 
     /// Sync a single wallet on demand.

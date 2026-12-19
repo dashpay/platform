@@ -1,5 +1,6 @@
 //! Orchard key management for the shielded wallet.
 
+use crate::WalletResult;
 use dashcore::Network;
 use grovedb_commitment_tree::{
     FullViewingKey, IncomingViewingKey, OutgoingViewingKey, PaymentAddress,
@@ -44,21 +45,15 @@ pub struct OrchardKeySet {
 impl OrchardKeySet {
     /// Derive the full Orchard key set from a wallet seed.
     ///
-    /// The `seed` should be the BIP-39 seed bytes (typically 64 bytes).
-    /// ZIP-32 requires master seeds of 32-252 bytes; the underlying
-    /// `SpendingKey::from_zip32_seed` does not enforce that bound
-    /// itself, so it is checked here.
+    /// The `seed` should be the BIP-39 seed bytes (typically 64 bytes). ZIP-32 requires master
+    /// seeds of 32-252 bytes; the underlying `SpendingKey::from_zip32_seed` does not enforce that
+    /// bound itself, so it is checked here.
     ///
     /// # Errors
     ///
-    /// Returns an error if the seed length is out of range or the
-    /// ZIP-32 derivation fails (e.g. the derived key is the zero
-    /// scalar).
-    pub fn from_seed(
-        seed: &[u8],
-        network: Network,
-        account: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    /// Returns an error if the seed length is out of range or the ZIP-32 derivation fails (e.g. the
+    /// derived key is the zero scalar).
+    pub fn from_seed(seed: &[u8], network: Network, account: u32) -> WalletResult<Self> {
         if seed.len() < 32 || seed.len() > 252 {
             return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
                 "seed must be 32..=252 bytes per ZIP-32, got {}",
@@ -170,7 +165,7 @@ impl AccountViewingKeys {
     ///
     /// Returns an error when the bytes are not a canonical FVK
     /// encoding (any component fails its curve / field check).
-    pub fn from_fvk_bytes(bytes: &[u8; 96]) -> Result<Self, PlatformWalletError> {
+    pub fn from_fvk_bytes(bytes: &[u8; 96]) -> WalletResult<Self> {
         let fvk = FullViewingKey::from_bytes(bytes).ok_or_else(|| {
             PlatformWalletError::ShieldedKeyDerivation(
                 "persisted Orchard full viewing key bytes are not a canonical encoding".to_string(),
@@ -179,26 +174,24 @@ impl AccountViewingKeys {
         Ok(Self::from_full_viewing_key(fvk))
     }
 
-    /// An external-scope payment address at a uniformly random diversifier
-    /// index below 2^87, drawn from the OS CSPRNG. Index 0 (the default
-    /// address) and every index of 2^87 or above (reserved for
-    /// [`Self::contact_address`]) are redrawn, so the result is never the
-    /// default address or a contact address.
-    /// Every 11-byte Orchard diversifier index yields a valid address, so
-    /// no other retry is needed. Writes no state: the scan finds notes to
-    /// the returned address through the IVK, whatever its index.
+    /// An external-scope payment address at a uniformly random diversifier index below 2^87, drawn
+    /// from the OS CSPRNG. Index 0 (the default address) and every index of 2^87 or above (reserved
+    /// for [`Self::contact_address`]) are redrawn, so the result is never the default address or a
+    /// contact address. Every 11-byte Orchard diversifier index yields a valid address, so no other
+    /// retry is needed. Writes no state: the scan finds notes to the returned address through the
+    /// IVK, whatever its index.
     ///
     /// # Errors
     ///
     /// Returns an error when the OS CSPRNG fails.
-    pub fn fresh_address(&self) -> Result<PaymentAddress, PlatformWalletError> {
+    pub fn fresh_address(&self) -> WalletResult<PaymentAddress> {
         self.fresh_address_from(&mut dpp::dashcore::key::rand::rngs::OsRng)
     }
 
     fn fresh_address_from<R: dpp::dashcore::key::rand::TryRngCore>(
         &self,
         rng: &mut R,
-    ) -> Result<PaymentAddress, PlatformWalletError> {
+    ) -> WalletResult<PaymentAddress> {
         let mut index = [0u8; 11];
         while index == [0u8; 11] || is_shielded_contact_index(&index) {
             rng.try_fill_bytes(&mut index).map_err(|_| {

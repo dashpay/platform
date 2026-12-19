@@ -12,7 +12,7 @@
 //! ## Ownership
 //!
 //! [`AssetLockEntryFFI`] points at Rust-owned byte buffers for the
-//! consensus-encoded transaction + the bincode-encoded proof. Both
+//! consensus-encoded transaction and the proof recovery data. Both
 //! live in [`AssetLockEntryStorage`] for the callback window only —
 //! Swift must copy whatever bytes it needs before the callback
 //! returns. The storage Vec is dropped right after the FFI call, which
@@ -26,8 +26,8 @@ use platform_wallet::AssetLockStatus;
 
 /// Flat C mirror of one [`AssetLockEntry`].
 ///
-/// The transaction is consensus-encoded; the optional proof is
-/// bincode-encoded with `dpp::bincode::config::standard()`. Both byte
+/// The transaction is consensus-encoded. Hosts store and return the
+/// optional proof recovery data verbatim, including before finality. Both byte
 /// slices are Rust-owned for the lifetime of the callback and live in
 /// the matching [`AssetLockEntryStorage`].
 /// This unversioned row's layout is frozen. Operation UUIDs travel through
@@ -60,9 +60,9 @@ pub struct AssetLockEntryFFI {
     /// 0 = Built, 1 = Broadcast, 2 = InstantSendLocked, 3 = ChainLocked,
     /// 4 = Consumed, 5 = RecoveredFromChain, 6 = DrainCompleted (proven owned output).
     pub status: u8,
-    /// Bincode-encoded [`AssetLockProof`] (standard config). Rust-owned,
-    /// `null` + `0` length when the entry has no proof yet (statuses
-    /// Built / Broadcast).
+    /// Opaque Rust-owned recovery data. A wallet drain can carry its
+    /// confirmed minimum here before a proof exists. Null and zero length
+    /// when neither a proof nor a minimum is present.
     pub proof_bytes: *const u8,
     pub proof_bytes_len: usize,
 }
@@ -80,6 +80,31 @@ unsafe impl Sync for AssetLockEntryFFI {}
 pub struct AssetLockEntryStorage {
     pub transaction_bytes: Vec<u8>,
     pub proof_bytes: Option<Vec<u8>>,
+}
+
+// SwiftData and Room pass this buffer through verbatim. A legacy proof
+// starts with a bincode enum discriminant, which can never start with 0xff.
+// Only drains with a confirmed minimum need the versioned encoding.
+const DRAIN_V1: &[u8] = b"\xffDL\x01";
+
+pub(crate) fn decode_lock_recovery(
+    bytes: &[u8],
+) -> Result<(Option<AssetLockProof>, Option<u64>), bincode::error::DecodeError> {
+    if let Some(payload) = bytes.strip_prefix(DRAIN_V1) {
+        let ((minimum, proof), used) = bincode::decode_from_slice::<
+            (u64, Option<AssetLockProof>),
+            _,
+        >(payload, config::standard())?;
+        if used != payload.len() {
+            return Err(bincode::error::DecodeError::Other(
+                "trailing drain recovery data",
+            ));
+        }
+        Ok((proof, Some(minimum)))
+    } else {
+        let (proof, _) = bincode::decode_from_slice(bytes, config::standard())?;
+        Ok((Some(proof), None))
+    }
 }
 
 /// Build a `(Vec<AssetLockEntryFFI>, Vec<AssetLockEntryStorage>)` pair
@@ -101,10 +126,17 @@ pub fn build_asset_lock_entries(
             .consensus_encode(&mut transaction_bytes)
             .expect("consensus_encode to Vec is infallible");
 
-        let proof_bytes: Option<Vec<u8>> = entry.proof.as_ref().map(|proof| {
-            dpp::bincode::encode_to_vec::<&AssetLockProof, _>(proof, config::standard())
-                .expect("bincode encoding AssetLockProof is infallible")
-        });
+        let proof_bytes = if let Some(minimum) = entry.minimum_recipient_credits {
+            let mut bytes = DRAIN_V1.to_vec();
+            bincode::encode_into_std_write((minimum, &entry.proof), &mut bytes, config::standard())
+                .expect("encoding drain recovery data to Vec is infallible");
+            Some(bytes)
+        } else {
+            entry.proof.as_ref().map(|proof| {
+                bincode::encode_to_vec(proof, config::standard())
+                    .expect("bincode encoding AssetLockProof is infallible")
+            })
+        };
 
         let funding_type = funding_type_to_u8(entry.funding_type);
         let status = status_to_u8(&entry.status);
@@ -180,6 +212,14 @@ fn status_to_u8(status: &AssetLockStatus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_read_legacy_proofs_and_reject_incomplete_drain_recovery_data() {
+        let proof = AssetLockProof::default();
+        let bytes = bincode::encode_to_vec(&proof, config::standard()).unwrap();
+        assert_eq!(decode_lock_recovery(&bytes).unwrap(), (Some(proof), None));
+        assert!(decode_lock_recovery(DRAIN_V1).is_err());
+    }
 
     #[test]
     fn should_keep_the_published_asset_lock_row_layout() {

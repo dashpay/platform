@@ -321,18 +321,10 @@ mod activity_changeset_tests {
         b.record_activity_entry(sub(0), entry(7, ShieldedActivityStatus::Confirmed));
 
         crate::changeset::merge::Merge::merge(&mut a, b);
-        let entries = a.activity_entries.get(&sub(0)).expect("entries present");
-        assert_eq!(
-            entries.len(),
-            2,
-            "merge appends both (upsert-by-id at flush)"
-        );
+        let entries = a.activity_entries.get(&sub(0)).unwrap();
+        assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].status, ShieldedActivityStatus::Pending);
-        assert_eq!(
-            entries[1].status,
-            ShieldedActivityStatus::Confirmed,
-            "the Confirmed re-emit lands after the Pending one"
-        );
+        assert_eq!(entries[1].status, ShieldedActivityStatus::Confirmed);
     }
 
     #[test]

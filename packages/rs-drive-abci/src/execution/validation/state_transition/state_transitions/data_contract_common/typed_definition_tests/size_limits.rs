@@ -52,8 +52,12 @@ fn check_mempool(
             assert_size_refusal(&result.errors, measured);
         } else {
             assert!(result.errors.is_empty(), "mempool: {:?}", result.errors);
-            let gas = result.data.unwrap().gas_wanted;
-            assert!(gas > 0 && gas <= 57_631_392_000, "gas wanted: {gas}");
+            let checked = result.data.unwrap();
+            let gas = checked.gas_wanted;
+            let archive =
+                bytes.len() as u64 * version.fee_version.archive.transaction_credit_per_byte;
+            assert_eq!(checked.fee_result.unwrap().archive_fee, archive);
+            assert!(gas > archive && gas <= 57_631_392_000, "gas wanted: {gas}");
         }
         assert_eq!(root(), before);
     }

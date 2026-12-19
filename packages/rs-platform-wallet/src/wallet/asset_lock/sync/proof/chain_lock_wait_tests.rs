@@ -1,9 +1,7 @@
 use crate::test_support::prelude::*;
-
 use dpp::consensus::{
     basic::identity::InvalidAssetLockProofTransactionHeightError, ConsensusError,
 };
-
 use std::{
     collections::HashMap,
     sync::{
@@ -20,24 +18,24 @@ use dashcore::{
     bls_sig_utils::BLSSignature, ephemerealdata::chain_lock::ChainLock, BlockHash, InstantLock,
     OutPoint, TxIn, Txid,
 };
-
 use dpp::{
     identity::state_transition::asset_lock_proof::{
         chain::ChainAssetLockProof, InstantAssetLockProof,
     },
     prelude::AssetLockProof,
 };
-
 use key_wallet::{
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
     transaction_checking::TransactionType,
     wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
 };
-
 use tokio::sync::{Notify, RwLock};
 
 use crate::{
-    test_support::{AlwaysOkBroadcaster, AlwaysRejectedBroadcaster, NoopTestPersister},
+    test_support::{
+        test_platform_wallet_manager, AlwaysOkBroadcaster, AlwaysRejectedBroadcaster,
+        NoopTestPersister, TEST_PLATFORM_WALLET_MNEMONIC,
+    },
     wallet::asset_lock::{
         manager::AssetLockManager,
         orchestration::{AssetLockFunding, FundingResolution},
@@ -47,6 +45,7 @@ use crate::{
         },
         tracked::{AssetLockStatus, TrackedAssetLock},
     },
+    PaymentDelivery,
 };
 
 fn hash(byte: u8) -> BlockHash {
@@ -237,6 +236,7 @@ async fn ctx_with_persister(
     let sdk = Arc::new(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(sdk_network)
+            .with_initial_version(PlatformVersion::latest())
             .build()
             .unwrap(),
     );
@@ -284,9 +284,10 @@ async fn ctx_with_persister(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction,
                 account_index: 0,
@@ -377,9 +378,10 @@ async fn ok_ctx(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction,
                 account_index: 0,
@@ -516,6 +518,7 @@ mod chain_lock_fallback_submit {
     use super::*;
     use dash_sdk::platform::transition::put_settings::PutSettings;
     use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
+    use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use std::collections::VecDeque;
 
     fn oversized() -> dash_sdk::Error {
@@ -579,6 +582,23 @@ mod chain_lock_fallback_submit {
         .unwrap();
         let calls = calls.into_inner().unwrap();
         (ctx, result, calls)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_resubmit_an_archive_shortfall_with_the_persisted_chain_proof() {
+        let refusal = ConsensusError::from(IdentityInsufficientBalanceError::new(
+            Identifier::default(),
+            500_000_000,
+            500_000_001,
+        ));
+        let (ctx, result, calls) = run(vec![Err(refusal.into()), Ok(7)]).await;
+
+        let (submitted, effective) = result.unwrap();
+        assert_eq!(submitted.unwrap(), 7);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], (ctx.instant_proof, false));
+        assert_matches!(&effective, AssetLockProof::Chain(chain) if chain.out_point == ctx.out_point);
+        assert_eq!(calls[1], (effective, true));
     }
 
     #[tokio::test(start_paused = true)]
@@ -696,6 +716,70 @@ mod chain_lock_fallback_submit {
         assert_eq!(row.status, AssetLockStatus::ChainLocked);
         assert_eq!(row.proof, Some(effective));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_funded_proof_waits_when_the_registration_is_replaced() {
+    let (manager, id) = test_platform_wallet_manager().await;
+    let wallet = manager.registered_wallet(&id).await;
+    let row = ok_tracked_row(
+        &ok_ctx(
+            TransactionContext::Mempool,
+            AssetLockStatus::Broadcast,
+            None,
+            None,
+        )
+        .await,
+    )
+    .await;
+    let out_point = row.out_point;
+    wallet
+        .core()
+        .write_info()
+        .await
+        .unwrap()
+        .tracked_asset_locks
+        .insert(out_point, row.clone());
+    let locks = wallet
+        .asset_locks()
+        .shared_handle()
+        .with_mined_height_locator(ScriptedLocator::new(vec![mined(140)]));
+    let mut chain = Box::pin(locks.resolve_chain_proof_after_is_timeout(&out_point, None));
+    let mut instant = Box::pin(locks.wait_for_funded_asset_lock_proof(&out_point, 0));
+    assert!(futures::poll!(chain.as_mut()).is_pending());
+    assert!(futures::poll!(instant.as_mut()).is_pending());
+
+    manager.remove_wallet(&id).await.unwrap();
+    let seed = Mnemonic::from_phrase(TEST_PLATFORM_WALLET_MNEMONIC)
+        .unwrap()
+        .to_seed("");
+    let replacement = manager.seeded_wallet(Network::Testnet, &seed).await;
+    assert_eq!(replacement.wallet_id(), id);
+    replacement
+        .core()
+        .write_info()
+        .await
+        .unwrap()
+        .tracked_asset_locks
+        .insert(out_point, row);
+    let (chain, instant) = tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::join!(chain, instant)
+    })
+    .await
+    .expect("removal wakes both proof waits without another SPV event");
+    for error in [chain.unwrap_err(), instant.unwrap_err()] {
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::WalletNotFound(_)
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    }
+    let info = replacement.core().read_info().await.unwrap();
+    assert_eq!(
+        info.tracked_asset_locks[&out_point].status,
+        AssetLockStatus::Broadcast
+    );
+    assert!(info.tracked_asset_locks[&out_point].proof.is_none());
 }
 
 #[tokio::test(start_paused = true)]

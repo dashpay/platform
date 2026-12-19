@@ -101,8 +101,10 @@ fn process_proposal_request(
 
     Ok(proto::RequestProcessProposal {
         witnesses: vec![],
-        witnesses_omitted: false,
-        witness_part_set_header: None,
+        // A finalized block never comes with a sidecar. Legacy signatures are
+        // in the transaction itself and still go through the legacy processor.
+        witnesses_omitted: true,
+        witness_part_set_header: block.witness_part_set_header.clone(),
         txs: block
             .data
             .as_ref()
@@ -625,6 +627,20 @@ mod tests {
         );
 
         finalize_block::<_, MockCoreRPCLike>(&app, request)
+    }
+
+    #[test]
+    fn should_forward_the_sidecar_header_but_omit_witnesses_on_reexecution() {
+        let mut request = finalize_block_request("chain".into(), [1; 32], 2, 1000);
+        let header = PartSetHeader {
+            total: 1,
+            hash: vec![42; 32],
+        };
+        request.block.as_mut().unwrap().witness_part_set_header = Some(header.clone());
+        let replay = process_proposal_request(&request).unwrap();
+        assert!(replay.witnesses_omitted);
+        assert!(replay.witnesses.is_empty());
+        assert_eq!(replay.witness_part_set_header, Some(header));
     }
 
     /// Runs a block through `finalize_block` on `app`, committing it into `platform` for real.

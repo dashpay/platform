@@ -81,7 +81,6 @@ use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::withdrawal::Pooling;
 use drive::util::test_helpers::setup_contract;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
-use platform_version::version::mocks::{v10_test::TEST_PLATFORM_V10, v9_test::TEST_PLATFORM_V9};
 use rand::prelude::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
@@ -118,7 +117,7 @@ pub(in crate::execution::validation::state_transition) fn platform() -> TempPlat
         .set_genesis_state()
 }
 
-pub(in crate::execution::validation::state_transition) fn state_at(
+pub(in crate::execution) fn state_at(
     platform: &TempPlatform<MockCoreRPCLike>,
     protocol_version: u32,
 ) -> PlatformState {
@@ -199,44 +198,6 @@ impl Twins {
         twins
     }
 
-    /// Repeat the differential on the same pre-block state with byte fees enabled.
-    /// Neither transaction commits, so later fixtures still see the fee-off chain.
-    fn compare_archive_settlement(&self, raw: &[Vec<u8>]) {
-        let run = |p: &TempPlatform<MockCoreRPCLike>, pv: &PlatformVersion| {
-            let state = state_at(p, pv.protocol_version);
-            let mut checks = Vec::new();
-            for tx in raw {
-                for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
-                    checks.push(check_tx(p, &state, tx, level, pv));
-                }
-            }
-            let tx = p.drive.grove.start_transaction();
-            let result = p
-                .platform
-                .process_raw_state_transitions(
-                    raw,
-                    &state,
-                    &BlockInfo::default(),
-                    &tx,
-                    pv,
-                    false,
-                    None,
-                )
-                .unwrap();
-            let root = p
-                .drive
-                .grove
-                .root_hash(Some(&tx), &pv.drive.grove_version)
-                .value
-                .unwrap();
-            (checks, format!("{result:?}"), root)
-        };
-        assert_eq!(
-            run(&self.latest, &TEST_PLATFORM_V9),
-            run(&self.split, &TEST_PLATFORM_V10)
-        );
-    }
-
     fn assert_alike(&self) {
         assert_eq!(
             state_root(&self.latest),
@@ -272,7 +233,6 @@ impl Twins {
                     .expect("expected to serialize")
             })
             .collect::<Vec<_>>();
-        self.compare_archive_settlement(&raw_transitions);
         let latest_version = PlatformVersion::latest();
         let latest_state = state_at(&self.latest, latest_version.protocol_version);
         let split_state = state_at(&self.split, TEST_PROTOCOL_VERSION_7);
@@ -366,7 +326,7 @@ pub(in crate::execution::validation::state_transition) fn sender(
 }
 
 /// Signs `transition` with `key`, which names the key in the transition
-pub(in crate::execution::validation::state_transition) async fn signed_with(
+pub(in crate::execution) async fn signed_with(
     mut transition: StateTransition,
     signer: &SimpleSigner,
     key: &IdentityPublicKey,
@@ -564,7 +524,7 @@ async fn should_process_identity_signed_transitions_alike_under_both_generations
 }
 
 /// The note contract, owned by `owner_id`, written to the state
-pub(in crate::execution::validation::state_transition) fn note_contract(
+pub(in crate::execution) fn note_contract(
     platform: &mut TempPlatform<MockCoreRPCLike>,
     owner_id: Identifier,
 ) -> DataContract {
@@ -611,7 +571,7 @@ pub(in crate::execution::validation::state_transition) async fn contract_create(
 }
 
 /// A create of a random note of `owner_id`, signed with `key`
-pub(in crate::execution::validation::state_transition) async fn note_create(
+pub(in crate::execution) async fn note_create(
     note_contract: &DataContract,
     owner_id: Identifier,
     key: &IdentityPublicKey,

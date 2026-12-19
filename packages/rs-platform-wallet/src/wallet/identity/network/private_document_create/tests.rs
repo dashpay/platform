@@ -11,15 +11,15 @@ use crate::{
         ContactInfoOpened, ContactInfoSealed, PrivateDocumentDirection, SeedCryptoProvider,
     },
 };
+use dpp::shielded::archive_fee;
 #[cfg(feature = "shielded")]
 use dpp::shielded::builder::pricing::PoolSpend;
+#[cfg(feature = "shielded")]
 use dpp::shielded::compute_private_document_create_from_shielded_pool_fee;
 #[cfg(feature = "shielded")]
 use dpp::state_transition::split_form::StateTransitionForm;
 use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-#[cfg(feature = "shielded")]
-use dpp::version::mocks::v9_test::TEST_PLATFORM_V9;
 use platform_encryption::{
     PrivateDocumentAuthMode, PrivateDocumentRecipientKeys, PrivateDocumentTarget,
 };
@@ -39,7 +39,7 @@ fn new_entry(auth: PrivateDocumentSenderAuth, text: &str) -> NewPrivateDocumentE
 }
 
 async fn serve_bob(wallet: &PlatformWallet, bob: Identity) {
-    let mut sdk = (*wallet.identity().sdk).clone();
+    let mut sdk = (*wallet.identity().core.sdk).clone();
     sdk.mock()
         .expect_fetch(Identifier::from(BOB), Some(bob))
         .await
@@ -202,7 +202,7 @@ async fn should_refuse_to_seal_a_key_exchange_with_the_generic_writer() {
         properties_json: serde_json::json!({ "exchangeId": vec![7u8; 32] }).to_string(),
         ..new_entry(PrivateDocumentSenderAuth::Anonymous, "hello")
     };
-    let mut sdk = (*wallet.identity().sdk).clone();
+    let mut sdk = (*wallet.identity().core.sdk).clone();
     sdk.mock()
         .expect_fetch(new.data_contract_id, Some(contract))
         .await
@@ -295,8 +295,9 @@ fn should_preview_the_fee_a_create_reserves_at_two_actions() {
     for entry_count in [1, 3, 16] {
         assert_eq!(
             private_document_create_fee_for(&contract, TYPE_NAME, entry_count, version).unwrap(),
-            compute_private_document_create_from_shielded_pool_fee(
+            archive_fee::private_document_create_fee(
                 2,
+                TYPE_NAME,
                 entry_count,
                 ENTRY_SIZE as u32,
                 version
@@ -472,7 +473,7 @@ mod create {
         let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
-        let keys = wallet.shielded_keys.write().await;
+        let keys = wallet.shielded().keys.write().await;
         let running = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
@@ -508,7 +509,7 @@ mod create {
             Err(PlatformWalletError::ShieldedOperationInProgress)
         );
         assert!(!running.is_finished());
-        assert!(wallet.shielded_config_lock.try_lock().is_ok());
+        assert!(wallet.shielded().config.try_lock().is_ok());
 
         drop(keys);
         let returned = tokio::time::timeout(REACHED, running)
@@ -594,36 +595,17 @@ mod create {
         coordinator.clear().await.unwrap();
     }
 
-    /// A create does not wait for a bind of its wallet, nor for what that
-    /// bind waits for: an asset-lock funding holds `shield_guard` across
-    /// a ChainLock wait with no deadline, and a bind that arrives then
-    /// waits for the guard holding the configuration lock. The create
-    /// returns all the same, with the guard still held.
     #[tokio::test]
     async fn should_not_hold_a_create_behind_a_bind_queued_on_a_funding() {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
-        // As an asset-lock funding waiting for its ChainLock.
-        let funding = wallet.shield_guard.lock().await;
-        let bind = {
-            let wallet = Arc::clone(&wallet);
-            let coordinator = Arc::clone(&coordinator);
-            tokio::spawn(async move {
-                wallet
-                    .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
-                    .await
-            })
-        };
-        // The bind has the configuration lock, and waits for the guard.
-        let deadline = tokio::time::Instant::now() + REACHED;
-        while wallet.shielded_config_lock.try_lock().is_ok() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the bind never took the configuration lock"
-            );
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let funding = wallet.shielded().funding.lock().await;
+        let alice_seed = seed(ALICE_PHRASE);
+        let mut bind = Box::pin(wallet.bind_shielded(&alice_seed, &[0], &coordinator));
+        assert!(futures::poll!(bind.as_mut()).is_pending());
+        assert!(wallet.shielded().config.try_lock().is_ok());
+        assert!(!coordinator.has_admitted_operation());
 
         let returned = tokio::time::timeout(
             REACHED,
@@ -635,7 +617,7 @@ mod create {
             ),
         )
         .await
-        .expect("the create does not wait for the bind, nor for the funding it waits for");
+        .unwrap();
         assert!(
             !matches!(
                 returned,
@@ -644,14 +626,10 @@ mod create {
             ),
             "the wallet was current and bound: {returned:?}"
         );
-        assert!(!bind.is_finished(), "the bind still waits");
+        assert!(futures::poll!(bind.as_mut()).is_pending());
 
         drop(funding);
-        tokio::time::timeout(REACHED, bind)
-            .await
-            .expect("the bind returns")
-            .expect("bind task")
-            .expect("bound");
+        tokio::time::timeout(REACHED, bind).await.unwrap().unwrap();
         assert!(!coordinator.has_admitted_operation());
     }
 
@@ -754,7 +732,7 @@ impl ContactCryptoProvider for NoKeys {
 #[cfg(feature = "shielded")]
 #[test]
 fn should_preview_archive_document_fees_at_the_builder_rate() {
-    for pv in [PlatformVersion::latest(), &TEST_PLATFORM_V9] {
+    for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
         let entries = vec![BinaryData::from(vec![0; ENTRY_SIZE]); 3];
         let flat = compute_private_document_create_from_shielded_pool_fee(
             2,

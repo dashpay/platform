@@ -2,6 +2,7 @@
 //! flows (identity registration, identity top-up, platform-address
 //! funding, and shielded funding).
 
+use crate::WalletResult;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use key_wallet::bip32::DerivationPath;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
+use dash_sdk::platform::transition::asset_lock_submission::chain_lock_proof_covers_archive_shortfall;
 pub(crate) use dash_sdk::platform::transition::asset_lock_submission::{
     needs_chain_lock_proof, submit_with_cl_height_retry,
 };
@@ -82,6 +84,8 @@ pub enum AssetLockFunding {
     DrainWalletBalance {
         account_index: u32,
         minimum_lock_duffs: Option<u64>,
+        /// Minimum net payout confirmed by the caller, in credits after all shield fees.
+        minimum_recipient_credits: Option<u64>,
         operation: Arc<AssetLockOperationContext>,
     },
 
@@ -195,15 +199,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding: &AssetLockFunding,
         transition_type: StateTransitionType,
         credited_addresses: impl IntoIterator<Item = &'a PlatformAddress>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let credited: Vec<&PlatformAddress> = credited_addresses.into_iter().collect();
         let sends_core_lock = self.may_send_core_lock(funding).await;
         refuse_uncreditable_addresses(
             &credited,
             transition_type,
-            self.sdk.version(),
+            self.core.sdk.version(),
             sends_core_lock,
-            || self.sdk.network_protocol_version_now(),
+            || self.core.sdk.network_protocol_version_now(),
         )
         .await
         .map_err(|error| funding.refused_before_funding(error))
@@ -235,8 +239,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Option<u64> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
+            let wm = self.core.wallet_manager.read().await;
+            self.core
+                .registered_info(&wm)
                 .and_then(|info| info.tracked_asset_locks.get(out_point))
                 .map(|lock| lock.amount)
         }?;
@@ -253,7 +258,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     pub(crate) async fn refuse_uncreditable_catch_up_send(
         &self,
         out_point: &OutPoint,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let Some(TrackedResumeMetadata { funding_type, .. }) =
             self.tracked_resume_metadata(out_point).await
         else {
@@ -278,7 +283,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return Ok(());
         }
         let network_version =
-            verified_network_version(|| self.sdk.network_protocol_version_now()).await?;
+            verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
         refuse_unless_valid(credits.at(network_version))
     }
 }
@@ -346,7 +351,7 @@ impl TrackedLockCredits {
 
 pub(crate) async fn verified_network_version<Fut>(
     network_version_now: impl FnOnce() -> Fut,
-) -> Result<&'static PlatformVersion, PlatformWalletError>
+) -> WalletResult<&'static PlatformVersion>
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
@@ -367,7 +372,7 @@ pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     sdk_version: &PlatformVersion,
     sends_core_lock: bool,
     network_version_now: impl FnOnce() -> Fut,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
@@ -420,8 +425,7 @@ fn credited_addresses_at(
     }
 }
 
-/// `result` as a refusal: its consensus error, as the SDK's structure check reports one.
-fn refuse_unless_valid(result: SimpleConsensusValidationResult) -> Result<(), PlatformWalletError> {
+fn refuse_unless_valid(result: SimpleConsensusValidationResult) -> WalletResult<()> {
     if result.is_valid() {
         Ok(())
     } else {
@@ -483,6 +487,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::WalletRemovedBeforeSend(..)
         | E::WalletRemovedBeforeKeysStored(..)
         | E::P2pqkhAddressStorageUnsupported
+        | E::PendingOperationStore(..)
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::NewIdentityClassicalDashPayKeys { .. }
         | E::IdentityFundingBelowMinimum { .. }
@@ -604,6 +609,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedNoRecordedAnchor(..)
         | E::ShieldedKeyDerivation(..)
         | E::ShieldedNotBound
+        | E::PendingBatchStoreUnavailable
         | E::ShieldedTooManyNotes { .. }
         | E::ShieldedProtocolVersionMismatch { .. }
         | E::TokenShieldedPoolDisabled { .. }
@@ -639,9 +645,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: Option<OutPoint>,
         phase: Fut,
-    ) -> Result<T, PlatformWalletError>
+    ) -> WalletResult<T>
     where
-        Fut: Future<Output = Result<T, PlatformWalletError>>,
+        Fut: Future<Output = WalletResult<T>>,
     {
         match phase.await {
             Ok(value) => Ok(value),
@@ -703,7 +709,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         effective_proof: &AssetLockProof,
         chain_lock_timeout: Option<Duration>,
-    ) -> Result<T, PlatformWalletError> {
+    ) -> WalletResult<T> {
         let error = match result {
             Ok(value) => return Ok(value),
             Err(error) => error,
@@ -753,7 +759,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         cl_wait: Option<Duration>,
         flow: &str,
         submit: F,
-    ) -> Result<(Result<R, dash_sdk::Error>, AssetLockProof), PlatformWalletError>
+    ) -> WalletResult<(Result<R, dash_sdk::Error>, AssetLockProof)>
     where
         F: Fn(AssetLockProof, Option<PutSettings>) -> Fut,
         Fut: Future<Output = Result<R, dash_sdk::Error>>,
@@ -776,7 +782,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let (result, effective_proof) =
             match submit_with_cl_height_retry(settings, |s| attempt(proof.clone(), s)).await {
                 Ok(submitted) => (Ok(submitted), proof),
-                Err(e) if needs_chain_lock_proof(&e, &proof) => {
+                Err(e)
+                    if needs_chain_lock_proof(&e, &proof)
+                        || chain_lock_proof_covers_archive_shortfall(
+                            &e,
+                            &proof,
+                            self.core.sdk.version(),
+                        ) =>
+                {
                     tracing::warn!(
                         "IS-lock proof unusable for {} (tx {}): {}; retrying with ChainLock proof",
                         flow,
@@ -817,7 +830,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         cl_wait: Option<Duration>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
         self.with_funded_lock(Some(*out_point), async {
             let chain_proof = self
                 .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
@@ -841,7 +854,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         cl_wait: Option<Duration>,
         identity: Identifier,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
         // As in the sibling: the lock was broadcast before the InstantSend
         // wait timed out, so no failure from here on is `NotSent`, not even
         // a refusal (the row gone, its recipient unknown) during the long
@@ -903,7 +916,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         recipient: Option<AssetLockRecipient>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<FundingResolution, PlatformWalletError>
+    ) -> WalletResult<FundingResolution>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -929,7 +942,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_out_point: impl FnOnce(OutPoint) + Send,
-    ) -> Result<FundingResolution, PlatformWalletError>
+    ) -> WalletResult<FundingResolution>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -957,7 +970,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_out_point: impl FnOnce(OutPoint) + Send,
-    ) -> Result<FundingResolution, PlatformWalletError>
+    ) -> WalletResult<FundingResolution>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -1003,6 +1016,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             AssetLockFunding::DrainWalletBalance {
                 account_index,
                 minimum_lock_duffs,
+                minimum_recipient_credits,
                 operation,
             } => {
                 if funding_type != AssetLockFundingType::AssetLockShieldedAddressTopUp {
@@ -1014,6 +1028,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .create_wallet_drain_asset_lock_proof(
                         account_index,
                         minimum_lock_duffs,
+                        minimum_recipient_credits,
                         funding_type,
                         destination_index,
                         recipient,
@@ -1175,13 +1190,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // prove the lock, not a finality timeout: on expiry the caller
                 // falls back to an unbounded ChainLock wait, so a resumed
                 // broadcast lock never fails just because IS was slow.
-                match self
-                    .resume_authorized_asset_lock(
-                        &out_point,
-                        Some(Duration::from_secs(300)),
-                        &authorize,
-                    )
-                    .await
+                match Box::pin(self.resume_authorized_asset_lock(
+                    &out_point,
+                    Some(Duration::from_secs(300)),
+                    &authorize,
+                ))
+                .await
                 {
                     Ok((proof, path)) => Ok(FundingResolution::Resolved(ResolvedFunding {
                         proof,
@@ -1209,7 +1223,7 @@ fn authorize_top_up_resume(
     out_point: OutPoint,
     identity: Identifier,
     current: &TrackedResumeMetadata,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if current.status.is_consumed() {
         return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
     }
@@ -1287,7 +1301,7 @@ fn validate_existing_asset_lock_role(
     actual_funding_type: AssetLockFundingType,
     actual_identity_index: u32,
     recorded_identity: Option<Identifier>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let eligible = match expected_funding_type {
         AssetLockFundingType::IdentityRegistration => {
             actual_funding_type == AssetLockFundingType::IdentityRegistration

@@ -1,6 +1,6 @@
 use super::*;
 use crate::internal_cache::IdentityContractPair;
-use crate::platform::transition::broadcast::{batch_broadcast_error, use_batch_wait_v1, BroadcastStateTransition};
+use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
     BroadcastRequestForStateTransition, TransitionSubmission,
 };
@@ -70,7 +70,7 @@ use drive_proof_verifier::types::{
     IdentityContractNonceFetcher, ShieldedNullifierStatus, ShieldedNullifierStatuses,
     TokenShieldedNullifiersQuery,
 };
-use platform_version::version::mocks::v11_test::TEST_PLATFORM_V11;
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{DapiClientError, ExecutionResponse, RequestSettings};
 use secp256k1::{PublicKey, SecretKey};
@@ -141,12 +141,10 @@ fn version() -> PlatformVersion {
     version
         .dpp
         .state_transition_serialization_versions
-        .split_form = TEST_PLATFORM_V11
+        .split_form = TEST_PLATFORM_V8
         .dpp
         .state_transition_serialization_versions
         .split_form;
-    version.dpp.methods.archive_fee = TEST_PLATFORM_V11.dpp.methods.archive_fee;
-    version.fee_version = TEST_PLATFORM_V11.fee_version;
     version
 }
 
@@ -415,7 +413,7 @@ async fn should_bind_the_document_id_to_the_reserved_nonce() {
 }
 
 #[tokio::test]
-async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
+async fn should_price_the_chosen_form() {
     let sdk = sdk(0).await;
     let version = version();
     let (key, signer) = signer();
@@ -457,26 +455,70 @@ async fn should_price_the_chosen_form_and_reject_strict_wait_before_dispatch() {
         )
         .unwrap()
     );
-    let intent = two(minimum[0])
-        .build_at(&sdk, &key, &signer, None, &version)
-        .await
-        .unwrap();
-    let st = intent.attempts()[0].transition();
-    assert!(use_batch_wait_v1(st, &version));
-    let mut without_proof = version.clone();
-    without_proof
-        .drive
-        .methods
-        .prove
-        .prove_batch_state_transition = None;
-    assert!(!use_batch_wait_v1(st, &without_proof));
-    let request = st.broadcast_request_for_state_transition().unwrap();
-    assert!(matches!(
-        st.broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
-            .await,
-        Err(Error::ExecutionNotProved(_))
-    ));
-    assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 0);
+}
+
+fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {
+    assert_eq!(
+        error.is_state_transition_result_unconfirmed(),
+        combined,
+        "{error:?}"
+    );
+    let cause = match error {
+        Error::StateTransitionResultUnconfirmed(inner) => inner.as_ref(),
+        error => error,
+    };
+    let Error::ExecutionNotProved(message) = cause else {
+        panic!("expected missing execution evidence, got {cause:?}");
+    };
+    message
+}
+
+#[test_case::test_case(true; "verified paid refusal")]
+#[test_case::test_case(false; "unverified node hint")]
+#[tokio::test]
+async fn should_require_a_paid_receipt_for_refusal_from_both_strict_batch_waits(paid: bool) {
+    for combined in [false, true] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (key, signer) = signer();
+        let intent = two(u64::MAX)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let attempt = &intent.attempts()[0];
+        let st = attempt.transition();
+        let request = st.broadcast_request_for_state_transition().unwrap();
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+            .unwrap();
+        answer(&sdk, attempt, refusal(attempt, paid)).await;
+        let result = if combined {
+            st.broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
+                .await
+        } else {
+            st.wait_for_response::<StateTransitionProofResult>(&sdk, None)
+                .await
+        };
+        let error = result.unwrap_err();
+        if paid {
+            assert!(matches!(error, Error::StateTransitionBroadcastError(_)));
+            assert_eq!(
+                error.consensus_error(),
+                Some(&BatchDocumentEraseError::new(1).into())
+            );
+        } else {
+            let message = assert_execution_not_proved(&error, combined);
+            assert!(message.contains("10431"));
+            assert!(message.contains("unverified node hint: node hint"));
+            assert!(error.consensus_error().is_none());
+        }
+        assert_eq!(
+            sdk.mock_dapi().lock().await.request_count(&request),
+            usize::from(combined)
+        );
+    }
 }
 
 fn response<T>(inner: T) -> ExecutionResponse<T> {
@@ -579,7 +621,7 @@ async fn should_resend_the_same_attempt_after_topping_up() {
     assert_eq!(relay.calls.load(Ordering::SeqCst), 2);
     assert_eq!(intent.attempts()[0].id(), relay.expected.id());
     let (wait, _) = wait_for_snapshot(&sdk, &mut intent, true).await;
-    assert_eq!(wait.receipt().unwrap().code, 0);
+    assert_eq!(wait.receipt.unwrap().code, 0);
     assert_eq!(intent.resolution().unwrap().0, relay.expected.id());
     assert!(intent.submit(&signer, None, Some(&relay)).await.is_err());
     assert_eq!(reserve_singleton(&sdk).await, 3);
@@ -776,7 +818,10 @@ async fn should_sign_only_one_legacy_fallback_and_resend_it_after_witnesses_forb
     assert_eq!(reserve_singleton(&sdk).await, 3);
     let attempt = &intent.attempts()[0];
     answer(&sdk, attempt, refusal(attempt, true)).await;
-    intent.wait_for_attempt(0).await.unwrap();
+    assert!(matches!(
+        intent.wait_for_attempt(0).await,
+        Err(BatchError::Refused(_))
+    ));
     assert_eq!(intent.resolution().unwrap().0, split.id());
     intent.reconcile_nonces().await.unwrap();
     let hole = sdk
@@ -1131,7 +1176,7 @@ async fn wait_for_snapshot(
     sdk: &Sdk,
     intent: &mut BatchIntent<'_>,
     included: bool,
-) -> (VerifiedWait, ResponseMetadata) {
+) -> (StateTransitionWaitResult, ResponseMetadata) {
     let attempt = &intent.attempts()[0];
     let metadata = ResponseMetadata {
         height: 42,
@@ -1154,29 +1199,34 @@ async fn wait_for_snapshot(
     );
     assert_eq!(submission.id(), attempt.id());
     // Stub only the merged snapshot verifier. The mock DAPI, split TxID,
-    // signed receipt and resolution all go through the normal wait path.
+    // and signed receipt all go through the normal wait path.
     let wait = submission
-        .wait_with_verifier(sdk, None, true, |request, response| async move {
-            assert_eq!(
-                request,
-                attempt
-                    .transition()
-                    .broadcast_request_for_state_transition()
-                    .unwrap()
-            );
-            let Some(Version::V1(result)) = response.version else {
-                panic!()
-            };
-            assert!(matches!(result.result, Some(WaitResult::Proof(_))));
-            assert!(result.transaction_receipt.is_none());
-            Ok((
-                StateTransitionProofOutcome::affected_state(
-                    StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
-                )
-                .with_owner_balance(Some(456)),
-                result.metadata.unwrap(),
-            ))
-        })
+        .wait_with_verifier::<_, _, Error>(
+            sdk,
+            None,
+            WaitPolicy::for_intent(sdk.version()),
+            |request, response| async move {
+                assert_eq!(
+                    request,
+                    attempt
+                        .transition()
+                        .broadcast_request_for_state_transition()
+                        .unwrap()
+                );
+                let Some(Version::V1(result)) = response.version else {
+                    panic!()
+                };
+                assert!(matches!(result.result, Some(WaitResult::Proof(_))));
+                assert!(result.transaction_receipt.is_none());
+                Ok((
+                    StateTransitionProofOutcome::affected_state(
+                        StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
+                    )
+                    .with_owner_balance(Some(456)),
+                    result.metadata.unwrap(),
+                ))
+            },
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1186,8 +1236,145 @@ async fn wait_for_snapshot(
             .request_count(&submission.wait_request_v1()),
         1
     );
-    intent.record_wait(0, &wait);
+
+    intent.record_receipt(0, wait.receipt);
     (wait, metadata)
+}
+
+#[tokio::test]
+async fn should_allow_missing_batch_metadata_only_for_errors_without_a_snapshot() {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let version = version();
+    let mut intent = two(u64::MAX)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let attempt = &intent.attempts()[0];
+    let st = attempt.transition();
+    let error = refusal(attempt, true);
+    assert!(error.metadata.is_none());
+    let proof = WaitForStateTransitionResultResponseV1 {
+        result: Some(WaitResult::Proof(Default::default())),
+        ..Default::default()
+    };
+    let outcome = StateTransitionProofOutcome::affected_state(
+        StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
+    );
+    let mut mock_sdk = sdk.clone();
+    let mut mock = mock_sdk.mock();
+    assert!(matches!(
+        mock.expect_batch_wait(st, proof.into(), None).await,
+        Err(Error::Config(_))
+    ));
+    assert!(matches!(
+        mock.expect_batch_wait(st, error.clone().into(), Some(outcome))
+            .await,
+        Err(Error::Config(_))
+    ));
+    mock.expect_batch_wait(st, error.into(), None)
+        .await
+        .unwrap();
+    drop(mock);
+    assert!(matches!(intent.wait().await, Err(BatchError::Refused(r)) if r.proved_included_paid()));
+}
+
+#[tokio::test]
+async fn should_return_a_single_item_outcome_from_the_latest_attempt() {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let mut intent = BatchBuilder::new(OWNER, u64::MAX)
+        .with_item(mint(0, Some(OWNER)))
+        .build(&sdk, &key, &signer, None)
+        .await
+        .unwrap();
+    let attempt = &intent.attempts()[0];
+    let response = WaitForStateTransitionResultResponseV1 {
+        metadata: Some(ResponseMetadata {
+            height: 43,
+            chain_id: CHAIN_ID.into(),
+            ..Default::default()
+        }),
+        result: Some(WaitResult::Proof(Default::default())),
+        transaction_receipt: Some(receipt(attempt.raw(), 0)),
+        ..Default::default()
+    };
+    let outcome = StateTransitionProofOutcome::affected_state(
+        StateTransitionProofResult::VerifiedTokenBalance(OWNER, 100),
+    )
+    .with_owner_balance(Some(456));
+    sdk.clone()
+        .mock()
+        .expect_batch_wait(attempt.transition(), response.into(), Some(outcome))
+        .await
+        .unwrap();
+    let wait = intent.wait().await.unwrap();
+    assert!(
+        matches!(wait.outcome.result(), StateTransitionProofResult::VerifiedTokenBalance(id, 100) if *id == OWNER)
+    );
+    assert_eq!(wait.outcome.owner_balance(), Some(456));
+    assert_eq!(wait.metadata.height, 43);
+    assert!(wait.is_execution_proved());
+    assert_eq!(wait.receipt.unwrap().block_height, 42);
+    assert_eq!(intent.resolution().unwrap().1.code, 0);
+}
+
+#[tokio::test]
+async fn should_require_a_verified_success_receipt_for_a_strict_batch_snapshot() {
+    for included in [true, false] {
+        for combined in [true, false] {
+            let sdk = sdk(0).await;
+            let version = version();
+            let (key, signer) = signer();
+            let intent = two(u64::MAX)
+                .build_at(&sdk, &key, &signer, None, &version)
+                .await
+                .unwrap();
+            let attempt = &intent.attempts()[0];
+            let st = attempt.transition();
+            let response = WaitForStateTransitionResultResponseV1 {
+                metadata: Some(ResponseMetadata {
+                    height: 43,
+                    chain_id: CHAIN_ID.into(),
+                    ..Default::default()
+                }),
+                result: Some(WaitResult::Proof(Default::default())),
+                transaction_receipt: included.then(|| receipt(attempt.raw(), 0)),
+                ..Default::default()
+            };
+            let outcome = StateTransitionProofOutcome::affected_state(
+                StateTransitionProofResult::VerifiedBatchFinalState(snapshot()),
+            )
+            .with_owner_balance(Some(456));
+            sdk.clone()
+                .mock()
+                .expect_batch_wait(st, response.into(), Some(outcome))
+                .await
+                .unwrap();
+            let result = if combined {
+                st.broadcast_and_wait_for_outcome(&sdk, ProofGuarantee::ExecutionProved, None)
+                    .await
+            } else {
+                st.wait_for_outcome(&sdk, ProofGuarantee::ExecutionProved, None)
+                    .await
+            };
+            if included {
+                let wait = result.unwrap();
+                assert_eq!(wait.metadata.height, 43);
+                assert_eq!(wait.outcome.guarantee(), ProofGuarantee::AffectedState);
+                assert_eq!(wait.outcome.owner_balance(), Some(456));
+                assert!(wait.is_execution_proved());
+                assert_eq!(wait.receipt.unwrap().block_height, 42);
+                assert_eq!(wait.receipt.unwrap().code, 0);
+                assert_eq!(
+                    wait.into_result::<StateTransitionProofResult>().unwrap(),
+                    StateTransitionProofResult::VerifiedBatchFinalState(snapshot())
+                );
+            } else {
+                assert_execution_not_proved(&result.unwrap_err(), combined);
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -1201,12 +1388,14 @@ async fn should_keep_the_verified_snapshot_separate_from_inclusion() {
             .build_at(&sdk, &key, &signer, None, &version)
             .await
             .unwrap();
-        let (wait, metadata) = wait_for_snapshot(&sdk, &mut intent, included).await;
-        let result = wait.into_batch_result().unwrap();
-        assert_eq!(result.items, snapshot().items);
+        let (result, metadata) = wait_for_snapshot(&sdk, &mut intent, included).await;
+        assert_eq!(
+            result.outcome.result(),
+            &StateTransitionProofResult::VerifiedBatchFinalState(snapshot())
+        );
         assert_eq!(result.metadata, metadata);
-        assert_eq!(result.owner_balance, Some(456));
-        assert_eq!(result.guarantee, ProofGuarantee::AffectedState);
+        assert_eq!(result.outcome.owner_balance(), Some(456));
+        assert_eq!(result.outcome.guarantee(), ProofGuarantee::AffectedState);
         assert_eq!(
             result.receipt,
             included.then_some(VerifiedTransactionReceipt {
@@ -1215,6 +1404,7 @@ async fn should_keep_the_verified_snapshot_separate_from_inclusion() {
                 gas_used: 123
             })
         );
+        assert_eq!(result.is_execution_proved(), included);
         assert_eq!(intent.resolution().is_some(), included);
         intent.reconcile_nonces().await.unwrap();
         assert_eq!(reserve_singleton(&sdk).await, 3);
@@ -1452,4 +1642,161 @@ async fn should_resolve_an_included_split_attempt_by_hash() {
     expect_inclusion(&sdk, attempt).await;
     assert_eq!(intent.resolve_by_hash().await.unwrap().unwrap().code, 0);
     assert_eq!(intent.resolution().unwrap().0, id);
+}
+
+#[tokio::test]
+async fn should_send_no_fallback_the_caller_could_not_keep() {
+    let original = sdk(0).await;
+    let network = sdk(0).await;
+    let version = version();
+    let (key, signer) = signer();
+    let legacy = two(u64::MAX)
+        .build_at(&original, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let expected = legacy.attempts()[0]
+        .transition()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    network
+        .mock_dapi()
+        .lock()
+        .await
+        .expect(
+            &expected,
+            &Ok(response(BroadcastStateTransitionResponse {})),
+        )
+        .unwrap();
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&network, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let relay = Forbidden(AtomicUsize::new(0));
+
+    // The hook cannot keep the fallback: it is signed, but never sent.
+    let error = intent
+        .submit_with_before_fallback_send(&signer, None, Some(&relay), |attempt| {
+            assert_eq!(attempt.raw().form(), StateTransitionForm::Legacy);
+            async { Err(BatchError::from(Error::Generic("not kept".into()))) }
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(error, BatchError::Sdk(e) if matches!(*e, Error::Generic(_))));
+    assert_eq!(intent.attempts().len(), 2);
+    assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+    assert_eq!(network.mock_dapi().lock().await.request_count(&expected), 0);
+
+    // A fallback kept by the hook is sent only after the hook returned.
+    let expected_ = expected.clone();
+    let fresh = sdk(0).await;
+    fresh
+        .mock_dapi()
+        .lock()
+        .await
+        .expect(
+            &expected,
+            &Ok(response(BroadcastStateTransitionResponse {})),
+        )
+        .unwrap();
+    let mut kept = two(u64::MAX)
+        .with_verified_max_witness_bytes(1024)
+        .build_at(&fresh, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let watcher = fresh.clone();
+    let sent_before_hook_returned = std::sync::Arc::new(Mutex::new(None));
+    let seen = sent_before_hook_returned.clone();
+    let relay = Forbidden(AtomicUsize::new(0));
+    kept.submit_with_before_fallback_send(&signer, None, Some(&relay), |_| async move {
+        let sent = watcher.mock_dapi().lock().await.request_count(&expected_);
+        *seen.lock().unwrap() = Some(sent);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(*sent_before_hook_returned.lock().unwrap(), Some(0));
+    assert_eq!(fresh.mock_dapi().lock().await.request_count(&expected), 1);
+}
+
+#[test]
+fn should_leave_the_public_note_off_a_group_co_sign() {
+    use super::resolve::token_transition;
+    use dpp::state_transition::batch_transition::TokenMintTransition;
+    let mint = |group| BatchItemRequest::TokenMint {
+        contract_id: CONTRACT,
+        token_position: 0,
+        amount: 5,
+        recipient_id: Some(OWNER),
+        public_note: Some("for the team".into()),
+        group,
+    };
+    let note = |group| match token_transition(mint(group)).unwrap() {
+        TokenTransition::Mint(TokenMintTransition::V0(mint)) => mint.public_note,
+        other => panic!("{other:?}"),
+    };
+    let co_sign = TokenGroupRequest {
+        position: 0,
+        proposer: false,
+        action_id: Some(OTHER),
+    };
+    assert_eq!(note(Some(co_sign)), None);
+    assert_eq!(
+        note(Some(TokenGroupRequest {
+            proposer: true,
+            action_id: None,
+            ..co_sign
+        })),
+        Some("for the team".to_string())
+    );
+    assert_eq!(note(None), Some("for the team".to_string()));
+    // The co-sign still names the action it confirms.
+    let co_signed = token_transition(mint(Some(co_sign))).unwrap();
+    let group = co_signed.base().using_group_info().unwrap();
+    assert_eq!((group.action_id, group.action_is_proposer), (OTHER, false));
+}
+
+#[tokio::test]
+async fn should_refuse_a_batch_above_the_active_limit_before_reading_anything() {
+    // No answer is mocked: a read would fail with another error.
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let token = |amount| BatchItemRequest::TokenBurn {
+        contract_id: CONTRACT,
+        token_position: 0,
+        amount,
+        public_note: None,
+        group: None,
+    };
+    let error = ResolvedBatch::resolve(&sdk, OWNER, vec![token(1), token(2)])
+        .await
+        .unwrap_err();
+    // The refusal the builder's count check gives, before any read.
+    let BatchError::Refused(refusal) = error else {
+        panic!("{error:?}")
+    };
+    assert!(matches!(
+        refusal.error,
+        ConsensusError::BasicError(
+            dpp::consensus::basic::BasicError::MaxDocumentsTransitionsExceededError(_)
+        )
+    ));
+    assert_eq!(
+        sdk.clone()
+            .mock()
+            .request_count(&dapi_grpc::platform::v0::GetDataContractRequest {
+                version: Some(
+                    dapi_grpc::platform::v0::get_data_contract_request::Version::V0(
+                        dapi_grpc::platform::v0::get_data_contract_request::GetDataContractRequestV0 {
+                            id: CONTRACT.to_vec(),
+                            prove: true,
+                        }
+                    )
+                ),
+            })
+            .await,
+        0
+    );
 }

@@ -1,16 +1,13 @@
 use super::freeze_synced_height_if_faulted;
-
 use crate::{
     changeset::changeset::CoreChangeSet,
     test_support::prelude::*,
     wallet::asset_lock::{manager::AssetLockManager, tracked::AssetLockStatus},
 };
-
 use key_wallet::{
     test_utils::TestWalletContext, transaction_checking::transaction_router::TransactionType,
     wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
 };
-
 use key_wallet_manager::WalletInterface;
 
 #[test]
@@ -125,17 +122,12 @@ fn fault_state_scopes_store_rejection_per_wallet() {
 use super::{
     run_wallet_event_adapter, AdapterFaultState, PaymentOverlay, ADAPTER_STORE_BATCH_LIMIT,
 };
-
 use crate::changeset::changeset::PlatformWalletChangeSet;
 
 use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence};
-
 use dashcore::BlockHash;
-
 use key_wallet::WalletCoreBalance;
-
 use key_wallet_manager::WalletEvent;
-
 use std::{
     collections::HashSet,
     sync::{
@@ -143,12 +135,10 @@ use std::{
         Mutex,
     },
 };
-
 use tokio::sync::{
     mpsc::{unbounded_channel, UnboundedSender},
     RwLock,
 };
-
 use tokio_util::sync::CancellationToken;
 
 /// One observed `store()` call, projected to just the fields the
@@ -1827,9 +1817,10 @@ fn asset_locks_only_batch_reaches_store() {
     asset_locks.asset_locks.insert(
         out_point,
         AssetLockEntry {
+            identity_recipient: None,
             operation_id: None,
             shielded_recipient: None,
-            identity_recipient: None,
+            minimum_recipient_credits: None,
             out_point,
             transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,
@@ -1871,6 +1862,23 @@ fn asset_locks_only_batch_reaches_store() {
     assert_eq!(observed.n_asset_locks, 1);
     assert!(!observed.rejected);
 }
+
+// ── Batch-diagnostic reporting ──
+//
+// The per-drain `wallet-event batch: ...` line is read off a mainnet
+// tester's logcat to answer "is the durable watermark advancing?", so what
+// it reports is a tested property, not a comment.
+//
+// The invariant these lock down: `core.synced_height` folds into
+// `synced_height_persisted` only AFTER `persister.store(...)` accepts.
+// Folding it before the call would make a rejected store log
+// `synced_height_persisted=Some(h)` in the very same drain that faulted the
+// wallet *because* height `h`'s rows were not accepted — an internally
+// contradictory trace that points a diagnosis at the wrong subsystem.
+//
+// These drive the real `commit_batch` (the production commit path,
+// including the fail-closed guard) so the assertions cover the shipped
+// code, not a restatement of it.
 
 use super::{commit_batch, AssetLockChangeSet, BatchDiagnostics, SweepBatch, WalletBatch};
 
@@ -2321,7 +2329,6 @@ use super::sent_payment_verdict_tests::{
     chainlocked_reinstatement, owner, sent_transaction, stored_status, sweep_of,
     wallet_with_payment,
 };
-
 use crate::wallet::identity::{PaymentDirection, PaymentStatus};
 
 fn sweep_and_payments_probe(obs: UnboundedSender<StoreObserved>) -> Arc<ProbePersister> {

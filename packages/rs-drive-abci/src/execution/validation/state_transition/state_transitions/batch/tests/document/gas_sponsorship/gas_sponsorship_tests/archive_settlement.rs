@@ -1,6 +1,5 @@
 use super::*;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
-use platform_version::version::mocks::v9_test::TEST_PLATFORM_V9;
 use std::sync::Arc;
 
 const FUNDS: Credits = 100_000_000_000;
@@ -21,16 +20,17 @@ fn game(
         gold,
         budget,
     );
-    game.platform_version = &TEST_PLATFORM_V9;
+    game.platform_version = PlatformVersion::latest();
     let mut state = game.platform.state.load().as_ref().clone();
-    state.set_current_protocol_version_in_consensus(TEST_PLATFORM_V9.protocol_version);
+    state.set_current_protocol_version_in_consensus(PlatformVersion::latest().protocol_version);
     game.platform.state.store(Arc::new(state));
     game
 }
 
 #[tokio::test]
 async fn should_check_state_when_signer_only_covers_the_old_floor() {
-    let floor = TEST_PLATFORM_V9
+    let floor = PlatformVersion::latest()
+        .clone()
         .fee_version
         .state_transition_min_fees
         .document_batch_sub_transition;

@@ -1178,6 +1178,9 @@ pub struct AssetLockEntry {
     /// rebuilt from the chain). Like `operation_id`, immutable once recorded.
     #[cfg_attr(feature = "serde", serde(default))]
     pub identity_recipient: Option<Identifier>,
+    /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub minimum_recipient_credits: Option<u64>,
 }
 
 impl AssetLockEntry {
@@ -1192,6 +1195,7 @@ impl AssetLockEntry {
         previous_operation_id: Option<[u8; 16]>,
         previous_shielded_recipient: Option<ShieldedRecipientRaw>,
         previous_identity_recipient: Option<Identifier>,
+        previous_minimum_recipient_credits: Option<u64>,
     ) -> bool {
         if let Some(previous_id) = previous_operation_id {
             if self
@@ -1223,6 +1227,10 @@ impl AssetLockEntry {
             }
             self.identity_recipient = Some(previous_recipient);
         }
+        // A stale snapshot cannot lower the confirmed payout.
+        self.minimum_recipient_credits = self
+            .minimum_recipient_credits
+            .max(previous_minimum_recipient_credits);
         true
     }
 }
@@ -1235,6 +1243,7 @@ impl Merge for AssetLockChangeSet {
                     existing.operation_id,
                     existing.shielded_recipient,
                     existing.identity_recipient,
+                    existing.minimum_recipient_credits,
                 ) {
                     continue;
                 }
@@ -1244,6 +1253,7 @@ impl Merge for AssetLockChangeSet {
                     existing.operation_id = entry.operation_id;
                     existing.shielded_recipient = entry.shielded_recipient;
                     existing.identity_recipient = entry.identity_recipient;
+                    existing.minimum_recipient_credits = entry.minimum_recipient_credits;
                     continue;
                 }
             }
@@ -1747,67 +1757,24 @@ pub struct PlatformWalletChangeSet {
     pub key_exchanges: Option<crate::changeset::key_exchange::KeyExchangeChangeSet>,
 }
 
-impl From<PlatformAddressChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: PlatformAddressChangeSet) -> Self {
-        Self {
-            platform_addresses: Some(cs),
-            ..Default::default()
+macro_rules! wallet_deltas {
+    ($($field:ident: $delta:ty),+ $(,)?) => {$(
+        impl From<$delta> for PlatformWalletChangeSet {
+            fn from(cs: $delta) -> Self {
+                Self { $field: Some(cs), ..Self::default() }
+            }
         }
-    }
+    )+};
 }
 
-impl From<IdentityChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: IdentityChangeSet) -> Self {
-        Self {
-            identities: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<IdentityKeysChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: IdentityKeysChangeSet) -> Self {
-        Self {
-            identity_keys: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<ContactChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: ContactChangeSet) -> Self {
-        Self {
-            contacts: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<AssetLockChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: AssetLockChangeSet) -> Self {
-        Self {
-            asset_locks: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<TokenBalanceChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: TokenBalanceChangeSet) -> Self {
-        Self {
-            token_balances: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<DpnsNameStateChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: DpnsNameStateChangeSet) -> Self {
-        Self {
-            dpns_name_states: Some(cs),
-            ..Default::default()
-        }
-    }
+wallet_deltas! {
+    platform_addresses: PlatformAddressChangeSet,
+    identities: IdentityChangeSet,
+    identity_keys: IdentityKeysChangeSet,
+    contacts: ContactChangeSet,
+    asset_locks: AssetLockChangeSet,
+    token_balances: TokenBalanceChangeSet,
+    dpns_name_states: DpnsNameStateChangeSet,
 }
 
 impl Merge for PlatformWalletChangeSet {
@@ -1945,8 +1912,7 @@ mod serde_compat_tests {
         };
 
         let encoded = serde_json::to_string(&cs).expect("a sweep-carrying changeset serializes");
-        let decoded: CoreChangeSet =
-            serde_json::from_str(&encoded).expect("and reads back identically");
+        let decoded: CoreChangeSet = serde_json::from_str(&encoded).unwrap();
 
         assert_eq!(decoded.sweeps.len(), 1);
         let batch = &decoded.sweeps[0];
