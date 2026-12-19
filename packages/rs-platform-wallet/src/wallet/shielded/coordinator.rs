@@ -2340,11 +2340,19 @@ impl NetworkShieldedCoordinator {
         self.store_epoch.watch()
     }
 
-    /// Drop the sightings of the subwallets `purged` selects: they belong to
-    /// the store state a Clear, an unregister or a dropped or re-keyed
-    /// account just removed (called after the purge's
-    /// [`StoreEpoch::bump_removed`](super::sync::StoreEpoch::bump_removed),
-    /// under the store write guard), or a derivation saved in full.
+    /// Drop the sightings of the subwallets `purged` selects. Every caller
+    /// drops only sightings that can no longer date a payment:
+    /// - an unregister whose `purge_wallet` succeeded, and an account dropped
+    ///   at re-register whose purge succeeded: their state is gone (called
+    ///   after [`StoreEpoch::bump_removed`](super::sync::StoreEpoch::bump_removed)
+    ///   or `bump_removed_wallet`, under the store write guard). A failed
+    ///   purge keeps both the state and its sightings;
+    /// - a re-keyed account, even when its purge failed: what is left belongs
+    ///   to keys no longer registered (same bump, same guard);
+    /// - a Clear that removed every subwallet's state: no removed-bump and no
+    ///   store guard, since Clear holds `sync_pass` and no pass can record
+    ///   sightings across it. A failed Clear returns before this and keeps them;
+    /// - a derivation that saved every row of the subwallets it names.
     pub(super) fn forget_sightings(&self, purged: impl Fn(&SubwalletId) -> bool) {
         self.undated_sightings
             .lock()
