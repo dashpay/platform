@@ -2992,6 +2992,7 @@ async fn should_send_nothing_when_the_recipient_cannot_be_staged() {
         )
         .expect("refuse every stage");
 
+    let untouched = account_state(&coordinator, shielded).await;
     let plan = [0xEE; 32];
     for plan in [None, Some(&plan)] {
         let result = send_resolved_with(
@@ -3017,6 +3018,11 @@ async fn should_send_nothing_when_the_recipient_cannot_be_staged() {
             "refused at the stage, before the plan: {error:?}"
         );
         assert_eq!(staged_on_file(&coordinator, &wallet, "a11ce").await, None);
+        assert_eq!(
+            account_state(&coordinator, shielded).await,
+            untouched,
+            "no note reserved and no record saved"
+        );
         assert_eq!(
             on_file(&coordinator, &wallet, "a11ce").await,
             Some(before.clone())
