@@ -2104,6 +2104,7 @@ mod whole_send {
 
         // To carol, with a payment that appends the entry: read back, proved
         let to_carol = LiveWrites::new(&alice, &carol, &source);
+        let other_handle = wallet.as_ref().clone();
         let outcome = wallet
             .send_key_exchange_through(
                 &coordinator,
@@ -2151,7 +2152,7 @@ mod whole_send {
         // wallet reads counts of that block or a later one, no send goes through on its
         // reading of the buckets: an entry the payment appended may not be in them
         let to_dave = LiveWrites::new(&alice, &dave, &source);
-        let behind = wallet
+        let behind = other_handle
             .send_key_exchange_through(
                 &coordinator,
                 0,

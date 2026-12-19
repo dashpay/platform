@@ -1,14 +1,14 @@
 //! Crash recovery and resume for asset locks.
 
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
+use crate::WalletResult;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dashcore::Address as DashAddress;
-use dashcore::{OutPoint, Txid};
-use dpp::prelude::CoreBlockHeight;
+use dashcore::{OutPoint, Transaction, Txid};
+use dpp::prelude::{AssetLockProof, CoreBlockHeight};
 use key_wallet::bip32::{ChildIndex, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::transaction_checking::TransactionContext;
@@ -25,7 +25,22 @@ use super::super::input_cap_violation;
 use super::super::manager::AssetLockManager;
 use super::super::orchestration::UNCONFIRMED_BROADCAST_PROOF_TIMEOUT;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
-use super::tracking::{ResumeAuthorization, TrackedResumeMetadata};
+use super::tracking::{ResumeAuthorization, ResumeDispatchClaim, TrackedResumeMetadata};
+
+enum ResumeStep<'a> {
+    Dispatch(PendingDispatch<'a>),
+    Validate(AssetLockProof),
+    Recover,
+}
+
+struct PendingDispatch<'a> {
+    transaction: Transaction,
+    claim: ResumeDispatchClaim<'a>,
+    built: bool,
+    conflict: bool,
+    proof: Option<AssetLockProof>,
+    shield_amount_and_minimum: Option<(u64, Option<u64>)>,
+}
 
 /// How a host reports the failure of one [`AssetLockManager::catch_up_asset_lock`]
 /// when it runs a pass of them (one per stuck lock) and has a single place
@@ -259,11 +274,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         out_point: OutPoint,
-        proof: Option<dpp::prelude::AssetLockProof>,
+        proof: Option<AssetLockProof>,
     ) {
         let in_memory_record = {
-            let mut wm = self.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.blocking_write();
+            let Some(info) = self.core.registered_info_mut(&mut wm) else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -286,8 +301,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let (status, proof) = match proof {
             Some(ref p) => {
                 let status = match p {
-                    dpp::prelude::AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-                    dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
+                    AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
+                    AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
                 };
                 (status, proof)
             }
@@ -295,8 +310,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
 
         let cs = {
-            let mut wm = self.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.blocking_write();
+            let Some(info) = self.core.registered_info_mut(&mut wm) else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -329,7 +344,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         in_memory: Option<key_wallet::managed_account::transaction_record::TransactionRecord>,
         account_index: u32,
         out_point: &OutPoint,
-    ) -> (AssetLockStatus, Option<dpp::prelude::AssetLockProof>) {
+    ) -> (AssetLockStatus, Option<AssetLockProof>) {
         use super::proof::record_or_persister;
 
         let record = match record_or_persister(in_memory, &self.persister, &out_point.txid) {
@@ -352,7 +367,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 TransactionContext::InChainLockedBlock(_) => {
                     if let Some(height) = record.height() {
                         use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-                        let proof = dpp::prelude::AssetLockProof::Chain(ChainAssetLockProof {
+                        let proof = AssetLockProof::Chain(ChainAssetLockProof {
                             core_chain_locked_height: height,
                             out_point: *out_point,
                         });
@@ -509,14 +524,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-        missed: &AtomicBool,
-    ) -> Option<Duration> {
+    ) -> (Option<Duration>, bool) {
         let budget = timeout.map_or(BROADCAST_TRANSPORT_READY_WAIT, |t| {
             t.min(BROADCAST_TRANSPORT_READY_WAIT)
         });
         let started = tokio::time::Instant::now();
-        if !self.broadcaster.wait_until_ready(budget).await {
-            missed.store(true, Ordering::Relaxed);
+        let ready = self.core.broadcaster.wait_until_ready(budget).await;
+        if !ready {
             tracing::warn!(
                 outpoint = %out_point,
                 ?budget,
@@ -530,7 +544,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ?waited,
             "resume_asset_lock: broadcast transport wait finished"
         );
-        timeout.map(|t| t.saturating_sub(waited))
+        (timeout.map(|limit| limit.saturating_sub(waited)), ready)
     }
 
     pub(crate) async fn status_needing_a_send(
@@ -546,8 +560,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// when its status is one of the two that still need a send, `None` for
     /// a row that is settled, consumed or gone.
     async fn row_needing_a_send(&self, out_point: &OutPoint) -> Option<TrackedResumeMetadata> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core.wallet_manager.read().await;
+        self.core
+            .registered_info(&wm)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .map(TrackedResumeMetadata::of)
             .filter(|row| {
@@ -574,6 +589,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
         {
             let mut deferred = self
+                .operations
                 .deferred_resumes
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -595,10 +611,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let manager = self.shared_handle();
         runtime.spawn(async move {
             let _membership = DeferredResumeMembership {
-                deferred: Arc::clone(&manager.deferred_resumes),
+                deferred: Arc::clone(&manager.operations.deferred_resumes),
                 out_point,
             };
             if !manager
+                .core
                 .broadcaster
                 .wait_until_ready(DEFERRED_RESUME_TRANSPORT_WAIT)
                 .await
@@ -671,8 +688,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return None;
         }
 
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id)?;
+        let wm = self.core.wallet_manager.read().await;
+        let info = self.core.registered_info(&wm)?;
         let lock = info.tracked_asset_locks.get(out_point)?;
         {
             use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -682,7 +699,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .last_applied_chain_lock
                 .as_ref()
                 .map(|chain_lock| chain_lock.block_height);
-            let networks_match = info.network() == self.sdk.network;
+            let networks_match = info.network() == self.core.sdk.network;
             let record_is_final = super::proof::funding_tx_record(
                 &info.core_wallet.accounts,
                 lock.account_index,
@@ -778,7 +795,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(AssetLockProof, DerivationPath)> {
         self.resume_authorized_asset_lock(out_point, timeout, &|_| Ok(()))
             .await
     }
@@ -797,8 +814,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
         authorize: &ResumeAuthorization<'_>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        let transport_missed = AtomicBool::new(false);
+    ) -> WalletResult<(AssetLockProof, DerivationPath)> {
+        let mut transport_missed = false;
         // The row `authorize` approved, so a deferred retry resumes that lock
         // and no other: cleanup may remove it meanwhile and a build for
         // another recipient recreate the same outpoint.
@@ -809,9 +826,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             Ok(())
         };
         let result = self
-            .resume_asset_lock_with(out_point, timeout, &transport_missed, &recording)
+            .resume_asset_lock_with(out_point, timeout, &mut transport_missed, &recording)
             .await;
-        if transport_missed.load(Ordering::Relaxed) {
+        if transport_missed {
             let approved = approved.lock().unwrap_or_else(|e| e.into_inner()).take();
             if let (Some(approved), Some(current)) =
                 (approved, self.row_needing_a_send(out_point).await)
@@ -836,7 +853,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<Option<(dpp::prelude::AssetLockProof, DerivationPath)>, PlatformWalletError> {
+    ) -> WalletResult<Option<(AssetLockProof, DerivationPath)>> {
         if let Err(refusal) = self.refuse_uncreditable_catch_up_send(out_point).await {
             tracing::warn!(
                 outpoint = %out_point,
@@ -856,910 +873,259 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
         authorize: &ResumeAuthorization<'_>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false), authorize)
+    ) -> WalletResult<(AssetLockProof, DerivationPath)> {
+        self.resume_asset_lock_with(out_point, timeout, &mut false, authorize)
             .await
+    }
+
+    async fn resume_pending(
+        &self,
+        out_point: &OutPoint,
+        pending: PendingDispatch<'_>,
+        timeout: Option<Duration>,
+        transport_missed: &mut bool,
+    ) -> WalletResult<AssetLockProof> {
+        let PendingDispatch {
+            transaction,
+            mut claim,
+            built,
+            conflict,
+            shield_amount_and_minimum,
+            ..
+        } = pending;
+        if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
+            return Err(error);
+        }
+        // Generic resume can relay a shield without going through the funding
+        // planner. Only proofless rows need to fund a new Core send.
+        if let Some((amount, minimum)) = shield_amount_and_minimum {
+            let version =
+                verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
+            let actions = shield_from_asset_lock_num_actions(0);
+            PlatformWallet::check_drain_minimum(actions, amount, minimum, version)?;
+            PlatformWallet::checked_lock_floor_fee(actions, Some(amount), version)?;
+        }
+        let (timeout, ready) = self.await_broadcast_ready(out_point, timeout).await;
+        let delivery = {
+            let _generation = self.core.try_asset_lock_dispatch_guard().await?;
+            *transport_missed = !ready;
+            if built {
+                claim.preserve_on_drop();
+            }
+            self.core.broadcaster.broadcast(&transaction).await
+        };
+        let rejected = matches!(delivery, Err(BroadcastError::Rejected { .. }));
+        if let Err(rejection @ BroadcastError::Rejected { .. }) = &delivery {
+            claim.release_on_drop();
+            if let Some(proof) = self
+                .probe_rejection(out_point, rejection, built, conflict, !ready)
+                .await?
+            {
+                if built {
+                    claim.preserve_on_drop();
+                }
+                return Ok(proof);
+            }
+        } else if built {
+            if let Some(changes) = self
+                .advance_asset_lock_status_if(
+                    out_point,
+                    |current| *current == AssetLockStatus::Built,
+                    AssetLockStatus::Broadcast,
+                    None,
+                )
+                .await?
+            {
+                self.queue_asset_lock_changeset(changes);
+            }
+        }
+
+        let mut contested_build = (built && rejected).then_some(claim);
+        let bounded = if conflict {
+            conflict_capped_proof_wait(timeout)
+        } else {
+            timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT))
+        };
+        match self.wait_for_resumed_proof(out_point, bounded).await {
+            Ok(proof) => {
+                if let Some(claim) = &mut contested_build {
+                    claim.preserve_on_drop();
+                }
+                Ok(proof)
+            }
+            Err(expiry @ PlatformWalletError::FinalityTimeout(_)) => {
+                if let Some(contested) = self.input_conflict_verdict(out_point).await {
+                    return Err(contested);
+                }
+                if timeout.is_some() {
+                    return Err(expiry);
+                }
+                let limit = UNCONFIRMED_BROADCAST_PROOF_TIMEOUT;
+                let reason = match (built, delivery) {
+                    (false, _) => format!("asset lock {out_point} is tracked as broadcast but no \
+                        InstantSend/ChainLock proof arrived within {limit:?}; the lock remains tracked and resumable"),
+                    (true, Err(error @ BroadcastError::Rejected { .. })) => format!(
+                        "asset lock {out_point} remains tracked at Built after the re-broadcast was rejected \
+                         before dispatch and no InstantSend/ChainLock proof arrived within {limit:?}; an \
+                         earlier attempt may still be on the network: {error}"),
+                    (true, Err(BroadcastError::MaybeSent { reason })) => format!(
+                        "asset lock {out_point} was re-broadcast with an unknown outcome and no \
+                         InstantSend/ChainLock proof arrived within {limit:?}: {reason}"),
+                    (true, Ok(_)) => format!("asset lock {out_point} was re-broadcast but no \
+                        InstantSend/ChainLock proof arrived within {limit:?}; the lock remains tracked and resumable"),
+                };
+                Err(PlatformWalletError::TransactionBroadcastUnconfirmed(reason))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn probe_rejection(
+        &self,
+        out_point: &OutPoint,
+        rejection: &BroadcastError,
+        built: bool,
+        conflict: bool,
+        missed: bool,
+    ) -> WalletResult<Option<AssetLockProof>> {
+        if let Ok(proof) = self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
+            return Ok(Some(proof));
+        }
+        if conflict {
+            if built || !missed {
+                return Ok(None);
+            }
+            if let Some(contested) = self.input_conflict_verdict(out_point).await {
+                return Err(contested);
+            }
+            let attached = self
+                .core
+                .read_info()
+                .await
+                .ok()
+                .and_then(|info| info.tracked_asset_locks.get(out_point)?.proof.clone());
+            if attached.is_some() {
+                return Ok(attached);
+            }
+            match self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
+                Ok(proof) => return Ok(Some(proof)),
+                Err(PlatformWalletError::FinalityTimeout(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let reason = if built {
+            format!("asset lock {out_point} remains tracked at Built after the re-broadcast was rejected \
+                before dispatch; an earlier broadcast may still be on the network: {rejection}")
+        } else {
+            format!("asset lock {out_point} remains tracked after the defensive re-broadcast was rejected \
+                before dispatch; an earlier attempt may still be on the network: {rejection}")
+        };
+        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(reason))
     }
 
     async fn resume_asset_lock_with(
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-        transport_missed: &AtomicBool,
+        transport_missed: &mut bool,
         authorize: &ResumeAuthorization<'_>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
-
-        // 1. Look up the tracked lock — snapshot the fields we need.
-        let (
-            tx,
-            status,
-            existing_proof,
-            account_index,
-            input_conflict,
-            mut dispatch_claim,
-            shield_amount_and_minimum,
-        ) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            // Only on the generation this manager was created for, as a build
-            // is (`build.rs`). A handle kept across a removal and re-creation
-            // from the same seed would otherwise read the replacement's row,
-            // claim its dispatch window in this manager's map, which the
-            // replacement's rejection cleanup never consults, and send a lock
-            // that cleanup has removed and called safe to rebuild.
-            if !Arc::ptr_eq(&info.generation, &self.generation) {
-                return Err(PlatformWalletError::WalletNotFound(hex::encode(
-                    self.wallet_id,
-                )));
-            }
-            let tracked_count = info.tracked_asset_locks.len();
-            let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
-                tracing::warn!(
-                    outpoint = %out_point,
-                    tracked_count,
-                    "resume_asset_lock: asset lock not in tracked_asset_locks map"
-                );
-                PlatformWalletError::AssetLockNotTracked(*out_point)
-            })?;
-            tracing::info!(
-                outpoint = %out_point,
-                status = ?lock.status,
-                has_proof = lock.proof.is_some(),
-                account_index = lock.account_index,
-                "resume_asset_lock: lock looked up"
-            );
+    ) -> WalletResult<(AssetLockProof, DerivationPath)> {
+        let (step, status, account_index) = {
+            let info = self.core.read_info().await?;
+            let lock = info
+                .tracked_asset_locks
+                .get(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
             authorize(&TrackedResumeMetadata::of(lock))?;
             if lock.operation_id.is_some() {
                 self.require_wallet_drain_persistence()?;
             }
-            // Only the two proof-less statuses are candidates. A lock
-            // carrying an IS/Chain proof, a `RecoveredFromChain` entry
-            // (reconstructed from a record the chain itself accepted), and
-            // a `Consumed` tombstone are all settled by evidence stronger
-            // than this scan; re-classifying one of them as a double spend
-            // on the strength of an unrelated history record would
-            // invalidate a lock the network already honoured.
-            let input_conflict = match lock.status {
+            let step = match lock.status {
                 AssetLockStatus::Built | AssetLockStatus::Broadcast => {
-                    first_confirmed_input_conflict(info, lock)
+                    let conflict = first_confirmed_input_conflict(&info, lock);
+                    if let Some((input, spent_by, height)) = conflict {
+                        tracing::warn!(%out_point, %input, %spent_by, ?height, "Possible input conflict; bounding proof wait");
+                    }
+                    ResumeStep::Dispatch(PendingDispatch {
+                        transaction: lock.transaction.clone(),
+                        claim: self.claim_resume_dispatch(*out_point),
+                        built: lock.status == AssetLockStatus::Built,
+                        conflict: conflict.is_some(),
+                        proof: lock.proof.clone(),
+                        shield_amount_and_minimum: (lock.funding_type
+                            == AssetLockFundingType::AssetLockShieldedAddressTopUp
+                            || lock.shielded_recipient.is_some())
+                        .then_some((lock.amount, lock.minimum_recipient_credits)),
+                    })
                 }
-                AssetLockStatus::InstantSendLocked
-                | AssetLockStatus::ChainLocked
-                | AssetLockStatus::RecoveredFromChain
-                | AssetLockStatus::Consumed
-                | AssetLockStatus::DrainCompleted => None,
+                AssetLockStatus::InstantSendLocked | AssetLockStatus::ChainLocked => {
+                    ResumeStep::Validate(lock.proof.clone().ok_or_else(|| {
+                        PlatformWalletError::AssetLockProofWait(format!(
+                            "Asset lock {} is marked as {:?} but has no proof attached",
+                            out_point, lock.status
+                        ))
+                    })?)
+                }
+                AssetLockStatus::RecoveredFromChain => lock
+                    .proof
+                    .clone()
+                    .map_or(ResumeStep::Recover, ResumeStep::Validate),
+                AssetLockStatus::Consumed | AssetLockStatus::DrainCompleted => {
+                    return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+                }
             };
-            // Claim the dispatch window for the two statuses that can still
-            // send, while the read guard that produced this snapshot is
-            // still held. From here until the send is made and recorded, the
-            // initial build's rejection cleanup cannot remove the row and
-            // release its inputs — see `untrack_asset_lock`. The claim is
-            // taken HERE rather than at the broadcast because the whole
-            // point is to cover the suspension points in between; taking it
-            // later would leave the same window under a shorter name.
-            let dispatch_claim = matches!(
-                lock.status,
-                AssetLockStatus::Built | AssetLockStatus::Broadcast
-            )
-            .then(|| self.claim_resume_dispatch(*out_point));
-            (
-                lock.transaction.clone(),
-                lock.status.clone(),
-                lock.proof.clone(),
-                lock.account_index,
-                input_conflict,
-                dispatch_claim,
-                (lock.funding_type == AssetLockFundingType::AssetLockShieldedAddressTopUp
-                    || lock.shielded_recipient.is_some())
-                .then_some((lock.amount, lock.minimum_recipient_credits)),
-            )
+            (step, lock.status.clone(), lock.account_index)
         };
 
-        // A sighting does NOT stop the resume. It cannot: the screen reads
-        // records the load path rebuilt from persisted rows, and a block
-        // record restored that way has never been checked against the
-        // active chain. A wallet that was offline while the spender's block
-        // was reorganized out restores the sighting anyway, and nothing
-        // repairs it — key-wallet keeps an existing confirmed record even
-        // when that transaction is re-observed unconfirmed, so the stale
-        // sighting stands until record/UTXO/balance reconciliation lands
-        // at the key-wallet boundary that owns all three.
-        // Refusing the (re-)broadcast and the proof wait on that evidence
-        // would return the same verdict on every resume and every launch
-        // for a lock that is in fact free to confirm.
-        //
-        // So the sighting only caps the wait (below), shortening whatever
-        // budget the resume would otherwise have run under. The verdict is
-        // read afterwards, from whatever live synchronization left behind
-        // while the wait ran — a proof that arrives settles the lock
-        // outright, and a conflict the wait did not clear becomes the error
-        // explaining the expiry.
-        if let Some((input, spent_by, height)) = input_conflict {
-            tracing::warn!(
-                outpoint = %out_point,
-                %input,
-                %spent_by,
-                ?height,
-                "resume_asset_lock: asset lock double-spends an outpoint a \
-                 confirmed transaction of this wallet already consumed; \
-                 resuming under a bounded wait rather than refusing, since \
-                 the sighting may be restored evidence no live event can \
-                 retract"
-            );
-        }
-
-        // Local finality is probed BEFORE anything touching the transport.
-        // A row can already carry its proof in the record while sitting at
-        // `Built` or `Broadcast` — finality that lands with no waiter active
-        // enriches the record without advancing the tracked status — and
-        // that is exactly the state the launch catch-up resumes from, before
-        // the SPV client has started. Such a resume needs no transport at
-        // all: waiting for one first made an already-final lock pay the
-        // readiness ceiling on every offline launch, and then completed it
-        // from the same record anyway. The probe is a single local
-        // record/persister check under a zero bound — it never touches the
-        // network and never waits. A proof outranks a sighted input conflict
-        // here for the same reason it outranks one at every other point in
-        // this function: the transaction is final, so no sibling can take it.
-        let local_finality = match status {
-            AssetLockStatus::Built | AssetLockStatus::Broadcast => match &existing_proof {
-                Some(proof) => Some(proof.clone()),
-                None => self
-                    .wait_for_proof(out_point, Some(Duration::ZERO))
-                    .await
-                    .ok(),
-            },
-            AssetLockStatus::InstantSendLocked
-            | AssetLockStatus::ChainLocked
-            | AssetLockStatus::RecoveredFromChain
-            | AssetLockStatus::Consumed
-            | AssetLockStatus::DrainCompleted => None,
-        };
-        if status == AssetLockStatus::Built && local_finality.is_some() {
-            dispatch_claim
-                .as_mut()
-                .expect("Built resumes hold a cleanup-exclusion claim")
-                .preserve_on_drop();
-        }
-
-        // A row that still needs a send is judged against the asset-lock
-        // input cap before the transport is touched. Every peer drops a
-        // larger lock silently (`assetlocktx-too-many-inputs`), so
-        // re-sending it can never settle the row, and the host never learns
-        // why. Such a row predates the pre-broadcast check or came from the
-        // build-only API. The resume refuses it with the typed error and
-        // changes nothing: the row stays tracked, because a node older than
-        // the relay rule may have mined the lock and this wallet cannot
-        // always tell (a restored InstantSend record carries no finality).
-        // A row the local record already proves final is completed from
-        // that proof below, cap or no cap.
-        if local_finality.is_none() {
-            if let Some(cap_error) = match status {
-                AssetLockStatus::Built | AssetLockStatus::Broadcast => {
-                    input_cap_violation(&tx, self.sdk.version(), true)
-                }
-                AssetLockStatus::InstantSendLocked
-                | AssetLockStatus::ChainLocked
-                | AssetLockStatus::RecoveredFromChain
-                | AssetLockStatus::Consumed
-                | AssetLockStatus::DrainCompleted => None,
-            } {
-                tracing::warn!(
-                    outpoint = %out_point,
-                    inputs = tx.input.len(),
-                    "resume_asset_lock: the asset lock is over the input cap and no \
-                     peer will relay it — not sending it, and leaving the row as it is"
-                );
-                return Err(cap_error);
-            }
-        }
-
-        // Generic resume can relay a shield without going through the funding
-        // planner. Only proofless rows need to fund a new Core send.
-        if let (
-            AssetLockStatus::Built | AssetLockStatus::Broadcast,
-            None,
-            Some((amount, minimum)),
-        ) = (&status, &local_finality, shield_amount_and_minimum)
-        {
-            let version =
-                verified_network_version(|| self.sdk.network_protocol_version_now()).await?;
-            let actions = shield_from_asset_lock_num_actions(0);
-            PlatformWallet::check_drain_minimum(actions, amount, minimum, version)?;
-            PlatformWallet::checked_lock_floor_fee(actions, Some(amount), version)?;
-        }
-
-        // 2. Resume from the current status.
-        let proof = match (&status, local_finality) {
-            // Already final locally: no send, no transport wait, no proof
-            // wait. The row is advanced and the proof attached below exactly
-            // as a waited-for proof would be.
-            (AssetLockStatus::Built | AssetLockStatus::Broadcast, Some(proof)) => {
-                // The claim is deliberately NOT released here. Nothing will
-                // be dispatched, but a `Built` row stays `Built` until the
-                // status advance at the end of this function, and a
-                // rejection cleanup that removed it in between would release
-                // the reservation and the fence of a transaction the record
-                // says is already final — reporting the definite rejection,
-                // whose contract licenses a rebuild, for an outpoint that is
-                // settled on chain. Everything from here to that advance is
-                // record reads and one lock acquisition, so holding the
-                // claim across them costs a racing cleanup nothing it would
-                // have been right to do.
-                tracing::info!(
-                    outpoint = %out_point,
-                    status = ?status,
-                    "resume_asset_lock: the local record already holds finality — \
-                     completing the resume without waiting for the broadcast \
-                     transport or sending anything"
-                );
-                self.validate_or_upgrade_proof(proof, account_index, out_point)
-                    .await?
-            }
-            (AssetLockStatus::Built, None) => {
-                // Nothing final locally, so this row still needs a send:
-                // re-broadcast and wait for proof — but not into a transport
-                // that cannot carry the send. See `await_broadcast_ready`.
-                let timeout = self
-                    .await_broadcast_ready(out_point, timeout, transport_missed)
-                    .await;
-
-                // No verdict this broadcaster can return ends the resume by
-                // itself. `MaybeSent` means the outcome is unknown — and for
-                // a lock stuck at `Built` that is the expected answer when
-                // the app died between a successful broadcast and this
-                // status advance: the tx is in a mempool (or mined) and
-                // every re-broadcast reports the same ambiguity. Failing on
-                // it left the lock at `Built` forever, so each recovery pass
-                // repeated the same broadcast and the same abort, and the
-                // top-up never completed. Advancing to `Broadcast` and
-                // waiting matches what the `Broadcast` arm below already
-                // does with the identical signal.
-                //
-                // `MaybeSent` is however ALSO what the broadcaster reports
-                // for a genuinely rejected transaction: `DapiBroadcaster`
-                // classifies every failure that way by construction, and the
-                // SPV broadcaster only reaches `Rejected` on `NotConnected`.
-                // So the advance above cannot be read as evidence the tx is
-                // live, and the expiry of the bounded wait that follows it is
-                // translated back into the same `TransactionBroadcastUnconfirmed`
-                // an immediate failure reports.
-                //
-                // A DEFINITE `Rejected` is scoped to the attempt that
-                // produced it, exactly as on the `Broadcast` arm below: with
-                // the production `SpvBroadcaster` it is reachable only from
-                // an unstarted client and dash-spv's zero-connected-peers
-                // check, so it means "*this* send never left the device". It
-                // is not a statement about the row. A lock sits at `Built`
-                // after a SUCCESSFUL broadcast too — the app killed between
-                // the send and the status advance is the very case this arm
-                // exists for — so the original may be in a mempool or already
-                // mined, and the record may already carry its proof. The
-                // rejection is therefore handled here rather than returned:
-                // probe the local record once without waiting, and where a
-                // conflict was sighted go on to the bounded wait, which is
-                // the only path that can produce the sighting's verdict.
-                //
-                // What must NOT happen is the raw conversion. `Rejected`
-                // becomes `TransactionBroadcast`, the FFI's definite-
-                // rejection code 26, whose contract is that Core rejected the
-                // transaction, the inputs' reservation was released, and a
-                // rebuild is safe. Only the initial build path performs that
-                // untrack-and-release; the resume keeps both the row and its
-                // reservation, so a host honouring code 26 here would rebuild
-                // from other UTXOs and create a SECOND asset lock beside a
-                // possibly-live one. The non-terminal
-                // `TransactionBroadcastUnconfirmed` is the contract that
-                // matches what this arm actually knows: outcome unknown,
-                // inputs still reserved, do not retry.
-                let mut local_proof = None;
-                let mut maybe_sent_reason = None;
-                let mut undispatched = None;
-                // The broadcaster cannot report whether it had side effects
-                // until the await completes. Make the claim sticky before
-                // entering it, so cancellation during or immediately after a
-                // possible send cannot license cleanup of the inputs.
-                dispatch_claim
-                    .as_mut()
-                    .expect("Built resumes hold a cleanup-exclusion claim")
-                    .preserve_on_drop();
-                match self.broadcaster.broadcast(&tx).await {
-                    Ok(_) => {}
-                    Err(BroadcastError::MaybeSent { reason }) => {
-                        tracing::warn!(
-                            outpoint = %out_point,
-                            reason = %reason,
-                            "resume_asset_lock: re-broadcast of a Built lock returned an \
-                             unknown outcome (the network may already hold this tx, or may \
-                             have rejected it — the broadcaster cannot tell); advancing to \
-                             Broadcast and waiting for proof under a bounded timeout"
-                        );
-                        maybe_sent_reason = Some(reason);
+        let mut local_claim = None;
+        let proof = match step {
+            ResumeStep::Dispatch(mut pending) => {
+                let local_finality = match pending.proof.take() {
+                    Some(proof) => Some(proof),
+                    None => self
+                        .wait_for_proof(out_point, Some(Duration::ZERO))
+                        .await
+                        .ok(),
+                };
+                if let Some(proof) = local_finality {
+                    if pending.built {
+                        pending.claim.preserve_on_drop();
                     }
-                    Err(rejected @ BroadcastError::Rejected { .. }) => {
-                        // This verdict proves the current attempt never left
-                        // the device. Unless the local record supplies proof,
-                        // cancellation from here is a clean pre-dispatch exit.
-                        dispatch_claim
-                            .as_mut()
-                            .expect("Built resumes hold a cleanup-exclusion claim")
-                            .release_on_drop();
-                        match self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
-                            Ok(proof) => {
-                                dispatch_claim
-                                    .as_mut()
-                                    .expect("Built resumes hold a cleanup-exclusion claim")
-                                    .preserve_on_drop();
-                                tracing::info!(
-                                    outpoint = %out_point,
-                                    error = %rejected,
-                                    "resume_asset_lock: re-broadcast of a Built lock was \
-                                     rejected before dispatch, but the local record already \
-                                     holds finality — completing the resume from the local \
-                                     proof"
-                                );
-                                local_proof = Some(proof);
-                            }
-                            Err(probe_err) => {
-                                // No proof, and this attempt never left the
-                                // device. Without a sighting there is nothing
-                                // this call can still learn — the `Broadcast`
-                                // arm returns the same unknown-outcome error
-                                // here, and for the same reason.
-                                if input_conflict.is_none() {
-                                    tracing::warn!(
-                                        outpoint = %out_point,
-                                        error = %rejected,
-                                        probe = %probe_err,
-                                        "resume_asset_lock: re-broadcast of a Built lock \
-                                         was rejected before dispatch and no local proof \
-                                         exists — this attempt proves nothing about an \
-                                         earlier send; leaving the row tracked at Built \
-                                         and failing the resume as an unknown outcome"
-                                    );
-                                    return Err(
-                                        PlatformWalletError::TransactionBroadcastUnconfirmed(
-                                            format!(
-                                                "asset lock {out_point} remains tracked at \
-                                                 Built after the re-broadcast was rejected \
-                                                 before dispatch; an earlier broadcast may \
-                                                 still be on the network: {rejected}"
-                                            ),
-                                        ),
-                                    );
-                                }
-                                tracing::warn!(
-                                    outpoint = %out_point,
-                                    error = %rejected,
-                                    probe = %probe_err,
-                                    "resume_asset_lock: re-broadcast of a Built lock was \
-                                     rejected before dispatch with an input conflict \
-                                     sighted; entering the bounded proof wait, since the \
-                                     sighting bounds the wait rather than replacing it and \
-                                     its verdict is only readable afterwards"
-                                );
-                                undispatched = Some(rejected.to_string());
-                            }
-                        }
-                    }
-                }
-                let proof = if let Some(proof) = local_proof {
+                    local_claim = Some(pending.claim);
                     proof
                 } else {
-                    // The status advance belongs to a send that actually
-                    // dispatched. An attempt rejected before dispatch leaves
-                    // the row exactly where it was, so the next resume
-                    // re-sends the transaction instead of dropping into the
-                    // `Broadcast` arm's wait for a send that never happened.
-                    //
-                    // The advance is conditional on the row still reading
-                    // `Built`. It records "this send dispatched", nothing
-                    // more; a concurrent resume that already carried the
-                    // row to a proof-bearing status must not be regressed,
-                    // and a `Consumed` tombstone laid down by an explicit
-                    // funding flow while this resume was suspended must
-                    // stay one — that case ends the resume here, as the
-                    // consumed lock has nothing left to wait for.
-                    if undispatched.is_none() {
-                        if let Some(cs) = self
-                            .advance_asset_lock_status_if(
-                                out_point,
-                                |current| *current == AssetLockStatus::Built,
-                                AssetLockStatus::Broadcast,
-                                None,
-                            )
-                            .await?
-                        {
-                            self.queue_asset_lock_changeset(cs);
-                        }
-                        drop(dispatch_claim.take());
-                    }
-                    // A dispatched attempt no longer needs the claim once the
-                    // row is `Broadcast`: that status excludes the cleanup on
-                    // its own. A proven-undispatched attempt keeps its ordinary
-                    // RAII claim during the proof wait below. It releases on a
-                    // timeout or other pre-dispatch exit, but becomes sticky if
-                    // the wait observes local finality.
-                    // Every resumed lock waits under a deadline, and a
-                    // sighting only shortens it. An accepted re-broadcast is
-                    // evidence the transaction reached the network, never
-                    // evidence it can still confirm — a sibling spending the
-                    // same outpoint may confirm at any point after the
-                    // pre-broadcast screen ran, and from that moment no proof
-                    // for this transaction can ever arrive. Nothing inside the
-                    // wait would notice: it wakes on lock events, re-reads the
-                    // tracked funding transaction and looks up where that
-                    // transaction was mined, never the sibling, so an unbounded
-                    // wait started before that sibling confirmed never ends.
-                    // The bound costs nothing — the row is left at `Broadcast`,
-                    // so a proof that lands after the expiry is returned by the
-                    // very next resume, straight from the record, without
-                    // waiting at all.
-                    let bounded = if input_conflict.is_some() {
-                        conflict_capped_proof_wait(timeout)
-                    } else {
-                        timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT))
-                    };
-                    match self.wait_for_resumed_proof(out_point, bounded).await {
-                        Ok(proof) => {
-                            if undispatched.is_some() {
-                                dispatch_claim
-                                    .as_mut()
-                                    .expect("Built resumes hold a cleanup-exclusion claim")
-                                    .preserve_on_drop();
-                            }
-                            proof
-                        }
-                        Err(expiry @ PlatformWalletError::FinalityTimeout(_)) => {
-                            // The wait has now given live synchronization its
-                            // window, so the screen is re-read and what it says
-                            // NOW decides. A conflict it still reports is the
-                            // honest explanation for the expiry; one it has
-                            // retracted meanwhile leaves the pre-existing
-                            // outcome untouched.
-                            if let Some(contested) = self.input_conflict_verdict(out_point).await {
-                                return Err(contested);
-                            }
-                            // A caller who chose its own bound is left exactly
-                            // as it was, `FinalityTimeout` and all. Every
-                            // re-typing below exists to keep an UNBOUNDED wait
-                            // from hanging on a signal that cannot arrive, and
-                            // that reason is absent the moment the caller
-                            // named a deadline: the shielded seed pool reads
-                            // `FinalityTimeout` as a pacing signal and resumes
-                            // the lock later, so substituting a do-not-retry
-                            // error for the bound it asked for would break a
-                            // working flow to fix an unrelated one. The check
-                            // comes FIRST because both translations below are
-                            // reachable under an explicit timeout.
-                            if timeout.is_some() {
-                                return Err(expiry);
-                            }
-                            // The wait ran on a send that never dispatched, so
-                            // the outcome of any earlier one is still unknown
-                            // and the row is still tracked and reserved. That
-                            // is the unknown-outcome contract, never the
-                            // definite-rejection code the raw conversion would
-                            // have produced.
-                            if let Some(rejection) = undispatched {
-                                return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
-                                    format!(
-                                        "asset lock {} remains tracked at Built after the \
-                                         re-broadcast was rejected before dispatch and no \
-                                         InstantSend/ChainLock proof arrived within {:?}; an \
-                                         earlier attempt may still be on the network: {}",
-                                        out_point, UNCONFIRMED_BROADCAST_PROOF_TIMEOUT, rejection
-                                    ),
-                                ));
-                            }
-                            // The caller declined to name a bound, so the
-                            // expiry is this policy's own and says nothing
-                            // about the row: the transaction was dispatched,
-                            // it is still tracked and reserved, and only the
-                            // proof is missing. That is the unknown-outcome
-                            // contract, the same one the `Broadcast` arm
-                            // returns from the identical position.
-                            return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
-                                match &maybe_sent_reason {
-                                    Some(reason) => format!(
-                                        "asset lock {} was re-broadcast with an unknown \
-                                         outcome and no InstantSend/ChainLock proof arrived \
-                                         within {:?}: {}",
-                                        out_point, UNCONFIRMED_BROADCAST_PROOF_TIMEOUT, reason
-                                    ),
-                                    None => format!(
-                                        "asset lock {} was re-broadcast but no \
-                                         InstantSend/ChainLock proof arrived within {:?}; \
-                                         the lock remains tracked and resumable",
-                                        out_point, UNCONFIRMED_BROADCAST_PROOF_TIMEOUT
-                                    ),
-                                },
-                            ));
-                        }
-                        Err(e) => return Err(e),
-                    }
-                };
-                self.validate_or_upgrade_proof(proof, account_index, out_point)
-                    .await?
-            }
-            (AssetLockStatus::Broadcast, None) => {
-                // Defensive re-broadcast, then wait for proof — and, as on
-                // the `Built` arm, not into a transport that cannot carry
-                // the send. See `await_broadcast_ready`.
-                let timeout = self
-                    .await_broadcast_ready(out_point, timeout, transport_missed)
-                    .await;
-
-                // A lock can sit at `Broadcast` across app restarts long
-                // enough for its funding tx to be evicted from every mempool
-                // (Core's default `-mempoolexpiry` is two weeks), or the
-                // original broadcast may have reached no peers at all (SPV
-                // connectivity gap). Once no node holds the tx, no IS/CL
-                // proof can ever arrive and the wait below can only run out
-                // its bound. A re-broadcast revives an evicted/undelivered
-                // tx, so it is worth attempting before every wait.
-                //
-                // Best-effort for the AMBIGUOUS verdict only: `Broadcast`
-                // records an attempt that was not definitely rejected before
-                // dispatch; it does not prove network delivery. That or an
-                // earlier attempt may still have reached a mempool or already
-                // been mined — in which case the network reports "already
-                // known" / "already in block chain", which the broadcaster
-                // cannot distinguish from a real rejection and reports as
-                // `MaybeSent`. We log that and proceed to `wait_for_proof`
-                // rather than failing the resume on a tx that is actually
-                // fine. If the tx really was mined, `wait_for_proof` resolves
-                // immediately from the SPV/persisted record.
-                //
-                // Without a standing input conflict, a DEFINITE `Rejected`
-                // ends the resume early — but it says NOTHING about the row,
-                // and must not be read as one. A standing conflict only falls
-                // through to the bounded proof wait when transport readiness
-                // succeeded; after a readiness miss there is no live source
-                // for a new proof, so the deferred retry owns that wait. The
-                // local finality and conflict reads are refreshed before the
-                // fast verdict, because already-queued finality can still land
-                // while the transport is down. A lock can sit at `Broadcast`
-                // while its transaction record carries an IS lock or a
-                // chain-locked context, because
-                // finality that arrives with no waiter active enriches the
-                // record without advancing the tracked status
-                // (`LockNotifyHandler` only wakes waiters, and
-                // `enrich_from_record` upgrades only chain-locked records
-                // on scan paths). So before surfacing the rejection, probe
-                // the record once, without waiting — `wait_for_proof` with
-                // a zero bound performs exactly one local record/persister
-                // check and expires before touching the network. On the
-                // canonical trigger (`catchUpStuckAssetLocks` resuming
-                // rows at launch before SPV connects) that probe is the
-                // difference between completing an already-final lock
-                // entirely offline and failing it every launch until
-                // connectivity returns.
-                //
-                // `Rejected` is scoped to the attempt that produced it. With
-                // the production `SpvBroadcaster` it is reachable from
-                // exactly two places, an unstarted client and dash-spv's
-                // zero-connected-peers check (`spv/runtime.rs`), so it means
-                // "*this* send never left the device" — not "the transaction
-                // is not on the network". Any earlier attempt represented by
-                // this row may still have succeeded, and its outcome is
-                // untouched by a re-broadcast that never dispatched.
-                //
-                // So there is no untrack here. `catchUpStuckAssetLocks` runs
-                // on every wallet load, selects `statusRaw < 2` (which
-                // includes `Broadcast` = 1) and has no SPV-connected gate, so
-                // dropping the row on this verdict deleted tracking for a
-                // possibly-mined asset lock on an ordinary offline relaunch —
-                // and reconstruction only re-inserts on a FRESH detection
-                // event, which an already-recorded mined transaction never
-                // produces again. The row stays exactly as it was; a later
-                // resume, once SPV is connected, re-broadcasts and resolves
-                // it normally.
-                //
-                // The error type follows the same logic. `Rejected` converts
-                // to `TransactionBroadcast`, which the FFI surfaces as the
-                // definite-rejection code: it promises the host that Core
-                // rejected the transaction, that its inputs' reservation was
-                // released, and that rebuilding is therefore safe. None of
-                // that holds here — the row and its reservation are kept
-                // precisely because the original may still confirm, so a host
-                // honouring that contract would rebuild from other UTXOs and
-                // create a SECOND asset lock beside a live one. The resume
-                // fails as `TransactionBroadcastUnconfirmed` instead: outcome
-                // unknown, inputs still reserved, do not retry.
-                //
-                // Nor is there a state on this path where non-dispatch of the
-                // original send IS provable: a row can sit at `Built` after a
-                // successful broadcast too (app killed between the send and
-                // the status advance), which is precisely why the `Built` arm
-                // above reaches the same verdict from the same position.
-                let mut local_proof = None;
-                if let Err(e) = self.broadcaster.broadcast(&tx).await {
-                    if matches!(e, BroadcastError::Rejected { .. }) {
-                        match self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
-                            Ok(proof) => {
-                                tracing::info!(
-                                    outpoint = %out_point,
-                                    error = %e,
-                                    "resume_asset_lock: defensive re-broadcast of a \
-                                     Broadcast-status lock was rejected, but the \
-                                     local record already holds finality — \
-                                     completing the resume from the local proof"
-                                );
-                                local_proof = Some(proof);
-                            }
-                            Err(probe_err) => {
-                                if input_conflict.is_some() {
-                                    if transport_missed.load(Ordering::Relaxed) {
-                                        if let Some(contested) =
-                                            self.input_conflict_verdict(out_point).await
-                                        {
-                                            tracing::warn!(
-                                                outpoint = %out_point,
-                                                error = %e,
-                                                probe = %probe_err,
-                                                "resume_asset_lock: defensive re-broadcast was \
-                                                 rejected after transport readiness was missed; \
-                                                 the refreshed conflict still stands, so returning \
-                                                 it immediately and leaving the next proof wait to \
-                                                 the deferred retry"
-                                            );
-                                            return Err(contested);
-                                        }
-
-                                        // `input_conflict_verdict` suppresses code 48 when
-                                        // finality or a settled row became visible during its
-                                        // fresh read. Prefer the proof already attached to the
-                                        // row, then repeat the zero-duration local probe: a
-                                        // record can become final inside the verdict's own
-                                        // persister fallback, after that probe missed it.
-                                        let attached_proof = {
-                                            let wm = self.wallet_manager.read().await;
-                                            wm.get_wallet_info(&self.wallet_id)
-                                                .and_then(|info| {
-                                                    info.tracked_asset_locks.get(out_point)
-                                                })
-                                                .and_then(|lock| lock.proof.clone())
-                                        };
-                                        match attached_proof {
-                                            Some(proof) => local_proof = Some(proof),
-                                            None => match self
-                                                .wait_for_proof(out_point, Some(Duration::ZERO))
-                                                .await
-                                            {
-                                                Ok(proof) => local_proof = Some(proof),
-                                                Err(
-                                                    refresh_err
-                                                    @ PlatformWalletError::FinalityTimeout(_),
-                                                ) => {
-                                                    tracing::warn!(
-                                                        outpoint = %out_point,
-                                                        error = %e,
-                                                        probe = %probe_err,
-                                                        refresh = %refresh_err,
-                                                        "resume_asset_lock: defensive re-broadcast \
-                                                         was rejected after transport readiness was \
-                                                         missed, but the refreshed conflict no longer \
-                                                         stands and no reportable local proof is \
-                                                         available; preserving the Broadcast row and \
-                                                         returning an unknown outcome"
-                                                    );
-                                                    return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
-                                                        format!(
-                                                            "asset lock {out_point} remains tracked after the \
-                                                             defensive re-broadcast was rejected before dispatch; \
-                                                             an earlier attempt may still be on the network: {e}"
-                                                        ),
-                                                    ));
-                                                }
-                                                Err(refresh_err) => return Err(refresh_err),
-                                            },
-                                        }
-                                    } else {
-                                        tracing::warn!(
-                                            outpoint = %out_point,
-                                            error = %e,
-                                            probe = %probe_err,
-                                            "resume_asset_lock: defensive re-broadcast of a \
-                                             Broadcast-status lock was rejected before dispatch \
-                                             with an input conflict sighted over a ready transport; \
-                                             entering the bounded proof wait so live synchronization \
-                                             can settle the lock before the conflict verdict is re-read"
-                                        );
-                                    }
-                                } else {
-                                    tracing::warn!(
-                                        outpoint = %out_point,
-                                        error = %e,
-                                        probe = %probe_err,
-                                        "resume_asset_lock: defensive re-broadcast of a \
-                                         Broadcast-status lock was rejected before \
-                                         dispatch and no local proof exists — this \
-                                         attempt never left the device, which proves \
-                                         nothing about any earlier attempt; leaving \
-                                         the row tracked at Broadcast and failing the \
-                                         resume as an unknown outcome"
-                                    );
-                                    return Err(
-                                        PlatformWalletError::TransactionBroadcastUnconfirmed(
-                                            format!(
-                                                "asset lock {out_point} remains tracked after the \
-                                                 defensive re-broadcast was rejected before \
-                                                 dispatch; an earlier attempt may still be on \
-                                                 the network: {e}"
-                                            ),
-                                        ),
-                                    );
-                                }
-                            }
-                        }
-                    } else {
-                        tracing::debug!(
-                            outpoint = %out_point,
-                            error = %e,
-                            "resume_asset_lock: defensive re-broadcast of a \
-                             Broadcast-status lock returned an unknown outcome (likely \
-                             already in a mempool or mined); proceeding to wait \
-                             for proof"
-                        );
-                    }
-                }
-                // The send is done and this arm records nothing about it (the
-                // row is already at `Broadcast`), so the dispatch window ends
-                // here; everything below only waits.
-                drop(dispatch_claim.take());
-
-                // Bounded like the `Built` arm, and for the same reason. This
-                // arm is only entered on a RESUME, i.e. for a transaction
-                // whose earlier broadcast window already failed to produce a
-                // proof — so "finality is only a matter of time", the premise
-                // that justifies the unbounded `wait_for_proof(None)` on the
-                // initial funding path, does not hold here. The `None` this
-                // receives from `resume_asset_lock(.., None)` (and from the
-                // FFI's `timeout_secs == 0`) drove an unbounded `Notify` loop
-                // under `runtime().block_on(...)`, which pins the calling host
-                // thread permanently rather than merely delaying a result.
-                //
-                // The bound costs nothing: the row is left at `Broadcast`, so
-                // a proof that lands after the expiry is picked up by the very
-                // next resume — `wait_for_resumed_proof` returns it on its
-                // first iteration, straight from the record, without waiting
-                // at all.
-                //
-                // Callers that supplied their own timeout keep their exact
-                // semantics, `FinalityTimeout` and all: `or` is the identity
-                // on `Some`, and the re-typing below is gated on the caller
-                // having asked for an unbounded wait. The shielded seed pool
-                // reads `FinalityTimeout` as a pacing signal, so re-typing it
-                // for everyone would break a working flow to fix another.
-                let proof = if let Some(proof) = local_proof {
-                    proof
-                } else {
-                    let bounded = if input_conflict.is_some() {
-                        conflict_capped_proof_wait(timeout)
-                    } else {
-                        timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT))
-                    };
-                    match self.wait_for_resumed_proof(out_point, bounded).await {
-                        Ok(proof) => proof,
-                        Err(expiry @ PlatformWalletError::FinalityTimeout(_)) => {
-                            // Same reading as the `Built` arm: the wait gave
-                            // live synchronization its window, so the screen
-                            // is re-read afterwards and a conflict that still
-                            // stands explains the expiry.
-                            if let Some(contested) = self.input_conflict_verdict(out_point).await {
-                                return Err(contested);
-                            }
-                            if timeout.is_some() {
-                                return Err(expiry);
-                            }
-                            let reason = format!(
-                                "asset lock {} is tracked as broadcast but no \
-                                 InstantSend/ChainLock proof arrived within {:?}; the \
-                                 lock remains tracked and resumable",
-                                out_point, UNCONFIRMED_BROADCAST_PROOF_TIMEOUT
-                            );
-                            return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
-                                reason,
-                            ));
-                        }
-                        Err(e) => return Err(e),
-                    }
-                };
-                self.validate_or_upgrade_proof(proof, account_index, out_point)
-                    .await?
-            }
-            (AssetLockStatus::InstantSendLocked | AssetLockStatus::ChainLocked, _) => {
-                // Already have a proof — validate / upgrade if stale.
-                let proof = existing_proof.ok_or_else(|| {
-                    PlatformWalletError::AssetLockProofWait(format!(
-                        "Asset lock {} is marked as {:?} but has no proof attached",
-                        out_point, status
-                    ))
-                })?;
-                self.validate_or_upgrade_proof(proof, account_index, out_point)
-                    .await?
-            }
-            (AssetLockStatus::RecoveredFromChain, _) => {
-                // Reconstructed from a chain-locked record after a
-                // restore — Platform-side consumption is unknown. An
-                // explicit resume is allowed to try consuming it:
-                // Platform rejects an already-spent outpoint with a
-                // typed error, and a genuinely unspent lock is real
-                // recoverable value. The reconstruction path only
-                // assigns this status alongside a chain proof — at
-                // creation for records already finalized, or via
-                // `enrich_from_record` when finality arrives later
-                // (non-final detections enter as
-                // `Broadcast`/`InstantSendLocked` and take those arms,
-                // re-broadcast included, until then) — so the proof is
-                // present by construction; the `None` arm is a
-                // defensive fallback for a row whose persisted proof
-                // was lost, and its wait resolves from the already
-                // chain-locked record rather than blocking on new
-                // network events.
-                //
-                // That last part is a "by construction" argument, and it
-                // holds only while the chain-locked record is still
-                // reachable — the same lost-state accident that produced a
-                // proof-less `RecoveredFromChain` row could equally have
-                // taken the record with it, and then only the mined-height
-                // lookup `wait_for_resumed_proof` makes can still place the
-                // transaction; when it cannot either, the wait would block
-                // forever on `Notify`. The bound is free where the argument
-                // holds (the wait returns from the record on its first
-                // iteration, before any deadline is consulted) and closes the
-                // case where it doesn't, so it is applied for uniformity with
-                // the two arms above. No
-                // re-typing here: nothing was broadcast on this path, so
-                // `FinalityTimeout` is the honest verdict.
-                match existing_proof {
-                    Some(proof) => {
-                        self.validate_or_upgrade_proof(proof, account_index, out_point)
-                            .await?
-                    }
-                    None => {
-                        let bound = timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT));
-                        // Chain-only: the status asserts a ChainLock proof, so
-                        // an InstantSend record does not settle it. It comes
-                        // straight from the record, so the ChainLock wait
-                        // still has the whole bound.
-                        let proof = match self.wait_for_resumed_proof(out_point, bound).await? {
-                            dpp::prelude::AssetLockProof::Instant(_) => {
-                                self.upgrade_to_chain_lock_proof(out_point, bound).await?
-                            }
-                            chain => chain,
-                        };
-                        self.validate_or_upgrade_proof(proof, account_index, out_point)
-                            .await?
-                    }
+                    self.resume_pending(out_point, pending, timeout, transport_missed)
+                        .await?
                 }
             }
-            (AssetLockStatus::Consumed | AssetLockStatus::DrainCompleted, _) => {
-                // Terminal tombstone — the asset lock was already
-                // burned by a successful identity registration / top-up.
-                // Retaining this state makes the typed distinction from
-                // an unknown outpoint available before and after restart.
-                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+            ResumeStep::Validate(proof) => proof,
+            ResumeStep::Recover => {
+                let bound = timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT));
+                match self.wait_for_resumed_proof(out_point, bound).await? {
+                    AssetLockProof::Instant(_) => {
+                        self.upgrade_to_chain_lock_proof(out_point, bound).await?
+                    }
+                    chain => chain,
+                }
             }
         };
+        let proof = self
+            .validate_or_upgrade_proof(proof, account_index, out_point)
+            .await?;
 
         let new_status = if status == AssetLockStatus::RecoveredFromChain {
             AssetLockStatus::RecoveredFromChain
         } else {
             match &proof {
-                dpp::prelude::AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
-                dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
+                AssetLockProof::Instant(_) => AssetLockStatus::InstantSendLocked,
+                AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
             }
         };
         let cs = self
             .advance_asset_lock_status(out_point, new_status, Some(proof.clone()))
             .await?;
         self.queue_asset_lock_changeset(cs);
-        drop(dispatch_claim.take());
+        drop(local_claim);
 
         // 4. Re-derive the one-time credit-output derivation path. One read
         //    guard for the whole step: the re-derivation reads the funding
@@ -1768,15 +1134,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         //    queued writer, which then waits for this guard — a deadlock
         //    that froze a host's main thread for good).
         let path = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info().await?;
             let lock = info
                 .tracked_asset_locks
                 .get(out_point)
                 .ok_or_else(|| PlatformWalletError::AssetLockNotTracked(*out_point))?;
-            self.rederive_credit_output_path(info, lock)?
+            self.rederive_credit_output_path(&info, lock)?
         };
 
         Ok((proof, path))
@@ -1786,7 +1149,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         info: &PlatformWalletInfo,
         lock: &TrackedAssetLock,
-    ) -> Result<DerivationPath, PlatformWalletError> {
+    ) -> WalletResult<DerivationPath> {
         use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -1813,8 +1176,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             )
         })?;
 
-        // 2. Get the address from the credit output's script_pubkey.
-        let address = DashAddress::from_script(&credit_output.script_pubkey, self.sdk.network)
+        let address = DashAddress::from_script(&credit_output.script_pubkey, self.core.sdk.network)
             .map_err(|e| {
                 PlatformWalletError::AssetLockTransaction(format!(
                     "Failed to derive address from credit output script: {}",

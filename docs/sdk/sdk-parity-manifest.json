@@ -1395,10 +1395,10 @@
       ],
       "hosts": {
         "swift": {
-          "sdk": "unsupported",
+          "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "The Swift bindings, the SwiftData identity-recipient sidecar and the recovery UI are a separate change landing in parallel (dashpay/platform#5924 PR C)."
+          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a snapshot conflicting with a row terminal (consumed or drain-completed) before the round skipped whole, an assignment refused on a missing row, on a consumed row unless it repeats the recorded identity, fail-closed loads) and the handler attests bit 18; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller as soon as the lock is built, as Kotlin does, with a post-return fallback and never twice), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. No example-app screen yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
         },
         "kotlin": {
           "sdk": "partial",
@@ -1408,6 +1408,38 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldKeepTheRecipientThroughLaterSnapshotsAndAStoreReopen",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldAcceptTheSameRecipientAgainAndRefuseADifferentOne",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldRoundTripTheRecipientThroughTheExtensionCallbacks",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IdentityTopUpRecipientTests.swift",
+          "id": "testShouldReportNoOutPointWhenNothingWasBuilt",
+          "command": "swift test --package-path packages/swift-sdk --filter IdentityTopUpRecipientTests",
+          "covers_restart": false
+        },
         {
           "host": "kotlin",
           "kind": "unit",

@@ -674,7 +674,7 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
         vec![post_quantum.id(), bip32.id()]
     );
 
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let manager = &wm.info(&wallet_id).identity_manager;
     assert_eq!(
         manager.identity_id_at_index(&wallet_id, 0),
@@ -744,7 +744,7 @@ async fn should_not_count_an_index_as_empty_while_a_lookup_went_unanswered() {
             ..
         })
     );
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let verdict = wm
         .info(&wallet_id)
         .identity_manager
@@ -777,7 +777,7 @@ async fn should_keep_the_identity_held_at_an_index_on_a_rescan() {
     let (wallet, _) = restored_wallet(sdk, &SEED, network).await;
     let wallet_id = wallet.wallet_id();
     {
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         let info = wm.info_mut(&wallet_id);
         info.identity_manager
             .add_identity_unstored(bip32.clone(), 0, wallet_id)
@@ -797,7 +797,7 @@ async fn should_keep_the_identity_held_at_an_index_on_a_rescan() {
         .unwrap();
     assert!(discovered.is_empty(), "no identity is new: {discovered:?}");
 
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let manager = &wm.info(&wallet_id).identity_manager;
     assert_eq!(
         manager.identity_id_at_index(&wallet_id, 0),
@@ -845,7 +845,7 @@ async fn should_take_an_identity_found_though_other_lookups_went_unanswered() {
         vec![bip32.id()]
     );
 
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let manager = &wm.info(&wallet_id).identity_manager;
     assert_eq!(
         manager.identity_id_at_index(&wallet_id, 0),
@@ -890,7 +890,7 @@ async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
         )
     };
     let stale = create().await.unwrap().identity().clone();
-    let wallet_id = stale.wallet_id;
+    let wallet_id = stale.core.wallet_id;
     manager.remove_wallet(&wallet_id).await.unwrap();
     let replacement = create().await.unwrap();
     assert_eq!(replacement.wallet_id(), wallet_id);
@@ -912,7 +912,7 @@ async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
         .await;
     assert!(!published);
 
-    let wm = replacement.identity().wallet_manager.read().await;
+    let wm = replacement.identity().core.wallet_manager.read().await;
     let identities = &wm.info(&wallet_id).identity_manager;
     assert!(identities.identity(&on_chain.id()).is_none());
     assert!(identities.identity_scan_state(&wallet_id).is_none());
