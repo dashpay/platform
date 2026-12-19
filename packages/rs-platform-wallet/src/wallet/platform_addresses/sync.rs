@@ -1,5 +1,6 @@
 use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
+use crate::WalletResult;
 
 use super::p2pqkh::book::{P2pqkhAddressBook, P2pqkhPass};
 use super::p2pqkh::scan::{config_for, split, ScanProvider, ScanTag};
@@ -126,8 +127,7 @@ impl PlatformAddressWallet {
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
-    ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
-    {
+    ) -> WalletResult<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>> {
         self.run_pass(config, async |provider, config, last_sync_timestamp| {
             self.sdk
                 .sync_address_balances(provider, config, last_sync_timestamp)
@@ -145,8 +145,7 @@ impl PlatformAddressWallet {
             Option<u64>,
         )
             -> Result<AddressSyncResult<ScanTag, PlatformAddress>, dash_sdk::Error>,
-    ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
-    {
+    ) -> WalletResult<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>> {
         // The wallet's `P2pqkh` addresses join the pass only on a network that
         // has the address type (`p2pqkh_addresses_on_network`). Until then
         // they are dormant, and the pass is the one a wallet without them
@@ -231,7 +230,7 @@ impl PlatformAddressWallet {
         before: &BTreeMap<PlatformAddressTag, AddressFunds>,
         result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
         p2pqkh: &P2pqkhPass,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let wm = self.wallet_manager.read().await;
         if !self.is_registered(&wm) {
             return Err(PlatformWalletError::WalletNotFound(format!(

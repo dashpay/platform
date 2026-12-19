@@ -7,17 +7,14 @@ use key_wallet::{
     transaction_checking::transaction_router::TransactionType,
     wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
 };
-
 use tokio::sync::{Notify, RwLock};
 
 use super::*;
-
 use crate::{
     changeset::Merge,
     test_support::{AlwaysRejectedBroadcaster, NoopTestPersister},
     wallet::asset_lock::manager::AssetLockManager,
 };
-
 use key_wallet_manager::WalletId;
 
 fn manager_without_history(
@@ -180,9 +177,9 @@ async fn live_tracked_lock_is_not_overwritten() {
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction: tx.clone(),
@@ -355,9 +352,9 @@ async fn enrichment_leaves_built_and_consumed_entries_alone() {
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     shielded_recipient: None,
-                    identity_recipient: None,
                     minimum_recipient_credits: None,
                     out_point,
                     transaction: tx.clone(),

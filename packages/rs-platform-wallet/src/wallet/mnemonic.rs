@@ -7,6 +7,7 @@
 //! with another passphrase is another wallet, with another id and other
 //! addresses.
 
+use crate::WalletResult;
 use std::fmt::Display;
 
 use dashcore::{Address, Network};
@@ -28,7 +29,7 @@ pub fn wallet_id_for_mnemonic(
     mnemonic: &str,
     passphrase: &str,
     network: Network,
-) -> Result<WalletId, PlatformWalletError> {
+) -> WalletResult<WalletId> {
     let seed = seed_for_mnemonic(mnemonic, passphrase)?;
     wallet_id_for_seed(&seed, network)
 }
@@ -49,7 +50,7 @@ pub fn seed_of_wallet_for_mnemonic(
     passphrase: &str,
     network: Network,
     wallet_id: &WalletId,
-) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+) -> WalletResult<Zeroizing<[u8; 64]>> {
     let seed = seed_for_mnemonic(mnemonic, passphrase)?;
     let root = RootExtendedPrivKey::new_master(&*seed).map_err(key_derivation)?;
     if !root_key_is_of_wallet(&root.to_root_extended_pub_key(), network, wallet_id) {
@@ -78,7 +79,7 @@ pub(crate) fn root_key_is_of_wallet(
 }
 
 /// The id the manager gives the wallet of `seed` on `network`.
-fn wallet_id_for_seed(seed: &[u8; 64], network: Network) -> Result<WalletId, PlatformWalletError> {
+fn wallet_id_for_seed(seed: &[u8; 64], network: Network) -> WalletResult<WalletId> {
     let root = RootExtendedPrivKey::new_master(seed).map_err(key_derivation)?;
     Ok(Wallet::compute_wallet_id_from_root_extended_pub_key(
         &root.to_root_extended_pub_key(),
@@ -92,7 +93,7 @@ pub fn first_receive_address_for_mnemonic(
     mnemonic: &str,
     passphrase: &str,
     network: Network,
-) -> Result<Address, PlatformWalletError> {
+) -> WalletResult<Address> {
     let account_type = AccountType::Standard {
         index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
@@ -127,10 +128,7 @@ pub fn parse_mnemonic_any_language(phrase: &str) -> Result<Mnemonic, &'static st
 ///
 /// `passphrase` is taken as the user typed it: BIP-39 normalizes it (NFKD)
 /// while deriving. `""` is the seed of a wallet without a passphrase.
-pub fn seed_for_mnemonic(
-    mnemonic: &str,
-    passphrase: &str,
-) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+pub fn seed_for_mnemonic(mnemonic: &str, passphrase: &str) -> WalletResult<Zeroizing<[u8; 64]>> {
     let mnemonic = parse_mnemonic_any_language(mnemonic)
         .map_err(|e| PlatformWalletError::InvalidParameter(e.to_string()))?;
     Ok(mnemonic.to_seed(passphrase))
@@ -142,7 +140,7 @@ pub fn master_key_for_mnemonic(
     mnemonic: &str,
     passphrase: &str,
     network: Network,
-) -> Result<ExtendedPrivKey, PlatformWalletError> {
+) -> WalletResult<ExtendedPrivKey> {
     let seed = seed_for_mnemonic(mnemonic, passphrase)?;
     ExtendedPrivKey::new_master(network, &*seed).map_err(key_derivation)
 }
@@ -204,10 +202,10 @@ mod tests {
             wallet_id_for_mnemonic(ENGLISH, "", Network::Mainnet).unwrap(),
             wallet_id_for_mnemonic(ENGLISH, "", Network::Testnet).unwrap()
         );
-        assert!(matches!(
+        std::assert_matches!(
             wallet_id_for_mnemonic(GIBBERISH, "", Network::Mainnet),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
 
     #[test]
@@ -248,10 +246,10 @@ mod tests {
             (FRENCH, "TREZOR", Network::Testnet),
             (ENGLISH, "TREZOR", Network::Mainnet),
         ] {
-            assert!(matches!(
+            std::assert_matches!(
                 seed_of_wallet_for_mnemonic(phrase, passphrase, network, &id),
                 Err(PlatformWalletError::InvalidParameter(_))
-            ));
+            );
         }
     }
 
@@ -271,10 +269,10 @@ mod tests {
                 seed[..]
             );
         }
-        assert!(matches!(
+        std::assert_matches!(
             seed_of_wallet_for_mnemonic(ENGLISH, "", Network::Testnet, &legacy),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
 
     #[test]
@@ -303,10 +301,10 @@ mod tests {
                 expected
             );
         }
-        assert!(matches!(
+        std::assert_matches!(
             first_receive_address_for_mnemonic(GIBBERISH, "", Network::Mainnet),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
 
     #[test]

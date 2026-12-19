@@ -1033,7 +1033,7 @@ async fn should_build_a_token_only_contract_at_protocol_version_14_without_askin
     }))
     .unwrap();
     assert_eq!(
-        wallet.identity().sdk.version().protocol_version,
+        wallet.identity().core.sdk.version().protocol_version,
         started_at.protocol_version
     );
 

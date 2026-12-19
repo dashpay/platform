@@ -1,3 +1,5 @@
+pub(in crate::execution::platform_events::state_transition_processing) mod batch;
+
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::platform_events::state_transition_processing::record_added_balance_outputs::AddedBalanceOutputsOrigin;
