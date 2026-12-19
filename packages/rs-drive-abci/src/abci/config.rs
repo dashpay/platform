@@ -38,6 +38,12 @@ pub struct AbciConfig {
     #[serde(default, deserialize_with = "from_opt_str_or_number")]
     pub proposer_tx_processing_time_limit: Option<u16>,
 
+    /// Local limit on batch journal rewinds while preparing one proposal.
+    /// A trial reserves two rewinds for the item prefix and the outer scope.
+    /// A limit below two delays every multi-item batch on this proposer.
+    #[serde(default = "AbciConfig::default_proposer_batch_rewind_limit")]
+    pub proposer_batch_rewind_limit: u16,
+
     /// Maximum protobuf body size in bytes in either direction on the consensus socket.
     /// Allow room above the combined 99 MiB block and sidecar for transaction records
     /// and results. Both peers must also accommodate any application-specific events.
@@ -75,6 +81,10 @@ impl AbciConfig {
         128 * 1024 * 1024
     }
 
+    fn default_proposer_batch_rewind_limit() -> u16 {
+        8
+    }
+
     pub(crate) fn default_genesis_height() -> u64 {
         1
     }
@@ -92,6 +102,7 @@ impl Default for AbciConfig {
             genesis_core_height: AbciConfig::default_genesis_core_height(),
             chain_id: "chain_id".to_string(),
             log: Default::default(),
+            proposer_batch_rewind_limit: AbciConfig::default_proposer_batch_rewind_limit(),
             proposer_tx_processing_time_limit: Default::default(),
             consensus_max_message_size: Self::default_consensus_max_message_size(),
         }
@@ -155,6 +166,7 @@ mod tests {
         assert_eq!(config.genesis_height, 1);
         assert_eq!(config.genesis_core_height, 1);
         assert_eq!(config.chain_id, "chain_id");
+        assert_eq!(config.proposer_batch_rewind_limit, 8);
         assert!(config.log.is_empty());
         assert!(config.proposer_tx_processing_time_limit.is_none());
     }
@@ -169,6 +181,7 @@ mod tests {
             genesis_core_height: 10,
             chain_id: "test-chain".to_string(),
             log: Default::default(),
+            proposer_batch_rewind_limit: 3,
             proposer_tx_processing_time_limit: None,
             consensus_max_message_size: 123456,
         };
@@ -183,6 +196,7 @@ mod tests {
         assert_eq!(deserialized.chain_id, "test-chain");
         assert_eq!(deserialized.consensus_max_message_size, 123456);
         assert!(deserialized.proposer_tx_processing_time_limit.is_none());
+        assert_eq!(deserialized.proposer_batch_rewind_limit, 3);
     }
 
     #[test]
@@ -217,6 +231,7 @@ mod tests {
             genesis_core_height: 50,
             chain_id: "clone-test".to_string(),
             log: Default::default(),
+            proposer_batch_rewind_limit: AbciConfig::default_proposer_batch_rewind_limit(),
             proposer_tx_processing_time_limit: Some(1000),
             consensus_max_message_size: 123456,
         };

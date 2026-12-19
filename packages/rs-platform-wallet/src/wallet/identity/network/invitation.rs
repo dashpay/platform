@@ -9,6 +9,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{AssetLockProof, Identifier};
+use dpp::version::PlatformVersion;
 use key_wallet::bip32::{ChildNumber, DerivationPath};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -68,6 +69,35 @@ fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     }
 }
 
+/// The smallest amount, in duffs, a new invitation voucher may hold when the network runs
+/// protocol version `network_version`.
+///
+/// A claim registers a new identity's keys, paid from the voucher alone, at the version the
+/// network runs when the invitee claims. That can be later than the version it runs now, so the
+/// minimum is the larger of the wallet's estimates ([`new_identity_funding_minimum`], with the
+/// classical DashPay pair where the network still takes it) at `network_version` and at the
+/// latest version this build knows, and never below [`MIN_INVITATION_DUFFS`]. This SDK's own
+/// pinned version does not bound it: the invitee's wallet derives and submits the keys.
+///
+/// The estimates err high, so this is a conservative minimum for new vouchers, not a limit on
+/// claiming one. Errors as [`new_identity_funding_minimum`] does.
+pub fn invitation_minimum_duffs(
+    network: key_wallet::Network,
+    network_version: u32,
+) -> Result<u64, PlatformWalletError> {
+    let claim_duffs = |version| {
+        new_identity_funding_minimum(network, true, version)
+            .map(|credits| credits.div_ceil(CREDITS_PER_DUFF))
+    };
+    let latest_version = PlatformVersion::latest().protocol_version;
+    let mut minimum = MIN_INVITATION_DUFFS.max(claim_duffs(network_version)?);
+    // Each estimate derives a full key set, so one version is priced once.
+    if network_version != latest_version {
+        minimum = minimum.max(claim_duffs(latest_version)?);
+    }
+    Ok(minimum)
+}
+
 impl IdentityWallet {
     /// Record the inviter-side row of a voucher that is already funded, and
     /// answer `Ok` only once it is on disk.
@@ -119,14 +149,21 @@ impl IdentityWallet {
         })
     }
 
+    /// The smallest amount, in duffs, [`Self::create_invitation`] funds a voucher with: the one
+    /// figure a screen shows and the create enforces. [`invitation_minimum_duffs`] at the
+    /// protocol version the network proves now (one query). Needs no seed. Refused, as made
+    /// before anything was dispatched, when that version cannot be proved or is one this build
+    /// has no tables for.
+    pub async fn invitation_minimum_duffs_now(&self) -> Result<u64, PlatformWalletError> {
+        let network_version = network_protocol_version_now(&self.sdk).await?;
+        invitation_minimum_duffs(self.sdk.network, network_version)
+    }
+
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
     /// DIP-13 invitation path and return a shareable `dashpay://invite` link.
     ///
-    /// Before anything is funded, a voucher below the wallet's estimate of what a new identity's
-    /// keys need at the network's protocol version ([`new_identity_funding_minimum`], with the
-    /// classical DashPay pair where the network still takes it) is refused as
-    /// [`PlatformWalletError::IdentityFundingBelowMinimum`], not sent. The estimate errs high,
-    /// so this is a conservative minimum for new vouchers, not a limit on claiming one. A wallet
+    /// Before anything is funded, a voucher below [`Self::invitation_minimum_duffs_now`] is
+    /// refused as [`PlatformWalletError::IdentityFundingBelowMinimum`], not sent. A wallet
     /// removed, or loaded again, while the network is asked is refused as
     /// [`PlatformWalletError::WalletRemovedBeforeSend`] before anything is funded.
     #[allow(clippy::too_many_arguments)]
@@ -144,13 +181,6 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         CP: ContactCryptoProvider + Send + Sync,
     {
-        if amount_duffs < MIN_INVITATION_DUFFS {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "invitation amount {amount_duffs} is below the minimum {MIN_INVITATION_DUFFS} \
-                 duffs; a smaller voucher cannot fund identity registration, so the invitation \
-                 could be neither claimed nor reclaimed"
-            )));
-        }
         if amount_duffs > MAX_INVITATION_DUFFS {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "invitation amount {amount_duffs} exceeds the cap {MAX_INVITATION_DUFFS} duffs"
@@ -175,20 +205,11 @@ impl IdentityWallet {
             )));
         }
 
-        // A claim registers a new identity's keys at the network's protocol version, paid from
-        // the voucher alone. A new voucher must hold the wallet's estimate for those keys (with
-        // the classical DashPay pair where the network still takes it), rounded up to duffs: a
-        // conservative minimum, as the estimate errs high. Priced at the network's version
-        // alone: the invitee's wallet derives and submits the keys, so this SDK's own version
-        // does not bound it.
-        let network_version = network_protocol_version_now(&self.sdk).await?;
-        let claim_minimum_duffs =
-            new_identity_funding_minimum(self.sdk.network, true, network_version)?
-                .div_ceil(CREDITS_PER_DUFF);
-        if amount_duffs < claim_minimum_duffs {
+        let minimum_duffs = self.invitation_minimum_duffs_now().await?;
+        if amount_duffs < minimum_duffs {
             return Err(PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs: amount_duffs,
-                minimum_duffs: claim_minimum_duffs,
+                minimum_duffs,
             }
             .before_dispatch());
         }

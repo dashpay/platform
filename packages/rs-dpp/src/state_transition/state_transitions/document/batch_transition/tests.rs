@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod batch_transition_tests {
     use crate::address_funds::AddressWitness;
+    use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
+    use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
     use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializableWithPlatformVersion, Signable};
     use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
     use crate::consensus::basic::BasicError;
@@ -211,6 +213,86 @@ mod batch_transition_tests {
             signature_public_key_id: 0,
             signature: BinaryData::default(),
         }
+    }
+
+    #[test]
+    fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() {
+        let mut v = PlatformVersion::latest().clone();
+        v.fee_version.batch_rewind_fee = 101;
+        v.fee_version.batch_witness_byte_fee = 3;
+        let bytes = ArchiveBytes {
+            tx_bytes: 200,
+            declared_witness_bytes: 5191,
+        };
+        let mut document = make_document_with_shielded_payment(1, [7; 32]);
+        let DocumentTransition::Delete(DocumentDeleteTransition::V0(delete)) = &mut document else {
+            unreachable!()
+        };
+        let DocumentBaseTransition::V1(base) = &mut delete.base else {
+            unreachable!()
+        };
+        let Some(TokenPaymentInfo::V1(payment)) = &mut base.token_payment_info else {
+            unreachable!()
+        };
+        payment.gas_fees_paid_by = GasFeesPaidBy::ContractOwner;
+        let mut other = base.clone();
+        other.token_payment_info = Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+            gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+            ..Default::default()
+        }));
+        let mut batch = make_batch_v1(vec![
+            BatchedTransition::Document(document),
+            BatchedTransition::Document(DocumentTransition::Delete(DocumentDeleteTransition::V0(
+                DocumentDeleteTransitionV0 {
+                    base: DocumentBaseTransition::V1(other),
+                },
+            ))),
+        ]);
+        batch.user_fee_increase = 17;
+        let batch = BatchTransition::V1(batch);
+        assert!(batch.requests_gas_sponsorship());
+        let raw = 2 * v
+            .fee_version
+            .state_transition_min_fees
+            .document_batch_sub_transition
+            + 62_000_000
+            + 3 * 5191;
+        let required = raw + raw * 17 / 100 + 101 + archive_fee(bytes, &v).unwrap();
+        for balance in [0, required - 1, required] {
+            assert_eq!(
+                batch
+                    .validate_batch_fee_floor_v2(balance, bytes, &v)
+                    .unwrap()
+                    .is_valid(),
+                balance == required
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_purchase_principal_and_rewind_out_of_the_floor_increase() {
+        let mut v = PlatformVersion::latest().clone();
+        v.fee_version.batch_rewind_fee = 31;
+        let mut batch = make_batch_v1(vec![
+            BatchedTransition::Document(make_purchase_transition(1, 101)),
+            BatchedTransition::Document(make_purchase_transition(2, 103)),
+        ]);
+        batch.user_fee_increase = 100;
+        let batch = BatchTransition::V1(batch);
+        let required = 204
+            + 31
+            + 4 * v
+                .fee_version
+                .state_transition_min_fees
+                .document_batch_sub_transition;
+        assert!(!batch
+            .validate_batch_fee_floor_v2(required - 1, ArchiveBytes::default(), &v)
+            .unwrap()
+            .is_valid());
+        assert!(batch
+            .validate_batch_fee_floor_v2(required, ArchiveBytes::default(), &v)
+            .unwrap()
+            .is_valid());
     }
 
     #[derive(Debug)]

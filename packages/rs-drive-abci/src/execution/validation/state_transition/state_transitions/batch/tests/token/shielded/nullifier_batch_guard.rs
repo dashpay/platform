@@ -2327,6 +2327,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // pool, so every validation hash stays unchanged.
         // Charging the archive fee changes the settled balances and hashes.
         // The validation hashes are independent of that charge.
+        // The three paid refusals also include `item_index: None` in the
+        // formatted result. A single entry has no failed batch item.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
@@ -2338,15 +2340,15 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "db7480ce97b4e2c7309e09517845c35fa029af681595182185b87a04275f77a9",
+                "f0a722563869a0cab02e409044b0e11eefc23ca3d305f86c7f375f8737f113ff",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "2a4eb0cfbdda671b06d67ce44dc9f163da7736e754f59d392a619b83ec9141af",
+                "a0b244338e1acd98e6262cf9ecad6453971d6d9a571ff7117d160c0ab2ce7a7f",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "e15f142261b709c5024432cbbca001c5d3f9d06ea44adb3b74b758367667207f",
+                "d63872eb9a444474e20b65cc25b243c19374b4c430a49795881eef0235348ad7",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",

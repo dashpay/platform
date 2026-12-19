@@ -22,8 +22,24 @@ private enum AssetLockPersistenceError: Error {
     case malformedRecord
     case duplicateOperationId
     case conflictingShieldedRecipient
+    case conflictingIdentityRecipient
+    case assignmentOnConsumedLock
     case missingRecord
     case requiresChangeset
+
+    /// What the identity-recipient callback returns for this refusal. The
+    /// contract (`assign_asset_lock_identity_recipient`) classifies a missing
+    /// row, a row recording another identity and a consumed row recording
+    /// none as constraint violations; anything else is not a verdict on the
+    /// data and stays a plain failure.
+    var identityRecipientRC: Int32 {
+        switch self {
+        case .missingRecord, .conflictingIdentityRecipient, .assignmentOnConsumedLock:
+            return PlatformWalletPersistRC.constraint
+        case .malformedRecord, .duplicateOperationId, .conflictingShieldedRecipient, .requiresChangeset:
+            return -1
+        }
+    }
 }
 
 struct LiveModelFetcher: ModelFetching {
@@ -67,9 +83,11 @@ public enum PlatformWalletPersistRC {
 /// retries on this handler's behalf. Returning the transient sentinel from
 /// a callback inside a changeset round additionally asserts that a failed
 /// round is rolled back whole — which this handler does, via
-/// `endChangeset(success: false)`. The handlers below currently return
-/// only `0` / `1` / `-1`, so they always read as fatal; opting in is a
-/// per-callback change.
+/// `endChangeset(success: false)`, whose C shim then reports the rollback
+/// done (`0`). The handlers below return `0` / `1` / `-1`, which read as
+/// fatal, except the identity-recipient callback, which returns
+/// `PlatformWalletPersistRC.constraint` for a refused assignment; opting
+/// in is a per-callback change.
 // All mutable state (`backgroundContext`, caches) is confined to `serialQueue`
 // — the handler's de-facto actor — so it is safe to hand to a `@Sendable`
 // closure (e.g. the off-main `serialQueue.async` backfill dispatch).
@@ -183,6 +201,67 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// let `endChangeset` commit (or rollback) the whole round
     /// atomically.
     private var inChangeset = false
+
+    /// Each asset lock's row as stored before the open round first wrote it,
+    /// keyed by `outPointHex`. A conflicting identity recipient is judged
+    /// against this status, not the one the same round staged: a consumed
+    /// snapshot must not turn a live row's conflict into a stale value it
+    /// drops, as the SQLite store checks the row as it was before the update.
+    /// A stale conflicting snapshot is skipped whole: the sidecar, which
+    /// arrives after the row's upsert, restores these values.
+    private var assetLockRowBeforeRound: [String: AssetLockRowBeforeRound] = [:]
+
+    /// The columns an asset-lock upsert writes, as stored before the round.
+    private struct AssetLockRowBeforeRound {
+        let walletId: Data
+        let transactionBytes: Data
+        let fundingTypeRaw: Int
+        let identityIndexRaw: Int32
+        let accountIndexRaw: Int32
+        let amountDuffs: Int64
+        let statusRaw: Int
+        let proofBytes: Data?
+        let operationId: Data?
+        let shieldedRecipientRaw43: Data?
+        let identityRecipient: Data?
+        let updatedAt: Date
+
+        init(_ row: PersistentAssetLock) {
+            walletId = row.walletId
+            transactionBytes = row.transactionBytes
+            fundingTypeRaw = row.fundingTypeRaw
+            identityIndexRaw = row.identityIndexRaw
+            accountIndexRaw = row.accountIndexRaw
+            amountDuffs = row.amountDuffs
+            statusRaw = row.statusRaw
+            proofBytes = row.proofBytes
+            operationId = row.operationId
+            shieldedRecipientRaw43 = row.shieldedRecipientRaw43
+            identityRecipient = row.identityRecipient
+            updatedAt = row.updatedAt
+        }
+
+        func restore(_ row: PersistentAssetLock) {
+            row.walletId = walletId
+            row.transactionBytes = transactionBytes
+            row.fundingTypeRaw = fundingTypeRaw
+            row.identityIndexRaw = identityIndexRaw
+            row.accountIndexRaw = accountIndexRaw
+            row.amountDuffs = amountDuffs
+            row.statusRaw = statusRaw
+            row.proofBytes = proofBytes
+            row.operationId = operationId
+            row.shieldedRecipientRaw43 = shieldedRecipientRaw43
+            row.identityRecipient = identityRecipient
+            row.updatedAt = updatedAt
+        }
+    }
+
+    /// The asset-lock rows the open round upserted, keyed by `outPointHex`:
+    /// `false` when every upsert of the row was dropped as stale on a terminal
+    /// row. An identity recipient arriving for a row that is not here is an
+    /// assignment, which Rust sends in a round of its own.
+    private var assetLockUpsertsInRound: [String: Bool] = [:]
 
     /// In-memory index over the rows the open changeset round has
     /// inserted into `backgroundContext` but not yet saved, keyed by the
@@ -601,11 +680,31 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                             throw AssetLockPersistenceError.duplicateOperationId
                         }
                     }
+                    if let incoming = entry.identityRecipient {
+                        guard incoming.count == 32 else { throw AssetLockPersistenceError.malformedRecord }
+                        if let existing = existingRecord, let stored = existing.identityRecipient,
+                           stored != incoming {
+                            let statusBefore =
+                                assetLockRowBeforeRound[outPointHex]?.statusRaw ?? existing.statusRaw
+                            guard Self.isTerminalAssetLockStatus(statusBefore) else {
+                                throw AssetLockPersistenceError.conflictingIdentityRecipient
+                            }
+                            // A stale snapshot for a row consumed before the
+                            // round: skipped whole, as the SQLite store does.
+                            if inChangeset, assetLockUpsertsInRound[outPointHex] == nil {
+                                assetLockUpsertsInRound[outPointHex] = false
+                            }
+                            continue
+                        }
+                    }
                 } catch {
                     allPersisted = false
                     continue
                 }
                 if let existing = existingRecord {
+                    if inChangeset, assetLockRowBeforeRound[outPointHex] == nil {
+                        assetLockRowBeforeRound[outPointHex] = AssetLockRowBeforeRound(existing)
+                    }
                     // Consumed (4) is the terminal lifecycle state — never
                     // let a non-Consumed snapshot regress it. Writers race:
                     // the wallet-event adapter's batched drain can deliver a
@@ -618,6 +717,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // statuses legitimately move both ways.
                     if (existing.statusRaw == 6 && entry.statusRaw != 6)
                         || (existing.statusRaw == 4 && entry.statusRaw != 4 && entry.statusRaw != 6) {
+                        if inChangeset, assetLockUpsertsInRound[outPointHex] == nil {
+                            assetLockUpsertsInRound[outPointHex] = false
+                        }
                         continue
                     }
                     existing.walletId = walletId
@@ -631,6 +733,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     existing.operationId = entry.operationId ?? existing.operationId
                     existing.shieldedRecipientRaw43 =
                         entry.shieldedRecipientRaw43 ?? existing.shieldedRecipientRaw43
+                    // A recorded identity recipient is never replaced.
+                    existing.identityRecipient = existing.identityRecipient ?? entry.identityRecipient
                     existing.updatedAt = Date()
                 } else {
                     let record = PersistentAssetLock(
@@ -644,10 +748,12 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         statusRaw: entry.statusRaw,
                         proofBytes: entry.proofBytes,
                         operationId: entry.operationId,
-                        shieldedRecipientRaw43: entry.shieldedRecipientRaw43
+                        shieldedRecipientRaw43: entry.shieldedRecipientRaw43,
+                        identityRecipient: entry.identityRecipient
                     )
                     backgroundContext.insert(record)
                 }
+                if inChangeset { assetLockUpsertsInRound[outPointHex] = true }
 
                 // Spend-visibility reconcile (mirror of the Kotlin handler's
                 // onPersistAssetLockUpsert): an asset-lock tx burns its value
@@ -782,6 +888,88 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
             return record.shieldedRecipientRaw43
         }
+    }
+
+    /// Identity-recipient sidecar for the frozen legacy FFI row: the identity
+    /// an unbound identity top-up was built or assigned to pay.
+    ///
+    /// With the row's upsert in the same round it is saved with it by
+    /// endChangeset. Storing the recorded identity again succeeds; another
+    /// identity is refused, except on a row that was consumed before this
+    /// round, where the whole snapshot is stale: every field its upsert
+    /// staged goes back to the stored row and the recorded recipient is kept,
+    /// as the SQLite store skips the row. A status the same round staged does
+    /// not count. When the upsert itself was dropped as stale, so is its
+    /// recipient.
+    ///
+    /// Without one it is an assignment: it fills or repeats the recipient of
+    /// an existing row. Repeating the recorded identity succeeds whatever the
+    /// row's status, as the SQLite store answers `AlreadyRecorded`; filling a
+    /// consumed row or naming another identity is refused, as is a missing row.
+    func persistAssetLockIdentityRecipient(walletId: Data, outPoint: Data, identityId: Data) throws {
+        try onQueue {
+            guard inChangeset else { throw AssetLockPersistenceError.requiresChangeset }
+            guard outPoint.count == 36, identityId.count == 32 else {
+                throw AssetLockPersistenceError.malformedRecord
+            }
+            let hex = PersistentAssetLock.encodeOutPoint(rawBytes: outPoint)
+            let descriptor = FetchDescriptor<PersistentAssetLock>(predicate: #Predicate {
+                $0.walletId == walletId && $0.outPointHex == hex
+            })
+            guard let record = try modelFetcher.fetch(descriptor, in: backgroundContext).first else {
+                throw AssetLockPersistenceError.missingRecord
+            }
+            guard let upsertApplied = assetLockUpsertsInRound[hex] else {
+                if record.identityRecipient == identityId { return }
+                if Self.isTerminalAssetLockStatus(record.statusRaw) {
+                    throw AssetLockPersistenceError.assignmentOnConsumedLock
+                }
+                if let previous = record.identityRecipient, previous != identityId {
+                    throw AssetLockPersistenceError.conflictingIdentityRecipient
+                }
+                record.identityRecipient = identityId
+                return
+            }
+            guard upsertApplied else { return }
+            if let previous = record.identityRecipient, previous != identityId {
+                // A row this round inserted has no stored state: it was live
+                // before the round, so its conflict is refused.
+                guard let before = assetLockRowBeforeRound[hex],
+                      Self.isTerminalAssetLockStatus(before.statusRaw) else {
+                    throw AssetLockPersistenceError.conflictingIdentityRecipient
+                }
+                // A stale snapshot for a row consumed before the round: the
+                // whole snapshot is skipped, as the SQLite store does, so the
+                // fields its upsert staged go back to the stored row.
+                before.restore(record)
+                return
+            }
+            record.identityRecipient = identityId
+        }
+    }
+
+    /// A missing base row is a failed read, not evidence of a lock without a
+    /// recipient; a stored value of the wrong size is corruption, not absence.
+    func loadAssetLockIdentityRecipient(walletId: Data, outPoint: Data) throws -> Data? {
+        try onQueue {
+            guard outPoint.count == 36 else { throw AssetLockPersistenceError.malformedRecord }
+            let hex = PersistentAssetLock.encodeOutPoint(rawBytes: outPoint)
+            let descriptor = FetchDescriptor<PersistentAssetLock>(predicate: #Predicate {
+                $0.walletId == walletId && $0.outPointHex == hex
+            })
+            guard let record = try modelFetcher.fetch(descriptor, in: backgroundContext).first else {
+                throw AssetLockPersistenceError.missingRecord
+            }
+            if let recipient = record.identityRecipient, recipient.count != 32 {
+                throw AssetLockPersistenceError.malformedRecord
+            }
+            return record.identityRecipient
+        }
+    }
+
+    /// Consumed (4) and DrainCompleted (6) are the terminal lock statuses.
+    private static func isTerminalAssetLockStatus(_ statusRaw: Int) -> Bool {
+        statusRaw == 4 || statusRaw == 6
     }
 
     /// A missing base row is a failed read, not evidence of a legacy nil UUID.
@@ -1140,6 +1328,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             if let recipient = record.shieldedRecipientRaw43, recipient.count != 43 {
                 throw AssetLockPersistenceError.malformedRecord
             }
+            if let recipient = record.identityRecipient, recipient.count != 32 {
+                throw AssetLockPersistenceError.malformedRecord
+            }
             return AssetLockEntrySnapshot(
                 outPointHex: record.outPointHex,
                 transactionBytes: record.transactionBytes,
@@ -1150,7 +1341,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 statusRaw: record.statusRaw,
                 proofBytes: record.proofBytes,
                 operationId: record.operationId,
-                shieldedRecipientRaw43: record.shieldedRecipientRaw43
+                shieldedRecipientRaw43: record.shieldedRecipientRaw43,
+                identityRecipient: record.identityRecipient
             )
         }
     }
@@ -1173,6 +1365,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         /// Raw 43-byte Orchard recipient of a shielded funding; see
         /// `PersistentAssetLock.shieldedRecipientRaw43`.
         public var shieldedRecipientRaw43: Data? = nil
+        /// 32-byte identity an unbound identity top-up pays; see
+        /// `PersistentAssetLock.identityRecipient`.
+        public var identityRecipient: Data? = nil
     }
 
     /// Owned snapshot of an `InvitationEntryFFI` row. All-POD — the callback
@@ -3453,6 +3648,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 | PlatformWalletPersistenceCapabilities.assetLockShieldedRecipients
                 | PlatformWalletPersistenceCapabilities.privateContactRequestScanState
                 | PlatformWalletPersistenceCapabilities.outpointLocks
+                | PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients
                 | (storesP2pqkhAddresses
                     ? PlatformWalletPersistenceCapabilities.platformP2pqkhAddresses : 0)
                 | PlatformWalletPersistenceCapabilities.shieldedStateWipe
@@ -3499,6 +3695,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             persistAssetLockShieldedRecipientCallback
         extensionCallbacks.on_load_asset_lock_shielded_recipient_fn =
             loadAssetLockShieldedRecipientCallback
+        extensionCallbacks.on_persist_asset_lock_identity_recipient_fn =
+            persistAssetLockIdentityRecipientCallback
+        extensionCallbacks.on_load_asset_lock_identity_recipient_fn =
+            loadAssetLockIdentityRecipientCallback
         extensionCallbacks.on_persist_private_contact_scan_state_fn = persistPrivateContactScanStateCallback
         extensionCallbacks.on_load_private_contact_scan_state_fn = loadPrivateContactScanStateCallback
         extensionCallbacks.on_load_private_contact_scan_state_free_fn =
@@ -3609,6 +3809,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     func beginChangeset(walletId: Data) {
         onQueue {
             self.inChangeset = true
+            self.assetLockRowBeforeRound = [:]
+            self.assetLockUpsertsInRound = [:]
             self.roundUtxoCreditVerdicts = [:]
             self.roundUtxoCreditTally = UtxoCreditVerdictTally()
             SDKLogger.event(
@@ -3660,13 +3862,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// silently advancing its in-memory state (pending queues, cleared drain
     /// entries, ignored-sender deltas) against writes that never reached disk.
     ///
-    /// Failing this call when `success` is already `false` means the rollback
-    /// itself did not complete, so the round's disposition is unknown. Rust
-    /// classifies that as fatal and will not invite a re-send, regardless of
-    /// any retry sentinel returned here — re-issuing a changeset the store
-    /// could neither apply nor undo risks merging it twice. A retry sentinel
-    /// is only honoured on a *clean* round, where the commit failed but the
-    /// rollback succeeded and nothing was left behind.
+    /// With `success == false` it always returns `false` (nothing was
+    /// committed), and the rollback always completes: `rollback()` cannot
+    /// fail, and every write of the round is staged in `backgroundContext`
+    /// (deferred drains run only after a commit). The C shim therefore
+    /// reports a rollback as done (`0`), so Rust keeps the classification
+    /// the failing callback gave; a nonzero answer to a rollback would mean
+    /// the round's disposition is unknown, which Rust escalates to fatal.
     @discardableResult
     func endChangeset(walletId: Data, success: Bool) -> Bool {
         onQueue {
@@ -3701,6 +3903,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 self.roundResetCoreAddressRows = [:]
                 self.roundResetAccountKeys = []
                 self.roundAdvancedFinalityBoundary = false
+                self.assetLockRowBeforeRound = [:]
+                self.assetLockUpsertsInRound = [:]
                 self.inChangeset = false
                 self.drainDeferredIdentityRowDeletes(walletId: walletId, committed: committed)
                 self.drainDeferredBackfills()
@@ -10919,11 +11123,13 @@ private func changesetEndCallback(
         .fromOpaque(context)
         .takeUnretainedValue()
     let walletId = Data(bytes: walletIdPtr, count: 32)
-    // Forward the commit outcome: a failed/rolled-back save returns non-zero so
-    // Rust's `store()` reports a persistence failure (it would otherwise treat
-    // the round as durably committed and clear its pending state).
+    // Forward the commit outcome: a failed save returns non-zero so Rust's
+    // `store()` reports a persistence failure (it would otherwise treat the
+    // round as durably committed and clear its pending state). A rollback
+    // (`success == false`) always completes, so it answers `0`: Rust then
+    // reports the round by the failing callback's own classification.
     let committed = handler.endChangeset(walletId: walletId, success: success)
-    return committed ? 0 : 1
+    return committed || !success ? 0 : 1
 }
 
 private func persistSyncStateCallback(
@@ -13171,6 +13377,39 @@ private func loadAssetLockShieldedRecipientCallback(
         if let recipient = try handler.loadAssetLockShieldedRecipient(
             walletId: Data(bytes: walletId, count: 32), outPoint: Data(bytes: outPoint, count: 36)) {
             recipient.copyBytes(to: outRecipientRaw43, count: 43)
+            outFound.pointee = true
+        }
+        return 0
+    } catch { return -1 }
+}
+
+private func persistAssetLockIdentityRecipientCallback(
+    context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?,
+    outPoint: UnsafePointer<UInt8>?, identityId: UnsafePointer<UInt8>?
+) -> Int32 {
+    guard let context, let walletId, let outPoint, let identityId else { return -1 }
+    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
+    do {
+        try handler.persistAssetLockIdentityRecipient(
+            walletId: Data(bytes: walletId, count: 32), outPoint: Data(bytes: outPoint, count: 36),
+            identityId: Data(bytes: identityId, count: 32))
+        return 0
+    } catch let error as AssetLockPersistenceError {
+        return error.identityRecipientRC
+    } catch { return -1 }
+}
+
+private func loadAssetLockIdentityRecipientCallback(
+    context: UnsafeMutableRawPointer?, walletId: UnsafePointer<UInt8>?, outPoint: UnsafePointer<UInt8>?,
+    outFound: UnsafeMutablePointer<Bool>?, outIdentityId: UnsafeMutablePointer<UInt8>?
+) -> Int32 {
+    guard let context, let walletId, let outPoint, let outFound, let outIdentityId else { return -1 }
+    outFound.pointee = false
+    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
+    do {
+        if let identityId = try handler.loadAssetLockIdentityRecipient(
+            walletId: Data(bytes: walletId, count: 32), outPoint: Data(bytes: outPoint, count: 36)) {
+            identityId.copyBytes(to: outIdentityId, count: 32)
             outFound.pointee = true
         }
         return 0
