@@ -494,6 +494,25 @@ async fn should_exempt_a_sponsored_split_singleton_from_the_signer_fee_floor() {
     assert!(intent.attempts()[0].raw().witness.is_some());
 }
 
+#[tokio::test]
+async fn should_reject_a_group_confirmation_without_an_action_id_before_contract_reads() {
+    let request = BatchItemRequest::TokenBurn {
+        contract_id: CONTRACT,
+        token_position: 0,
+        amount: 1,
+        public_note: None,
+        group: Some(TokenGroupRequest {
+            position: 0,
+            proposer: false,
+            action_id: None,
+        }),
+    };
+    let result = ResolvedBatch::resolve(&sdk(0).await, OWNER, vec![request]).await;
+    assert!(
+        matches!(result, Err(BatchError::Sdk(error)) if matches!(*error, Error::InvalidRequest(ref message) if message.contains("batch item 0") && message.contains("action")))
+    );
+}
+
 fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {
     assert_eq!(
         error.is_state_transition_result_unconfirmed(),
@@ -1767,7 +1786,12 @@ fn should_leave_the_public_note_off_a_group_co_sign() {
         public_note: Some("for the team".into()),
         group,
     };
-    let note = |group| match token_transition(mint(group)).unwrap() {
+    let transition = |group| {
+        let item = mint(group);
+        let status = item.group_status().unwrap();
+        token_transition(item, status).unwrap()
+    };
+    let note = |group| match transition(group) {
         TokenTransition::Mint(TokenMintTransition::V0(mint)) => mint.public_note,
         other => panic!("{other:?}"),
     };
@@ -1787,7 +1811,7 @@ fn should_leave_the_public_note_off_a_group_co_sign() {
     );
     assert_eq!(note(None), Some("for the team".to_string()));
     // The co-sign still names the action it confirms.
-    let co_signed = token_transition(mint(Some(co_sign))).unwrap();
+    let co_signed = transition(Some(co_sign));
     let group = co_signed.base().using_group_info().unwrap();
     assert_eq!((group.action_id, group.action_is_proposer), (OTHER, false));
 }
