@@ -52,9 +52,10 @@ the user, so a wallet built on them shows what they return and decides nothing i
    - `recipient`: the identity id and the 43-byte address;
    - `change`, against the recipient the user last confirmed for this name: `new` when
      there is none, `unchanged`, or `changed(previous)` when the name now points at
-     another identity or publishes another address. The SDK records the recipient when a
-     send starts, so a send that then failed (for too little balance, say) still counts:
-     `unchanged` does not mean the name was paid before;
+     another identity or publishes another address. The SDK confirms the recipient once a
+     send to it may have left the wallet; a send that sent nothing leaves the recipient
+     on file as it was. A send whose outcome was never recorded (the app stopped) shows
+     the same change again. `unchanged` does not mean the name was paid before;
    - `unresolved`: an earlier payment to this recipient may still execute, so a send now
      would be refused.
 

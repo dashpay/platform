@@ -2609,6 +2609,25 @@ async fn should_review_against_the_confirmed_recipient_and_hold_on_the_staged_on
     );
     assert!(review.unresolved, "a payment to the staged address holds");
 
+    // A first tip whose send stopped: the name has a staged row and no confirmed one, so the
+    // review shows it as new, and the payment to the staged address still holds.
+    coordinator
+        .store()
+        .write()
+        .await
+        .stage_tip_recipient(
+            wallet.wallet_id(),
+            "b0b",
+            &(staged.identity_id.to_buffer(), staged.address),
+        )
+        .expect("staged by a first send that stopped");
+    let review = wallet
+        .review_resolved_shielded_tip(&coordinator, "b0b", current.clone())
+        .await
+        .expect("review");
+    assert_eq!(review.change, ShieldedTipRecipientChange::New);
+    assert!(review.unresolved, "a payment to the staged address holds");
+
     coordinator
         .store()
         .write()
