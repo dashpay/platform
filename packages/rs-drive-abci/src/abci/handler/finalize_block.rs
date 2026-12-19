@@ -1486,7 +1486,7 @@ mod tests {
         use super::*;
         use crate::platform_types::platform_state::PlatformStateV0Methods;
         use crate::platform_types::state_transition_execution_proofs::{
-            MAX_DECODED_STATE_TRANSITIONS_PER_BLOCK, MAX_PROVED_STATE_TRANSITIONS_PER_BLOCK,
+            BlockProvingBudget, MAX_PROVED_BYTES_PER_BLOCK,
         };
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
         use dpp::dash_to_credits;
@@ -1511,6 +1511,7 @@ mod tests {
         use rand::SeedableRng;
         use simple_signer::signer::SimpleSigner;
         use std::collections::BTreeMap;
+        use std::time::{Duration, Instant};
 
         const FIRST_BLOCK_TIME_MS: u64 = 1_700_000_000_000;
         const SECOND_BLOCK_TIME_MS: u64 = 1_700_000_003_000;
@@ -1811,49 +1812,252 @@ mod tests {
             assert!(proofs.is_registered(&never_in_a_block));
         }
 
+        /// A clock that starts at `start` and is `step` later every time it is read after.
+        fn stepping_clock(start: Instant, step: Duration) -> impl FnMut() -> Instant {
+            let mut reads = 0u32;
+            move || {
+                let now = start + step * reads;
+                reads += 1;
+                now
+            }
+        }
+
+        /// `count` transfers from `sender`, each registered, in the order of their nonces.
+        async fn registered_transfers(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            sender: &Sender,
+            recipient_id: Identifier,
+            count: u64,
+        ) -> Vec<Vec<u8>> {
+            let mut transfers = Vec::new();
+            for nonce in 1..=count {
+                let raw = transfer(sender, recipient_id, nonce).await;
+                platform
+                    .state_transition_execution_proofs
+                    .register(hash_single(&raw), lease_of(nonce))
+                    .expect("expected to register");
+                transfers.push(raw);
+            }
+            transfers
+        }
+
         #[tokio::test]
-        async fn should_prove_at_most_the_per_block_limit_of_registered_state_transitions() {
+        async fn should_prove_every_registered_state_transition_of_a_block_while_its_budget_lasts()
+        {
             let mut platform = platform();
             let alice = sender(&mut platform, 220);
             let bob = sender(&mut platform, 221);
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 40).await;
+
+            // The node's own budget, on a clock that stands still, so that the machine the
+            // test runs on does not decide how many are proved
+            let started = Instant::now();
+            let pending = platform.prove_registered_state_transitions_before_block_within(
+                &transfers,
+                BlockProvingBudget::NODE,
+                || started,
+            );
+            assert_eq!(pending.len(), transfers.len());
+
+            // Each proof counts twice against the block's bytes, and they all fit many times
+            let counted: usize = pending
+                .iter()
+                .map(|pending| 2 * pending.before_bytes())
+                .sum();
+            assert!(counted * 8 < MAX_PROVED_BYTES_PER_BLOCK, "{counted}");
+        }
+
+        #[tokio::test]
+        async fn should_stop_proving_the_registered_state_transitions_of_a_block_when_its_time_is_spent(
+        ) {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 224);
+            let bob = sender(&mut platform, 225);
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 5).await;
+            let budget = BlockProvingBudget {
+                time: Duration::from_millis(3),
+                ..BlockProvingBudget::NODE
+            };
+
+            // The clock is read when the pass starts and before each transaction, a
+            // millisecond later each time: the third transaction is reached with the time
+            // spent, so the first two are proved, in block order
+            let pending = platform.prove_registered_state_transitions_before_block_within(
+                &transfers,
+                budget,
+                stepping_clock(Instant::now(), Duration::from_millis(1)),
+            );
+
+            assert_eq!(
+                pending
+                    .iter()
+                    .map(|pending| pending.hash())
+                    .collect::<Vec<_>>(),
+                transfers[..2].iter().map(hash_single).collect::<Vec<_>>()
+            );
+        }
+
+        #[tokio::test]
+        async fn should_spend_the_time_of_a_block_on_transactions_nobody_registered_too() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 226);
+            let bob = sender(&mut platform, 227);
+            let carol = sender(&mut platform, 228);
+            let app = FullAbciApplication::new(&platform.platform);
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            // Three transactions nobody waits for come before the registered one
+            let mut block = Vec::new();
+            for nonce in 1..=3 {
+                block.push(transfer(&carol, bob.identity.id(), nonce).await);
+            }
+            let registered = registered_transfers(&platform, &alice, bob.identity.id(), 1).await;
+            block.extend(registered);
+            let budget = |milliseconds| BlockProvingBudget {
+                time: Duration::from_millis(milliseconds),
+                ..BlockProvingBudget::NODE
+            };
+            let clock = || stepping_clock(Instant::now(), Duration::from_millis(1));
+
+            // Passing over each of them took the time there was: it is spent when the
+            // registered one is reached
+            assert!(platform
+                .prove_registered_state_transitions_before_block_within(&block, budget(4), clock())
+                .is_empty());
+            // With time left when it is reached, the registered one is proved
+            assert_eq!(
+                platform
+                    .prove_registered_state_transitions_before_block_within(
+                        &block,
+                        budget(5),
+                        clock()
+                    )
+                    .len(),
+                1
+            );
+        }
+
+        #[tokio::test]
+        async fn should_not_keep_the_proofs_of_a_block_past_its_bytes() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 232);
+            let bob = sender(&mut platform, 233);
             let app = FullAbciApplication::new(&platform.platform);
             let proofs = &platform.state_transition_execution_proofs;
 
             finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
                 .expect("the first block must finalize");
 
-            let mut transfers = Vec::new();
-            for nonce in 1..=(MAX_PROVED_STATE_TRANSITIONS_PER_BLOCK as u64 + 1) {
-                let raw = transfer(&alice, bob.identity.id(), nonce).await;
-                proofs
-                    .register(hash_single(&raw), lease_of(nonce))
-                    .expect("expected to register");
-                transfers.push(raw);
-            }
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 3).await;
+            let started = Instant::now();
+            let prove_within = |bytes| {
+                platform.prove_registered_state_transitions_before_block_within(
+                    &transfers,
+                    BlockProvingBudget {
+                        bytes,
+                        ..BlockProvingBudget::NODE
+                    },
+                    || started,
+                )
+            };
 
-            let results = finalize_real_block_with_state_transitions(
+            // The transfers have the same sender and recipient, so their proofs are alike
+            let side = prove_within(usize::MAX)[0].before_bytes();
+
+            // Each counts as a pair, twice its bytes: two fit and the third does not
+            let two_pairs = 4 * side;
+            assert_eq!(prove_within(two_pairs).len(), 2);
+            assert_eq!(prove_within(two_pairs + 2 * side - 1).len(), 2);
+            assert_eq!(prove_within(two_pairs + 2 * side).len(), 3);
+
+            // Once the block is committed each pair is counted as it is, and one that does not
+            // fit in what is left is not kept: its transition stays registered for its client
+            let pending = prove_within(usize::MAX);
+            finalize_real_block(
                 &platform,
                 &app,
                 2,
                 SECOND_BLOCK_TIME_MS,
                 Some(FIRST_BLOCK_TIME_MS),
-                transfers.clone(),
+            )
+            .expect("the second block must finalize");
+            platform.prove_registered_state_transitions_after_block_within(
+                pending,
+                2,
+                BlockProvingBudget {
+                    bytes: two_pairs + side,
+                    ..BlockProvingBudget::NODE
+                },
+                || started,
             );
-            assert!(results.iter().all(|result| matches!(
-                result,
-                StateTransitionExecutionResult::SuccessfulExecution { .. }
-            )));
 
-            // The first ones in block order are proved, the one past the limit is not and stays
-            // registered until its client unregisters it
-            let (proved, past_the_limit) =
-                transfers.split_at(MAX_PROVED_STATE_TRANSITIONS_PER_BLOCK);
-            for raw in proved {
-                assert!(proofs.get(&hash_single(raw)).is_some());
+            assert!(proofs.get(&hash_single(&transfers[0])).is_some());
+            assert!(proofs.get(&hash_single(&transfers[1])).is_some());
+            let not_kept = hash_single(&transfers[2]);
+            assert_eq!(proofs.get(&not_kept), None);
+            assert!(proofs.is_registered(&not_kept));
+        }
+
+        #[tokio::test]
+        async fn should_stop_proving_the_state_after_a_block_when_its_time_is_spent() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 234);
+            let bob = sender(&mut platform, 235);
+            let app = FullAbciApplication::new(&platform.platform);
+            let proofs = &platform.state_transition_execution_proofs;
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 3).await;
+            let started = Instant::now();
+            let pending = platform.prove_registered_state_transitions_before_block_within(
+                &transfers,
+                BlockProvingBudget::NODE,
+                || started,
+            );
+            assert_eq!(pending.len(), 3);
+            finalize_real_block(
+                &platform,
+                &app,
+                2,
+                SECOND_BLOCK_TIME_MS,
+                Some(FIRST_BLOCK_TIME_MS),
+            )
+            .expect("the second block must finalize");
+
+            // The clock is read when the pass starts and before each transition, a millisecond
+            // later each time: the second one is reached with the time spent
+            platform.prove_registered_state_transitions_after_block_within(
+                pending,
+                2,
+                BlockProvingBudget {
+                    time: Duration::from_millis(2),
+                    ..BlockProvingBudget::NODE
+                },
+                stepping_clock(Instant::now(), Duration::from_millis(1)),
+            );
+
+            // The first has its pair. The ones not reached have none, though the state before
+            // the block was proved for them, and stay registered for their clients
+            assert!(proofs.get(&hash_single(&transfers[0])).is_some());
+            for raw in &transfers[1..] {
+                let hash = hash_single(raw);
+                assert_eq!(proofs.get(&hash), None);
+                assert!(proofs.is_registered(&hash));
             }
-            let past_the_limit = hash_single(&past_the_limit[0]);
-            assert_eq!(proofs.get(&past_the_limit), None);
-            assert!(proofs.is_registered(&past_the_limit));
         }
 
         #[tokio::test]
@@ -1911,7 +2115,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_decode_at_most_the_per_block_budget_of_registered_state_transitions() {
+        async fn should_spend_the_time_of_a_block_on_registered_state_transitions_of_other_kinds() {
             let mut platform = platform();
             let alice = sender(&mut platform, 240);
             let bob = sender(&mut platform, 241);
@@ -1926,25 +2130,32 @@ mod tests {
                 .register(hash_single(&transfer), LEASE)
                 .expect("expected to register");
 
-            // Within the budget, the transfer after the registered updates is proved
-            let mut within = (1..MAX_DECODED_STATE_TRANSITIONS_PER_BLOCK as u64)
+            // Three registered updates, each decoded to learn that its kind is not proved,
+            // come before the transfer
+            let mut block = (1..=3)
                 .map(|nonce| registered_identity_update(&platform, nonce))
                 .collect::<Vec<_>>();
-            within.push(transfer.clone());
+            block.push(transfer);
+            let budget = |milliseconds| BlockProvingBudget {
+                time: Duration::from_millis(milliseconds),
+                ..BlockProvingBudget::NODE
+            };
+            let clock = || stepping_clock(Instant::now(), Duration::from_millis(1));
+
+            // With time left after them, the transfer is proved
             assert_eq!(
                 platform
-                    .prove_registered_state_transitions_before_block(&within)
+                    .prove_registered_state_transitions_before_block_within(
+                        &block,
+                        budget(5),
+                        clock()
+                    )
                     .len(),
                 1
             );
-
-            // Past it, the transfer is not even decoded
-            let mut past = (1..=MAX_DECODED_STATE_TRANSITIONS_PER_BLOCK as u64)
-                .map(|nonce| registered_identity_update(&platform, nonce))
-                .collect::<Vec<_>>();
-            past.push(transfer);
+            // Without, it is not even decoded
             assert!(platform
-                .prove_registered_state_transitions_before_block(&past)
+                .prove_registered_state_transitions_before_block_within(&block, budget(4), clock())
                 .is_empty());
         }
 

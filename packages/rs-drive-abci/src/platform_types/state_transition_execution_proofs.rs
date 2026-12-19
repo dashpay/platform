@@ -17,12 +17,12 @@
 //! memory, and how much proving it adds to finalizing a block.
 //!
 //! The bounds are the node's, not a client's. A registration names a hash and nothing ties it
-//! to whoever sent the transition, so the registrations a node holds and the transitions it
-//! proves in a block are shared by everyone who asks, and a client can use them up with
-//! transitions others sent, or with hashes of no transition at all. A client whose transition
-//! is left out gets no pair, and its wait answers with a proof of current state, as a wait that
-//! never asked does. The pair is an extra a node gives when it can, and nothing may depend on
-//! getting it.
+//! to whoever sent the transition, so the registrations a node holds and the time and the
+//! bytes it gives to proving a block are shared by everyone who asks, and a client can use
+//! them up with transitions others sent, or with hashes of no transition at all. A client
+//! whose transition is left out gets no pair, and its wait answers with a proof of current
+//! state, as a wait that never asked does. The pair is an extra a node gives when it can, and
+//! nothing may depend on getting it.
 
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
@@ -60,24 +60,88 @@ pub const REGISTRATION_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// How many blocks a proof is kept for after the block it is of.
 pub const PROOF_RETENTION_BLOCKS: u64 = 64;
 
-/// How many registered transitions of one block are proved. Each costs two proofs while the
-/// block is finalized, so this bounds what registrations add to finalizing a block, together
-/// with proving only the kinds whose proof is a small fixed set of keys. The registered
-/// transitions of a block past this are not proved, in block order.
-pub const MAX_PROVED_STATE_TRANSITIONS_PER_BLOCK: usize = 32;
+/// How long finding and proving the state before one block may take: hashing the block's
+/// transactions, decoding the registered ones and proving their keys. It bounds what
+/// registrations add to finalizing a block. Once it is spent, the rest of the block is not
+/// proved, in block order. It is read between two transactions, so the proof being made when
+/// it runs out is finished.
+///
+/// Proving the state after the block, for the transitions the first pass admitted, may take
+/// this long again. It has less to do, with nothing to hash or decode, so it ends in time
+/// unless the node reads more slowly after the commit than before it. A transition it does
+/// not reach gets no pair, and the proof made of the state before it is dropped. The two
+/// passes together add at most twice this to finalizing a block, and the proof each was making
+/// when its time ran out.
+///
+/// It is counted on this node's clock, which like the rest of the registry is outside
+/// consensus: it only decides which pairs the node makes. A transition counts whoever
+/// registered it, and one of a kind that is not proved still costs a full decode before its
+/// kind is known, so registered transitions earlier in a block can leave a later one without
+/// its pair: see the module documentation.
+///
+/// One proof of a credit transfer took 35 microseconds on a fast machine with a warm state of
+/// 20,000 identities, at protocol version 16. The budget is the time of several hundred such
+/// proofs there, so a node ten times slower, or one that reads from disk, still proves tens
+/// of transitions per block.
+pub const BLOCK_PROVING_TIME_BUDGET: Duration = Duration::from_millis(20);
 
-/// How many registered transitions of one block are decoded to find the ones to prove, of any
-/// kind. A block can hold registered transitions of kinds that are not proved, and each costs a
-/// full decode before its kind is known; the registered transitions past this are not proved,
-/// in block order. A transition counts whoever registered it, so registered transitions of
-/// other kinds earlier in a block can leave a later one of a proved kind without its pair: see
-/// the module documentation.
-pub const MAX_DECODED_STATE_TRANSITIONS_PER_BLOCK: usize =
-    2 * MAX_PROVED_STATE_TRANSITIONS_PER_BLOCK;
+/// How many bytes of proofs the pairs of one block may hold, both sides together. It bounds
+/// what one block's proving keeps, which the time does not: a proof of a large value is made
+/// about as fast as one of a small value. A proof that does not fit in what is left is not
+/// kept, and smaller ones after it in the block still are, while the time lasts.
+///
+/// It is not a bound on what proving allocates at one moment: a proof is made whole before
+/// its size is known, so the one being made can be larger than what is left, until it is
+/// dropped.
+///
+/// The state before the block is proved first, when the pair's size is not known, so each of
+/// those proofs counts twice, as a pair of two sides alike. The pairs themselves are counted
+/// when they are made, and one whose second side is far larger than its first may then not
+/// fit: the state after a block can hold a value the state before it did not.
+///
+/// The pair of a credit transfer is about 2.5 kB, so the time stops a block of the kinds
+/// proved today long before this does. It is set for proofs that hold a large value: the
+/// proof of a data contract was measured at about 2.4 times the contract it stores, a quarter
+/// of a megabyte for the largest contract Drive stores.
+pub const MAX_PROVED_BYTES_PER_BLOCK: usize = 4 * 1024 * 1024;
 
 /// How many bytes of proofs are kept at once. A pair that would go past this is not kept, and
-/// its client gets a proof of current state instead.
-pub const MAX_RETAINED_PROOF_BYTES: usize = 16 * 1024 * 1024;
+/// its client gets a proof of current state instead. It holds the pairs of 16 blocks that
+/// each fill [`MAX_PROVED_BYTES_PER_BLOCK`], out of the [`PROOF_RETENTION_BLOCKS`] blocks
+/// pairs are kept for: within its time a block of credit transfers can make over a megabyte
+/// of pairs on a fast machine, where 32 transitions a block made 90 kB at most.
+pub const MAX_RETAINED_PROOF_BYTES: usize = 64 * 1024 * 1024;
+
+/// What proving the registered state transitions of one block may cost this node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BlockProvingBudget {
+    /// How long finding and proving the state before the block may take, and how long proving
+    /// the state after it may take.
+    pub(crate) time: Duration,
+    /// How many bytes the block's pairs may hold, both sides together.
+    pub(crate) bytes: usize,
+}
+
+impl BlockProvingBudget {
+    /// The budget a node proves with: [`BLOCK_PROVING_TIME_BUDGET`] and
+    /// [`MAX_PROVED_BYTES_PER_BLOCK`].
+    pub(crate) const NODE: Self = Self {
+        time: BLOCK_PROVING_TIME_BUDGET,
+        bytes: MAX_PROVED_BYTES_PER_BLOCK,
+    };
+}
+
+/// Takes `bytes` out of what is left of a block's byte budget, when they fit: `taken` are the
+/// bytes taken so far.
+fn fits_in_block(taken: &mut usize, bytes: usize, budget: usize) -> bool {
+    match taken.checked_add(bytes) {
+        Some(total) if total <= budget => {
+            *taken = total;
+            true
+        }
+        _ => false,
+    }
+}
 
 /// How many releases that found no registration of their lease are remembered at once, so that
 /// the registration is not taken if it arrives after. A release of a held registration needs no
@@ -134,19 +198,25 @@ pub struct StateTransitionExecutionProof {
     pub after: ProofOfStateAtBlock,
 }
 
-impl StateTransitionExecutionProof {
-    /// The bytes the pair holds, as counted against [`MAX_RETAINED_PROOF_BYTES`].
+impl ProofOfStateAtBlock {
+    /// The bytes the side holds, as counted against [`MAX_PROVED_BYTES_PER_BLOCK`] and
+    /// [`MAX_RETAINED_PROOF_BYTES`].
     fn retained_bytes(&self) -> usize {
-        [&self.before, &self.after]
-            .iter()
-            .map(|side| {
-                side.proof.grovedb_proof.len()
-                    + side.proof.quorum_hash.len()
-                    + side.proof.signature.len()
-                    + side.proof.block_id_hash.len()
-                    + side.metadata.chain_id.len()
-            })
-            .sum()
+        self.proof.grovedb_proof.len()
+            + self.proof.quorum_hash.len()
+            + self.proof.signature.len()
+            + self.proof.block_id_hash.len()
+            + self.metadata.chain_id.len()
+    }
+}
+
+impl StateTransitionExecutionProof {
+    /// The bytes the pair holds, as counted against [`MAX_PROVED_BYTES_PER_BLOCK`] and
+    /// [`MAX_RETAINED_PROOF_BYTES`].
+    fn retained_bytes(&self) -> usize {
+        self.before
+            .retained_bytes()
+            .saturating_add(self.after.retained_bytes())
     }
 }
 
@@ -157,6 +227,19 @@ pub struct PendingStateTransitionExecutionProof {
     hash: StateTransitionHash,
     state_transition: StateTransition,
     before: ProofOfStateAtBlock,
+}
+
+#[cfg(test)]
+impl PendingStateTransitionExecutionProof {
+    /// The hash of the state transition the proof is of.
+    pub(crate) fn hash(&self) -> StateTransitionHash {
+        self.hash
+    }
+
+    /// The bytes the proof of the state before the block holds.
+    pub(crate) fn before_bytes(&self) -> usize {
+        self.before.retained_bytes()
+    }
 }
 
 /// Why a state transition could not be registered.
@@ -526,15 +609,31 @@ impl<C> Platform<C> {
     /// previous block's, so each proof is of the state the previous block left and carries that
     /// block's signature.
     ///
-    /// Only the kinds [`is_captured`] admits are proved, at most
-    /// [`MAX_PROVED_STATE_TRANSITIONS_PER_BLOCK`] of them in block order, and at most
-    /// [`MAX_DECODED_STATE_TRANSITIONS_PER_BLOCK`] registered transitions are decoded to find
-    /// them. A transition skipped for any of these reasons, or one that cannot be proved, stays
+    /// Only the kinds [`is_captured`] admits are proved, in block order, for as long as
+    /// [`BLOCK_PROVING_TIME_BUDGET`] lasts and within [`MAX_PROVED_BYTES_PER_BLOCK`]. A
+    /// transition skipped for any of these reasons, or one that cannot be proved, stays
     /// registered until its client releases it.
     pub(crate) fn prove_registered_state_transitions_before_block(
         &self,
         raw_state_transitions: &[Vec<u8>],
     ) -> Vec<PendingStateTransitionExecutionProof> {
+        self.prove_registered_state_transitions_before_block_within(
+            raw_state_transitions,
+            BlockProvingBudget::NODE,
+            Instant::now,
+        )
+    }
+
+    /// [`prove_registered_state_transitions_before_block`](Self::prove_registered_state_transitions_before_block)
+    /// within `budget`, with the time read from `now`.
+    pub(crate) fn prove_registered_state_transitions_before_block_within(
+        &self,
+        raw_state_transitions: &[Vec<u8>],
+        budget: BlockProvingBudget,
+        mut now: impl FnMut() -> Instant,
+    ) -> Vec<PendingStateTransitionExecutionProof> {
+        let started = now();
+
         // The registered transitions still waiting for their block, read under one lock, so
         // the scan below does not contend with registrations
         let waiting = self.state_transition_execution_proofs.waiting_hashes();
@@ -559,19 +658,18 @@ impl<C> Platform<C> {
             }
         };
 
-        // One pass over the block that stops at whichever budget runs out first: at most
-        // MAX_DECODED_STATE_TRANSITIONS_PER_BLOCK registered transitions are decoded, whatever
-        // their kind, and at most MAX_PROVED_STATE_TRANSITIONS_PER_BLOCK are proved.
-        let mut decoded = 0;
-        let mut provable = Vec::new();
+        // One pass over the block, which ends when the time is spent: the hashing, the decoding
+        // of a registered transition of any kind and the proving all count against it. A proof
+        // that does not fit in what is left of the block's bytes is passed over, and the pass
+        // goes on to the smaller ones after it.
+        let mut bytes = 0;
+        let mut pending = Vec::new();
         for raw_state_transition in raw_state_transitions {
-            if decoded == MAX_DECODED_STATE_TRANSITIONS_PER_BLOCK
-                || provable.len() == MAX_PROVED_STATE_TRANSITIONS_PER_BLOCK
-            {
+            if now().saturating_duration_since(started) >= budget.time {
                 tracing::debug!(
-                    decoded,
-                    proved = provable.len(),
-                    "the block's budget for registered state transitions is spent; \
+                    proved = pending.len(),
+                    bytes,
+                    "the block's time for registered state transitions is spent; \
                      the rest of the block is not proved"
                 );
                 break;
@@ -580,7 +678,6 @@ impl<C> Platform<C> {
             if !waiting.contains(&hash) {
                 continue;
             }
-            decoded += 1;
             let state_transition =
                 match StateTransition::deserialize_from_bytes_untrusted(raw_state_transition) {
                     Ok(state_transition) => state_transition,
@@ -600,24 +697,33 @@ impl<C> Platform<C> {
                 );
                 continue;
             }
-            provable.push((hash, state_transition));
+            let Some(before) =
+                self.prove_state_at_last_committed_block(&state_transition, &hash, &platform_state)
+            else {
+                continue;
+            };
+            // The pair is not known before the block is committed, so this side counts twice,
+            // as the size of a pair whose two sides are alike. The pair itself is counted
+            // once it is made
+            let before_bytes = before.retained_bytes();
+            if !fits_in_block(&mut bytes, before_bytes.saturating_mul(2), budget.bytes) {
+                tracing::debug!(
+                    state_transition_hash = hex::encode(hash),
+                    before_bytes,
+                    bytes,
+                    "the proof of a registered state transition does not fit in what is left \
+                     of the block's bytes; it is not kept"
+                );
+                continue;
+            }
+            pending.push(PendingStateTransitionExecutionProof {
+                hash,
+                state_transition,
+                before,
+            });
         }
 
-        provable
-            .into_iter()
-            .filter_map(|(hash, state_transition)| {
-                let before = self.prove_state_at_last_committed_block(
-                    &state_transition,
-                    &hash,
-                    &platform_state,
-                )?;
-                Some(PendingStateTransitionExecutionProof {
-                    hash,
-                    state_transition,
-                    before,
-                })
-            })
-            .collect()
+        pending
     }
 
     /// Proves the keys of the state transitions in `pending` again, now that the block at
@@ -626,27 +732,78 @@ impl<C> Platform<C> {
     ///
     /// It must be called before the next block is committed, so that each proof is of the
     /// state the block at `height` left.
+    ///
+    /// The transitions in `pending` are proved again in their order, for as long as
+    /// [`BLOCK_PROVING_TIME_BUDGET`] lasts, counted anew from this call. One that is not
+    /// reached gets no pair, and stays registered until its client releases it. A pair that
+    /// does not fit in what is left of [`MAX_PROVED_BYTES_PER_BLOCK`] is not kept: the state
+    /// after a block can hold a value the state before it did not, so a pair can be far larger
+    /// than its first side.
     pub(crate) fn prove_registered_state_transitions_after_block(
         &self,
         pending: Vec<PendingStateTransitionExecutionProof>,
         height: u64,
     ) {
+        self.prove_registered_state_transitions_after_block_within(
+            pending,
+            height,
+            BlockProvingBudget::NODE,
+            Instant::now,
+        )
+    }
+
+    /// [`prove_registered_state_transitions_after_block`](Self::prove_registered_state_transitions_after_block)
+    /// within `budget`, with the time read from `now`.
+    pub(crate) fn prove_registered_state_transitions_after_block_within(
+        &self,
+        pending: Vec<PendingStateTransitionExecutionProof>,
+        height: u64,
+        budget: BlockProvingBudget,
+        mut now: impl FnMut() -> Instant,
+    ) {
+        let started = now();
         let platform_state = self.state.load();
         let mut proved = Vec::new();
         if platform_state.last_committed_block_height() == height {
+            let mut bytes = 0;
+            let mut not_reached = pending.len();
             for PendingStateTransitionExecutionProof {
                 hash,
                 state_transition,
                 before,
             } in pending
             {
-                if let Some(after) = self.prove_state_at_last_committed_block(
+                if now().saturating_duration_since(started) >= budget.time {
+                    tracing::debug!(
+                        height,
+                        proved = proved.len(),
+                        not_reached,
+                        "the block's time for the state after it is spent; the registered \
+                         state transitions not reached get no pair"
+                    );
+                    break;
+                }
+                not_reached -= 1;
+                let Some(after) = self.prove_state_at_last_committed_block(
                     &state_transition,
                     &hash,
                     &platform_state,
-                ) {
-                    proved.push((hash, StateTransitionExecutionProof { before, after }));
+                ) else {
+                    continue;
+                };
+                let pair = StateTransitionExecutionProof { before, after };
+                let pair_bytes = pair.retained_bytes();
+                if !fits_in_block(&mut bytes, pair_bytes, budget.bytes) {
+                    tracing::debug!(
+                        state_transition_hash = hex::encode(hash),
+                        pair_bytes,
+                        bytes,
+                        "the pair of a registered state transition does not fit in what is \
+                         left of the block's bytes; it is not kept"
+                    );
+                    continue;
                 }
+                proved.push((hash, pair));
             }
         } else if !pending.is_empty() {
             tracing::warn!(
@@ -1200,6 +1357,23 @@ mod tests {
         assert_eq!(proofs.get(&[1; 32]), None);
         assert_eq!(proofs.get(&[2; 32]), None);
         assert!(proofs.get(&[3; 32]).is_some());
+    }
+
+    #[test]
+    fn should_take_bytes_out_of_a_block_only_while_they_fit() {
+        let mut taken = 0;
+
+        assert!(fits_in_block(&mut taken, 60, 100));
+        // What does not fit takes nothing, so that something smaller after it still can
+        assert!(!fits_in_block(&mut taken, 41, 100));
+        assert!(fits_in_block(&mut taken, 40, 100));
+        assert_eq!(taken, 100);
+        assert!(!fits_in_block(&mut taken, 1, 100));
+
+        // A size past what a count can hold does not fit, and does not wrap into fitting
+        let mut taken = 1;
+        assert!(!fits_in_block(&mut taken, usize::MAX, usize::MAX));
+        assert_eq!(taken, 1);
     }
 
     #[test]
