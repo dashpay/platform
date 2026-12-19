@@ -70,11 +70,11 @@ use grovedb::operations::proof::{GroveDBProof, LayerProof, ProofBytes};
 use grovedb::{Element, GroveDb, MerkProofDecoder, MerkProofOp};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn incorrect(message: &str) -> Error {
+pub(in crate::verify::state_transition) fn incorrect(message: &str) -> Error {
     ProofError::IncorrectProof(message.into()).into()
 }
 
-fn amount(element: &Element) -> Result<u64, Error> {
+pub(in crate::verify::state_transition) fn amount(element: &Element) -> Result<u64, Error> {
     match element {
         Element::SumItem(value, _) => {
             u64::try_from(*value).map_err(|_| incorrect("negative balance"))
@@ -478,7 +478,7 @@ impl Snapshot<'_> {
 // the requested keys. A wider proof can therefore reveal another value in the
 // same leaf layer without putting it in the result. Check the disclosure as
 // well as the result. Digest-only neighbours are necessary for absence.
-fn check_revealed_keys(
+pub(in crate::verify::state_transition) fn check_revealed_keys(
     proof: &[u8],
     keys: &BTreeSet<Terminal>,
     query_platform_version: &PlatformVersion,

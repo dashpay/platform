@@ -6,7 +6,7 @@ use super::address_funds::{
     VerifiedAddressInfosWasm, VerifiedIdentityFullWithAddressInfosWasm,
     VerifiedIdentityWithAddressInfosWasm,
 };
-use super::batch::VerifiedBatchFinalStateWasm;
+use super::batch::{VerifiedBatchFinalStateWasm, VerifiedStateCellsWasm};
 use super::data_contract::{
     VerifiedContractDocumentRemovalWasm, VerifiedContractFeeClaimWasm,
     VerifiedContractModerationListStatusesWasm, VerifiedContractTeamActionSignatureWasm,
@@ -86,7 +86,8 @@ export type StateTransitionProofResultType =
   | VerifiedContractDocumentRemoval
   | VerifiedTokenGroupActionWithShieldedPoolBalance
   | VerifiedTokenGroupActionWithShieldedNullifiers
-  | VerifiedContractTeamActionSignature;
+  | VerifiedContractTeamActionSignature
+  | VerifiedStateCells;
 "#;
 
 #[wasm_bindgen]
@@ -474,6 +475,9 @@ pub fn convert_proof_result(
         .into(),
         StateTransitionProofResult::VerifiedBatchFinalState(state) => {
             VerifiedBatchFinalStateWasm::from(state).into()
+        }
+        StateTransitionProofResult::VerifiedStateCells(cells) => {
+            VerifiedStateCellsWasm::from(cells).into()
         }
     };
 

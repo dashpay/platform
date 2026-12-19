@@ -15,7 +15,7 @@ use dpp::version::PlatformVersion;
 #[cfg(all(test, feature = "full"))]
 pub(in crate::verify::state_transition) mod multi_item_tests;
 mod v0;
-mod v2;
+pub(in crate::verify::state_transition) mod v2;
 
 use v0::{written_document_as_stored, written_document_by_value};
 

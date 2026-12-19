@@ -11,6 +11,7 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
+use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::bls::SecretKey;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -22,6 +23,8 @@ use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::Value;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, DocumentTransition,
 };
@@ -34,7 +37,7 @@ use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use dpp::state_transition::proof_result::{CellState, StateCell, StateKey};
+use dpp::state_transition::proof_result::{CellState, StateCell, StateKey, StateValue};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
@@ -840,4 +843,111 @@ fn should_refuse_a_state_before_a_batch_that_holds_the_state_after_it() {
     );
 
     assert!(result.is_err(), "{result:?}");
+}
+
+/// Stores what an address holds.
+fn fund(drive: &Drive, address: PlatformAddress, nonce: u32, balance: u64) {
+    let platform_version = PlatformVersion::latest();
+    let mut operations = vec![];
+    drive
+        .set_balance_to_address(
+            address,
+            nonce,
+            balance,
+            &mut None,
+            &mut operations,
+            platform_version,
+        )
+        .expect("expected the balance operations");
+    drive
+        .apply_batch_low_level_drive_operations(
+            None,
+            None,
+            operations,
+            &mut vec![],
+            &platform_version.drive,
+        )
+        .expect("expected to store the balance");
+}
+
+#[test]
+fn should_verify_the_funds_of_two_addresses_before_and_after_the_block_of_a_transfer() {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let sender = PlatformAddress::P2pkh([0x31; 20]);
+    let recipient = PlatformAddress::P2pkh([0x32; 20]);
+    fund(&drive, sender, 3, 1000);
+    let transition: StateTransition =
+        AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
+            inputs: BTreeMap::from([(sender, (4, 600))]),
+            outputs: BTreeMap::from([(recipient, 600)]),
+            ..Default::default()
+        })
+        .into();
+
+    // The state the block before the transfer's left
+    let before = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT - 1,
+        platform_version,
+        &TEST_QUORUM,
+    );
+    // What the transfer's block does
+    fund(&drive, sender, 4, 400);
+    fund(&drive, recipient, 0, 600);
+    let after = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT,
+        platform_version,
+        &TEST_QUORUM,
+    );
+
+    let verified = verify(
+        BroadcastStateTransitionRequest {
+            state_transition: transition.serialize_to_bytes().unwrap(),
+        },
+        response(after, Some(before)),
+    )
+    .expect("expected both proofs to verify");
+
+    // The state after the block, as the response's own proof always gave it
+    let StateTransitionProofResult::VerifiedAddressInfos(after) = verified.outcome.result() else {
+        panic!(
+            "expected address infos, got {:?}",
+            verified.outcome.result()
+        );
+    };
+    assert_eq!(after.get(&sender), Some(&Some((4, 400))));
+    assert_eq!(after.get(&recipient), Some(&Some((0, 600))));
+
+    // And the state before it, as cells
+    let StateBeforeBlockVerification::Verified(before) = &verified.state_before_block else {
+        panic!(
+            "expected the state before the block, got {:?}",
+            verified.state_before_block
+        );
+    };
+    assert_eq!(before.metadata.height, BLOCK_HEIGHT - 1);
+    assert_eq!(before.owner_balance, None);
+    let StateTransitionProofResult::VerifiedStateCells(cells) = &before.state else {
+        panic!("expected cells, got {:?}", before.state);
+    };
+    assert_eq!(
+        cells,
+        &vec![
+            StateCell {
+                key: StateKey::AddressBalance { address: sender },
+                state: CellState::Value(StateValue::AddressFunds {
+                    nonce: 3,
+                    balance: 1000,
+                }),
+            },
+            StateCell {
+                key: StateKey::AddressBalance { address: recipient },
+                state: CellState::Absent,
+            },
+        ]
+    );
 }

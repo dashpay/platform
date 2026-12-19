@@ -20,10 +20,12 @@ use dpp::version::PlatformVersion;
 mod batch;
 #[cfg(all(test, feature = "full"))]
 mod batch_tests;
+mod cells;
 
 impl Drive {
-    /// Credit transfers, top-ups and credit withdrawals of an identity, and a batch of one
-    /// document or token item.
+    /// Credit transfers, top-ups and credit withdrawals of an identity, a batch of one
+    /// document or token item, and the kinds read as cells
+    /// ([`Self::state_transition_prior_state_is_read_as_cells_v0`]).
     ///
     /// A batch of several items is not read yet: a wait answers one with no state before its
     /// block, so a node that proved it would prove for nobody.
@@ -36,6 +38,7 @@ impl Drive {
                 | StateTransition::IdentityTopUp(_)
                 | StateTransition::IdentityCreditWithdrawal(_)
         ) || matches!(state_transition, StateTransition::Batch(batch) if batch.transitions_len() == 1)
+            || Self::state_transition_prior_state_is_read_as_cells_v0(state_transition)
     }
 
     pub(super) fn verify_state_transition_prior_state_with_proof_v0(
@@ -53,6 +56,15 @@ impl Drive {
         // proof said to come from one that reads none is not read
         if !Self::producer_proves_the_state_before_a_block(query_platform_version)? {
             return Ok(None);
+        }
+        if Self::state_transition_prior_state_is_read_as_cells_v0(state_transition) {
+            return Self::verify_cells_prior_state_with_proof_v0(
+                state_transition,
+                proof,
+                known_contracts_provider_fn,
+                query_platform_version,
+                platform_version,
+            );
         }
         let StateTransition::Batch(batch) = state_transition else {
             // The balances these kinds move are the state itself, so no owner's balance is
@@ -196,14 +208,11 @@ mod tests {
     use super::*;
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
-    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::Identity;
     use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
-    use dpp::platform_value::BinaryData;
-    use dpp::state_transition::data_contract_update_transition::{
-        DataContractUpdateTransition, DataContractUpdateTransitionV0,
-    };
+    use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+    use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
@@ -212,28 +221,13 @@ mod tests {
     use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
     use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
     use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
-    use dpp::tests::fixtures::get_data_contract_fixture;
-    use dpp::version::TryIntoPlatformVersioned;
 
-    fn contract_update() -> StateTransition {
-        let platform_version = PlatformVersion::latest();
-        let data_contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
-            .data_contract_owned();
-        let data_contract: DataContractInSerializationFormat = data_contract
-            .try_into_platform_versioned(platform_version)
-            .expect("expected to serialize the contract");
-        DataContractUpdateTransition::V0(DataContractUpdateTransitionV0 {
-            identity_contract_nonce: 1,
-            data_contract,
-            user_fee_increase: 0,
-            signature_public_key_id: 0,
-            signature: BinaryData::default(),
-        })
-        .into()
+    fn identity_update() -> StateTransition {
+        IdentityUpdateTransition::V0(IdentityUpdateTransitionV0::default()).into()
     }
 
     #[test]
-    fn should_read_the_prior_state_of_identity_credit_moves_and_not_of_kinds_without_a_reader() {
+    fn should_read_the_prior_state_of_identity_credit_moves_and_not_of_kinds_that_prove_a_range() {
         let readable: [StateTransition; 3] = [
             IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0::default())
                 .into(),
@@ -247,11 +241,11 @@ mod tests {
             ));
         }
 
-        // A contract update's reader compares the proved contract with the updated one, and an
-        // identity update proves the whole key set
+        // An identity update and an identity create prove the whole key set, whose keys
+        // cannot be listed
         let not_readable: [StateTransition; 2] = [
-            contract_update(),
-            IdentityUpdateTransition::V0(IdentityUpdateTransitionV0::default()).into(),
+            identity_update(),
+            IdentityCreateTransition::V0(IdentityCreateTransitionV0::default()).into(),
         ];
         for state_transition in &not_readable {
             assert!(!Drive::state_transition_prior_state_is_readable_v0(
@@ -510,7 +504,7 @@ mod tests {
 
         // A kind that is not read is answered without decoding the proof at all
         assert!(Drive::verify_state_transition_prior_state_with_proof(
-            &contract_update(),
+            &identity_update(),
             &BlockInfo::default(),
             &v0_envelope,
             &|_| panic!("a kind that is not read looks no contract up"),

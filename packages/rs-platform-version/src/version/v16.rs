@@ -1007,12 +1007,17 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 /// 36. **State before a block**. Not consensus: it selects what a node proves for a waiting
 ///     client and what that client reads. `verify_state_transition_prior_state_with_proof`
 ///     `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`, `None` in every earlier table) reads the
-///     state a state transition's keys held at the block before the one that executed it: the
-///     balances a credit transfer, a top-up and a credit withdrawal move, and for a batch of
-///     one document or token item each key the item names, as a value or as absent, with the
-///     credit balance of the batch's owner. A node proves the state before a block for the
-///     kinds the generation of the block's protocol version reads, so a node at protocol
-///     version 15 or earlier proves none, and a client reads none from it.
+///     state a state transition's keys held at the block before the one that executed it, for
+///     every kind whose proof names keys that can be listed: the balances a credit transfer, a
+///     top-up and a credit withdrawal move; for a batch of one document or token item each key
+///     the item names; and as cells, each key a value or absent, for contract creates and
+///     updates, contract moderation and fee claims, key limits updates, the address and
+///     shielded transitions that create no identity, and masternode votes. The credit balance
+///     of the transition's owner is reported beside them when the proof carries it. Not read:
+///     the kinds that prove every key of an identity, and a contract that keeps history. A
+///     node proves the state before a block for the kinds the generation of the block's
+///     protocol version reads, so a node at protocol version 15 or earlier proves none, and a
+///     client reads none from it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

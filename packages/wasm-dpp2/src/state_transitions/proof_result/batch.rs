@@ -2,6 +2,7 @@
 //! Keep the typed cases stable across an SDK major version.
 
 use super::helpers::{action_status_to_string, doc_to_wasm};
+use crate::platform_address::PlatformAddressWasm;
 use crate::state_transitions::batch::token_pricing_schedule::TokenPricingScheduleWasm;
 use crate::tokens::info::IdentityTokenInfoWasm;
 use crate::{DocumentWasm, IdentifierWasm, impl_wasm_type_info};
@@ -48,6 +49,24 @@ impl From<VerifiedBatchFinalState> for VerifiedBatchFinalStateWasm {
 }
 
 impl_wasm_type_info!(VerifiedBatchFinalStateWasm, VerifiedBatchFinalState);
+
+/// The state of the keys a state transition's proof names, each as a value or as absent.
+#[wasm_bindgen(js_name = VerifiedStateCells, getter_with_clone)]
+#[derive(Clone)]
+pub struct VerifiedStateCellsWasm {
+    #[wasm_bindgen(readonly)]
+    pub cells: Vec<StateCellWasm>,
+}
+
+impl From<Vec<StateCell>> for VerifiedStateCellsWasm {
+    fn from(cells: Vec<StateCell>) -> Self {
+        Self {
+            cells: cells.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl_wasm_type_info!(VerifiedStateCellsWasm, VerifiedStateCells);
 
 #[wasm_bindgen(js_name = BatchItemResult, getter_with_clone)]
 #[derive(Clone)]
@@ -145,7 +164,7 @@ pub struct StateKeyWasm(Rc<StateKey>);
 
 #[wasm_bindgen(js_class = StateKey)]
 impl StateKeyWasm {
-    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'indexOnly' | 'tokenBalance' | 'tokenInfo' | 'tokenHistoryDocument' | 'tokenDirectPurchasePrice' | 'tokenPoolNullifier' | 'tokenPoolState' | 'groupActionSigner' | 'groupActionStatus' | 'identityCreditBalance' | 'other'")]
+    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'indexOnly' | 'tokenBalance' | 'tokenInfo' | 'tokenHistoryDocument' | 'tokenDirectPurchasePrice' | 'tokenPoolNullifier' | 'tokenPoolState' | 'groupActionSigner' | 'groupActionStatus' | 'identityCreditBalance' | 'identityRevision' | 'addressBalance' | 'creditPoolNullifier' | 'other'")]
     pub fn kind(&self) -> String {
         match self.0.as_ref() {
             StateKey::Document { .. } => "document",
@@ -159,6 +178,9 @@ impl StateKeyWasm {
             StateKey::GroupActionSigner { .. } => "groupActionSigner",
             StateKey::GroupActionStatus { .. } => "groupActionStatus",
             StateKey::IdentityCreditBalance { .. } => "identityCreditBalance",
+            StateKey::IdentityRevision { .. } => "identityRevision",
+            StateKey::AddressBalance { .. } => "addressBalance",
+            StateKey::CreditPoolNullifier { .. } => "creditPoolNullifier",
             _ => "other",
         }
         .into()
@@ -240,7 +262,17 @@ impl StateKeyWasm {
         match self.0.as_ref() {
             StateKey::TokenBalance { identity_id, .. }
             | StateKey::TokenInfo { identity_id, .. }
-            | StateKey::IdentityCreditBalance { identity_id } => Some((*identity_id).into()),
+            | StateKey::IdentityCreditBalance { identity_id }
+            | StateKey::IdentityRevision { identity_id } => Some((*identity_id).into()),
+            _ => None,
+        }
+    }
+
+    /// The platform address whose funds the key holds.
+    #[wasm_bindgen(getter)]
+    pub fn address(&self) -> Option<PlatformAddressWasm> {
+        match self.0.as_ref() {
+            StateKey::AddressBalance { address } => Some((*address).into()),
             _ => None,
         }
     }
@@ -248,7 +280,8 @@ impl StateKeyWasm {
     #[wasm_bindgen(getter)]
     pub fn nullifier(&self) -> Option<Vec<u8>> {
         match self.0.as_ref() {
-            StateKey::TokenPoolNullifier { nullifier, .. } => Some(nullifier.to_vec()),
+            StateKey::TokenPoolNullifier { nullifier, .. }
+            | StateKey::CreditPoolNullifier { nullifier } => Some(nullifier.to_vec()),
             _ => None,
         }
     }
@@ -358,7 +391,7 @@ pub struct StateValueWasm(Rc<StateValue>);
 
 #[wasm_bindgen(js_class = StateValue)]
 impl StateValueWasm {
-    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'credits' | 'tokenAmount' | 'tokenInfo' | 'tokenPricingSchedule' | 'groupSignerPower' | 'groupActionStatus' | 'rawBytes' | 'other'")]
+    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'credits' | 'tokenAmount' | 'tokenInfo' | 'tokenPricingSchedule' | 'groupSignerPower' | 'groupActionStatus' | 'revision' | 'addressFunds' | 'rawBytes' | 'other'")]
     pub fn kind(&self) -> String {
         match self.0.as_ref() {
             StateValue::Document(_) => "document",
@@ -368,6 +401,8 @@ impl StateValueWasm {
             StateValue::TokenPricingSchedule(_) => "tokenPricingSchedule",
             StateValue::GroupSignerPower { .. } => "groupSignerPower",
             StateValue::GroupActionStatus(_) => "groupActionStatus",
+            StateValue::Revision(_) => "revision",
+            StateValue::AddressFunds { .. } => "addressFunds",
             StateValue::RawBytes(_) => "rawBytes",
             _ => "other",
         }
@@ -394,6 +429,25 @@ impl StateValueWasm {
     pub fn amount(&self) -> Option<u64> {
         match self.0.as_ref() {
             StateValue::Credits(n) | StateValue::TokenAmount(n) => Some(*n),
+            StateValue::AddressFunds { balance, .. } => Some(*balance),
+            _ => None,
+        }
+    }
+
+    /// An identity's revision.
+    #[wasm_bindgen(getter)]
+    pub fn revision(&self) -> Option<u64> {
+        match self.0.as_ref() {
+            StateValue::Revision(revision) => Some(*revision),
+            _ => None,
+        }
+    }
+
+    /// The nonce of a platform address's last spend.
+    #[wasm_bindgen(getter)]
+    pub fn nonce(&self) -> Option<u32> {
+        match self.0.as_ref() {
+            StateValue::AddressFunds { nonce, .. } => Some(*nonce),
             _ => None,
         }
     }

@@ -1,10 +1,12 @@
 //! A batch proof describes one snapshot, including keys shared by several items.
+use crate::address_funds::PlatformAddress;
 use crate::balances::credits::TokenAmount;
 use crate::data_contract::group::{GroupMemberPower, GroupSumPower};
 use crate::data_contract::GroupContractPosition;
 use crate::document::Document;
 use crate::fee::Credits;
 use crate::group::group_action_status::GroupActionStatus;
+use crate::prelude::{AddressNonce, Revision};
 use crate::state_transition::batch_transition::batched_transition::{
     BatchedTransitionRef, DocumentTransition, TokenTransition,
 };
@@ -60,6 +62,8 @@ pub enum CellState {
         stored: [u8; 32],
         matches_item: bool,
     },
+    /// A stored element no value is modelled for, as GroveDB serializes it: a tree, a sum
+    /// item or a reference under a key that is not one of the named kinds.
     Other(Vec<u8>),
 }
 
@@ -196,6 +200,18 @@ pub enum StateKey {
     IdentityCreditBalance {
         identity_id: Identifier,
     },
+    /// An identity's revision.
+    IdentityRevision {
+        identity_id: Identifier,
+    },
+    /// The funds of a platform address: its balance and its nonce.
+    AddressBalance {
+        address: PlatformAddress,
+    },
+    /// A nullifier of the shielded credit pool: present once its note is spent.
+    CreditPoolNullifier {
+        nullifier: [u8; 32],
+    },
     Other {
         path: Vec<Vec<u8>>,
         key: Vec<u8>,
@@ -232,6 +248,23 @@ pub enum StateValue {
         total_power: Option<GroupSumPower>,
     },
     GroupActionStatus(GroupActionStatus),
+    /// An identity's revision.
+    Revision(
+        #[cfg_attr(
+            feature = "json-conversion",
+            serde(with = "crate::serialization::json_safe_u64")
+        )]
+        Revision,
+    ),
+    /// What a platform address holds: the nonce of its last spend and its credits.
+    AddressFunds {
+        nonce: AddressNonce,
+        #[cfg_attr(
+            feature = "json-conversion",
+            serde(with = "crate::serialization::json_safe_u64")
+        )]
+        balance: Credits,
+    },
     RawBytes(Vec<u8>),
     Other {
         tag: u8,

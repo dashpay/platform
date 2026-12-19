@@ -22,12 +22,16 @@ impl AsRef<DataContract> for FetchedContract {
 
 impl Drive {
     /// The kinds whose proof this version makes of a fixed set of keys: a credit transfer's
-    /// two balances, a top-up's balance and revision, a credit withdrawal's balance, and those
-    /// of a batch of one item: the keys the item names, which follow from the item and its
-    /// contract whatever the state holds, and the balance of the batch's owner.
+    /// two balances, a top-up's balance and revision, a credit withdrawal's balance, those of
+    /// a batch of one item (the keys the item names, which follow from the item and its
+    /// contract whatever the state holds, and the balance of the batch's owner), and those of
+    /// the kinds a client reads the state before as cells.
     ///
     /// Its only caller asks this together with the reader of the state before a block, which
     /// reads no kind before protocol version 16, so a node at an earlier version proves none.
+    /// For the kinds read as cells the two answers are one: the reader lists the keys of the
+    /// very query this prover proves, so a kind it reads is a kind with keys that can be
+    /// listed.
     pub(super) fn state_transition_proof_has_fixed_keys_v0(
         state_transition: &StateTransition,
     ) -> bool {
@@ -37,6 +41,7 @@ impl Drive {
                 | StateTransition::IdentityTopUp(_)
                 | StateTransition::IdentityCreditWithdrawal(_)
         ) || matches!(state_transition, StateTransition::Batch(batch) if batch.transitions_len() == 1)
+            || Self::state_transition_prior_state_is_read_as_cells_v0(state_transition)
     }
 
     pub(super) fn prove_state_transition_v0(

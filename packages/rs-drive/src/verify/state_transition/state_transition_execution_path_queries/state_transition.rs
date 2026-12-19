@@ -733,7 +733,7 @@ impl Drive {
     /// balance by a merge after their own path query is built: document and token
     /// batches, contract creates and updates, identity updates and key limit
     /// updates, and contract moderation.
-    fn proof_merges_owner_balance_after(state_transition: &StateTransition) -> bool {
+    pub(crate) fn proof_merges_owner_balance_after(state_transition: &StateTransition) -> bool {
         matches!(
             state_transition,
             StateTransition::Batch(_)
