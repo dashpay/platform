@@ -2554,6 +2554,205 @@ async fn should_hold_back_a_tip_while_a_payment_to_the_staged_recipient_is_unres
     assert_eq!(staged_on_file(&coordinator, &wallet, "a11ce").await, None);
 }
 
+/// A review reads the name through the same read as a send: it compares with the confirmed
+/// recipient, never the staged one, and reports a payment to the staged address as unresolved
+/// while it may land.
+#[tokio::test]
+async fn should_review_against_the_confirmed_recipient_and_hold_on_the_staged_one() {
+    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_review_staged").await;
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    let confirmed = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let staged = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
+    let current = recipient(2, keys_of(5, 0).default_address.to_raw_address_bytes());
+    let payer_keys = wallet
+        .shielded_keys
+        .read()
+        .await
+        .as_ref()
+        .and_then(|keys| keys.get(&0).cloned())
+        .expect("account 0 is bound");
+    let record = transfer_paying(
+        &payer_keys,
+        PaymentAddress::from_raw_address_bytes(&staged.address).unwrap(),
+    );
+    let activity_id = record.activity_id;
+    {
+        let mut store = coordinator.store().write().await;
+        store
+            .confirm_tip_recipient(
+                wallet.wallet_id(),
+                "a11ce",
+                &(confirmed.identity_id.to_buffer(), confirmed.address),
+            )
+            .expect("confirmed earlier");
+        store
+            .stage_tip_recipient(
+                wallet.wallet_id(),
+                "a11ce",
+                &(staged.identity_id.to_buffer(), staged.address),
+            )
+            .expect("staged by a send that stopped");
+        store
+            .arm_redrive(shielded, record)
+            .expect("its payment, unresolved");
+    }
+
+    let review = wallet
+        .review_resolved_shielded_tip(&coordinator, "a11ce", current.clone())
+        .await
+        .expect("review");
+    assert_eq!(
+        review.change,
+        ShieldedTipRecipientChange::Changed {
+            previous: confirmed.clone()
+        }
+    );
+    assert!(review.unresolved, "a payment to the staged address holds");
+
+    coordinator
+        .store()
+        .write()
+        .await
+        .clear_redrive(shielded, &activity_id)
+        .expect("the payment resolved");
+    let review = wallet
+        .review_resolved_shielded_tip(&coordinator, "a11ce", current)
+        .await
+        .expect("review");
+    assert_eq!(
+        review.change,
+        ShieldedTipRecipientChange::Changed {
+            previous: confirmed
+        }
+    );
+    assert!(!review.unresolved);
+}
+
+/// A send whose recipient cannot be staged sends nothing: the stage is the last step before the
+/// transfer, so its failure is a refusal before any note is claimed, and the confirmed recipient
+/// stays as it was.
+#[tokio::test]
+async fn should_send_nothing_when_the_recipient_cannot_be_staged() {
+    let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_stage_fails").await;
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    save_tip_note(&coordinator, shielded, 5, BIG_NOTE).await;
+    let before = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let paid = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
+    coordinator
+        .store()
+        .write()
+        .await
+        .confirm_tip_recipient(
+            wallet.wallet_id(),
+            "a11ce",
+            &(before.identity_id.to_buffer(), before.address),
+        )
+        .expect("confirmed before");
+    let path = coordinator.store().read().await.path().to_path_buf();
+    rusqlite::Connection::open(&path)
+        .expect("open the store file")
+        .execute("DROP TABLE shielded_tip_staged_recipients", [])
+        .expect("drop the staged table");
+
+    let plan = [0xEE; 32];
+    for plan in [None, Some(&plan)] {
+        let result = send_resolved_with(
+            &wallet,
+            &coordinator,
+            &seed[..],
+            ShieldedTipSource::Account(0),
+            0,
+            "a11ce",
+            &paid,
+            1_000,
+            plan,
+        )
+        .await;
+        let error = result.expect_err("refused");
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{error:?}"
+        );
+        assert!(
+            !matches!(
+                error.dispatched_source(),
+                PlatformWalletError::ShieldedPlanChanged { .. }
+            ),
+            "refused at the stage, before the plan: {error:?}"
+        );
+        assert_eq!(
+            on_file(&coordinator, &wallet, "a11ce").await,
+            Some(before.clone())
+        );
+    }
+}
+
+/// A staged row that does not read back blocks the name rather than reading as no payment: a
+/// review and a send to it fail, and the send sends nothing.
+#[tokio::test]
+async fn should_fail_closed_on_a_staged_recipient_that_does_not_read() {
+    let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_staged_corrupt").await;
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    save_tip_note(&coordinator, shielded, 5, BIG_NOTE).await;
+    let paid = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
+    coordinator
+        .store()
+        .write()
+        .await
+        .stage_tip_recipient(
+            wallet.wallet_id(),
+            "a11ce",
+            &(paid.identity_id.to_buffer(), paid.address),
+        )
+        .expect("staged");
+    let path = coordinator.store().read().await.path().to_path_buf();
+    rusqlite::Connection::open(&path)
+        .expect("open the store file")
+        .execute(
+            "UPDATE shielded_tip_staged_recipients SET address = x'0102'",
+            [],
+        )
+        .expect("damage the row");
+
+    let review = wallet
+        .review_resolved_shielded_tip(&coordinator, "a11ce", paid.clone())
+        .await;
+    assert!(
+        matches!(
+            review,
+            Err(PlatformWalletError::ShieldedRecoveryCorrupted { .. })
+        ),
+        "{review:?}"
+    );
+    let result = send_resolved_with(
+        &wallet,
+        &coordinator,
+        &seed[..],
+        ShieldedTipSource::Account(0),
+        0,
+        "a11ce",
+        &paid,
+        1_000,
+        None,
+    )
+    .await;
+    let error = result.expect_err("refused");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedRecoveryCorrupted { .. }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error:?}"
+    );
+    assert_eq!(on_file(&coordinator, &wallet, "a11ce").await, None);
+}
+
 /// The refusals before the name is looked up, and a lookup that fails, are
 /// the same through both public entries: an admission of another wallet, a
 /// reviewed recipient of another identity than the contact, and the

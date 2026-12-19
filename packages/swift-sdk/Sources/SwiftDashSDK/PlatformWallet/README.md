@@ -682,7 +682,10 @@ publishes. Rust decides everything; the screen only shows what it returns.
    passing the review's `recipient` back unchanged. `source` is
    `.identity(id)` to pay from an identity's own shielded account, or
    `.account(n)` for an account by number. Rust resolves the name again and
-   refuses a recipient that changed, so the user reviews again.
+   refuses a recipient that changed, so the user reviews again. The overload
+   taking `plan:` (a `ShieldedSpendPlan` from `shieldedPlanSpend`) spends exactly
+   that plan's notes or throws `shieldedPlanChanged` (code 77) with nothing
+   sent and the recipient on file as it was.
 
 `shieldedSpendUnconfirmed` means the tip may have left the wallet and may still
 execute: never send it again; a shielded sync resolves it. Read
