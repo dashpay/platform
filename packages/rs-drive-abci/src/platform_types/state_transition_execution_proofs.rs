@@ -116,10 +116,10 @@ pub const MAX_PROVED_BYTES_PER_BLOCK: usize = 16 * 1024 * 1024;
 
 /// How many bytes of proofs are kept at once. A pair that would go past this is not kept, and
 /// its client gets a proof of current state instead. It is the most this node's memory holds
-/// for them. It holds the pairs of 4 blocks that each fill [`MAX_PROVED_BYTES_PER_BLOCK`], out
-/// of the [`PROOF_RETENTION_BLOCKS`] blocks pairs are kept for, and the pairs of about 25
+/// for them. It holds the pairs of 8 blocks that each fill [`MAX_PROVED_BYTES_PER_BLOCK`], out
+/// of the [`PROOF_RETENTION_BLOCKS`] blocks pairs are kept for, and the pairs of about 50
 /// blocks in which every registration a node holds is a credit transfer.
-pub const MAX_RETAINED_PROOF_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_RETAINED_PROOF_BYTES: usize = 128 * 1024 * 1024;
 
 /// What proving the registered state transitions of one block may cost this node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
