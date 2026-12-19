@@ -168,13 +168,19 @@ describe('Platform', () => {
       const refused = await build([document(conflict), document(conflict)]);
       try {
         await refused.submit();
-        await expect(refused.wait()).to.be.rejected.then((error) => {
-          expect(error.refusal.itemIndex).to.equal(1);
-          expect(error.refusal.provedIncludedPaid).to.equal(true);
-          expect(error.refusal.receipt.code).to.equal(DUPLICATE_UNIQUE_INDEX);
-          expect(error.refusal.receipt.gasUsed > 0n).to.equal(true);
-        });
+        const blockHeight = await refused.wait().then(
+          () => expect.fail('Expected a late paid refusal'),
+          ({ refusal }) => {
+            expect(refusal.itemIndex).to.equal(1);
+            expect(refusal.provedIncludedPaid).to.equal(true);
+            expect(refusal.receipt.code).to.equal(DUPLICATE_UNIQUE_INDEX);
+            expect(refusal.receipt.gasUsed > 0n).to.equal(true);
+            return refusal.receipt.blockHeight;
+          },
+        );
+        await waitForSTPropagated();
         const after = await proofQuery(conflict);
+        expect(after.metadata.height >= blockHeight).to.equal(true);
         expect([...after.data.values()].filter(Boolean)).to.have.lengthOf(0);
       } finally {
         refused.free();
