@@ -6,6 +6,7 @@ tests/
 scripts/
 .codegen/
 android/build/
+android/src/test/
 android/.gradle/
 android/.cxx/
 *.tgz

@@ -21,7 +21,7 @@
     "lib",
     "ios",
     "android/build.gradle",
-    "android/src",
+    "android/src/main",
     "react-native-sdk.podspec",
     "react-native.config.js",
     "README.md"
