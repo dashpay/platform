@@ -89,6 +89,7 @@ class BatchFailureTest {
                 PendingBatchRow(BatchIntent("aa", emptyList(), BatchIntent.State.Unresolved), false) {}
             }
         }
+        compose.onNodeWithText("First contract", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Resolve").assertIsNotEnabled()
     }
 }
