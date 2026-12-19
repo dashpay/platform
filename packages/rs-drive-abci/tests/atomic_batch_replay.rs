@@ -17,12 +17,13 @@ use dpp::data_contract::document_type::random_document::{
 };
 use dpp::document::DocumentV0Setters;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::platform_value::string_encoding::{decode, Encoding};
 use dpp::platform_value::{Bytes32, Value};
-use dpp::prelude::DataContract;
+use dpp::prelude::{DataContract, IdentityNonce};
 use dpp::state_transition::batch_transition::{
     accessors::DocumentsBatchTransitionAccessorsV0, methods::v0::DocumentsBatchTransitionMethodsV0,
     BatchTransition, BatchTransitionV1,
@@ -246,13 +247,20 @@ fn prepare(request: &RequestProcessProposal) -> RequestPrepareProposal {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct BatchOutcome {
+    balance: u64,
+    document_count: usize,
+    contract_nonce: IdentityNonce,
+}
+
 fn outcome(
     platform: &Platform,
     transaction: Option<&Transaction>,
     owner: &Identity,
     contract: &DataContract,
     platform_version: &PlatformVersion,
-) -> (u64, usize) {
+) -> BatchOutcome {
     let balance = platform
         .drive
         .fetch_identity_balance(owner.id().to_buffer(), transaction, platform_version)
@@ -267,7 +275,23 @@ fn outcome(
         .execute_raw_results_no_proof(&platform.drive, None, transaction, platform_version)
         .unwrap()
         .0;
-    (balance, documents.len())
+    let contract_nonce = platform
+        .drive
+        .fetch_identity_contract_nonce(
+            owner.id().to_buffer(),
+            contract.id().to_buffer(),
+            true,
+            transaction,
+            platform_version,
+        )
+        .unwrap()
+        .unwrap_or_default()
+        & IDENTITY_NONCE_VALUE_FILTER;
+    BatchOutcome {
+        balance,
+        document_count: documents.len(),
+        contract_nonce,
+    }
 }
 
 fn refusal_item_index(result: &ExecTxResult) -> ciborium::Value {
@@ -300,9 +324,9 @@ async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witn
     let contract = contract(&owner, platform_version);
     let platform = setup(&owner, &contract, platform_version);
 
-    for (height, nonce, tags, code, expected_documents) in [
+    for (height, nonce, tags, code, expected_contract_nonce) in [
         (3, 1, ["first", "second"], 0, 2),
-        (4, 3, ["conflict", "conflict"], 40105, 2),
+        (4, 3, ["conflict", "conflict"], 40105, 3),
     ] {
         let batch = signed_batch(&owner, &signer, &contract, tags, nonce, platform_version).await;
         let request =
@@ -327,8 +351,9 @@ async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witn
             }
             let tx = app.transaction.read().unwrap();
             let after = outcome(&platform, tx.as_ref(), &owner, &contract, platform_version);
-            assert!(after.0 < before.0);
-            assert_eq!(after.1, expected_documents);
+            assert!(after.balance < before.balance);
+            assert_eq!(after.document_count, 2);
+            assert_eq!(after.contract_nonce, expected_contract_nonce);
             (prepared, after)
         };
 
