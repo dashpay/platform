@@ -260,7 +260,15 @@ fn signing_signer() -> *mut SignerHandle {
 
 /// Memory standing in for a database that outlives the process.
 #[derive(Default)]
-struct DurableStore(InMemoryPendingBatchStore);
+struct DurableStore {
+    records: InMemoryPendingBatchStore,
+    lookup_failure: Option<LookupFailure>,
+}
+
+enum LookupFailure {
+    Read,
+    Panic,
+}
 
 #[async_trait::async_trait]
 impl PendingBatchStore for DurableStore {
@@ -273,11 +281,11 @@ impl PendingBatchStore for DurableStore {
     }
 
     async fn unresolved_batches(&self) -> Result<Vec<PendingBatch>, PlatformWalletError> {
-        self.0.unresolved_batches().await
+        self.records.unresolved_batches().await
     }
 
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
-        self.0.store_pending_batch(batch).await
+        self.records.store_pending_batch(batch).await
     }
 
     async fn pending_batches(
@@ -285,7 +293,13 @@ impl PendingBatchStore for DurableStore {
         wallet_id: [u8; 32],
         identity_id: Identifier,
     ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
-        self.0.pending_batches(wallet_id, identity_id).await
+        match self.lookup_failure {
+            Some(LookupFailure::Read) => Err(PlatformWalletError::ShieldedStoreError(
+                "read failed".into(),
+            )),
+            Some(LookupFailure::Panic) => panic!("store panicked"),
+            None => self.records.pending_batches(wallet_id, identity_id).await,
+        }
     }
 
     async fn store_signed_batch(
@@ -293,7 +307,7 @@ impl PendingBatchStore for DurableStore {
         batch: &PendingBatch,
         transitions: &[&dpp::state_transition::StateTransition],
     ) -> Result<(), PlatformWalletError> {
-        self.0.store_signed_batch(batch, transitions).await
+        self.records.store_signed_batch(batch, transitions).await
     }
 }
 
@@ -761,6 +775,7 @@ fn should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_pr
         missing.code,
         PlatformWalletFFIResultCode::ErrorPendingBatchNotFound
     );
+    assert_recovery_failure(&missing);
     assert!(result.is_null() && error.is_null());
 
     // No status response, and the nonce still usable. The host gets the signed
@@ -770,11 +785,8 @@ fn should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_pr
         failure.code,
         PlatformWalletFFIResultCode::ErrorPendingBatchResolution
     );
-    assert_eq!(
-        failure.payment_delivery,
-        PlatformWalletFFIPaymentDelivery::MaybeSent
-    );
-    assert!(!failure.retryable && result.is_null());
+    assert_recovery_failure(&failure);
+    assert!(result.is_null());
     assert_eq!(error, json!({"error":null,"intent":expected}));
     assert_eq!(list_pending(restarted, &OWNER), json!([expected]));
     PLATFORM_WALLET_STORAGE.remove(restarted);
@@ -788,6 +800,10 @@ fn should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_pr
         unsafe { message(&settled) }
     );
     assert!(error.is_null());
+    assert_eq!(
+        settled.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::None
+    );
     batch.record_first_nonce_consumed();
     assert_eq!(result, pending_batch_to_json(&batch));
     assert_eq!(result["held_nonces"], json!([]));
@@ -958,36 +974,45 @@ fn should_guard_pending_batch_inputs_and_report_a_missing_store() {
         for result in [
             list(handle, ptr::null(), &mut output),
             list(handle, id, ptr::null_mut()),
+        ] {
+            assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        }
+        output = ptr::dangling_mut();
+        let no_slot = settle(handle, id, id, &mut output, ptr::null_mut());
+        assert!(output.is_null());
+        for result in [
+            no_slot,
             settle(handle, ptr::null(), id, &mut output, &mut error),
             settle(handle, id, ptr::null(), &mut output, &mut error),
             settle(handle, id, id, ptr::null_mut(), &mut error),
         ] {
             assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+            assert_recovery_failure(&result);
         }
-        output = ptr::dangling_mut();
+        let unknown = settle(u64::MAX, id, id, &mut output, &mut error);
+        assert_eq!(unknown.code, PlatformWalletFFIResultCode::NotFound);
+        assert_recovery_failure(&unknown);
         assert_eq!(
-            settle(handle, id, id, &mut output, ptr::null_mut()).code,
-            PlatformWalletFFIResultCode::ErrorNullPointer
+            list(handle, id, &mut output).code,
+            PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
         );
-        assert!(output.is_null());
-        for result in [
-            list(handle, id, &mut output),
-            settle(handle, id, id, &mut output, &mut error),
-        ] {
-            assert_eq!(
-                result.code,
-                PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
-            );
-        }
+        let missing = settle(handle, id, id, &mut output, &mut error);
+        assert_eq!(
+            missing.code,
+            PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
+        );
+        assert_recovery_failure(&missing);
         runtime().block_on(async {
             assert_eq!(
                 list(handle, id, &mut output).code,
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             );
+            let rejected = settle(handle, id, id, &mut output, &mut error);
             assert_eq!(
-                settle(handle, id, id, &mut output, &mut error).code,
+                rejected.code,
                 PlatformWalletFFIResultCode::ErrorWalletOperation
             );
+            assert_recovery_failure(&rejected);
         });
     }
     assert!(output.is_null() && error.is_null());
@@ -1001,11 +1026,79 @@ fn should_pin_pending_batch_codes() {
     assert_eq!(ErrorPendingBatchNotFound as i32, 111);
     assert_eq!(ErrorPendingBatchLookup as i32, 112);
     assert_eq!(ErrorPendingBatchResolution as i32, 113);
+}
+
+#[track_caller]
+fn assert_recovery_failure(result: &PlatformWalletFFIResult) {
     assert_eq!(
-        lookup_error(PlatformWalletError::ShieldedStoreError(
-            "read failed".into()
-        ))
-        .code,
-        ErrorPendingBatchLookup
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::MaybeSent
     );
+    assert!(!result.retryable);
+}
+
+#[test]
+fn should_preserve_the_record_and_classify_only_resolution_when_lookup_fails() {
+    let store = Arc::new(DurableStore {
+        lookup_failure: Some(LookupFailure::Read),
+        ..Default::default()
+    });
+    let handle = restart_with(store.clone(), 0);
+    let mut batch = record(PendingBatchState::Unresolved);
+    batch.wallet_id = PLATFORM_WALLET_STORAGE
+        .with_item(handle, |wallet| wallet.wallet_id())
+        .unwrap();
+    runtime()
+        .block_on(store.store_pending_batch(&batch))
+        .unwrap();
+    let mut output = ptr::dangling_mut();
+    let mut error = ptr::dangling_mut();
+    let list = unsafe { platform_wallet_batch_list_pending(handle, OWNER.as_ptr(), &mut output) };
+    assert_eq!(
+        list.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchLookup
+    );
+    assert_eq!(
+        list.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::Unknown
+    );
+    assert!(output.is_null());
+    output = ptr::dangling_mut();
+    let result = unsafe {
+        platform_wallet_batch_resolve_pending(
+            handle,
+            OWNER.as_ptr(),
+            batch.intent_id.as_ptr(),
+            &mut output,
+            &mut error,
+        )
+    };
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchLookup
+    );
+    assert_recovery_failure(&result);
+    assert!(output.is_null() && error.is_null());
+    assert_eq!(
+        runtime().block_on(store.unresolved_batches()).unwrap(),
+        vec![batch]
+    );
+    PLATFORM_WALLET_STORAGE.remove(handle);
+}
+
+#[test]
+fn should_preserve_the_recovery_disposition_on_panic() {
+    let store = Arc::new(DurableStore {
+        lookup_failure: Some(LookupFailure::Panic),
+        ..Default::default()
+    });
+    let handle = restart_with(store, 0);
+    let (result, output, error) = resolve(handle, [1; 32]);
+    assert_eq!(
+        result.code,
+        PlatformWalletFFIResultCode::ErrorPendingBatchResolution
+    );
+    assert_recovery_failure(&result);
+    assert!(output.is_null() && error.is_null());
+    PLATFORM_WALLET_STORAGE.remove(handle);
 }

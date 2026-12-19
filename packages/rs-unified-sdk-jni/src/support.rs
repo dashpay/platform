@@ -8,7 +8,7 @@ use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIConsensusErrorKind,
     PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
 };
-use rs_sdk_ffi::{DashSDKConsensusErrorKind, FFINetwork};
+use rs_sdk_ffi::{DashSDKConsensusErrorKind, DashSDKErrorCode, FFINetwork};
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -169,7 +169,32 @@ fn build_pwffi_exception<'local>(
     result: &PlatformWalletFFIResult,
     message: &str,
 ) -> jni::errors::Result<JObject<'local>> {
-    let code = result.code as i32 + PWFFI_CODE_OFFSET;
+    build_classified_exception(env, result.code as i32 + PWFFI_CODE_OFFSET, result, message)
+}
+
+/// A malformed recovery request still concerns an earlier signed payment.
+/// Keep the JNI InvalidParameter code and the same fallback as a failed handback.
+pub(crate) fn throw_recovery_input_error(env: &mut JNIEnv, message: &str) {
+    let result = PlatformWalletFFIResult::handback_failure(
+        PlatformWalletFFIResultCode::ErrorInvalidParameter,
+        message,
+    );
+    throw_built_sdk_exception_or(env, message, fallback_for(result.payment_delivery), |env| {
+        build_classified_exception(
+            env,
+            DashSDKErrorCode::InvalidParameter as i32,
+            &result,
+            message,
+        )
+    });
+}
+
+fn build_classified_exception<'local>(
+    env: &mut JNIEnv<'local>,
+    code: jint,
+    result: &PlatformWalletFFIResult,
+    message: &str,
+) -> jni::errors::Result<JObject<'local>> {
     // Consensus codes top out in the 40000s, far inside a `jint`.
     let consensus_code = jint::try_from(result.consensus_code).unwrap_or(jint::MAX);
     let held_asset_lock = held_asset_lock_of(result);

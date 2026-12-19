@@ -79,7 +79,7 @@ suspend fun PlatformWalletManager.resolvePendingBatch(
     walletId: ByteArray,
     identityId: ByteArray,
     intentId: String,
-): BatchIntent = teardownGate.batchCall(BatchJson::resolved, recovering = true) { error ->
+): BatchIntent = teardownGate.batchCall(BatchJson::resolved) { error ->
     withBatchWallet(walletId) { handle ->
         BatchNative.resolvePendingBatch(handle, identityId, intentId.hexToByteArray(), error)
     }
@@ -104,7 +104,6 @@ internal suspend fun TeardownGate?.submitBatch(
 
 internal suspend fun <T> TeardownGate?.batchCall(
     decode: (String) -> T,
-    recovering: Boolean = false,
     call: (Array<String?>) -> String,
 ): T = opReturningCompletedResult {
     val error = arrayOfNulls<String>(1)
@@ -126,7 +125,6 @@ internal suspend fun <T> TeardownGate?.batchCall(
                 BatchJson.failure(envelope, e.message.orEmpty()),
                 underlying,
                 envelope,
-                recovering,
             )
         }
         return@opReturningCompletedResult Result.failure<T>(failure)

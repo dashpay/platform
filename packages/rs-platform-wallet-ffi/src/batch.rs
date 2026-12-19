@@ -344,11 +344,22 @@ fn lookup_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
     )
 }
 
+// The class describes the original submission. Even an invalid recovery request
+// cannot prove that the signed batch never left the wallet.
+fn resolve_err(result: PlatformWalletFFIResult) -> PlatformWalletFFIResult {
+    if result.code == PlatformWalletFFIResultCode::Success {
+        result
+    } else {
+        result.with_payment_class((PaymentDelivery::MaybeSent, false))
+    }
+}
+
 /// Reconcile a stored batch by proof, without signing or broadcasting. Call only after
 /// submission has returned. Pass the 32 bytes decoded from the record's hex `intent_id`.
 /// On success the result is the updated wallet intent record. An `unresolved` state still
 /// holds its nonces. On a reconciliation error the error output carries
 /// `{"error":null,"intent":<stored record>}`. Lookup failures have no record to return.
+/// Every failure carries `MaybeSent` and is non-retryable, even without an envelope.
 /// Free each non-null string with `platform_wallet_string_free`.
 ///
 /// # Safety
@@ -361,18 +372,18 @@ pub unsafe extern "C" fn platform_wallet_batch_resolve_pending(
     out_result_json: *mut *mut c_char,
     out_error_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(out_result_json);
-    *out_result_json = ptr::null_mut();
-    check_ptr!(out_error_json);
-    *out_error_json = ptr::null_mut();
-    check_ptr!(identity_id);
-    check_ptr!(intent_id);
-    catch_panic_to_code(
+    let result = catch_panic_to_code(
         "resolve pending batch",
         PlatformWalletFFIResultCode::ErrorPendingBatchResolution,
-        Some((PaymentDelivery::MaybeSent, false)),
+        None,
         "Do not sign again until resolved.",
         || {
+            check_ptr!(out_result_json);
+            *out_result_json = ptr::null_mut();
+            check_ptr!(out_error_json);
+            *out_error_json = ptr::null_mut();
+            check_ptr!(identity_id);
+            check_ptr!(intent_id);
             unwrap_result_or_return!(ensure_not_on_runtime("resolve pending batch"));
             let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
             let intent_id = *intent_id.cast::<[u8; 32]>();
@@ -413,11 +424,11 @@ pub unsafe extern "C" fn platform_wallet_batch_resolve_pending(
                         PlatformWalletFFIResultCode::ErrorPendingBatchResolution,
                         error.to_string(),
                     )
-                    .with_payment_class((PaymentDelivery::MaybeSent, false))
                 }
             }
         },
-    )
+    );
+    resolve_err(result)
 }
 
 #[cfg(test)]

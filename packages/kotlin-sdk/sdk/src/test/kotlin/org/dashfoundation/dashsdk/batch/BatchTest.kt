@@ -97,11 +97,44 @@ class BatchTest {
     @Test
     fun should_not_treat_a_missing_record_as_proof_that_a_batch_was_never_sent() = runTest {
         try {
-            null.batchCall(BatchJson::resolved, recovering = true) { throw DashSDKException(1111, "unknown intent") }
+            null.batchCall(BatchJson::resolved) {
+                throw DashSDKException(1111, "unknown intent", null, PaymentDelivery.MAYBE_SENT)
+            }
             error("Expected a lookup failure")
         } catch (e: BatchException) {
             assertEquals(DashSdkError.PlatformWallet.PendingBatchNotFound::class, e.underlying::class)
             assertNull(e.error.intent)
+            assertEquals(true, e.mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_use_native_delivery_for_the_same_store_error_on_submission_and_resolution() = runTest {
+        for (delivery in listOf(PaymentDelivery.NOT_SENT, PaymentDelivery.MAYBE_SENT)) {
+            try {
+                null.batchCall(BatchJson::resolved) {
+                    throw DashSDKException(1110, "store unavailable", null, delivery)
+                }
+                error("Expected a store failure")
+            } catch (e: BatchException) {
+                assertNull(e.errorJson)
+                assertEquals(delivery, e.underlying.delivery)
+                assertEquals(delivery == PaymentDelivery.MAYBE_SENT, e.mayStillExecute)
+            }
+        }
+    }
+
+    @Test
+    fun should_keep_a_native_maybe_sent_warning_even_with_a_terminal_record() = runTest {
+        val terminal = pending.replace("unresolved", "first_nonce_consumed").replace("\"tag\":0", "\"tag\":2")
+        try {
+            null.batchCall(BatchJson::resolved) { slot ->
+                slot[0] = """{"error":null,"intent":$terminal}"""
+                throw DashSDKException(1113, "resolution failed", null, PaymentDelivery.MAYBE_SENT)
+            }
+            error("Expected a recovery failure")
+        } catch (e: BatchException) {
+            assertEquals(BatchIntent.State.FirstNonceConsumed, e.error.intent?.state)
             assertEquals(true, e.mayStillExecute)
         }
     }
