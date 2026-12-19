@@ -66,9 +66,10 @@ pub struct ShieldedTipReviewFFI {
     /// The address last confirmed for the name; all zero unless `change` is
     /// `Changed`.
     pub previous_address: [u8; 43],
-    /// An earlier shielded payment from this wallet to the recipient may
-    /// still execute, so a send to it is refused until a shielded sync
-    /// resolves that payment.
+    /// An earlier shielded payment from this wallet to the recipient (its
+    /// current address, or an address confirmed for the name or staged by a
+    /// send that did not finish) may still execute, so a send to it is
+    /// refused until a shielded sync resolves that payment.
     pub unresolved: bool,
 }
 

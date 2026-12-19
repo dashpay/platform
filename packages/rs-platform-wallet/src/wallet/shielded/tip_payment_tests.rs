@@ -40,7 +40,7 @@ use super::prover::CachedOrchardProver;
 use super::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
 use super::tip_payment::{
     ensure_expected_identity, ensure_recipient_unchanged, parse_shielded_tip_amount,
-    pays_unresolved, recipient_change, resolve_recipient, tip_recipient_label,
+    pays_unresolved, recipient_change, resolve_recipient, tip_name_on_file, tip_recipient_label,
     unresolved_transfer_recipients, ShieldedIdentityBalance, ShieldedTipRecipient,
     ShieldedTipRecipientChange, ShieldedTipSource,
 };
@@ -340,6 +340,57 @@ fn should_count_an_unresolved_payment_to_the_address_last_confirmed_for_the_name
         Some(&old),
         Some(&old)
     ));
+}
+
+/// A review and a send read the name through one call: a recipient staged by
+/// a send that did not settle holds back a tip while a payment to it is
+/// unresolved, but it is never the baseline a review compares against.
+#[test]
+fn should_hold_on_a_staged_recipient_but_compare_with_the_confirmed_one() {
+    let (mut store, _path) = store_at("tip_name_on_file");
+    let id = SubwalletId::new(WALLET, 0);
+    let payer = keys_of(1, 0);
+    let keys = BTreeMap::from([(0, payer.clone())]);
+    let confirmed = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let staged = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
+    let current = recipient(2, keys_of(5, 0).default_address.to_raw_address_bytes());
+    store
+        .confirm_tip_recipient(
+            WALLET,
+            "a11ce",
+            &(confirmed.identity_id.to_buffer(), confirmed.address),
+        )
+        .expect("confirm");
+    store
+        .stage_tip_recipient(
+            WALLET,
+            "a11ce",
+            &(staged.identity_id.to_buffer(), staged.address),
+        )
+        .expect("stage");
+
+    // No payment to the staged address: nothing holds, and the baseline is
+    // the confirmed recipient.
+    assert_eq!(
+        tip_name_on_file(&store, WALLET, "a11ce", &keys, &current).unwrap(),
+        (Some(confirmed.clone()), false)
+    );
+
+    let record = transfer_paying(
+        &payer,
+        PaymentAddress::from_raw_address_bytes(&staged.address).unwrap(),
+    );
+    arm_spend(&mut store, id, record);
+    assert_eq!(
+        tip_name_on_file(&store, WALLET, "a11ce", &keys, &current).unwrap(),
+        (Some(confirmed), true),
+        "held by the staged address, compared with the confirmed one"
+    );
+    assert_eq!(
+        tip_name_on_file(&store, WALLET, "b0b", &keys, &current).unwrap(),
+        (None, false),
+        "another name"
+    );
 }
 
 /// The recipient of an unresolved transfer is read from its saved
@@ -2598,6 +2649,134 @@ async fn should_refuse_as_the_tip_without_a_plan_does() {
         );
         assert_eq!(without.1, PaymentDelivery::NotSent, "{case}: {}", without.3);
     }
+}
+
+/// The settle confirms a recipient whose payment may have left the wallet:
+/// sent, possibly sent, or holding an asset lock. A result that sent
+/// nothing drops the staged row and leaves the confirmed one.
+#[tokio::test]
+async fn should_settle_a_staged_recipient_by_the_payment_delivery() {
+    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_settle_delivery").await;
+    let before = recipient(1, [4; 43]);
+    let paid = recipient(2, [5; 43]);
+    let staged = (paid.identity_id.to_buffer(), paid.address);
+    let dispatched = |held_lock| PlatformWalletError::PaymentAlreadyDispatched {
+        held_lock,
+        source: Box::new(PlatformWalletError::ShieldedTipPending),
+    };
+    let lock = dashcore::OutPoint::default();
+    let cases: [(
+        &str,
+        Result<(), PlatformWalletError>,
+        Option<ShieldedTipRecipient>,
+    ); 4] = [
+        ("sent", Ok(()), Some(paid.clone())),
+        ("maybe sent", Err(dispatched(None)), Some(paid.clone())),
+        ("lock held", Err(dispatched(Some(lock))), Some(paid.clone())),
+        (
+            "not sent",
+            Err(PlatformWalletError::ShieldedTipPending),
+            Some(before.clone()),
+        ),
+    ];
+    for (case, result, expected) in cases {
+        {
+            let mut store = coordinator.store().write().await;
+            store
+                .confirm_tip_recipient(
+                    wallet.wallet_id(),
+                    "a11ce",
+                    &(before.identity_id.to_buffer(), before.address),
+                )
+                .expect("confirmed before");
+            store
+                .stage_tip_recipient(wallet.wallet_id(), "a11ce", &staged)
+                .expect("staged");
+        }
+        wallet
+            .settle_tip_recipient(&coordinator, "a11ce", &staged, &result)
+            .await;
+        assert_eq!(
+            on_file(&coordinator, &wallet, "a11ce").await,
+            expected,
+            "{case}"
+        );
+        assert_eq!(
+            staged_on_file(&coordinator, &wallet, "a11ce").await,
+            None,
+            "{case}"
+        );
+    }
+}
+
+/// A settle whose write fails changes nothing it was not asked to: the
+/// confirm is one transaction, so a failed confirm leaves the confirmed
+/// recipient from before the call, and a failed unstage never touches it.
+#[tokio::test]
+async fn should_leave_the_confirmed_recipient_when_a_settle_write_fails() {
+    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_settle_write_fails").await;
+    let before = recipient(1, [4; 43]);
+    let paid = recipient(2, [5; 43]);
+    let staged = (paid.identity_id.to_buffer(), paid.address);
+    coordinator
+        .store()
+        .write()
+        .await
+        .confirm_tip_recipient(
+            wallet.wallet_id(),
+            "a11ce",
+            &(before.identity_id.to_buffer(), before.address),
+        )
+        .expect("confirmed before");
+    // Every write that touches the staged table now fails.
+    let path = coordinator.store().read().await.path().to_path_buf();
+    rusqlite::Connection::open(&path)
+        .expect("open the store file")
+        .execute("DROP TABLE shielded_tip_staged_recipients", [])
+        .expect("drop the staged table");
+
+    for result in [Ok(()), Err(PlatformWalletError::ShieldedTipPending)] {
+        wallet
+            .settle_tip_recipient(&coordinator, "a11ce", &staged, &result)
+            .await;
+        assert_eq!(
+            on_file(&coordinator, &wallet, "a11ce").await,
+            Some(before.clone()),
+            "{result:?}"
+        );
+    }
+}
+
+/// A store written before the staged table existed opens with it, empty,
+/// and a staged row that does not read back fails the read rather than
+/// reading as no payment.
+#[test]
+fn should_add_the_staged_table_to_an_older_store_and_fail_on_a_row_that_does_not_read() {
+    let (store, path) = store_at("tip_staged_upgrade");
+    drop(store);
+    rusqlite::Connection::open(&path)
+        .expect("open the store file")
+        .execute("DROP TABLE shielded_tip_staged_recipients", [])
+        .expect("as an older store");
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
+    assert_eq!(store.staged_tip_recipient(WALLET, "a11ce").unwrap(), None);
+    store
+        .stage_tip_recipient(WALLET, "a11ce", &([1; 32], [4; 43]))
+        .expect("stage on the upgraded store");
+    drop(store);
+
+    rusqlite::Connection::open(&path)
+        .expect("open the store file")
+        .execute(
+            "UPDATE shielded_tip_staged_recipients SET address = x'0102'",
+            [],
+        )
+        .expect("damage the row");
+    let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
+    assert!(matches!(
+        store.staged_tip_recipient(WALLET, "a11ce"),
+        Err(super::file_store::FileShieldedStoreError::RecoveryCorrupted { .. })
+    ));
 }
 
 /// A send that stopped before it settled (the process killed between its

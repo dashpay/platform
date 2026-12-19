@@ -525,6 +525,12 @@ impl FileBackedShieldedStore {
         tip_recipient_from_row(row, "a confirmed tip recipient does not read back")
     }
 
+    /// The file this store keeps its state in, for tests that reach under it.
+    #[cfg(test)]
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The recipient a send to the normalized DPNS `label` from `wallet_id`
     /// staged and has not settled: it has not reported its outcome, or the
     /// process stopped before it did. `None` when there is none. Never what

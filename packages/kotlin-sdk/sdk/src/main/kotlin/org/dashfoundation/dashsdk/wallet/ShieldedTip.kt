@@ -80,7 +80,8 @@ sealed interface ShieldedTipRecipientChange {
  * @param change how it compares with the recipient last confirmed for the
  *   name.
  * @param unresolved an earlier shielded payment from this wallet to the
- *   recipient may still execute, so a send to it is refused
+ *   recipient (its current address, or an address confirmed for the name or
+ *   staged by a send that did not finish) may still execute, so a send to it is refused
  *   ([DashSdkError.PlatformWallet.ShieldedTipPending]) until a shielded sync
  *   resolves that payment.
  */

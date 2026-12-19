@@ -39,9 +39,10 @@ public struct ShieldedTipReview: Sendable, Equatable {
     public let recipient: ShieldedTipRecipient
     /// How it compares with the recipient last confirmed for the name.
     public let change: ShieldedTipRecipientChange
-    /// An earlier shielded payment from this wallet to the recipient may
-    /// still execute, so a send is refused (`shieldedTipPending`) until a
-    /// shielded sync resolves it.
+    /// An earlier shielded payment from this wallet to the recipient (its
+    /// current address, or an address confirmed for the name or staged by a
+    /// send that did not finish) may still execute, so a send is refused
+    /// (`shieldedTipPending`) until a shielded sync resolves it.
     public let unresolved: Bool
 
     public init(recipient: ShieldedTipRecipient, change: ShieldedTipRecipientChange, unresolved: Bool) {
