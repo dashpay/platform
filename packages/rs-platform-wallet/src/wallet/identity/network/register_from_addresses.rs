@@ -1,5 +1,6 @@
 //! Register a new identity funded by platform addresses.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -64,7 +65,7 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
     has_output: bool,
     user_fee_increase: UserFeeIncrease,
     network_version: u32,
-) -> Result<impl Fn(usize) -> Credits, PlatformWalletError> {
+) -> WalletResult<impl Fn(usize) -> Credits> {
     let platform_version = known_network_version(network_version)?;
     let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
@@ -95,7 +96,7 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
 pub(crate) fn identity_funding_counted_archive_for_inputs<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
-) -> Result<impl Fn(usize) -> Credits, PlatformWalletError> {
+) -> WalletResult<impl Fn(usize) -> Credits> {
     let platform_version = known_network_version(network_version)?;
     let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
@@ -122,7 +123,7 @@ pub(crate) fn identity_funding_counted_archive_for_inputs<'a>(
 type IdentityCreateSize<'a> = dyn Fn(
         &BTreeMap<PlatformAddress, Credits>,
         &BTreeMap<PlatformAddress, KeyType>,
-    ) -> Result<usize, PlatformWalletError>
+    ) -> WalletResult<usize>
     + 'a;
 
 /// What the first input of an address-funded identity create keeps for a selection of
@@ -137,7 +138,7 @@ pub(crate) fn identity_funding_fee_for_selection<F, A>(
     candidates: &[(PlatformAddress, Credits)],
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     network_version: u32,
-) -> Result<impl Fn(&Vec<(PlatformAddress, Credits)>) -> Credits + use<F, A>, PlatformWalletError>
+) -> WalletResult<impl Fn(&Vec<(PlatformAddress, Credits)>) -> Credits + use<F, A>>
 where
     F: Fn(usize) -> Credits,
     A: Fn(usize) -> Credits,
@@ -155,9 +156,7 @@ where
     })
 }
 
-fn known_network_version(
-    network_version: u32,
-) -> Result<&'static PlatformVersion, PlatformWalletError> {
+fn known_network_version(network_version: u32) -> WalletResult<&'static PlatformVersion> {
     PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
             network: network_version,
@@ -197,7 +196,7 @@ pub(crate) fn identity_create_size_for_inputs<'a>(
 ) -> impl Fn(
     &BTreeMap<PlatformAddress, Credits>,
     &BTreeMap<PlatformAddress, KeyType>,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     let public_keys: Vec<IdentityPublicKeyInCreation> = keys
         .into_iter()
         .map(|key| {
@@ -372,21 +371,19 @@ impl IdentityWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(Identity, dash_sdk::query_types::AddressInfos, u64), PlatformWalletError> {
+    ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
         if inputs.is_empty() {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "At least one input address is required".to_string(),
             ));
         }
 
-        // Platform's admission rules for the keys at the protocol version the network proves
-        // now, before the inputs are spent: a registration whose keys it refuses is charged to
-        // them. From protocol version 16 it refuses a lasting classical master key.
-        refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values()).await?;
+        refuse_keys_the_network_refuses_now(&self.core.sdk, identity.public_keys().values())
+            .await?;
 
         let (mut registered_identity, address_infos, proof_height) = identity
             .put_with_address_funding_fetching_nonces(
-                &self.sdk,
+                &self.core.sdk,
                 inputs,
                 output,
                 identity_signer,
@@ -413,12 +410,12 @@ impl IdentityWallet {
         // Platform already accepted the identity. Log local registration failures but return the
         // identity and address proofs so the caller can reconcile spent balances.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     NewIdentityKeyOrigin::unrecorded(),
                     "register_from_addresses",
                     &self.persister,
@@ -499,7 +496,7 @@ mod tests {
         let witness = guarded
             .sign_create_witness(&address, b"signable")
             .await
-            .expect("a witness that stores nothing");
+            .unwrap();
         assert_eq!(witness.public_key_to_store(), None);
         assert!(!guarded.refused_a_stored_key());
         assert!(guarded.can_sign_with(&address));
@@ -517,7 +514,7 @@ mod tests {
             if key_type.is_unique_key_type() && key_type.signs_with_private_key() {
                 let signature = key_type
                     .sign_with_private_key(&vec![5; key_type.private_key_size()], b"signable bytes")
-                    .expect("a signature");
+                    .unwrap();
                 assert_eq!(size, signature.len(), "{key_type}");
             }
         }

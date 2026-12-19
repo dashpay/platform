@@ -275,9 +275,13 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `payment` rather than this code.
     case errorAssetLockTooManyInputs = 60
     /// A shielded fund-from-asset-lock resume named a different Orchard
-    /// recipient than the one its tracked lock recorded. This call submitted
-    /// nothing new, but the lock is held (`.lockHeld`): resume it with the
-    /// recorded recipient.
+    /// recipient than the one its tracked lock recorded, or an unbound identity
+    /// top-up lock was resumed or assigned to a different identity than the one
+    /// its row recorded. This call submitted nothing new. Read the error's
+    /// `payment?.delivery`: `.lockHeld` supplies the held outpoint, so resume
+    /// it with the recorded recipient; `.maybeSent` (a lock recovered from the
+    /// chain, whose Platform use is unknown) supplies none, so reconcile the
+    /// tracked locks rather than assume a lock is held.
     case errorAssetLockRecipientMismatch = 61
     /// A key of a DashPay invitation claim already belongs to another
     /// identity; the message is a JSON detail naming it.
@@ -418,6 +422,19 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `errorWalletOperation`. Distinct from
     /// `errorShieldedSpendUnconfirmed`, which must NOT be retried.
     case errorShieldedMerkleWitnessUnavailable = 88
+    /// An unbound identity top-up lock records no identity to pay (it was
+    /// rebuilt from the chain, for example after a restore from the seed, or
+    /// recovered from a host's record), so no resume pays it. Nothing was
+    /// submitted or paid. Not retryable as is: assign it a recipient the user
+    /// chooses, acknowledging that Platform may already have used it, then
+    /// resume it.
+    case errorAssetLockRecipientUnknown = 89
+    /// An unbound identity top-up lock that records no identity may already
+    /// have been used on Platform, which the wallet cannot tell, so it was
+    /// not assigned a recipient.
+    /// Nothing was stored or paid. Assign it again only after telling the
+    /// user, with `acknowledgeUnknownConsumption`.
+    case errorAssetLockConsumptionUnknown = 90
     /// An identity create from the shielded pool did not create its identity
     /// and can never execute, as proven reads show: every nullifier it
     /// publishes is spent and the identity is absent. The wallet keeps the notes reserved until a
@@ -429,6 +446,14 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// the withdrawal was planned: nothing was signed or sent, and another
     /// amount fits. The amount preflight reports the range.
     case errorWithdrawalAmountOutOfRange = 92
+    /// An asset lock was built but its row could not be stored, so it was
+    /// removed with its inputs released before anything was sent. Nothing was
+    /// paid, and a new call cannot pay twice; the error's
+    /// `payment?.isRetryable` says whether the store's failure was transient
+    /// or a permanent refusal. An outpoint an operation already reported for
+    /// the lock (a build callback, as the CoinJoin drain's) names the
+    /// abandoned lock: never resume it.
+    case errorAssetLockAbandonedBeforeSend = 93
     /// A fixed-amount asset lock built with a fee ceiling would pay a higher
     /// Core miner fee than the one the user approved. Abandoned before it was
     /// tracked or broadcast, with its inputs released: nothing was sent. The
@@ -647,10 +672,16 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedBalanceBusy
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_MERKLE_WITNESS_UNAVAILABLE:
             self = .errorShieldedMerkleWitnessUnavailable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_RECIPIENT_UNKNOWN:
+            self = .errorAssetLockRecipientUnknown
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_CONSUMPTION_UNKNOWN:
+            self = .errorAssetLockConsumptionUnknown
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_IDENTITY_CREATE_INPUTS_CONSUMED:
             self = .errorShieldedIdentityCreateInputsConsumed
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE:
             self = .errorWithdrawalAmountOutOfRange
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_ABANDONED_BEFORE_SEND:
+            self = .errorAssetLockAbandonedBeforeSend
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING:
             self = .errorAssetLockFeeAboveCeiling
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
@@ -1025,14 +1056,48 @@ public enum PlatformWalletError: LocalizedError {
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
-    /// submitted or paid; resume with the recorded recipient
-    /// (`PersistentAssetLock.shieldedRecipientRaw43` /
+    /// submitted or paid; when `payment?.delivery` is `.lockHeld`, resume with
+    /// the recorded recipient (`PersistentAssetLock.shieldedRecipientRaw43` /
     /// `TrackedAssetLock.shieldedRecipientRaw43`). Locks tracked before the
-    /// recipient was recorded carry none and accept the caller's.
+    /// recipient was recorded carry none and accept the caller's. Also an
+    /// unbound identity top-up lock resumed or assigned to a different
+    /// identity than the one its row recorded.
     ///
-    /// `payment` is Rust's class: `.lockHeld` with the tracked lock to resume
-    /// with the recorded recipient.
+    /// `payment` is Rust's class; read `delivery`, not this case: `.lockHeld`
+    /// supplies the tracked lock to resume with the recorded recipient;
+    /// `.maybeSent` (a lock recovered from the chain, whose Platform use is
+    /// unknown) supplies none, so reconcile the tracked locks rather than
+    /// assume a lock is held.
     case assetLockRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
+    /// Code 89: an unbound identity top-up lock records no identity to pay,
+    /// so no resume pays it; it may have been meant for someone else's
+    /// identity. Nothing was submitted or paid. Not retryable as is: the
+    /// user can assign it a recipient
+    /// (`ManagedPlatformWallet.assignTopUpRecipient`) and then resume it.
+    /// Platform may have consumed such a lock already, so assigning it is
+    /// refused with `assetLockConsumptionUnknown` unless the user was told so
+    /// and the assignment passes `acknowledgeUnknownConsumption`. The
+    /// tracked-lock lists flag the likely candidates
+    /// `identityRecipientUnassigned`; a `RecoveredFromChain` lock is not
+    /// flagged but is assigned the same way.
+    case assetLockRecipientUnknown(String, payment: PlatformPaymentClass? = nil)
+    /// Code 90: the lock records no identity to pay (it was rebuilt from the
+    /// chain or recovered from a host's record), so Platform may already have
+    /// used it, which the wallet cannot tell; it was not assigned a recipient
+    /// and nothing was stored or paid. Tell the user, then assign it with
+    /// `acknowledgeUnknownConsumption`: if Platform already used the outpoint,
+    /// the resume is refused there (`assetLockAlreadyConsumed`) and nothing is
+    /// paid twice.
+    case assetLockConsumptionUnknown(String, payment: PlatformPaymentClass? = nil)
+    /// Code 93: an asset lock was built but its row could not be stored, so it
+    /// was removed with its inputs released before anything was sent. Nothing
+    /// was paid, and a new call cannot pay twice; `payment?.isRetryable` says
+    /// whether the store's failure was transient or a permanent refusal. An
+    /// outpoint an operation already reported at build time (the external
+    /// identity top-up's `onAssetLockBuilt`, the CoinJoin drain's build
+    /// callback) names the abandoned lock: drop the record and never resume
+    /// it. The external top-up reports no outpoint for it after the call.
+    case assetLockAbandonedBeforeSend(String, payment: PlatformPaymentClass? = nil)
     /// The asset lock cannot be used yet: its transaction has not reached the
     /// queried node, or it needs a ChainLock proof and is not chain-locked
     /// yet. Produced today by `claimInvitation`. `payment` says when:
@@ -1551,6 +1616,8 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedSpendUnconfirmed(_, let payment),
              .shieldedNoRecordedAnchor(_, let payment), .shieldedMerkleWitnessUnavailable(_, let payment),
              .withdrawalAmountOutOfRange(_, let payment),
+             .assetLockRecipientUnknown(_, let payment), .assetLockConsumptionUnknown(_, let payment),
+             .assetLockAbandonedBeforeSend(_, let payment),
              .shieldedInsufficientBalance(_, let payment),
              .transactionBroadcastUnconfirmed(_, let payment),
              .masternodeWithdrawalUnconfirmed(_, let payment),
@@ -1636,6 +1703,8 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedIdentityCreateInputsConsumed(let m, _),
              .shieldedNoRecordedAnchor(let m, _), .shieldedMerkleWitnessUnavailable(let m, _),
              .withdrawalAmountOutOfRange(let m, _),
+             .assetLockRecipientUnknown(let m, _), .assetLockConsumptionUnknown(let m, _),
+             .assetLockAbandonedBeforeSend(let m, _),
              .shieldedInsufficientBalance(let m, _),
              .shieldedIdentityDebitPending(let m, _),
              .shieldedRecoveryCorrupted(let m, _), .shieldedRecoveryKeysRequired(let m, _),
@@ -1902,6 +1971,9 @@ public enum PlatformWalletError: LocalizedError {
             self = .shieldedMerkleWitnessUnavailable(detail, payment: payment)
         case .errorWithdrawalAmountOutOfRange:
             self = .withdrawalAmountOutOfRange(detail, payment: payment)
+        case .errorAssetLockRecipientUnknown: self = .assetLockRecipientUnknown(detail, payment: payment)
+        case .errorAssetLockConsumptionUnknown: self = .assetLockConsumptionUnknown(detail, payment: payment)
+        case .errorAssetLockAbandonedBeforeSend: self = .assetLockAbandonedBeforeSend(detail, payment: payment)
         case .errorShieldedInsufficientBalance: self = .shieldedInsufficientBalance(detail, payment: payment)
         case .errorTransactionBroadcastUnconfirmed:
             self = .transactionBroadcastUnconfirmed(detail, payment: payment)

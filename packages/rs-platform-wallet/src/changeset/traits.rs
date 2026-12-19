@@ -795,6 +795,7 @@ pub trait PlatformWalletPersistence: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
 
     #[test]
     fn should_do_nothing_for_a_platform_address_reset_by_default() {
@@ -841,19 +842,7 @@ mod tests {
     fn reissue_attestation_defaults_to_fail_closed() {
         struct BareMinimum;
         impl PlatformWalletPersistence for BareMinimum {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(store, flush, load);
         }
         assert!(!BareMinimum.store_transient_is_reissuable());
     }
@@ -862,26 +851,11 @@ mod tests {
     fn should_not_offer_the_atomic_step_unless_the_backend_attests_it() {
         struct BareMinimum;
         impl PlatformWalletPersistence for BareMinimum {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(store, flush, load);
         }
         assert!(!BareMinimum.offers_store_and_commit());
         let refused = BareMinimum.store_and_commit([0; 32], PlatformWalletChangeSet::default());
-        assert!(
-            matches!(&refused, Err(StoreAndCommitError::NotStaged(error)) if !error.is_transient()),
-            "{refused:?}"
-        );
+        std::assert_matches!(&refused, Err(StoreAndCommitError::NotStaged(error)) if !error.is_transient());
     }
 
     #[test]

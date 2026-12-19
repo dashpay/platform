@@ -6,6 +6,7 @@ pub(crate) use v0::test_fault_injection;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::types::batch_phase::BatchPhase;
 use crate::metrics::HistogramTiming;
 use crate::platform_types::block_proposal::BlockTransactions;
 use crate::platform_types::platform::Platform;
@@ -64,9 +65,9 @@ where
                 block_platform_state,
                 block_info,
                 transaction,
-                platform_version,
-                proposing_state_transitions,
+                BatchPhase::from_block(raw_state_transitions, proposing_state_transitions),
                 timer,
+                platform_version,
             ),
             1 => self.process_raw_state_transitions_v1(
                 raw_state_transitions,

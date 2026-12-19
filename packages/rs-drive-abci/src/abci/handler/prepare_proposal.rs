@@ -308,7 +308,7 @@ where
                 );
                 TxAction::Removed
             }
-            // The proposal ran out of time or sidecar space.
+            // The proposal reached its time, sidecar or rewind limit.
             StateTransitionExecutionResult::NotExecuted(..) => {
                 delayed_tx_count += 1;
                 TxAction::Delayed

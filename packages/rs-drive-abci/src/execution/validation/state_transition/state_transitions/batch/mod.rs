@@ -1,7 +1,12 @@
 use advanced_structure::v1::DocumentsBatchStateTransitionStructureValidationV1;
 use advanced_structure::v2::DocumentsBatchStateTransitionStructureValidationV2;
 pub(in crate::execution::validation::state_transition::state_transitions) mod action_validation;
-pub(in crate::execution::validation::state_transition) use action_validation::token::token_shielded_pool_common::verify_token_pool_bundle;
+pub(in crate::execution::validation::state_transition) use action_validation::token::token_shielded_pool_common::{
+    validate_token_pool_anchor_exists, verify_token_pool_bundle,
+};
+pub(in crate::execution) use action_validation::token::token_shielded_pool_common::charge_drive_operations;
+mod member;
+pub(in crate::execution) use member::{attach_group_digest, prepare_batch_action};
 mod advanced_structure;
 mod data_triggers;
 mod identity_contract_nonce;
@@ -131,12 +136,13 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
-        transform_batch_into_action(
+        transform_batch(
             self,
             TransitionForm::Legacy,
             platform,
             block_info,
             signer_identity,
+            None,
             validation_mode,
             execution_context,
             tx,
@@ -147,14 +153,13 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
 /// CheckTx and block execution charge each split shielded document payment before
 /// contract resolution. Legacy payments are charged on entry to per-document processing.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::execution::validation::state_transition) fn transform_batch_into_action<
-    C: CoreRPCLike,
->(
+pub(in crate::execution) fn transform_batch<C: CoreRPCLike>(
     batch: &BatchTransition,
     form: TransitionForm,
     platform: &PlatformRef<C>,
     block_info: &BlockInfo,
     signer_identity: Option<&PartialIdentity>,
+    opening_balances: Option<&BTreeMap<Identifier, Credits>>,
     validation_mode: ValidationMode,
     execution_context: &mut StateTransitionExecutionContext,
     tx: TransactionArg,
@@ -194,6 +199,7 @@ pub(in crate::execution::validation::state_transition) fn transform_batch_into_a
             block_info,
             signer_identity,
             form,
+            opening_balances,
             validation_mode.should_validate_batch_valid_against_state(),
             execution_context,
             tx,
@@ -254,16 +260,18 @@ impl BatchTransitionCheckTxStateValidatingTransformer for BatchTransition {
                 block_info,
                 signer_identity,
                 form,
+                None,
                 true,
                 execution_context,
                 tx,
             ),
-            _ => transform_batch_into_action(
+            _ => transform_batch(
                 self,
                 form,
                 platform,
                 block_info,
                 signer_identity,
+                None,
                 validation_mode,
                 execution_context,
                 tx,
@@ -284,7 +292,7 @@ impl StateTransitionBasicStructureValidationV0 for BatchTransition {
 
 /// Admission has the witnessed legacy batch. Execution supplies the original group
 /// digests because its copy of the batch no longer carries spend signatures.
-pub(in crate::execution::validation::state_transition) fn validate_batch_basic_structure(
+pub(in crate::execution) fn validate_batch_basic_structure(
     batch: &BatchTransition,
     input: Option<&ExecutionInput>,
     platform_version: &PlatformVersion,
@@ -479,9 +487,10 @@ impl StateTransitionStateValidation for BatchTransition {
 /// State validation for a block whose processor separates authorization from execution.
 /// A validator expecting a witnessed action cannot be used with a stripped batch.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::execution::validation::state_transition) fn validate_batch_state(
+pub(in crate::execution) fn validate_batch_state(
     batch: &BatchTransition,
-    input: &ExecutionInput,
+    form: TransitionForm,
+    indices: &[usize],
     authorization: &dyn StateTransitionAuthorization,
     action: Option<StateTransitionAction>,
     platform: &PlatformStateRef,
@@ -504,7 +513,8 @@ pub(in crate::execution::validation::state_transition) fn validate_batch_state(
     {
         1 => validate_state_v1(
             batch,
-            input,
+            form,
+            indices,
             authorization,
             action,
             platform,

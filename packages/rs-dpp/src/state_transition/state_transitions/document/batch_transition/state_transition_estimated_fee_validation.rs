@@ -5,6 +5,7 @@ use crate::consensus::ConsensusError;
 use crate::decision_proposal::{
     is_multiple_choice_proposal, multiple_choice_proposal_processing_fee,
 };
+use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
 use crate::fee::Credits;
 use crate::shielded::compute_shielded_verification_fee;
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -54,6 +55,45 @@ impl StateTransitionIdentityEstimatedFeeValidation for BatchTransition {
 }
 
 impl BatchTransition {
+    /// Processing for the declared witness, separate from the unscaled archive charge.
+    pub fn witness_processing_fee(
+        bytes: ArchiveBytes,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        bytes
+            .declared_witness_bytes
+            .checked_mul(platform_version.fee_version.batch_witness_byte_fee)
+            .ok_or(ProtocolError::Overflow("batch witness processing fee"))
+    }
+
+    /// Generation 2 of the signer floor. A single item keeps its sponsorship exemption.
+    /// For a longer batch the signer alone must fund a refusal, even if every item
+    /// requests sponsorship. The envelope lengths belong to the entire signed batch.
+    pub fn validate_batch_fee_floor_v2(
+        &self,
+        balance: Credits,
+        bytes: ArchiveBytes,
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        if self.transitions_len() <= 1 {
+            return if self.requests_gas_sponsorship() {
+                self.validate_estimated_principal_with_shielded_compute(balance, platform_version)
+            } else {
+                self.validate_estimated_fee_with_shielded_compute(balance, platform_version)
+            };
+        }
+        let processing = self
+            .calculate_min_required_fee(platform_version)?
+            .saturating_add(self.shielded_bundle_compute_fee(platform_version)?)
+            .saturating_add(Self::witness_processing_fee(bytes, platform_version)?);
+        let fees = self
+            .fees_raised_by_the_chosen_increase(processing)
+            .saturating_add(self.multiple_choice_proposal_fees(platform_version)?)
+            .saturating_add(platform_version.fee_version.batch_rewind_fee)
+            .saturating_add(archive_fee(bytes, platform_version)?);
+        self.validate_estimated_principal_and_fees(balance, fees)
+    }
+
     /// The flat processing fee of the multiple choice proposals the batch creates (protocol
     /// version 15): `multiple_choice_proposal_processing_fee` for each. A block adds it to the
     /// batch's processing fee after raising that by the user fee increase, so it is not raised

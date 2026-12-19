@@ -21,6 +21,37 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Mutex;
 
+pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
+
+impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignerRef")
+    }
+}
+
+#[async_trait]
+impl<'a, K, S> Signer<K> for SignerRef<'a, S>
+where
+    K: Send + Sync,
+    S: Signer<K> + ?Sized + Send + Sync,
+{
+    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.0.sign(key, data).await
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &K,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        self.0.sign_create_witness(key, data).await
+    }
+
+    fn can_sign_with(&self, key: &K) -> bool {
+        self.0.can_sign_with(key)
+    }
+}
+
 pub(super) fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
     ProtocolError::Generic(format!(
         "{SIGNER_KEY_UNAVAILABLE_PREFIX}Signing key {} is unavailable to signer",

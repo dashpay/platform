@@ -18,6 +18,31 @@ impl<C> Platform<C>
 where
     C: CoreRPCLike,
 {
+    /// Select the item estimator that resolves the payer as well as the fee.
+    /// Only generation 2 has the batch accounting contract (fixed fees included).
+    pub(super) fn estimate_batch_item(
+        &self,
+        event: &ExecutionEvent,
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<v2::SettledFees>, Error> {
+        match platform_version
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .validate_fees_of_event
+        {
+            2 => self.settle_fees_of_event_v2(event, block_info, transaction, platform_version),
+            version => Err(ExecutionError::UnknownVersionMismatch {
+                method: "estimate_batch_item".into(),
+                known_versions: vec![2],
+                received: version,
+            }
+            .into()),
+        }
+    }
+
     /// Validates the fees of a given `ExecutionEvent`.
     ///
     /// # Arguments

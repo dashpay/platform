@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 168;
+const VARIANT_COUNT: usize = 169;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -193,6 +193,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AssetLockConsumptionUnknown(_) => 165,
         E::AssetLockIdentityNotLoaded { .. } => 166,
         E::PendingBatchStoreUnavailable => 167,
+        E::PendingOperationStore(_) => 168,
     }
 }
 
@@ -221,6 +222,7 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::WalletRemovedBeforeSend(s()), NotSent),
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
         (E::P2pqkhAddressStorageUnsupported, NotSent),
+        (E::PendingOperationStore(s()), NotSent),
         (
             E::IdentityUpdateKeysAlreadyHeld {
                 identity_id: Identifier::default(),

@@ -22,8 +22,8 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::v0_metho
 use dpp::state_transition::StateTransition;
 use tracing::warn;
 
-use super::super::document::SignerRef;
 use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
+use super::super::signing_key::SignerRef;
 use super::attached::replaced_store_error;
 use super::pending::{is_pool_deposit, PendingBatch, PendingBatchState, PendingBatchStore};
 use crate::error::PlatformWalletError;
@@ -231,7 +231,7 @@ impl IdentityWallet {
         }
         // A store the wallet's batches moved away from keeps no new one: refused before
         // anything is signed.
-        if self.attached_batch_store.is_replaced(store) {
+        if self.operations.attached_batch_store.is_replaced(store) {
             return Err(replaced_store_error().into());
         }
         // A batch kept before a restart still holds its nonces: none is handed out again.
@@ -240,7 +240,7 @@ impl IdentityWallet {
         let key = self
             .select_batch_signing_key(identity_id, &items, signer)
             .await?;
-        let balance = IdentityBalance::fetch(&self.sdk, *identity_id)
+        let balance = IdentityBalance::fetch(&self.core.sdk, *identity_id)
             .await
             .map_err(PlatformWalletError::Sdk)?
             .ok_or(PlatformWalletError::IdentityBalanceUnavailable(
@@ -258,7 +258,12 @@ impl IdentityWallet {
             builder = builder.with_item(item);
         }
         let intent = builder
-            .build(&self.sdk, &key, &SignerRef(signer), options.bundle_signer)
+            .build(
+                &self.core.sdk,
+                &key,
+                &SignerRef(signer),
+                options.bundle_signer,
+            )
             .await
             .map_err(|error| WalletBatchError::Batch {
                 error,
@@ -268,9 +273,12 @@ impl IdentityWallet {
         // Kept, with its pool deposits in the same write, before anything is sent. Its nonces
         // are pinned as a batch restored after a restart would be, so a record that cannot be
         // written stops the batch here, unsent, and returns it with its nonces held.
-        let record = PendingBatch::of_intent(self.wallet_id, *identity_id, &intent)?;
-        self.sdk
-            .pin_persisted_batch_nonces(record.intent_id, *identity_id, &record.nonce_ranges());
+        let record = PendingBatch::of_intent(*self.wallet_id(), *identity_id, &intent)?;
+        self.core.sdk.pin_persisted_batch_nonces(
+            record.intent_id,
+            *identity_id,
+            &record.nonce_ranges(),
+        );
         let signed: Vec<_> = intent
             .attempts()
             .iter()
@@ -335,9 +343,11 @@ impl IdentityWallet {
         identity_id: &Identifier,
         store: &dyn PendingBatchStore,
     ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
-        let batches = store.pending_batches(self.wallet_id, *identity_id).await?;
+        let batches = store
+            .pending_batches(*self.wallet_id(), *identity_id)
+            .await?;
         for batch in batches.iter().filter(|batch| !batch.is_resolved()) {
-            self.sdk.pin_persisted_batch_nonces(
+            self.core.sdk.pin_persisted_batch_nonces(
                 batch.intent_id,
                 batch.identity_id,
                 &batch.nonce_ranges(),
@@ -372,11 +382,13 @@ impl IdentityWallet {
             return Ok(batch);
         }
         let ranges = batch.nonce_ranges();
-        self.sdk
+        self.core
+            .sdk
             .pin_persisted_batch_nonces(batch.intent_id, batch.identity_id, &ranges);
         let mut lookup_failure = None;
         for attempt in batch.attempts.clone() {
             match self
+                .core
                 .sdk
                 .state_transition_status_by_hash(attempt.id, None)
                 .await
@@ -410,6 +422,7 @@ impl IdentityWallet {
             _ => None,
         };
         let resolution = self
+            .core
             .sdk
             .reconcile_persisted_batch_nonces(
                 batch.intent_id,
@@ -447,7 +460,11 @@ impl IdentityWallet {
         record: &PendingBatch,
         transitions: Option<&[&StateTransition]>,
     ) -> Result<(), PlatformWalletError> {
-        let _admitted = self.attached_batch_store.admit(store, record).await?;
+        let _admitted = self
+            .operations
+            .attached_batch_store
+            .admit(store, record)
+            .await?;
         match transitions {
             Some(transitions) => store.store_signed_batch(record, transitions).await,
             None => store.store_pending_batch(record).await,
@@ -464,15 +481,15 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey>,
     {
         let identity = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)?
                 .identity_manager
-                .wallet_identity(&self.wallet_id, identity_id)
+                .wallet_identity(self.wallet_id(), identity_id)
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
         let requirement = BatchKeyRequirement::of(items);
-        let stopped = self.sdk.stopped_key_types();
+        let stopped = self.core.sdk.stopped_key_types();
         batch_signing_key(
             &identity,
             signer,
@@ -703,7 +720,7 @@ impl WalletBatch<'_> {
             // A resolved record leaves the store, and its pin the SDK, only once its nonces
             // are settled: until then the stored record still holds them.
             reconciled.map_err(wallet_error)?;
-            self.wallet.sdk.unpin_persisted_batch_nonces(
+            self.wallet.core.sdk.unpin_persisted_batch_nonces(
                 self.record.intent_id,
                 self.record.identity_id,
                 self.record.nonces.iter().map(|range| range.contract_id),
