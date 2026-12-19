@@ -1,11 +1,11 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::{transform_batch_into_action, validate_batch_basic_structure, validate_batch_state};
+use crate::execution::validation::state_transition::batch::{prepare_batch_action, transform_batch, validate_batch_basic_structure, validate_batch_state};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, ProofOfPossessionMessage, StateTransitionAuthorization, TransitionForm,
+    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionMessage, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
 use crate::execution::validation::state_transition::identity_create::StateTransitionActionTransformerForIdentityCreateTransitionV0;
@@ -71,7 +71,7 @@ pub(in crate::execution::validation::state_transition) mod address_witness_and_p
 #[cfg(test)]
 pub(in crate::execution::validation::state_transition) mod shielded_tests;
 #[cfg(test)]
-pub(in crate::execution::validation::state_transition) mod tests;
+pub(in crate::execution) mod tests;
 
 /// Processes a state transition in the legacy form, which carries its witness: the transition
 /// itself is the input of the authorization step, and its copy without the witness the input
@@ -99,33 +99,25 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
     )
 }
 
-/// The checks of generation 0, in its order, over a state transition without its witness.
-///
-/// Execution reads only `execution_input`. Where generation 0 verified a signature the
-/// transition carries, execution reads what it is checked against, charges for checking it
-/// and asks `authorization` to verify it, which answers valid or a refusal without a fee. So
-/// every result, fee and refusal is generation 0's for a transition in the legacy form, and
-/// nothing execution reaches depends on the witness: the identity signature (generation 3 of
-/// the identity-signed check), the asset lock signature of an identity create, an identity
-/// top up and an address funding from asset lock (generation 1 of their transforms), the
-/// witnesses of the address inputs, charged by their declarations (generation 2 of the address
-/// witness check), the proofs of possession of the keys an identity create, an identity
-/// update and an identity create from addresses adds (generations 3, 2 and 2 of their advanced
-/// structure validation), and the shielded bundles and proofs of possession of an identity
-/// created from the shielded pool. Legacy shields from asset locks and identities pay a
-/// penalty for a failed bundle in the transform. Split forms refuse a failed bundle without
-/// a fee, in the asset lock transform after the funding checks or here before the identity
-/// transform can charge for a nullifier. A legacy batch verifies each bundle at the end of
-/// its member's state validation. A split batch verifies them together after the unpaid
-/// pre-checks, before any paid outcome can be produced.
-pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
-    platform: &'a PlatformRef<C>,
+/// State and metering shared by block execution and split admission. Only unpaid
+/// refusals are possible before this point.
+#[derive(Clone)]
+pub(in crate::execution::validation::state_transition) struct PreExecution {
+    pub(in crate::execution::validation::state_transition) maybe_identity: Option<PartialIdentity>,
+    pub(in crate::execution::validation::state_transition) remaining_address_balances:
+        Option<BTreeMap<PlatformAddress, (AddressNonce, Credits)>>,
+    pub(in crate::execution::validation::state_transition) state_transition_execution_context:
+        StateTransitionExecutionContext,
+}
+
+pub(in crate::execution::validation::state_transition) fn validate_before_proofs<C: CoreRPCLike>(
+    platform: &PlatformRef<C>,
     block_info: &BlockInfo,
     execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
-) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
+) -> Result<ConsensusValidationResult<PreExecution>, Error> {
     let state_transition = execution_input.state_transition();
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
@@ -139,7 +131,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         let result = state_transition.validate_is_allowed(platform_version)?;
 
         if !result.is_valid() {
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
 
@@ -168,7 +160,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             // An unauthorized transition, or one whose identity or key is missing, is refused
             // without a fee: it is most likely not from the identity. Proposers remove it from
             // the block and validators reject a block that holds it.
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
         Some(result.into_data()?)
     } else {
@@ -205,7 +197,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         platform_version,
     )?;
     if !result.is_valid() {
-        return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
     }
 
     if state_transition.has_address_witness_validation(platform_version)? {
@@ -221,28 +213,27 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         )?;
         if !result.is_valid() {
             // Invalid witnesses are refused without a fee
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
 
-    let remaining_address_balances = if state_transition
-        .has_addresses_balances_and_nonces_validation()
-    {
-        // Every input address has enough balance and bumps its nonce
-        let result = state_transition.validate_address_balances_and_nonces(
-            platform.drive,
-            &mut state_transition_execution_context,
-            transaction,
-            platform_version,
-        )?;
-        if !result.is_valid() {
-            // A replayed input or an input short of balance is refused without a fee
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
-        }
-        Some(result.into_data()?)
-    } else {
-        None
-    };
+    let remaining_address_balances =
+        if state_transition.has_addresses_balances_and_nonces_validation() {
+            // Every input address has enough balance and bumps its nonce
+            let result = state_transition.validate_address_balances_and_nonces(
+                platform.drive,
+                &mut state_transition_execution_context,
+                transaction,
+                platform_version,
+            )?;
+            if !result.is_valid() {
+                // A replayed input or an input short of balance is refused without a fee
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+            }
+            Some(result.into_data()?)
+        } else {
+            None
+        };
 
     if state_transition.has_identity_nonce_validation(platform_version)? {
         let result = state_transition.validate_identity_nonces(
@@ -255,7 +246,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
         if !result.is_valid() {
             // A wrong nonce is refused without a fee, most likely a replay
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
 
@@ -269,11 +260,9 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         };
 
         if !consensus_result.is_valid() {
-            return Ok(
-                ConsensusValidationResult::<ExecutionEvent>::new_with_errors(
-                    consensus_result.errors,
-                ),
-            );
+            return Ok(ConsensusValidationResult::new_with_errors(
+                consensus_result.errors,
+            ));
         }
     }
 
@@ -285,11 +274,14 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             .ok_or(ProtocolError::CorruptedCodeExecution(
                 "identity must be known to validate the balance".to_string(),
             ))?;
-        let result = state_transition
-            .validate_identity_minimum_balance_pre_check(identity, platform_version)?;
+        let result = state_transition.validate_identity_minimum_balance_pre_check(
+            identity,
+            execution_input.identity_archive_bytes(identity)?,
+            platform_version,
+        )?;
 
         if !result.is_valid() {
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
 
@@ -305,7 +297,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             .validate_addresses_minimum_balance_pre_check(address_balances, platform_version)?;
 
         if !result.is_valid() {
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
 
@@ -320,7 +312,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         )?;
 
         if !result.is_valid() {
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
 
@@ -332,9 +324,61 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             platform_version,
         )?;
         if !result.is_valid() {
-            return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
         }
     }
+
+    Ok(ConsensusValidationResult::new_with_data(PreExecution {
+        maybe_identity,
+        remaining_address_balances,
+        state_transition_execution_context,
+    }))
+}
+
+/// The checks of generation 0, in its order, over a state transition without its witness.
+///
+/// Execution reads only `execution_input`. Where generation 0 verified a signature the
+/// transition carries, execution reads what it is checked against, charges for checking it
+/// and asks `authorization` to verify it, which answers valid or a refusal without a fee. So
+/// every result, fee and refusal is generation 0's for a transition in the legacy form, and
+/// nothing execution reaches depends on the witness: the identity signature (generation 3 of
+/// the identity-signed check), the asset lock signature of an identity create, an identity
+/// top up and an address funding from asset lock (generation 1 of their transforms), the
+/// witnesses of the address inputs, charged by their declarations (generation 2 of the address
+/// witness check), the proofs of possession of the keys an identity create, an identity
+/// update and an identity create from addresses adds (generations 3, 2 and 2 of their advanced
+/// structure validation), and the shielded bundles and proofs of possession of an identity
+/// created from the shielded pool. Legacy shields from asset locks and identities pay a
+/// penalty for a failed bundle in the transform. Split forms refuse a failed bundle without
+/// a fee, in the asset lock transform after the funding checks or here before the identity
+/// transform can charge for a nullifier. A legacy batch verifies each bundle at the end of
+/// its member's state validation. A split batch verifies them together after the unpaid
+/// pre-checks, before any paid outcome can be produced.
+pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
+    platform: &'a PlatformRef<C>,
+    block_info: &BlockInfo,
+    execution_input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
+    let state_transition = execution_input.state_transition();
+    let checked = validate_before_proofs(
+        platform,
+        block_info,
+        execution_input,
+        authorization,
+        transaction,
+        platform_version,
+    )?;
+    if !checked.is_valid() {
+        return Ok(ConsensusValidationResult::new_with_errors(checked.errors));
+    }
+    let PreExecution {
+        maybe_identity,
+        remaining_address_balances,
+        mut state_transition_execution_context,
+    } = checked.into_data()?;
 
     // A split identity signature commits to the proof hash but not the bundle
     // signatures. Authorize the bundle before the transform can charge for a spent nullifier.
@@ -392,6 +436,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             block_info,
             &remaining_address_balances,
             maybe_identity.as_ref(),
+            ValidationMode::Validator,
             &mut state_transition_execution_context,
             transaction,
         )?;
@@ -437,9 +482,12 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
     // An identity top up validates no state and returns the action that tops up
     let result = if let StateTransition::Batch(batch) = state_transition {
+        let mut action = action;
+        let positions = prepare_batch_action(batch, execution_input, action.as_mut())?;
         validate_batch_state(
             batch,
-            execution_input,
+            execution_input.form(),
+            &positions,
             authorization,
             action,
             &platform.into(),
@@ -467,6 +515,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             block_info,
             &remaining_address_balances,
             maybe_identity.as_ref(),
+            ValidationMode::Validator,
             &mut state_transition_execution_context,
             transaction,
         )?
@@ -486,9 +535,9 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 /// The identity-signed check of `state_transition`, requesting of the identity what each kind
 /// needs, as `validate_identity_signed_state_transition` requests it, with the signature
 /// verified by `authorization`.
-fn validate_identity_signed_state_transition(
+pub(in crate::execution::validation::state_transition) fn validate_identity_signed_state_transition(
     state_transition: &StateTransition,
-    authorization: &dyn StateTransitionAuthorization,
+    authorization: &dyn IdentitySignatureAuthorization,
     drive: &Drive,
     transaction: TransactionArg,
     execution_context: &mut StateTransitionExecutionContext,
@@ -574,7 +623,7 @@ fn possession_message<'a>(
 /// The advanced structure validation of `state_transition` without state, with the proofs of
 /// possession of the keys an identity update adds verified by `authorization`. Every other kind
 /// is validated as generation 0 validates it.
-fn validate_advanced_structure(
+pub(in crate::execution::validation::state_transition) fn validate_advanced_structure(
     execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     identity: &PartialIdentity,
@@ -604,7 +653,7 @@ fn validate_advanced_structure(
 /// addresses adds verified by `authorization`. Every other kind is validated as generation 0
 /// validates it.
 #[allow(clippy::too_many_arguments)]
-fn validate_advanced_structure_from_state(
+pub(in crate::execution::validation::state_transition) fn validate_advanced_structure_from_state(
     execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     block_info: &BlockInfo,
@@ -654,15 +703,17 @@ fn validate_advanced_structure_from_state(
 
 /// Transforms the execution input into an action. The transforms use `authorization` for
 /// asset lock signatures, bundles funded by asset locks and legacy identity-funded bundles.
-/// The caller must authorize split identity-funded bundles before this step.
+/// Block execution authorizes split identity-funded bundles before this
+/// step. Admission can first refuse a spent nullifier without a charge.
 #[allow(clippy::too_many_arguments)]
-fn transform_into_action<C: CoreRPCLike>(
+pub(in crate::execution::validation::state_transition) fn transform_into_action<C: CoreRPCLike>(
     execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     platform: &PlatformRef<C>,
     block_info: &BlockInfo,
     remaining_address_balances: &Option<BTreeMap<PlatformAddress, (AddressNonce, Credits)>>,
     signer_identity: Option<&PartialIdentity>,
+    validation_mode: ValidationMode,
     execution_context: &mut StateTransitionExecutionContext,
     transaction: TransactionArg,
 ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
@@ -673,7 +724,7 @@ fn transform_into_action<C: CoreRPCLike>(
                 platform,
                 execution_input.asset_lock_signing_message()?,
                 authorization,
-                ValidationMode::Validator,
+                validation_mode,
                 execution_context,
                 transaction,
             ),
@@ -682,7 +733,7 @@ fn transform_into_action<C: CoreRPCLike>(
                 platform,
                 execution_input.asset_lock_signing_message()?,
                 authorization,
-                ValidationMode::Validator,
+                validation_mode,
                 execution_context,
                 transaction,
             ),
@@ -697,7 +748,7 @@ fn transform_into_action<C: CoreRPCLike>(
                 execution_input.asset_lock_signing_message()?,
                 remaining_address_balances.clone(),
                 authorization,
-                ValidationMode::Validator,
+                validation_mode,
                 execution_context,
                 transaction,
             )
@@ -708,7 +759,7 @@ fn transform_into_action<C: CoreRPCLike>(
                 authorization,
             },
             platform,
-            ValidationMode::Validator,
+            validation_mode,
             execution_context,
             None,
             transaction,
@@ -724,13 +775,14 @@ fn transform_into_action<C: CoreRPCLike>(
             None,
             transaction,
         ),
-        StateTransition::Batch(batch) => transform_batch_into_action(
+        StateTransition::Batch(batch) => transform_batch(
             batch,
             execution_input.form(),
             platform,
             block_info,
             signer_identity,
-            ValidationMode::Validator,
+            None,
+            validation_mode,
             execution_context,
             transaction,
         ),
@@ -739,7 +791,7 @@ fn transform_into_action<C: CoreRPCLike>(
             block_info,
             remaining_address_balances,
             signer_identity,
-            ValidationMode::Validator,
+            validation_mode,
             execution_context,
             transaction,
         ),

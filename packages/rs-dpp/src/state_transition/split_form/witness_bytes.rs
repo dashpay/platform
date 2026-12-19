@@ -180,7 +180,7 @@ mod tests {
         json_convertible_tests as double, TokenShieldedTransferWithShieldedFeeTransition,
     };
     use crate::state_transition::{StateTransition, StateTransitionWitnessSigned};
-    use crate::version::mocks::v11_test::TEST_PLATFORM_V11;
+    use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
     use dashcore::blockdata::script::ScriptBuf;
     use platform_value::Bytes32;
     use strum::IntoEnumIterator;
@@ -190,7 +190,7 @@ mod tests {
 
     fn decode(raw: &RawStateTransition, key: Option<KeyType>) -> SplitStateTransitionV0 {
         let DecodedStateTransition::Split(SplitStateTransition::V0(split)) =
-            raw.decode(key, &TEST_PLATFORM_V11).unwrap()
+            raw.decode(key, &TEST_PLATFORM_V8).unwrap()
         else {
             panic!("expected split form")
         };
@@ -201,15 +201,15 @@ mod tests {
     // signature bytes and signer positions but must leave the same bill.
     #[track_caller]
     fn lengths(st: StateTransition, key: Option<KeyType>) -> (u64, u64) {
-        let mut raw = RawStateTransition::split(&st, key, &TEST_PLATFORM_V11).unwrap();
+        let mut raw = RawStateTransition::split(&st, key, &TEST_PLATFORM_V8).unwrap();
         let full = decode(&raw, key);
-        let declared = full.declared_witness_bytes(&TEST_PLATFORM_V11).unwrap();
+        let declared = full.declared_witness_bytes(&TEST_PLATFORM_V8).unwrap();
         assert_eq!(declared.has_identity_key_slot, key.is_some());
         let actual = raw.witness.take().unwrap().len() as u64;
         let pruned = decode(&raw, key);
         assert!(!pruned.witness_present);
         assert_eq!(
-            pruned.declared_witness_bytes(&TEST_PLATFORM_V11).unwrap(),
+            pruned.declared_witness_bytes(&TEST_PLATFORM_V8).unwrap(),
             declared
         );
         (actual, declared.total(key).unwrap())
@@ -266,15 +266,15 @@ mod tests {
     fn should_only_pin_identity_entry_length_after_key_resolution() {
         let mut st: StateTransition = update::fixture().into();
         st.set_signature(vec![1; 7856].into());
-        let raw = RawStateTransition::split(&st, None, &TEST_PLATFORM_V11).unwrap();
+        let raw = RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).unwrap();
         let unresolved = decode(&raw, None);
         let declared = unresolved
-            .declared_witness_bytes(&TEST_PLATFORM_V11)
+            .declared_witness_bytes(&TEST_PLATFORM_V8)
             .unwrap();
         let real = Some(KeyType::ECDSA_SECP256K1);
         assert_eq!(declared.total(real).unwrap(), 66);
         assert_eq!(raw.witness.as_ref().unwrap().len(), 7859);
-        assert!(raw.decode(real, &TEST_PLATFORM_V11).is_err());
+        assert!(raw.decode(real, &TEST_PLATFORM_V8).is_err());
         assert!(matches!(
             declared.total(None),
             Err(ProtocolError::CorruptedCodeExecution(_))
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn should_reject_inconsistent_slots() {
         let raw =
-            RawStateTransition::split(&update::fixture().into(), None, &TEST_PLATFORM_V11).unwrap();
+            RawStateTransition::split(&update::fixture().into(), None, &TEST_PLATFORM_V8).unwrap();
         let mut split = decode(&raw, None);
         for slot in [
             SlotDeclaration::IdentityKey { signing_key_id: 1 },
@@ -312,7 +312,7 @@ mod tests {
         ] {
             split.slots.push(slot);
             assert!(matches!(
-                split.declared_witness_bytes(&TEST_PLATFORM_V11),
+                split.declared_witness_bytes(&TEST_PLATFORM_V8),
                 Err(ProtocolError::CorruptedCodeExecution(_))
             ));
             split.slots.pop();
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn should_price_the_declared_witness_bound_even_when_it_exceeds_the_sidecar() {
-        let version = &TEST_PLATFORM_V11;
+        let version = &TEST_PLATFORM_V8;
         let inputs = version.dpp.state_transitions.max_address_inputs;
         assert_eq!(inputs, 16);
         let (actual, declared) = lengths(p2sh(1, script(1, 1, &[33]), inputs as u8), None);

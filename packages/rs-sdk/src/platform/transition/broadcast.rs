@@ -1,8 +1,10 @@
-use super::batch::VerifiedWait;
+use super::batch::VerifiedTransactionReceipt;
 use super::broadcast_request::BroadcastRequestForStateTransition;
 use super::broadcast_request::{checked_broadcast_request, TransitionSubmission};
 use super::put_settings::PutSettings;
-use crate::error::StateTransitionBroadcastError;
+use crate::error::{StateTransitionBroadcastError, WaitRefusal};
+#[cfg(feature = "mocks")]
+use crate::mock::MockDashPlatformSdk;
 use crate::platform::ProtocolRequirement;
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
 use crate::sync::retry;
@@ -20,6 +22,9 @@ use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransition
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee::{
+    AffectedState, ExecutionProved,
+};
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
 };
@@ -39,25 +44,97 @@ use rs_dapi_client::AddressList;
 use rs_dapi_client::CanRetry;
 use rs_dapi_client::DapiClientError;
 use rs_dapi_client::ExecutionError;
-use rs_dapi_client::ExecutionResult;
 use rs_dapi_client::WrapToExecutionResult;
 use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, RequestSettings};
+use rs_dapi_client::{ExecutionResponse, ExecutionResult};
 use std::future::Future;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use tracing::{debug, trace, warn};
 
-pub(super) fn use_batch_wait_v1(
-    transition: &StateTransition,
-    platform_version: &PlatformVersion,
-) -> bool {
-    matches!(transition, StateTransition::Batch(_))
-        && platform_version
-            .drive
-            .methods
-            .prove
-            .prove_batch_state_transition
-            .is_some()
+/// Pin the wire version once so a concurrent protocol upgrade cannot change
+/// how a response is interpreted after submission.
+#[derive(Clone, Copy)]
+pub(super) struct WaitPolicy {
+    require: StateTransitionProofGuarantee,
+    v1: bool,
+}
+
+impl WaitPolicy {
+    fn new(
+        require: StateTransitionProofGuarantee,
+        request_receipt: bool,
+        platform_version: &PlatformVersion,
+    ) -> Self {
+        let v1 = request_receipt
+            && platform_version
+                .drive
+                .methods
+                .prove
+                .prove_batch_state_transition
+                .is_some();
+        Self { require, v1 }
+    }
+
+    fn for_transition(
+        transition: &StateTransition,
+        require: StateTransitionProofGuarantee,
+        platform_version: &PlatformVersion,
+    ) -> Self {
+        Self::new(
+            require,
+            Drive::state_transition_may_have_merged_proof(transition),
+            platform_version,
+        )
+    }
+
+    /// Batch intents track inclusion even for a single item.
+    pub(super) fn for_intent(platform_version: &PlatformVersion) -> Self {
+        Self::new(AffectedState, true, platform_version)
+    }
+}
+
+/// Everything one verified wait established about a state transition.
+#[derive(Debug, PartialEq)]
+pub struct StateTransitionWaitResult {
+    /// The verified result, guarantee and owner balance.
+    pub outcome: StateTransitionProofOutcome,
+    /// The block whose state the proof authenticates.
+    pub metadata: ResponseMetadata,
+    /// Verified inclusion and ABCI code at the transaction's own block.
+    pub receipt: Option<VerifiedTransactionReceipt>,
+}
+
+impl StateTransitionWaitResult {
+    /// Execution can be established independently of the state proof's guarantee.
+    pub fn is_execution_proved(&self) -> bool {
+        self.outcome.is_execution_proved() || self.receipt.is_some_and(|r| r.code == 0)
+    }
+
+    pub fn require_execution_proved(self) -> Result<Self, Error> {
+        if self.is_execution_proved() {
+            Ok(self)
+        } else {
+            Err(Error::ExecutionNotProved(format!(
+                "received a verified {} snapshot without execution evidence. Use wait_for_affected_state in Rust or waitForAffectedState in JavaScript for a height-pinned snapshot",
+                self.outcome.result()
+            )))
+        }
+    }
+
+    /// Extract the typed payload, discarding the other evidence.
+    pub fn into_result<T: TryFrom<StateTransitionProofResult>>(self) -> Result<T, Error> {
+        convert_proof_result(self.outcome.into_result())
+    }
+
+    fn into_result_with_metadata<T: TryFrom<StateTransitionProofResult>>(
+        self,
+    ) -> Result<(T, ResponseMetadata), Error> {
+        Ok((
+            convert_proof_result(self.outcome.into_result())?,
+            self.metadata,
+        ))
+    }
 }
 
 const DPNS_REGISTRATION_BROADCAST_RETRIES: usize = 2;
@@ -175,9 +252,26 @@ pub fn transition_protocol_requirement(
 #[async_trait::async_trait]
 pub trait BroadcastStateTransition {
     async fn broadcast(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error>;
+
+    /// Wait for a legacy-form submission with the weakest acceptable guarantee.
+    async fn wait_for_outcome(
+        &self,
+        sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+    ) -> Result<StateTransitionWaitResult, Error>;
+
+    /// Submit once and verify the result against the exact bytes sent.
+    async fn broadcast_and_wait_for_outcome(
+        &self,
+        sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+    ) -> Result<StateTransitionWaitResult, Error>;
+
     /// Waits for the result of a transition sent in the legacy form and verifies its proof STRICTLY:
-    /// succeeds only when the proof establishes that this specific
-    /// transition executed. For the transition families whose proofs can
+    /// succeeds when the state proof or a verified success receipt establishes
+    /// that this specific transition executed. For the transition families whose proofs can
     /// only authenticate the affected state (balance top-ups, credit
     /// transfers and withdrawals, address funds movements, shields,
     /// no-history token operations, key limits updates, contract updates,
@@ -190,7 +284,12 @@ pub trait BroadcastStateTransition {
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<T, Error>;
+    ) -> Result<T, Error> {
+        self.wait_for_outcome(sdk, ExecutionProved, settings)
+            .await?
+            .into_result()
+    }
+
     /// Like [`wait_for_response`](Self::wait_for_response), but also
     /// returns the quorum-authenticated response metadata.
     /// `metadata.height` is the committed block the proof attests —
@@ -201,7 +300,12 @@ pub trait BroadcastStateTransition {
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error>;
+    ) -> Result<(T, ResponseMetadata), Error> {
+        self.wait_for_outcome(sdk, ExecutionProved, settings)
+            .await?
+            .into_result_with_metadata()
+    }
+
     /// Waits for the result of a transition sent in the legacy form, accepting proofs that only
     /// authenticate the state the transition affects (keys derived from the
     /// transition, values as of the proof's block). The result is a
@@ -212,23 +316,41 @@ pub trait BroadcastStateTransition {
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<T, Error>;
+    ) -> Result<T, Error> {
+        self.wait_for_outcome(sdk, AffectedState, settings)
+            .await?
+            .into_result()
+    }
+
     /// Like [`wait_for_affected_state`](Self::wait_for_affected_state), but
     /// also returns the quorum-authenticated response metadata (see
     /// [`wait_for_response_with_metadata`](Self::wait_for_response_with_metadata)
     /// for why callers persisting balances need `metadata.height`).
-    async fn wait_for_affected_state_with_metadata<T: TryFrom<StateTransitionProofResult> + Send>(
+    async fn wait_for_affected_state_with_metadata<
+        T: TryFrom<StateTransitionProofResult> + Send,
+    >(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error>;
+    ) -> Result<(T, ResponseMetadata), Error> {
+        self.wait_for_outcome(sdk, AffectedState, settings)
+            .await?
+            .into_result_with_metadata()
+    }
+
     /// Broadcasts and then waits STRICTLY (see
     /// [`wait_for_response`](Self::wait_for_response)).
     async fn broadcast_and_wait<T: TryFrom<StateTransitionProofResult> + Send>(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<T, Error>;
+    ) -> Result<T, Error> {
+        self.broadcast_and_wait_for_outcome(sdk, ExecutionProved, settings)
+            .await?
+            .into_result()
+            .map_err(Error::into_unconfirmed)
+    }
+
     /// Like [`broadcast_and_wait`](Self::broadcast_and_wait), but also
     /// returns the quorum-authenticated response metadata (see
     /// [`wait_for_response_with_metadata`](Self::wait_for_response_with_metadata)).
@@ -236,14 +358,28 @@ pub trait BroadcastStateTransition {
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error>;
+    ) -> Result<(T, ResponseMetadata), Error> {
+        self.broadcast_and_wait_for_outcome(sdk, ExecutionProved, settings)
+            .await?
+            .into_result_with_metadata()
+            .map_err(Error::into_unconfirmed)
+    }
+
     /// Broadcasts and then waits, accepting affected-state snapshots (see
     /// [`wait_for_affected_state`](Self::wait_for_affected_state)).
-    async fn broadcast_and_wait_for_affected_state<T: TryFrom<StateTransitionProofResult> + Send>(
+    async fn broadcast_and_wait_for_affected_state<
+        T: TryFrom<StateTransitionProofResult> + Send,
+    >(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<T, Error>;
+    ) -> Result<T, Error> {
+        self.broadcast_and_wait_for_outcome(sdk, AffectedState, settings)
+            .await?
+            .into_result()
+            .map_err(Error::into_unconfirmed)
+    }
+
     /// Like [`broadcast_and_wait_for_affected_state`](Self::broadcast_and_wait_for_affected_state),
     /// but also returns the quorum-authenticated response metadata.
     async fn broadcast_and_wait_for_affected_state_with_metadata<
@@ -252,7 +388,12 @@ pub trait BroadcastStateTransition {
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error>;
+    ) -> Result<(T, ResponseMetadata), Error> {
+        self.broadcast_and_wait_for_outcome(sdk, AffectedState, settings)
+            .await?
+            .into_result_with_metadata()
+            .map_err(Error::into_unconfirmed)
+    }
 }
 
 #[async_trait::async_trait]
@@ -262,108 +403,41 @@ impl BroadcastStateTransition for StateTransition {
         result
     }
 
-    async fn wait_for_response<T: TryFrom<StateTransitionProofResult> + Send>(
+    async fn wait_for_outcome(
         &self,
         sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
-    ) -> Result<T, Error> {
-        self.wait_for_response_with_metadata::<T>(sdk, settings)
-            .await
-            .map(|(result, _metadata)| result)
-    }
-
-    async fn wait_for_response_with_metadata<T: TryFrom<StateTransitionProofResult> + Send>(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error> {
+    ) -> Result<StateTransitionWaitResult, Error> {
         TransitionSubmission::for_legacy_wait(self)?
-            .wait_for_execution(sdk, settings)
+            .wait_for_outcome(sdk, require, settings)
             .await
     }
 
-    async fn wait_for_affected_state<T: TryFrom<StateTransitionProofResult> + Send>(
+    async fn broadcast_and_wait_for_outcome(
         &self,
         sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
-    ) -> Result<T, Error> {
-        self.wait_for_affected_state_with_metadata::<T>(sdk, settings)
+    ) -> Result<StateTransitionWaitResult, Error> {
+        let (submission, broadcast) = TransitionSubmission::submit(self, sdk, settings).await?;
+        check_broadcast_for_wait(broadcast)?;
+        let policy = WaitPolicy::for_transition(self, require, sdk.version());
+        submission
+            .wait_verified(sdk, settings, policy)
             .await
-            .map(|(result, _metadata)| result)
-    }
-
-    async fn wait_for_affected_state_with_metadata<
-        T: TryFrom<StateTransitionProofResult> + Send,
-    >(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error> {
-        TransitionSubmission::for_legacy_wait(self)?
-            .wait_for_affected_state(sdk, settings)
-            .await
-    }
-
-    async fn broadcast_and_wait_for_affected_state<
-        T: TryFrom<StateTransitionProofResult> + Send,
-    >(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-    ) -> Result<T, Error> {
-        self.broadcast_and_wait_for_affected_state_with_metadata::<T>(sdk, settings)
-            .await
-            .map(|(result, _metadata)| result)
-    }
-
-    async fn broadcast_and_wait_for_affected_state_with_metadata<
-        T: TryFrom<StateTransitionProofResult> + Send,
-    >(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error> {
-        trace!(state_transition = %self.name(), "broadcast_and_wait_for_affected_state: start");
-        let result = async {
-            let (submission, broadcast) = TransitionSubmission::submit(self, sdk, settings).await?;
-            wait_after_broadcast(broadcast, submission.wait_for_affected_state(sdk, settings)).await
-        }
-        .await;
-        match &result {
-            Ok(_) => trace!("broadcast_and_wait_for_affected_state: complete success"),
-            Err(e) => warn!(error = ?e, "broadcast_and_wait_for_affected_state: failed"),
-        }
-        result
-    }
-
-    async fn broadcast_and_wait<T: TryFrom<StateTransitionProofResult> + Send>(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-    ) -> Result<T, Error> {
-        self.broadcast_and_wait_with_metadata::<T>(sdk, settings)
-            .await
-            .map(|(result, _metadata)| result)
-    }
-
-    async fn broadcast_and_wait_with_metadata<T: TryFrom<StateTransitionProofResult> + Send>(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-    ) -> Result<(T, ResponseMetadata), Error> {
-        guard_strict_wait(self)?;
-        trace!(state_transition = %self.name(), "broadcast_and_wait: start");
-        trace!("broadcast_and_wait: step 1 - broadcasting");
-        let result = async {
-            let (submission, broadcast) = TransitionSubmission::submit(self, sdk, settings).await?;
-            wait_after_broadcast(broadcast, submission.wait_for_execution(sdk, settings)).await
-        }
-        .await;
-        match &result {
-            Ok(_) => trace!("broadcast_and_wait: complete success"),
-            Err(e) => warn!(error = ?e, "broadcast_and_wait: failed"),
-        }
-        result
+            .map_err(|error| {
+                // Only a verified paid refusal settles a failed strict V1 wait.
+                // Missing execution evidence leaves the submission unconfirmed.
+                match error {
+                    Error::StateTransitionBroadcastError(_)
+                        if policy.v1 && require == ExecutionProved =>
+                    {
+                        error
+                    }
+                    _ => error.into_unconfirmed(),
+                }
+            })
     }
 }
 
@@ -455,11 +529,9 @@ impl<'a> TransitionSubmission<'a> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
-        guard_strict_wait(self.transition)?;
-        let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
-        require_execution_proved(outcome)
-            .and_then(convert_proof_result::<T>)
-            .map(|converted| (converted, metadata))
+        self.wait_for_outcome(sdk, ExecutionProved, settings)
+            .await?
+            .into_result_with_metadata()
     }
 
     pub(super) async fn wait_for_affected_state<T: TryFrom<StateTransitionProofResult> + Send>(
@@ -467,8 +539,9 @@ impl<'a> TransitionSubmission<'a> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<(T, ResponseMetadata), Error> {
-        let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
-        convert_proof_result::<T>(accept_affected_state(outcome)).map(|c| (c, metadata))
+        self.wait_for_outcome(sdk, AffectedState, settings)
+            .await?
+            .into_result_with_metadata()
     }
 }
 
@@ -510,6 +583,13 @@ pub(crate) async fn wait_after_broadcast<T>(
     broadcast: Result<(), Error>,
     wait: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
+    check_broadcast_for_wait(broadcast)?;
+    // Result-stream errors are decoded before proof/signature verification. Even a typed
+    // consensus cause does not authenticate failure of the original submission.
+    wait.await.map_err(Error::into_unconfirmed)
+}
+
+fn check_broadcast_for_wait(broadcast: Result<(), Error>) -> Result<(), Error> {
     if let Err(error) = broadcast {
         if !broadcast_may_have_been_accepted(&error) {
             return Err(error);
@@ -521,9 +601,7 @@ pub(crate) async fn wait_after_broadcast<T>(
             "checking the original submission after an uncertain acknowledgement"
         );
     }
-    // Result-stream errors are decoded before proof/signature verification. Even a typed
-    // consensus cause does not authenticate failure of the original submission.
-    wait.await.map_err(Error::into_unconfirmed)
+    Ok(())
 }
 
 fn broadcast_may_have_been_accepted(error: &Error) -> bool {
@@ -628,37 +706,44 @@ fn dpns_registration_document_type(transition: &StateTransition) -> Option<&str>
     }
 }
 
-/// Check that a strict execution wait is eligible before connecting or broadcasting.
-/// A merged proof can only authenticate the affected state.
-pub fn guard_strict_wait(transition: &StateTransition) -> Result<(), Error> {
-    if Drive::state_transition_may_have_merged_proof(transition) {
-        return Err(Error::ExecutionNotProved(
-            "a batch proves affected state only, use the batch wait".into(),
-        ));
+#[cfg(feature = "mocks")]
+impl MockDashPlatformSdk {
+    /// Answer a legacy batch submission and its V1 wait once. A supplied snapshot
+    /// stubs only the state proof. The receipt must verify against the submitted bytes.
+    pub async fn expect_batch_wait(
+        &mut self,
+        transition: &StateTransition,
+        response: WaitForStateTransitionResultResponse,
+        snapshot: Option<StateTransitionProofOutcome>,
+    ) -> Result<(), Error> {
+        let submission = TransitionSubmission::for_legacy_wait(transition)?;
+        let Some(wait_for_state_transition_result_response::Version::V1(wait)) = &response.version
+        else {
+            return Err(Error::Config("expected a V1 batch wait response".into()));
+        };
+        let snapshot = match (snapshot, &wait.metadata) {
+            (snapshot, Some(metadata)) => snapshot.map(|state| (state, metadata.clone())),
+            (None, None)
+                if matches!(
+                    wait.result,
+                    Some(wait_for_state_transition_result_response_v1::Result::Error(
+                        _
+                    ))
+                ) =>
+            {
+                None
+            }
+            _ => return Err(Error::Config("expected V1 batch snapshot metadata".into())),
+        };
+        self.expect_request(submission.request(), BroadcastStateTransitionResponse {})
+            .await?;
+        self.expect_request(&submission.wait_request_v1(), response)
+            .await?;
+        if let Some(snapshot) = snapshot {
+            self.batch_snapshots.insert(submission.id(), snapshot);
+        }
+        Ok(())
     }
-    Ok(())
-}
-
-/// Reject snapshot outcomes for the strict wait APIs with a typed error.
-pub fn require_execution_proved(
-    outcome: StateTransitionProofOutcome,
-) -> Result<StateTransitionProofResult, Error> {
-    let (guarantee, result, _owner_balance) = outcome.into_parts();
-    match guarantee {
-        StateTransitionProofGuarantee::ExecutionProved => Ok(result),
-        StateTransitionProofGuarantee::AffectedState => Err(Error::ExecutionNotProved(
-            format!(
-                "received a verified {} snapshot for this transition family; wait with the affected-state APIs instead (wait_for_affected_state in Rust, waitForAffectedState or broadcastAndWaitForAffectedState in JavaScript) and treat the result as a height-pinned snapshot",
-                result
-            ),
-        )),
-    }
-}
-
-/// Accept either tag for the affected-state wait APIs: an execution-proved
-/// outcome carries a strictly stronger guarantee than the snapshot requested.
-fn accept_affected_state(outcome: StateTransitionProofOutcome) -> StateTransitionProofResult {
-    outcome.into_result()
 }
 
 /// Convert the verified inner result into the caller's expected type.
@@ -675,56 +760,33 @@ pub fn convert_proof_result<T: TryFrom<StateTransitionProofResult>>(
     })
 }
 
-/// Wait for a legacy-form transition by serializing it to recover the request.
-#[async_trait::async_trait]
-pub trait WaitForOutcome {
-    async fn wait_for_outcome_with_metadata(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-    ) -> Result<(StateTransitionProofOutcome, ResponseMetadata), Error>;
-}
-
-#[async_trait::async_trait]
-impl WaitForOutcome for StateTransition {
-    async fn wait_for_outcome_with_metadata(
-        &self,
-        sdk: &Sdk,
-        settings: Option<PutSettings>,
-    ) -> Result<(StateTransitionProofOutcome, ResponseMetadata), Error> {
-        TransitionSubmission::for_legacy_wait(self)?
-            .wait_for_outcome(sdk, settings)
-            .await
-    }
-}
-
 impl TransitionSubmission<'_> {
-    /// Verify the result using the exact broadcast request, including when
-    /// the wait is retried or verification needs to fetch a quorum key.
     pub(crate) async fn wait_for_outcome(
         &self,
         sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
-    ) -> Result<(StateTransitionProofOutcome, ResponseMetadata), Error> {
-        // Legacy waits drop the receipt, so only multi-item batches on versions
-        // with merged-proof support need version 1; single-item callers keep version 0.
-        let v1 = use_batch_wait_v1(self.transition, sdk.version())
-            && Drive::state_transition_may_have_merged_proof(self.transition);
-        match self.wait_verified(sdk, settings, v1).await? {
-            VerifiedWait::State {
-                outcome, metadata, ..
-            } => Ok((*outcome, metadata)),
-            VerifiedWait::Refusal { error, .. } => Err((*error).into()),
-        }
+    ) -> Result<StateTransitionWaitResult, Error> {
+        self.wait_verified(
+            sdk,
+            settings,
+            WaitPolicy::for_transition(self.transition, require, sdk.version()),
+        )
+        .await
     }
 
-    pub(super) async fn wait_verified(
+    /// Verify against the exact request across retries and quorum key fetches.
+    pub(super) async fn wait_verified<E: From<Error> + From<WaitRefusal>>(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-        v1: bool,
-    ) -> Result<VerifiedWait, Error> {
-        self.wait_with_verifier(sdk, settings, v1, |request, response| async move {
+        policy: WaitPolicy,
+    ) -> Result<StateTransitionWaitResult, E> {
+        self.wait_with_verifier(sdk, settings, policy, |request, response| async move {
+            #[cfg(feature = "mocks")]
+            if let Some(snapshot) = sdk.take_mock_batch_snapshot(&self.id()).await {
+                return Ok(snapshot);
+            }
             let provider = sdk.context_provider_arc();
             let (outcome, metadata, _) = sdk
                 .verify_fetching_quorum_key::<BroadcastStateTransitionRequest, StateTransitionProofOutcome>(
@@ -737,13 +799,13 @@ impl TransitionSubmission<'_> {
         }).await
     }
 
-    pub(super) async fn wait_with_verifier<F, Fut>(
+    pub(super) async fn wait_with_verifier<F, Fut, E: From<Error> + From<WaitRefusal>>(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
-        v1: bool,
+        policy: WaitPolicy,
         verify: F,
-    ) -> Result<VerifiedWait, Error>
+    ) -> Result<StateTransitionWaitResult, E>
     where
         F: Fn(BroadcastStateTransitionRequest, WaitForStateTransitionResultResponse) -> Fut + Sync,
         Fut: Future<Output = Result<(StateTransitionProofOutcome, ResponseMetadata), Error>> + Send,
@@ -757,6 +819,7 @@ impl TransitionSubmission<'_> {
             None => sdk.dapi_client_settings,
         };
 
+        let v1 = policy.v1;
         let wait_request = if v1 {
             self.wait_request_v1()
         } else {
@@ -773,6 +836,16 @@ impl TransitionSubmission<'_> {
             trace!("wait: received response");
 
             let grpc_response: &WaitForStateTransitionResultResponse = &response.inner;
+            // A valid RPC reply ends transport retries. Its payload is still a
+            // Result so that a refusal can only reach the caller as an error.
+            let completed = |inner| {
+                ExecutionResponse {
+                    inner,
+                    address: response.address.clone(),
+                    retries: response.retries,
+                }
+                .into()
+            };
             let mut state_response = grpc_response.clone();
             let mut item_index = None;
             let mut receipt = None;
@@ -820,9 +893,9 @@ impl TransitionSubmission<'_> {
                     }
                 }
                 _ => {
-                    return Err(Error::InvalidProvedResponse(
-                        "wrong wait response version".into(),
-                    ))
+                    return Err::<Result<StateTransitionWaitResult, WaitRefusal>, _>(
+                        Error::InvalidProvedResponse("wrong wait response version".into()),
+                    )
                     .wrap_to_execution_result(&response)
                 }
             };
@@ -832,7 +905,10 @@ impl TransitionSubmission<'_> {
                         StateTransitionBroadcastError::try_from(e)
                             .wrap_to_execution_result(&response)?
                             .inner;
-                    return Err(Error::from(error)).wrap_to_execution_result(&response);
+                    return Err::<Result<StateTransitionWaitResult, WaitRefusal>, _>(Error::from(
+                        error,
+                    ))
+                    .wrap_to_execution_result(&response);
                 }
                 // The node's detail is outside the receipt. An unreadable hint
                 // cannot undo a verified inclusion or change its result code.
@@ -843,12 +919,11 @@ impl TransitionSubmission<'_> {
                         cause: None,
                     },
                 );
-                return Ok::<_, Error>(VerifiedWait::Refusal {
-                    error: Box::new(error),
+                return completed(Err(WaitRefusal {
+                    error,
                     item_index,
                     receipt,
-                })
-                .wrap_to_execution_result(&response);
+                }));
             }
 
             let state_request: BroadcastStateTransitionRequest =
@@ -872,12 +947,11 @@ impl TransitionSubmission<'_> {
                 "wait: result variant"
             );
 
-            Ok::<_, Error>(VerifiedWait::State {
-                outcome: Box::new(outcome),
+            completed(Ok(StateTransitionWaitResult {
+                outcome,
                 metadata,
                 receipt,
-            })
-            .wrap_to_execution_result(&response)
+            }))
         };
 
         let future = retry(sdk.address_list(), retry_settings, factory);
@@ -913,15 +987,33 @@ impl TransitionSubmission<'_> {
         // the refusal by the switch of a key type can arrive here too. The read comes after
         // the wait's own time limit, so it cannot turn a refusal that arrived in time into
         // a timeout.
-        match &result {
-            Err(error) => sdk.read_switches_after_refusal(error).await,
-            Ok(VerifiedWait::Refusal { error, .. }) => {
-                sdk.read_switches_after_refusal(&Error::from((**error).clone()))
-                    .await
+        let wait = match result {
+            Err(error) => {
+                sdk.read_switches_after_refusal(&error).await;
+                return Err(error.into());
             }
-            _ => {}
+            Ok(Err(refusal)) => {
+                sdk.read_switches_after_refusal(&Error::from(refusal.error.clone()))
+                    .await;
+                // A V1 error may describe a timeout or a failed proof after
+                // execution. Only a signed nonzero code proves a paid refusal.
+                if policy.require == ExecutionProved
+                    && !refusal.receipt.is_some_and(|r| r.proved_included_paid())
+                {
+                    return Err(Error::ExecutionNotProved(format!(
+                        "no verified refusal receipt for code {} (unverified node hint: {})",
+                        refusal.error.code, refusal.error.message
+                    ))
+                    .into());
+                }
+                return Err(refusal.into());
+            }
+            Ok(Ok(wait)) => wait,
+        };
+        match policy.require {
+            ExecutionProved => Ok(wait.require_execution_proved()?),
+            AffectedState => Ok(wait),
         }
-        result
     }
 }
 
@@ -941,7 +1033,7 @@ mod tests {
     use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
     use dpp::state_transition::batch_transition::document_replace_transition::DocumentReplaceTransitionV0;
     use dpp::state_transition::batch_transition::BatchTransition;
-    use dpp::state_transition::batch_transition::BatchTransitionV0;
+    use dpp::state_transition::batch_transition::{BatchTransitionV0, BatchTransitionV1};
     #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
@@ -1487,16 +1579,49 @@ mod tests {
     }
 
     #[test]
-    fn strict_wait_rejects_affected_state_outcomes() {
+    fn should_use_v0_before_batch_proof_support_and_for_ordinary_single_item_waits() {
+        let item = DocumentTransition::Create(DocumentCreateTransitionV0::default().into());
+        for count in [1, 2] {
+            let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+                transitions: vec![item.clone().into(); count],
+                ..Default::default()
+            }));
+            for (version, supported) in [
+                (PlatformVersion::get(15).unwrap(), false),
+                (PlatformVersion::latest(), true),
+            ] {
+                assert_eq!(WaitPolicy::for_intent(version).v1, supported);
+                for require in [AffectedState, ExecutionProved] {
+                    assert_eq!(
+                        WaitPolicy::for_transition(&transition, require, version).v1,
+                        count == 2 && supported
+                    );
+                }
+            }
+        }
+    }
+
+    fn wait(outcome: StateTransitionProofOutcome) -> StateTransitionWaitResult {
+        StateTransitionWaitResult {
+            outcome,
+            metadata: Default::default(),
+            receipt: None,
+        }
+    }
+
+    #[test]
+    fn should_reject_affected_state_outcomes() {
         let snapshot =
             StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::from([1u8; 32]));
-        let err = require_execution_proved(StateTransitionProofOutcome::affected_state(snapshot))
+        let err = wait(StateTransitionProofOutcome::affected_state(snapshot))
+            .require_execution_proved()
             .expect_err("affected-state outcomes must be rejected by the strict wait");
         assert!(matches!(err, Error::ExecutionNotProved(_)));
 
         let proved =
             StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::from([1u8; 32]));
-        require_execution_proved(StateTransitionProofOutcome::execution_proved(proved))
+        wait(StateTransitionProofOutcome::execution_proved(proved))
+            .require_execution_proved()
             .expect("execution-proved outcomes must pass the strict wait");
     }
 
@@ -1514,11 +1639,14 @@ mod tests {
             )]))
         };
 
-        let err = require_execution_proved(StateTransitionProofOutcome::affected_state(erased()))
+        let err = wait(StateTransitionProofOutcome::affected_state(erased()))
+            .require_execution_proved()
             .expect_err("the strict wait must refuse an erase's own outcome");
         assert!(matches!(err, Error::ExecutionNotProved(_)));
 
-        let result = accept_affected_state(StateTransitionProofOutcome::affected_state(erased()));
+        let result = wait(StateTransitionProofOutcome::affected_state(erased()))
+            .into_result::<StateTransitionProofResult>()
+            .unwrap();
         let StateTransitionProofResult::VerifiedDocuments(documents) = result else {
             panic!("the affected-state wait must return the document observation");
         };

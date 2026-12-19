@@ -11,6 +11,7 @@ use crate::version::drive_abci_versions::drive_abci_query_versions::v4::DRIVE_AB
 use crate::version::drive_abci_versions::drive_abci_validation_versions::v12::DRIVE_ABCI_VALIDATION_VERSIONS_V12;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
+use crate::version::fee::v5::FEE_VERSION5;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_data_contract_versions::v5::SYSTEM_DATA_CONTRACT_VERSIONS_V5;
 use crate::version::system_limits::v6::SYSTEM_LIMITS_V6;
@@ -971,13 +972,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     payouts. Proposer and reward-share products use `u128` before division. The protocol
 ///     executing the payout selects `FinalizedEpochInfo::V1` with both archive totals, so the
 ///     first payout under protocol 16 can write V1 for an epoch recorded as protocol 15.
-///     Archive fee charging remains inactive.
 ///
 /// 32. **Archive fee settlement**. `validate_fees_of_event` (2) and `execute_event` (3)
 ///     include the archive fee in the charge to the identity, address inputs or asset lock
-///     paying for a transition. The `dpp.methods.archive_fee` gate remains disabled (`None`)
-///     and this version inherits `FEE_VERSION4`. While disabled, validation delegates to
-///     generation 1 and execution to generation 2.
+///     paying for a transition, or in the shielded pool fee. `FEE_VERSION5` charges 6,750
+///     credits per transaction byte and 844 per declared witness byte. Pool spends report
+///     their flat fee plus the archive fee as gas wanted.
 ///
 /// 33. **Epoch query bounds**. Storage pool updates match balances by two-byte epoch key.
 ///     Epoch reads and proofs exclude pool root keys before applying row limits, including
@@ -997,7 +997,14 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - The network cap remains one item and `process_batch` is `None`.
 ///       The limit of four paid rewinds per block is therefore unused.
 ///
-/// 35. **State before a batch**. Not consensus: it selects what a node proves for a waiting
+/// 35. **Batch signer floor and fee settlement**. Batch `identity_minimum_balance_pre_check`
+///     2 retains the single-item sponsorship rules. For multiple items the signer must cover
+///     the unsponsored floor, including bundle and witness processing, plus the flat rewind
+///     and any archive charge. The batch settlement in `execute_event` 3 stays inactive
+///     with `max_transitions_in_documents_batch: 1` and `process_batch: None`.
+///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
+///
+/// 36. **State before a batch**. Not consensus: it selects what a node proves for a waiting
 ///     client and what that client reads. `verify_state_transition_prior_state_with_proof` 1
 ///     (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) reads, beside the state before a credit transfer, a
 ///     top-up and a credit withdrawal, the state before a batch of one document or token item:
@@ -1007,14 +1014,15 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     it did, and a client reads a batch only from a node at this version.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
+    fee_version: FEE_VERSION5,
     drive: DRIVE_VERSION_V11, // changed: epoch query bounds and keyed storage updates (note 33), create_initial_state_structure 5 creates the archive fee pool, generation 1 epoch readers skip root items and include archive shares in totals; create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee when enabled. decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: add_distribute_block_fees_into_pools_operations 2 collects archive fees, add_process_epoch_change_operations 1 spreads them with add_distribute_archive_fee_to_epochs_operations Some(0), add_epoch_pool_to_proposers_payout_operations 2 widens payout products and add_distribute_fees_from_oldest_unpaid_epoch_pool_to_proposers_operations 2 records archive totals in finalized epochs. validate_fees_of_event (2) and execute_event (3) check and collect the archive fee (note 32). decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         // With archive pricing, validate_minimum_shielded_fee 1 and the transform_into_action
         // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
         // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state
         // 2 includes it in the fallback penalty before the denomination cap.
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
@@ -1024,7 +1032,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15); verify_p2sh_witness 1 takes exactly threshold signatures, each in its one form, so the witness of a script with distinct keys has one encoding (note 30)
-        // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate when archive pricing is enabled.
+        // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names a bucket (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp

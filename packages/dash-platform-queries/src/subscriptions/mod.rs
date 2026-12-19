@@ -1,4 +1,4 @@
-//! Filters for the `subscribeToStateTransitions` stream: the SDK builds them, DAPI evaluates
+//! Filters for the `subscribeToEvents` stream: the SDK builds them, DAPI evaluates
 //! them against committed state transitions.
 //!
 //! [`StateTransitionFilter`] converts to and from its wire message;

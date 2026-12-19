@@ -1,5 +1,6 @@
 //! Top-up an identity from platform addresses.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::future::Future;
 
@@ -30,6 +31,7 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
 use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::wallet::platform_addresses::ArchiveReserve;
 use crate::BlockTime;
 use tokio::sync::RwLockReadGuard;
 
@@ -120,47 +122,87 @@ pub(crate) fn top_up_size_for_inputs<'v>(
 ) -> impl Fn(
     &BTreeMap<PlatformAddress, Credits>,
     &BTreeMap<PlatformAddress, KeyType>,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     move |inputs, p2pqkh_key_types| {
-        let input_witnesses = inputs
-            .keys()
-            .map(|address| {
-                AddressWitness::unsigned_placeholder(
-                    address,
-                    p2pqkh_key_types.get(address).copied(),
-                )
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| {
-                PlatformWalletError::AddressOperation(
-                    "Internal selection error: a selected input has no witness of a known size"
-                        .to_string(),
-                )
-            })?;
-        let top_up = StateTransition::from(IdentityTopUpFromAddressesTransition::from(
-            IdentityTopUpFromAddressesTransitionV0 {
-                inputs: inputs
-                    .iter()
-                    .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
-                    .collect(),
-                output: None,
-                identity_id,
-                fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-                user_fee_increase,
-                input_witnesses,
-            },
-        ));
+        let top_up =
+            top_up_with_full_witnesses(identity_id, user_fee_increase, inputs, p2pqkh_key_types)?;
         ensure_valid_state_transition_structure(&top_up, platform_version())
             .map_err(|e| top_up_error(e.into()))?;
-        top_up
-            .serialize_to_bytes()
-            .map(|bytes| bytes.len())
-            .map_err(|e| {
-                PlatformWalletError::AddressOperation(format!(
-                    "could not work out the size of the identity's top-up: {e}"
-                ))
-            })
+        serialized_top_up_size(&top_up)
     }
+}
+
+fn top_up_with_full_witnesses(
+    identity_id: Identifier,
+    user_fee_increase: UserFeeIncrease,
+    inputs: &BTreeMap<PlatformAddress, Credits>,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+) -> Result<StateTransition, PlatformWalletError> {
+    let input_witnesses = inputs
+        .keys()
+        .map(|address| {
+            AddressWitness::unsigned_placeholder(address, p2pqkh_key_types.get(address).copied())
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            PlatformWalletError::AddressOperation(
+                "Internal selection error: a selected input has no witness of a known size"
+                    .to_string(),
+            )
+        })?;
+    Ok(StateTransition::from(
+        IdentityTopUpFromAddressesTransition::from(IdentityTopUpFromAddressesTransitionV0 {
+            inputs: inputs
+                .iter()
+                .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
+                .collect(),
+            output: None,
+            identity_id,
+            fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            user_fee_increase,
+            input_witnesses,
+        }),
+    ))
+}
+
+fn serialized_top_up_size(top_up: &StateTransition) -> Result<usize, PlatformWalletError> {
+    top_up
+        .serialize_to_bytes()
+        .map(|bytes| bytes.len())
+        .map_err(|e| {
+            PlatformWalletError::AddressOperation(format!(
+                "could not work out the size of the identity's top-up: {e}"
+            ))
+        })
+}
+
+/// What the first input of an automatic address top-up keeps for a selection of `candidates`:
+/// [`top_up_fee_for_inputs`] for their number, and the archive fee of the top-up's bytes on top.
+/// The caller cannot name that part, as it does not know which inputs will be selected.
+pub(crate) fn top_up_fee_for_selection<'v>(
+    identity_id: Identifier,
+    fee_reserve: Credits,
+    user_fee_increase: UserFeeIncrease,
+    candidates: &[(PlatformAddress, Credits)],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &'v PlatformVersion,
+) -> Result<impl Fn(&Vec<(PlatformAddress, Credits)>) -> Credits + use<'v>, PlatformWalletError> {
+    let metered = top_up_fee_for_inputs(fee_reserve, user_fee_increase, platform_version);
+    let archive = ArchiveReserve::new(
+        candidates,
+        |inputs| {
+            serialized_top_up_size(&top_up_with_full_witnesses(
+                identity_id,
+                user_fee_increase,
+                inputs,
+                p2pqkh_key_types,
+            )?)
+        },
+        platform_version,
+    )?;
+    Ok(move |inputs: &Vec<(PlatformAddress, Credits)>| {
+        metered(inputs.len()).saturating_add(archive.for_inputs(inputs))
+    })
 }
 
 /// Which identities an address top-up accepts.
@@ -202,20 +244,20 @@ impl IdentityWallet {
         address_signer: &S,
         settings: Option<PutSettings>,
         scope: TopUpScope,
-    ) -> Result<SignedTopUp, PlatformWalletError>
+    ) -> WalletResult<SignedTopUp>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
     {
         let inputs = funding_inputs(inputs)?;
         if scope == TopUpScope::ManagedOnly {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm).map_err(|_| self.removed())?;
             if info.identity_manager.identity(identity_id).is_none() {
                 return Err(PlatformWalletError::IdentityNotFound(*identity_id));
             }
         }
-        let identity = Identity::fetch(&self.sdk, *identity_id)
+        let identity = Identity::fetch(&self.core.sdk, *identity_id)
             .await
             .map_err(|source| PlatformWalletError::IdentityLookupFailed {
                 identity_id: *identity_id,
@@ -239,7 +281,7 @@ impl IdentityWallet {
     }
 
     fn removed(&self) -> PlatformWalletError {
-        PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
+        PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
     }
 
     pub(crate) async fn record_top_up_balance(
@@ -249,7 +291,7 @@ impl IdentityWallet {
         metadata: ResponseMetadata,
         _lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Credits {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         match self
             .current_wallet_info_mut(&mut wm)
             .ok()
@@ -271,8 +313,8 @@ impl IdentityWallet {
         inputs: BTreeMap<PlatformAddress, Credits>,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<SignedTopUp, PlatformWalletError> {
-        let inputs = fetch_inputs_with_nonce(&self.sdk, &inputs)
+    ) -> WalletResult<SignedTopUp> {
+        let inputs = fetch_inputs_with_nonce(&self.core.sdk, &inputs)
             .await
             .map_err(top_up_error)?
             .into_iter()
@@ -284,13 +326,13 @@ impl IdentityWallet {
                 })?;
                 Ok((address, (next, credits)))
             })
-            .collect::<Result<BTreeMap<_, _>, PlatformWalletError>>()?;
+            .collect::<WalletResult<BTreeMap<_, _>>>()?;
         let submitted = inputs
             .iter()
             .map(|(address, (nonce, _))| (*address, *nonce))
             .collect();
         {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm).map_err(|_| self.removed())?;
         }
         let user_fee_increase = settings
@@ -302,14 +344,15 @@ impl IdentityWallet {
             inputs,
             address_signer,
             user_fee_increase,
-            self.sdk.version(),
+            self.core.sdk.version(),
             None,
         )
         .await
         .map_err(|e| top_up_error(e.into()))?;
-        ensure_valid_state_transition_structure(&state_transition, self.sdk.version())
+        ensure_valid_state_transition_structure(&state_transition, self.core.sdk.version())
             .map_err(|e| top_up_error(e.into()))?;
-        checked_broadcast_request(&state_transition, self.sdk.version()).map_err(top_up_error)?;
+        checked_broadcast_request(&state_transition, self.core.sdk.version())
+            .map_err(top_up_error)?;
         Ok(SignedTopUp {
             identity_id: identity.id(),
             balance_before,
@@ -322,7 +365,7 @@ impl IdentityWallet {
     pub(crate) async fn send_signed_top_up(
         &self,
         signed: SignedTopUp,
-    ) -> Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError> {
+    ) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)> {
         let SignedTopUp {
             identity_id,
             balance_before,
@@ -330,11 +373,13 @@ impl IdentityWallet {
             state_transition,
             settings,
         } = signed;
-        let delivery = broadcast_tracking_delivery(&self.sdk, &state_transition, settings).await;
+        let delivery =
+            broadcast_tracking_delivery(&self.core.sdk, &state_transition, settings).await;
         settle_top_up(&submitted, balance_before, delivery, || async {
             let (result, metadata) = state_transition
                 .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(
-                    &self.sdk, settings,
+                    &self.core.sdk,
+                    settings,
                 )
                 .await?;
             proved_top_up(identity_id, &submitted, result)
@@ -367,7 +412,7 @@ async fn settle_top_up<W, Fut>(
     balance_before: Credits,
     delivery: BroadcastDelivery,
     wait: W,
-) -> Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError>
+) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)>
 where
     W: FnOnce() -> Fut,
     Fut: Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), dash_sdk::Error>>,
@@ -437,7 +482,7 @@ fn proved_top_up(
 
 pub(crate) fn funding_inputs(
     rows: impl IntoIterator<Item = (PlatformAddress, Credits)>,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let mut inputs = BTreeMap::new();
     for (address, credits) in rows {
         let sum: &mut Credits = inputs.entry(address).or_default();
@@ -459,7 +504,7 @@ fn bind_to_submitted_nonces(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
     confirmed: (AddressInfos, Credits, ResponseMetadata),
-) -> Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError> {
+) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)> {
     if confirmed.1 <= balance_before {
         return Err(unconfirmed(format!(
             "the identity top-up proof shows the identity balance at {}, not above the {} it \

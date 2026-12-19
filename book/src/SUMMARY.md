@@ -136,6 +136,15 @@
 - [Strategy Tests](testing/strategy-tests.md)
 - [Test Configuration](testing/test-configuration.md)
 
+# DashPay
+
+- [Integrating DashPay into a Wallet](dashpay/overview.md)
+- [Usernames and Profiles](dashpay/usernames-and-profiles.md)
+- [Public Payments](dashpay/public-payments.md)
+- [Shielded Payments](dashpay/shielded-payments.md)
+- [Contacts](dashpay/contacts.md)
+- [Giving Your Users a Username](dashpay/receiving.md)
+
 # Evo SDK (JavaScript/TypeScript)
 
 - [Overview](evo-sdk/overview.md)

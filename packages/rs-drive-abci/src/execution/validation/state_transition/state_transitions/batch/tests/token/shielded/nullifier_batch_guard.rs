@@ -720,11 +720,13 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
             estimated_fees: Some(FeeResult {
                 storage_fee: 40_230_000,
                 processing_fee: 102_814_620,
+                archive_fee: 56_403_000,
                 ..Default::default()
             }),
             fee_result: FeeResult {
                 storage_fee: 28_674_000,
                 processing_fee: 89_569_580,
+                archive_fee: 56_403_000,
                 ..Default::default()
             },
             address_balance_changes: Default::default(),
@@ -756,7 +758,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "3367bea00ed9e8801ebf6810c399dd59e2584d6e9404054455279f6d0327644f"
+        "5fe4822f90c8feb4ff6e167f496c9ec22c19ebc33d5d9a4773f2719a2df3eb48"
     );
     assert_eq!(
         pool.platform
@@ -1967,11 +1969,15 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
                 estimated_fees: Some(FeeResult {
                     storage_fee: estimated_storage,
                     processing_fee: estimated_processing,
+                    archive_fee: raw.len() as u64
+                        * version.fee_version.archive.transaction_credit_per_byte,
                     ..Default::default()
                 }),
                 fee_result: FeeResult {
                     storage_fee: actual_storage,
                     processing_fee: actual_processing,
+                    archive_fee: raw.len() as u64
+                        * version.fee_version.archive.transaction_credit_per_byte,
                     ..Default::default()
                 },
                 address_balance_changes: Default::default(),
@@ -2000,7 +2006,7 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
                     .fetch_identity_balance(pool.contract.owner_id().to_buffer(), None, version)
                     .unwrap()
                     .unwrap(),
-            fee_result.processing_fee + fee_result.storage_fee
+            fee_result.total_base_fee()
         );
         if let Some(bundle) = bundle {
             assert_eq!(
@@ -2319,42 +2325,46 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // Protocol version 16 genesis creates the empty archive fee pool at [Pools]/0x00.
         // It changes both state roots in every settled hash. Validation never reads the
         // pool, so every validation hash stays unchanged.
+        // Charging the archive fee changes the settled balances and hashes.
+        // The validation hashes are independent of that charge.
+        // The three paid refusals also include `item_index: None` in the
+        // formatted result. A single entry has no failed batch item.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "51d99adfc725278a197d657fa01e432db37c2cbb3377aa26f3ed92febde2b269",
+                "80f9892cac8e8017a2626bf606f7779819bd97fa416a960888beddde691071c0",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "cd564ea9b5774b8b0248286ee85870f8dd174464d64e166bc5680c2ecdcb2567",
+                "d35c7bae909e604dd0180e453ae10212860d68e74ee37fe24ac2de0b23fd3f07",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "10928501dc883ba3151ca548bea49bc526f49e65057b449b54a743e52809c77e",
+                "f0a722563869a0cab02e409044b0e11eefc23ca3d305f86c7f375f8737f113ff",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "662060cc6340c2a679e088c857070ba493a746ce2c1a5b6f1c939b752425869e",
+                "a0b244338e1acd98e6262cf9ecad6453971d6d9a571ff7117d160c0ab2ce7a7f",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "41853ded6a55f6d7ce1e0c17c385c51f7e06abd8fb7690b24bd44ed03249be66",
+                "d63872eb9a444474e20b65cc25b243c19374b4c430a49795881eef0235348ad7",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "5c9546e8cd81a4e47d0abdb58f267e8b331bf4b808814e50e355b472ec0b241a",
+                "84129f26807b886485df0d759dbbfd3d4be9d6f291106575b657f61ab784a313",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "1b1fbf9b20f302ef538a838e93ba166b90e52093ad3ece62ac0fed5d9bfa4ad7",
+                "79525dd0c2813dc1d4a102c9e02ccf6e8f88a1c3118d84d9463655a72cfa616c",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "060851e30f062fb755770477a1275e11309e55a887b7a0aaa7a19a41d9cb61cc",
+                "3e4325d8f8d63400434e698f1c4baee830c3cad2849b440a96fc6eb49d8a3fb7",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "70a4d703bdbc7aa4ea4ac1b92a38d75211091787b74b496ce697f7d0a3bde520",
+                "765a28e52a963cd6843cc0ce64b2ac4364979fe7559e82e3f3a5238e6838fde7",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

@@ -134,6 +134,61 @@ class DashSdkErrorTest {
     }
 
     @Test
+    fun shouldTypeAnUnassignedUnboundTopUpAsAssetLockRecipientUnknown() {
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 89,
+            "records no identity to top up; assign a recipient before resuming it",
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.AssetLockRecipientUnknown)
+        assertEquals(native.message, mapped.message)
+        assertFalse(mapped.isRetryable)
+    }
+
+    @Test
+    fun shouldTypeAnAbandonedLockAsAssetLockAbandonedBeforeSend() {
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 93,
+            "asset lock was not sent and its row was removed",
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend)
+        assertEquals(native.message, mapped.message)
+    }
+
+    @Test
+    fun shouldTypeAFeeAboveTheCeilingAsAssetLockFeeAboveCeiling() {
+        val mapped = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 94,
+                """{"feeDuffs":37400,"maxFeeDuffs":22600}""",
+            ),
+        )
+        assertTrue(mapped is DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling)
+        mapped as DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling
+        assertEquals(37_400uL, mapped.feeDuffs)
+        assertEquals(22_600uL, mapped.maxFeeDuffs)
+        assertFalse(mapped.isRetryable)
+
+        val malformed = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 94, "not json"),
+        )
+        assertTrue(malformed is DashSdkError.PlatformWallet.Generic)
+    }
+
+    @Test
+    fun shouldTypeAnUnknownConsumptionAsAssetLockConsumptionUnknown() {
+        val native = DashSDKException(
+            DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 90,
+            "Platform may already have used this lock; nothing was assigned",
+        )
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.AssetLockConsumptionUnknown)
+        assertEquals(native.message, mapped.message)
+        assertFalse(mapped.isRetryable)
+    }
+
+    @Test
     fun shouldExposeThePaymentDeliveryThePlatformWalletResultCarried() {
         val offset = DashSdkError.PLATFORM_WALLET_CODE_OFFSET
         // `ErrorWalletOperation` (6) folds failures of both classes; the

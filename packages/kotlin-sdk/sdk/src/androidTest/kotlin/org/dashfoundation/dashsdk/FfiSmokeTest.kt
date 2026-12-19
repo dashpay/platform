@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
+import org.dashfoundation.dashsdk.ffi.BatchNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
 import org.dashfoundation.dashsdk.ffi.CreditsNative
@@ -61,6 +62,25 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class FfiSmokeTest {
+
+    @Test
+    fun should_bind_batch_exports_and_reject_bad_inputs_before_signing() {
+        NativeLoader.ensureLoaded()
+        val error = arrayOfNulls<String>(1)
+        val sdk = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, error)
+        }
+        assertEquals(1, sdk.code)
+        val short = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeWallet(1L, ByteArray(31), "[]", 0, 1L, error)
+        }
+        assertEquals(1, short.code)
+        val invalidText = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeWallet(1L, ByteArray(32), "[\u0000]", 0, 1L, error)
+        }
+        assertEquals(1, invalidText.code)
+        assertNull(error.single())
+    }
 
     /**
      * The DPNS give-up exports bind with the descriptors
@@ -627,6 +647,20 @@ class FfiSmokeTest {
     }
 
     /**
+     * `DashpayNative.invitationMinimumDuffs` binds with its descriptor `(J)J`:
+     * an unknown wallet handle is `NotFound` (98, shifted by the
+     * platform-wallet offset) before the network is asked.
+     */
+    @Test
+    fun invitationMinimumSymbolBindsAndRejectsAnUnknownWallet() {
+        NativeLoader.ensureLoaded()
+        val thrown = assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationMinimumDuffs(Long.MAX_VALUE)
+        }
+        assertEquals(1000 + 98, thrown.code)
+    }
+
+    /**
      * The live-wallet identity removal binds, and an unknown manager handle
      * throws the mapped [DashSDKException] instead of crashing. The removal
      * itself is covered by the platform-wallet and platform-wallet-ffi tests.
@@ -1064,6 +1098,44 @@ class FfiSmokeTest {
     }
 
     /**
+     * The asset-lock identity recipients need every override they depend on,
+     * the same way as the shielded recipients: JNI wires the two slots only
+     * for a bridge that overrides the recipient store, the recipient load
+     * and the asset lock upsert, and Rust attests the capability only when
+     * the bridge declares it. An inherited no-op store would acknowledge an
+     * assignment it never kept, and an inherited load would answer "no
+     * recipient" for an unbound top-up built to pay one identity.
+     */
+    @Test
+    fun assetLockIdentityRecipientCapabilityNeedsEveryOverride() {
+        NativeLoader.ensureLoaded()
+        val bit = NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+        fun effective(bridge: NativePersistenceBridge): Boolean =
+            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+
+        assertTrue("every override", effective(IdentityRecipientBridge.Full()))
+        assertFalse("no recipient store", effective(IdentityRecipientBridge.WithoutStore()))
+        assertFalse("no recipient load", effective(IdentityRecipientBridge.WithoutLoad()))
+        assertFalse("no asset lock upsert", effective(IdentityRecipientBridge.WithoutUpsert()))
+        assertFalse(
+            "every override, not declared",
+            effective(object : IdentityRecipientBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long = TRACKED_ASSET_LOCKS or WALLET_RESTORE
+            }),
+        )
+
+        val db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        try {
+            val handlerBits = WalletManagerNative.nativeEffectivePersistenceCapabilityBits(
+                PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined),
+            )
+            assertEquals("the Room handler attests it", bit, handlerBits and bit)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
      * Rust↔Kotlin persistence-descriptor lockstep. The trampolines resolve
      * each bridge method by (name, descriptor) only when its slot first
      * fires — for the invitation upsert that would be mid-way through a
@@ -1114,6 +1186,33 @@ class FfiSmokeTest {
             )
         }
         assertNotEquals(0, noSigner.code)
+    }
+
+    /**
+     * The DashPay calls a host wallet makes besides the cached reads bind
+     * with the descriptors `DashpayNative` declares and reach their C
+     * functions, which refuse what they are given here: the name resolve an
+     * unknown wallet, the contact address reservation a null resolver, and
+     * the network profile read an unknown manager. An id of the wrong length
+     * is refused before the C call. The reads themselves need a network and
+     * the reservation an established contact; their Rust side is covered by
+     * the platform-wallet and platform-wallet-ffi tests.
+     */
+    @Test
+    fun dashPayHostWalletSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.resolveDpnsName(0L, "alice")
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.reservePaymentAddress(0L, ByteArray(32), ByteArray(32), 0L)
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.walletManagerFetchDashPayProfile(0L, ByteArray(32))
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.walletManagerFetchDashPayProfile(0L, ByteArray(31))
+        }
     }
 
     @Test
@@ -1494,3 +1593,90 @@ private abstract class ScanStateBridge : NativePersistenceBridge() {
 
 /** `PersistenceCapabilities::ATOMIC_CHANGESETS` (bit 0). */
 private const val ATOMIC_CHANGESETS: Long = 1L
+
+/**
+ * Bridges declaring the asset-lock identity recipients with some of the
+ * overrides they depend on, for
+ * [FfiSmokeTest.assetLockIdentityRecipientCapabilityNeedsEveryOverride].
+ * Each concrete class declares exactly the overrides its name says.
+ */
+private abstract class IdentityRecipientBridge : NativePersistenceBridge() {
+    override fun persistenceCapabilitiesVersion(): Int = 1
+
+    override fun persistenceCapabilitiesBits(): Long =
+        CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS or TRACKED_ASSET_LOCKS or WALLET_RESTORE
+
+    open class Full : IdentityRecipientBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockIdentityRecipient(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            identityId: ByteArray,
+        ): Int = 0
+
+        override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+            null
+    }
+
+    class WithoutStore : IdentityRecipientBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+            null
+    }
+
+    class WithoutLoad : IdentityRecipientBridge() {
+        @Suppress("LongParameterList")
+        override fun onPersistAssetLockUpsert(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            transactionBytes: ByteArray,
+            accountIndex: Int,
+            fundingType: Byte,
+            identityIndex: Int,
+            amountDuffs: Long,
+            status: Byte,
+            proofBytes: ByteArray?,
+        ): Int = 0
+
+        override fun onPersistAssetLockIdentityRecipient(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            identityId: ByteArray,
+        ): Int = 0
+    }
+
+    class WithoutUpsert : IdentityRecipientBridge() {
+        override fun onPersistAssetLockIdentityRecipient(
+            walletId: ByteArray,
+            outPoint: ByteArray,
+            identityId: ByteArray,
+        ): Int = 0
+
+        override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+            null
+    }
+}

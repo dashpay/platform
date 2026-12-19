@@ -279,7 +279,7 @@ mod tests {
             PlatformVersion::latest().protocol_version,
             // PROTOCOL_VERSION_14: 4,960 credits less, see the protocol version 13 twin
             583880,
-            149993611120,
+            149990499370,
         );
     }
 

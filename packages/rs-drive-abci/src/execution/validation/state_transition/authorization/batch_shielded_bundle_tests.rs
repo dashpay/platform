@@ -45,6 +45,11 @@ use platform_version::version::mocks::{v7_test::TEST_PLATFORM_V7, v8_test::TEST_
 use platform_version::version::v16::PLATFORM_V16;
 use simple_signer::signer::SimpleSigner;
 
+thread_local! {
+    pub(in crate::execution::validation::state_transition) static BUNDLE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::execution::validation::state_transition) static PUBLIC_INPUT_MEMBER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 fn assert_stripped(transition: &StateTransition) -> ExecutionInput {
     let input = ExecutionInput::from_legacy_form(transition, 0, &TEST_PLATFORM_V7).unwrap();
     let StateTransition::Batch(original) = transition else {

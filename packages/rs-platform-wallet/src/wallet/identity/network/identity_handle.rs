@@ -1,6 +1,8 @@
 //! Identity wallet for managing Platform identities + DashPay state.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use dash_sdk::platform::identity_keys;
@@ -22,18 +24,21 @@ use key_wallet::dip9::{
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use key_wallet_manager::WalletManager;
-use tokio::sync::RwLock;
 use zeroize::Zeroizing;
 
 use crate::broadcaster::{SpvBroadcaster, TransactionBroadcaster};
+use crate::changeset::DurableCursors;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::core::WalletGeneration;
+use crate::wallet::core::CoreWallet;
 use crate::wallet::identity::crypto::{
     identity_key_derivation, identity_key_with_data, identity_private_key_match,
     signs_with_derived_identity_key, IdentityKeyDerivation, IdentityPrivateKeyMatch,
 };
+use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::ContactShieldedAddresses;
 
 /// Default gap limit for identity discovery scanning.
 pub const IDENTITY_GAP_LIMIT: u32 = identity_keys::IDENTITY_GAP_LIMIT;
@@ -48,7 +53,7 @@ pub(crate) fn identity_auth_derivation_path(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     identity_auth_derivation_path_for_type(
         network,
         KeyDerivationType::ECDSA,
@@ -66,7 +71,7 @@ pub fn identity_auth_derivation_path_for_type(
     key_derivation_type: KeyDerivationType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     let base_path: DerivationPath = match network {
         key_wallet::Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
         _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
@@ -78,19 +83,17 @@ pub fn identity_auth_derivation_path_for_type(
     Ok(base_path.extend([
         ChildIndex::new(key_type_index)
             .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
-            })?,
+            .map_err(PlatformWalletError::identity_failure(
+                "Invalid key type index",
+            ))?,
         ChildIndex::new(identity_index)
             .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
-            })?,
+            .map_err(PlatformWalletError::identity_failure(
+                "Invalid identity index",
+            ))?,
         ChildIndex::new(key_index)
             .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key index: {}", e))
-            })?,
+            .map_err(PlatformWalletError::identity_failure("Invalid key index"))?,
     ]))
 }
 
@@ -142,7 +145,7 @@ impl ConnectKey {
         leaf: [u8; 32],
         purpose: u32,
         rotation: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         match (sub_feature, purpose, rotation) {
             (FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION, 0, 0) => {
                 Ok(ConnectKey::SessionAuthentication {
@@ -177,7 +180,7 @@ impl ConnectKey {
         identity_id: Identifier,
         contract_id: [u8; 32],
         purpose: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         Ok(ConnectKey::AppEncryptionLegacy {
             identity_id,
             contract_id,
@@ -185,14 +188,10 @@ impl ConnectKey {
         })
     }
 
-    /// The key's derivation path on `network`. Fails with
-    /// [`PlatformWalletError::InvalidParameter`] when an
-    /// [`AppEncryption`](Self::AppEncryption) rotation does not fit a
-    /// hardened index (`rotation >= 2^31`).
-    pub fn derivation_path(
-        &self,
-        network: key_wallet::Network,
-    ) -> Result<DerivationPath, PlatformWalletError> {
+    /// The key's derivation path on `network`. Fails with [`PlatformWalletError::InvalidParameter`]
+    /// when an [`AppEncryption`](Self::AppEncryption) rotation does not fit a hardened index
+    /// (`rotation >= 2^31`).
+    pub fn derivation_path(&self, network: key_wallet::Network) -> WalletResult<DerivationPath> {
         match *self {
             ConnectKey::SessionAuthentication {
                 identity_id,
@@ -234,8 +233,7 @@ impl ConnectKey {
     }
 }
 
-/// The app encryption half a raw DIP-13 `purpose` level names.
-fn app_encryption_purpose(purpose: u32) -> Result<ApplicationKeyPurpose, PlatformWalletError> {
+fn app_encryption_purpose(purpose: u32) -> WalletResult<ApplicationKeyPurpose> {
     match purpose {
         p if p == ApplicationKeyPurpose::Encryption as u32 => Ok(ApplicationKeyPurpose::Encryption),
         p if p == ApplicationKeyPurpose::Decryption as u32 => Ok(ApplicationKeyPurpose::Decryption),
@@ -245,9 +243,7 @@ fn app_encryption_purpose(purpose: u32) -> Result<ApplicationKeyPurpose, Platfor
     }
 }
 
-/// The hardened `rotation'` level; a rotation of `2^31` or more does not fit
-/// one and is refused rather than wrapped onto another key.
-fn hardened_rotation(rotation: u32) -> Result<ChildNumber, PlatformWalletError> {
+fn hardened_rotation(rotation: u32) -> WalletResult<ChildNumber> {
     ChildIndex::new(rotation)
         .map(ChildNumber::Hardened)
         .map_err(|e| invalid_rotation(rotation, e))
@@ -264,15 +260,15 @@ pub fn derive_connect_keypair_from_master(
     master: &ExtendedPrivKey,
     network: key_wallet::Network,
     key: ConnectKey,
-) -> Result<DerivedIdentityAuthKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityAuthKey> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let path = key.derivation_path(network)?;
-    // See `derive_ecdsa_identity_auth_keypair_from_master` for why the
-    // intermediate `ExtendedPrivKey` needs no explicit wipe.
-    let derived = master.derive_priv(&path).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("Failed to derive connect key: {e}"))
-    })?;
+    let derived = master
+        .derive_priv(&path)
+        .map_err(PlatformWalletError::identity_failure(
+            "Failed to derive connect key",
+        ))?;
     let extended_pub = ExtendedPubKey::from_priv(&derived);
 
     Ok(DerivedIdentityAuthKey {
@@ -303,7 +299,7 @@ pub fn derive_ecdsa_identity_auth_keypair_from_master(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivedIdentityAuthKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityAuthKey> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let path = identity_auth_derivation_path_for_type(
@@ -333,18 +329,13 @@ pub fn derive_identity_auth_keypair(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<(DerivationPath, ExtendedPrivKey, PublicKey), PlatformWalletError> {
+) -> WalletResult<(DerivationPath, ExtendedPrivKey, PublicKey)> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let full_path = identity_auth_derivation_path(network, identity_index, key_index)?;
-    let auth_key = wallet
-        .derive_extended_private_key(&full_path)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to derive authentication key: {}",
-                e
-            ))
-        })?;
+    let auth_key = wallet.derive_extended_private_key(&full_path).map_err(
+        PlatformWalletError::identity_failure("Failed to derive authentication key"),
+    )?;
 
     let extended_pub = ExtendedPubKey::from_priv(&auth_key);
     Ok((full_path, auth_key, extended_pub.public_key))
@@ -355,7 +346,7 @@ pub(crate) fn derive_identity_auth_key_hash(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<[u8; 20], PlatformWalletError> {
+) -> WalletResult<[u8; 20]> {
     use dpp::util::hash::ripemd160_sha256;
 
     let (_path, _priv, public_key) =
@@ -383,7 +374,7 @@ pub fn derive_identity_auth_key_hash_from_master(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<[u8; 20], PlatformWalletError> {
+) -> WalletResult<[u8; 20]> {
     use dpp::util::hash::ripemd160_sha256;
 
     let derived =
@@ -399,10 +390,10 @@ pub fn derive_identity_auth_key_hash_from_master(
 pub(crate) fn master_key_from_seed(
     network: Network,
     seed: &[u8; 64],
-) -> Result<ExtendedPrivKey, PlatformWalletError> {
-    ExtendedPrivKey::new_master(network, seed).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("Failed to make the master key: {e}"))
-    })
+) -> WalletResult<ExtendedPrivKey> {
+    ExtendedPrivKey::new_master(network, seed).map_err(PlatformWalletError::identity_failure(
+        "Failed to make the master key",
+    ))
 }
 
 /// An identity key derived from a wallet's seed at a slot.
@@ -428,7 +419,7 @@ pub(crate) fn derive_identity_private_key_from_seed(
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<Zeroizing<Vec<u8>>, PlatformWalletError> {
+) -> WalletResult<Zeroizing<Vec<u8>>> {
     match identity_key_derivation(key_type) {
         Some(IdentityKeyDerivation::Secp256k1Bip32) => {
             let master = master_key_from_seed(network, seed)?;
@@ -456,7 +447,7 @@ fn derive_seed_tree_identity_key(
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivedIdentityKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityKey> {
     let derived =
         identity_keys::derive_identity_key(seed, network, key_type, identity_index, key_index)
             .map_err(|e| {
@@ -481,7 +472,7 @@ pub fn derive_identity_key_from_seed(
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivedIdentityKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityKey> {
     if let Some(IdentityKeyDerivation::Hardened(_) | IdentityKeyDerivation::P384) =
         identity_key_derivation(key_type)
     {
@@ -514,7 +505,7 @@ pub fn derive_identity_key_from_seed_for_key(
     identity_index: u32,
     key_index: u32,
     public_key_data: &[u8],
-) -> Result<Option<DerivedIdentityKey>, PlatformWalletError> {
+) -> WalletResult<Option<DerivedIdentityKey>> {
     let private_key =
         derive_identity_private_key_from_seed(seed, network, key_type, identity_index, key_index)?;
     match identity_private_key_match(key_type, public_key_data, &private_key, network) {
@@ -542,7 +533,7 @@ pub fn identity_key_derivation_path(
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     match identity_key_derivation(key_type) {
         Some(IdentityKeyDerivation::Secp256k1Bip32) => identity_auth_derivation_path_for_type(
             network,
@@ -603,7 +594,7 @@ pub fn sign_with_identity_key_at_path_from_seed(
     path: &DerivationPath,
     public_key_data: &[u8],
     data: &[u8],
-) -> Result<Option<Vec<u8>>, PlatformWalletError> {
+) -> WalletResult<Option<Vec<u8>>> {
     if !signs_with_derived_identity_key(key_type) {
         return Err(PlatformWalletError::InvalidIdentityData(format!(
             "{key_type} keys are not signed with a key the wallet derives"
@@ -634,53 +625,28 @@ pub fn sign_with_identity_key_at_path_from_seed(
 
 /// Identity + DashPay wallet facade.
 pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
-    pub(crate) sdk: Arc<dash_sdk::Sdk>,
-    /// Shared wallet manager holding key material and wallet info.
-    pub(crate) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    /// Identifier for the wallet within the wallet manager.
-    pub(crate) wallet_id: WalletId,
+    pub(crate) core: Arc<CoreWallet<B>>,
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
-    /// Per-wallet persistence handle for queuing changesets.
-    pub(crate) persister: crate::wallet::persister::WalletPersister,
+    pub(crate) persister: WalletPersister,
+    pub(crate) operations: Arc<IdentityOperations>,
+}
+
+pub(crate) struct IdentityOperations {
     /// The manager's persistence-fault latch (see
     /// [`PlatformWalletManager::sync_fault_detected`](crate::PlatformWalletManager::sync_fault_detected)).
-    /// While it is set the wallet-event adapter holds the durable
-    /// `synced_height` back at the last fully persisted height, and a
-    /// direct cursor write from this side would advance it past rows that
-    /// never landed. The DashPay rescan reconcile consults it before it
-    /// stores a backfill record with a lowered cursor.
-    pub(crate) sync_fault: Arc<std::sync::atomic::AtomicBool>,
-    /// The manager's shared record of each wallet's durable sync cursor,
-    /// also the lock that orders cursor writes between the wallet-event
-    /// adapter and the DashPay rescan reconcile. See
-    /// [`DurableCursors`](crate::changeset::DurableCursors).
-    pub(crate) durable_cursors: crate::changeset::DurableCursors,
-    /// The wallet generation this handle belongs to: a public contact
-    /// request is sent only while it is the live one, under its lifecycle
-    /// gate, so a send started on a wallet since removed and re-created under
-    /// the same id never publishes or records on the replacement.
-    pub(crate) generation: Arc<WalletGeneration>,
-    /// Broadcaster for DashPay payment transactions. Distinct from the
-    /// asset-lock broadcaster — the asset-lock manager is always
-    /// `SpvBroadcaster`-pinned, while this one picks the broadcaster
-    /// used by `send_payment` (static dispatch per call).
-    pub(crate) broadcaster: Arc<B>,
-    /// Concrete helper over the SDK's DashPay write operations
-    /// (contact-request broadcast, document put), wrapping `sdk`. It
-    /// erases the SDK's generic write signatures (`send_contact_request`
-    /// is generic over seven type params; the document put rides the
-    /// signer-generic `PutDocument` trait) behind two by-value methods
-    /// so the call sites stay simple.
-    pub(crate) sdk_writer: Arc<super::sdk_writer::SdkWriter>,
-    /// Prevents overlapping erase attempts for a document across cloned handles.
-    pub(crate) document_erase_gate: Arc<super::DocumentEraseGate>,
-    /// Serializes DPNS marketplace mutations and sync reconciliation for
-    /// this wallet. Every cloned handle shares the same gate.
-    pub(crate) dpns_operation_gate: Arc<super::dpns_marketplace::DpnsOperationGate>,
+    /// While it is set the wallet-event adapter holds the durable `synced_height` back at the last
+    /// fully persisted height, and a direct cursor write from this side would advance it past rows
+    /// that never landed. The DashPay rescan reconcile consults it before it stores a backfill
+    /// record with a lowered cursor.
+    pub(crate) sync_fault: Arc<AtomicBool>,
+    pub(crate) durable_cursors: DurableCursors,
+    pub(crate) document_erase_gate: super::DocumentEraseGate,
+    pub(crate) dpns_operation_gate: super::dpns_marketplace::DpnsOperationGate,
     pub(crate) dpns_sync_progress:
-        Arc<StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>>,
+        StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>,
+    pub(crate) attached_batch_store: Arc<super::AttachedBatchStore>,
     #[cfg(feature = "shielded")]
-    pub(crate) contact_shielded_addresses: crate::wallet::shielded::ContactShieldedAddresses,
+    pub(crate) contact_shielded_addresses: ContactShieldedAddresses,
 }
 
 impl<B: TransactionBroadcaster + ?Sized> std::fmt::Debug for IdentityWallet<B> {
@@ -692,21 +658,35 @@ impl<B: TransactionBroadcaster + ?Sized> std::fmt::Debug for IdentityWallet<B> {
 impl<B: TransactionBroadcaster + ?Sized> Clone for IdentityWallet<B> {
     fn clone(&self) -> Self {
         Self {
-            sdk: Arc::clone(&self.sdk),
-            wallet_manager: Arc::clone(&self.wallet_manager),
-            wallet_id: self.wallet_id,
+            core: Arc::clone(&self.core),
             asset_locks: Arc::clone(&self.asset_locks),
             persister: self.persister.clone(),
-            sync_fault: Arc::clone(&self.sync_fault),
-            durable_cursors: Arc::clone(&self.durable_cursors),
-            generation: Arc::clone(&self.generation),
-            broadcaster: Arc::clone(&self.broadcaster),
-            sdk_writer: Arc::clone(&self.sdk_writer),
-            document_erase_gate: Arc::clone(&self.document_erase_gate),
-            dpns_operation_gate: Arc::clone(&self.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&self.dpns_sync_progress),
-            #[cfg(feature = "shielded")]
-            contact_shielded_addresses: self.contact_shielded_addresses.clone(),
+            operations: Arc::clone(&self.operations),
+        }
+    }
+}
+
+impl IdentityWallet {
+    pub(crate) fn new(
+        asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
+        sync_fault: Arc<AtomicBool>,
+        durable_cursors: DurableCursors,
+        #[cfg(feature = "shielded")] contact_shielded_addresses: ContactShieldedAddresses,
+    ) -> Self {
+        Self {
+            core: Arc::clone(&asset_locks.core),
+            persister: asset_locks.persister.clone(),
+            asset_locks,
+            operations: Arc::new(IdentityOperations {
+                sync_fault,
+                durable_cursors,
+                document_erase_gate: Default::default(),
+                dpns_operation_gate: Default::default(),
+                dpns_sync_progress: Default::default(),
+                attached_batch_store: Default::default(),
+                #[cfg(feature = "shielded")]
+                contact_shielded_addresses,
+            }),
         }
     }
 }
@@ -721,36 +701,36 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) fn current_wallet_info_mut<'w>(
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> Result<&'w mut PlatformWalletInfo, PlatformWalletError> {
-        wm.get_wallet_info_mut(&self.wallet_id)
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    ) -> WalletResult<&'w mut PlatformWalletInfo> {
+        self.core
+            .registered_info_mut(wm)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 
     pub(crate) fn current_wallet_and_info<'w>(
         &self,
         wm: &'w WalletManager<PlatformWalletInfo>,
     ) -> Option<(&'w Wallet, &'w PlatformWalletInfo)> {
-        wm.get_wallet_and_info(&self.wallet_id)
-            .filter(|(_, info)| Arc::ptr_eq(&info.generation, &self.generation))
+        wm.get_wallet_and_info(&self.core.wallet_id)
+            .filter(|(_, info)| self.core.owns(info))
     }
 
     pub(crate) fn current_wallet_info<'w>(
         &self,
         wm: &'w WalletManager<PlatformWalletInfo>,
-    ) -> Result<&'w PlatformWalletInfo, PlatformWalletError> {
-        wm.get_wallet_info(&self.wallet_id)
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    ) -> WalletResult<&'w PlatformWalletInfo> {
+        self.core
+            .registered_info(wm)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 
     pub(crate) fn current_wallet_and_info_mut<'w>(
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> Result<(&'w mut Wallet, &'w mut PlatformWalletInfo), PlatformWalletError> {
-        wm.get_wallet_mut_and_info_mut(&self.wallet_id)
-            .filter(|(_, info)| Arc::ptr_eq(&info.generation, &self.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    ) -> WalletResult<(&'w mut Wallet, &'w mut PlatformWalletInfo)> {
+        wm.get_wallet_mut_and_info_mut(&self.core.wallet_id)
+            .filter(|(_, info)| self.core.owns(info))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 
     /// Build the DIP-9 identity authentication derivation path.
@@ -761,7 +741,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         key_derivation_type: KeyDerivationType,
         identity_index: u32,
         key_id: u32,
-    ) -> Result<DerivationPath, PlatformWalletError> {
+    ) -> WalletResult<DerivationPath> {
         let base_path: DerivationPath = match network {
             Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
             _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
@@ -773,25 +753,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(base_path.extend([
             ChildIndex::new(key_type_index)
                 .map(ChildNumber::Hardened)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Invalid key type index: {}",
-                        e
-                    ))
-                })?,
+                .map_err(PlatformWalletError::identity_failure(
+                    "Invalid key type index",
+                ))?,
             ChildIndex::new(identity_index)
                 .map(ChildNumber::Hardened)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Invalid identity index: {}",
-                        e
-                    ))
-                })?,
+                .map_err(PlatformWalletError::identity_failure(
+                    "Invalid identity index",
+                ))?,
             ChildIndex::new(key_id)
                 .map(ChildNumber::Hardened)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!("Invalid key ID: {}", e))
-                })?,
+                .map_err(PlatformWalletError::identity_failure("Invalid key ID"))?,
         ]))
     }
 
@@ -801,7 +773,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         network: Network,
         identity_index: u32,
         identity_public_key: &IdentityPublicKey,
-    ) -> Result<Zeroizing<Vec<u8>>, PlatformWalletError> {
+    ) -> WalletResult<Zeroizing<Vec<u8>>> {
         let key_id = identity_public_key.id();
         let key_type = identity_public_key.key_type();
         let derive_error = |e: key_wallet::Error| {
@@ -850,26 +822,26 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub async fn wallet_manager_read(
         &self,
     ) -> tokio::sync::RwLockReadGuard<'_, WalletManager<PlatformWalletInfo>> {
-        self.wallet_manager.read().await
+        self.core.wallet_manager.read().await
     }
 
     /// Get a write-lock handle to the shared [`WalletManager`].
     pub async fn wallet_manager_write(
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>> {
-        self.wallet_manager.write().await
+        self.core.wallet_manager.write().await
     }
 
     /// Try to acquire a write-lock on the shared [`WalletManager`] without blocking.
     pub fn try_wallet_manager_write(
         &self,
     ) -> Option<tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>>> {
-        self.wallet_manager.try_write().ok()
+        self.core.wallet_manager.try_write().ok()
     }
 
     /// The wallet ID for this identity wallet's underlying key material.
     pub fn wallet_id(&self) -> &WalletId {
-        &self.wallet_id
+        &self.core.wallet_id
     }
 }
 

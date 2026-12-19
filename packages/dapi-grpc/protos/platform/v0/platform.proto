@@ -198,9 +198,9 @@ service Platform {
   // Streams every committed, successfully executed state transition that matches
   // one of the request's filters, block by block, from a chosen height onward.
   // Served by DAPI from the Tenderdash block store; see
-  // `SubscribeToStateTransitionsResponse` for the stream contract.
-  rpc subscribeToStateTransitions(SubscribeToStateTransitionsRequest)
-      returns (stream SubscribeToStateTransitionsResponse);
+  // `SubscribeToEventsResponse` for the stream contract.
+  rpc subscribeToEvents(SubscribeToEventsRequest)
+      returns (stream SubscribeToEventsResponse);
 }
 
 // Proof message includes cryptographic proofs for validating responses
@@ -5157,7 +5157,7 @@ message GetBlocksResponse {
 // changed. Nothing is known about a document before the transition changed it
 // beyond its `$id`. A transition that failed is never delivered, even one that
 // was charged for and still changed the balance of an address it names.
-message SubscribeToStateTransitionsRequest {
+message SubscribeToEventsRequest {
   // Which side of a transition a watched address must be on.
   enum Role {
     // Either side.
@@ -5237,7 +5237,7 @@ message SubscribeToStateTransitionsRequest {
     }
   }
 
-  message SubscribeToStateTransitionsRequestV0 {
+  message SubscribeToEventsRequestV0 {
     repeated StateTransitionFilter filters = 1;
     // First block height to scan. Unset: start after the current tip. A node
     // asked for a height above the block after its tip scans from that block:
@@ -5247,7 +5247,7 @@ message SubscribeToStateTransitionsRequest {
     optional uint64 from_block_height = 2 [jstype = JS_STRING];
   }
 
-  oneof version { SubscribeToStateTransitionsRequestV0 v0 = 1; }
+  oneof version { SubscribeToEventsRequestV0 v0 = 1; }
 }
 
 // One message of a state transition subscription stream.
@@ -5283,8 +5283,8 @@ message SubscribeToStateTransitionsRequest {
 // proved transition itself), and that nothing was left out: a node can still
 // skip a match below a checkpoint. A client checks the latter by streaming
 // from more than one node, or by reading what it acts on with a proved query.
-message SubscribeToStateTransitionsResponse {
-  message SubscribeToStateTransitionsResponseV0 {
+message SubscribeToEventsResponse {
+  message SubscribeToEventsResponseV0 {
     message StateTransitionMatch {
       // The height, time and protocol version repeat `block_proof.header`'s
       // `height`, time and `app_version`.
@@ -5326,5 +5326,5 @@ message SubscribeToStateTransitionsResponse {
     }
   }
 
-  oneof version { SubscribeToStateTransitionsResponseV0 v0 = 1; }
+  oneof version { SubscribeToEventsResponseV0 v0 = 1; }
 }

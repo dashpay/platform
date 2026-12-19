@@ -195,7 +195,8 @@ fn build_pwffi_exception<'local>(
 
 /// The message of the handback failure JNI throws for a paid call's output
 /// it cannot hand to Kotlin.
-const HANDBACK_MESSAGE: &str = "the call succeeded but its result could not be handed to Kotlin";
+pub(crate) const HANDBACK_MESSAGE: &str =
+    "the call succeeded but its result could not be handed to Kotlin";
 
 /// The handback failure (`MaybeSent`, not retryable, under
 /// `ErrorSerialization`), built once in [`crate::JNI_OnLoad`]. Throwing it

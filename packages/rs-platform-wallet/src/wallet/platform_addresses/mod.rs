@@ -9,10 +9,12 @@ pub use dpp::prelude::AddressNonce;
 #[cfg(doc)]
 use crate::PlatformWalletError;
 
+mod archive_reserve;
 mod balance_history;
 #[cfg(test)]
 mod cursor_tests;
 mod fund_from_asset_lock;
+pub(crate) use fund_from_asset_lock::minimum_address_funding_asset_lock_duffs;
 #[cfg(test)]
 mod lock_order_tests;
 pub mod p2pqkh;
@@ -42,6 +44,9 @@ where
         .ok_or(crate::PlatformWalletError::InputSumOverflow)
 }
 
+#[cfg(test)]
+pub(crate) use archive_reserve::version_charging_archive_fee;
+pub(crate) use archive_reserve::ArchiveReserve;
 pub use balance_history::{
     AddressBalanceChange, AddressBalanceChangeEntry, AddressBalanceHistory,
     CompactedAddressBalanceChange, CompactedAddressBalanceChangeEntry,

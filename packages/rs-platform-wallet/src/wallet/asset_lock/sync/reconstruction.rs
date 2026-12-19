@@ -118,6 +118,7 @@ fn reconstruct_candidates(
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction: record.transaction.clone(),
                 account_index,
