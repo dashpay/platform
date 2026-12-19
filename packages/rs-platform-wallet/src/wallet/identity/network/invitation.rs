@@ -1,5 +1,6 @@
 //! DashPay invitation create + claim flows (DIP-13 sub-feature 3').
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroize;
@@ -84,7 +85,7 @@ fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
 pub fn invitation_minimum_duffs(
     network: key_wallet::Network,
     network_version: u32,
-) -> Result<u64, PlatformWalletError> {
+) -> WalletResult<u64> {
     let claim_duffs = |version| {
         new_identity_funding_minimum(network, true, version)
             .map(|credits| credits.div_ceil(CREDITS_PER_DUFF))
@@ -99,35 +100,7 @@ pub fn invitation_minimum_duffs(
 }
 
 impl IdentityWallet {
-    /// Record the inviter-side row of a voucher that is already funded, and
-    /// answer `Ok` only once it is on disk.
-    ///
-    /// A flush that succeeded is not trusted by itself
-    /// (`WalletPersister::store_durably`): another flush of the wallet's
-    /// records may have taken the record and failed for good, dropping it,
-    /// and the link handed out afterwards would then be for a voucher no
-    /// restart could list or reclaim. The voucher is funded by now, so a
-    /// record another flush dropped, or still holds or put back, is stored
-    /// once more rather than given up: the row is keyed by outpoint, so
-    /// storing it again changes nothing where the first one did land, and
-    /// the flush that follows writes what was put back. Only when that
-    /// fails too is the failure reported, as a store or flush that failed
-    /// is.
-    ///
-    /// A store or flush of this call's own that the backend failed is not
-    /// tried again, as it never was here. There the outcome is known: a
-    /// flush that failed transiently kept the record buffered for a later
-    /// one to write, and any other failure is the backend refusing or
-    /// dropping what it was given, which its contract says not to retry
-    /// (`PlatformWalletPersistence::flush`). That outcome is this call's
-    /// flush's to tell only when no other flush could have taken the
-    /// record, and `store_durably` answers with its own flush's failure
-    /// only then: a flush that failed while another held the record, which
-    /// may drop it later with nothing left buffered, is one of the two
-    /// answers stored again. Those are the ones that leave it unknown
-    /// whether a record this call stored is on disk or still buffered, and
-    /// the second store is what settles that.
-    fn record_funded_invitation(&self, entry: InvitationEntry) -> Result<(), PlatformWalletError> {
+    fn record_funded_invitation(&self, entry: InvitationEntry) -> WalletResult<()> {
         let mut inv_cs = InvitationChangeSet::default();
         inv_cs.invitations.insert(entry.out_point, entry);
         let record = || PlatformWalletChangeSet {
@@ -154,9 +127,9 @@ impl IdentityWallet {
     /// protocol version the network proves now (one query). Needs no seed. Refused, as made
     /// before anything was dispatched, when that version cannot be proved or is one this build
     /// has no tables for.
-    pub async fn invitation_minimum_duffs_now(&self) -> Result<u64, PlatformWalletError> {
-        let network_version = network_protocol_version_now(&self.sdk).await?;
-        invitation_minimum_duffs(self.sdk.network, network_version)
+    pub async fn invitation_minimum_duffs_now(&self) -> WalletResult<u64> {
+        let network_version = network_protocol_version_now(&self.core.sdk).await?;
+        invitation_minimum_duffs(self.core.sdk.network, network_version)
     }
 
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
@@ -176,7 +149,7 @@ impl IdentityWallet {
         created_at_secs: u32,
         asset_lock_signer: &AS,
         crypto_provider: &CP,
-    ) -> Result<Invitation, PlatformWalletError>
+    ) -> WalletResult<Invitation>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         CP: ContactCryptoProvider + Send + Sync,
@@ -217,15 +190,15 @@ impl IdentityWallet {
         // The quote awaited the network: the wallet may have been removed meanwhile, or removed
         // and loaded again under its id. The funding, its broadcast and its record hold this
         // generation from here, and a generation that is gone funds nothing.
-        let lifecycle = self.generation.payment_guard().await;
+        let lifecycle = self.core.generation().payment_guard().await;
         if !self.is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
+                self.core.wallet_id,
             )));
         }
 
-        // The send runs under this permit: a second take would fail behind a teardown queued
-        // during signing, leaving the signed lock for catch-up with no invitation recorded.
+        // The build and its send run under this permit: the build's own non-waiting take would be
+        // refused behind a teardown queued since the permit was taken.
         let (path, out_point) = self
             .asset_locks
             .broadcast_funded_asset_lock_holding_gate(
@@ -234,7 +207,7 @@ impl IdentityWallet {
                 AssetLockFundingType::IdentityInvitation,
                 0,
                 asset_lock_signer,
-                HeldLifecycleGate::new(&self.generation, &lifecycle),
+                HeldLifecycleGate::new(self.core.generation(), &lifecycle),
             )
             .await
             .map_err(PlatformWalletError::without_held_lock)?;
@@ -271,7 +244,7 @@ impl IdentityWallet {
         inviter: Option<&InviterInfo>,
         funding_account_index: u32,
         crypto_provider: &CP,
-    ) -> Result<String, PlatformWalletError>
+    ) -> WalletResult<String>
     where
         CP: ContactCryptoProvider + Send + Sync,
     {
@@ -318,14 +291,7 @@ impl IdentityWallet {
 
                 let mut voucher_key = crypto_provider.export_invitation_private_key(path).await?;
 
-                // Build the (secret) URI, then scrub the exported scalar right away on
-                // BOTH the success and the encode-error path instead of waiting for its
-                // drop-time zeroize; scrubbing before propagating an encode failure
-                // matters most there — on that path the key never legitimately left
-                // the device, so a lingering copy is the worst kind.
-                // The link carries the funding txid + islock (legacy query form), not
-                // the embedded proof; the invitee refetches the tx at claim.
-                let network = self.sdk.network;
+                let network = self.core.sdk.network;
                 let uri_result = encode_invitation_uri(&voucher_key, network, &proof, inviter);
                 voucher_key.zeroize();
                 Ok(uri_result?)
@@ -341,8 +307,9 @@ impl IdentityWallet {
     pub async fn invitation_prospective_identity_id(
         &self,
         invitation: &ParsedInvitation,
-    ) -> Result<Identifier, PlatformWalletError> {
+    ) -> WalletResult<Identifier> {
         Ok(self
+            .core
             .sdk
             .invitation_prospective_identity_id(invitation)
             .await?)
@@ -353,8 +320,8 @@ impl IdentityWallet {
     pub async fn invitation_claim_status(
         &self,
         invitation: &ParsedInvitation,
-    ) -> Result<InvitationClaimStatus, PlatformWalletError> {
-        Ok(self.sdk.invitation_claim_status(invitation).await?)
+    ) -> WalletResult<InvitationClaimStatus> {
+        Ok(self.core.sdk.invitation_claim_status(invitation).await?)
     }
 
     /// [`Self::invitation_claim_status`], plus whether this wallet made the claim: `Some(true)`
@@ -363,7 +330,7 @@ impl IdentityWallet {
     pub async fn invitation_claim_status_for_identity(
         &self,
         invitation: &ParsedInvitation,
-    ) -> Result<(InvitationClaimStatus, Option<bool>), PlatformWalletError> {
+    ) -> WalletResult<(InvitationClaimStatus, Option<bool>)> {
         let status = self.invitation_claim_status(invitation).await?;
         let claimed_by_this_wallet = self.invitation_claimed_by_this_wallet(&status).await;
         Ok((status, claimed_by_this_wallet))
@@ -404,7 +371,7 @@ impl IdentityWallet {
             PlatformWalletError::InvitationClaimedByThisWallet { .. }
                 if !self.is_current_generation().await =>
             {
-                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
             }
             refusal => refusal,
         };
@@ -416,18 +383,18 @@ impl IdentityWallet {
     }
 
     async fn is_current_generation(&self) -> bool {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_and_info(&wm).is_some()
     }
 
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_and_info(&wm).is_some_and(|(_, info)| {
             let manager = &info.identity_manager;
             manager.identity_index(identity_id).is_some()
                 && manager
                     .managed_identity(identity_id)
-                    .is_some_and(|managed| managed.wallet_id == Some(self.wallet_id))
+                    .is_some_and(|managed| managed.wallet_id == Some(self.core.wallet_id))
         })
     }
 
@@ -444,12 +411,13 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, PlatformWalletError>
+    ) -> WalletResult<Identity>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        refuse_classical_dashpay_keys_now(&self.sdk, keys_map.values()).await?;
+        refuse_classical_dashpay_keys_now(&self.core.sdk, keys_map.values()).await?;
         let identity = match self
+            .core
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)
             .await
@@ -472,12 +440,12 @@ impl IdentityWallet {
         {
             // Only into the wallet this handle was taken for: one removed, or
             // re-created under its id, while the claim ran must not receive it.
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             match self.current_wallet_info_mut(&mut wm) {
                 Ok(info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     NewIdentityKeyOrigin::derived_at_key_id(),
                     "claim_invitation",
                     &self.persister,

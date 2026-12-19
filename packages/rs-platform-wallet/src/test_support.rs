@@ -70,7 +70,6 @@ use crate::spv::SpvRuntime;
 #[cfg(test)]
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
 #[cfg(test)]
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 #[cfg(test)]
@@ -80,35 +79,6 @@ use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::PlatformAddressWallet;
 #[cfg(test)]
 use crate::PlatformWalletManager;
-
-/// Constructors the tests are written against; they take the place of the ones the wallet state
-/// does not offer itself.
-pub(crate) trait PlatformWalletInfoFixture: Sized {
-    fn from_core(core_wallet: ManagedWalletInfo, generation: Arc<WalletGeneration>) -> Self;
-
-    #[cfg(test)]
-    fn fixture(core_wallet: ManagedWalletInfo) -> Self {
-        Self::from_core(core_wallet, Arc::new(WalletGeneration::new()))
-    }
-}
-
-impl PlatformWalletInfoFixture for PlatformWalletInfo {
-    fn from_core(core_wallet: ManagedWalletInfo, generation: Arc<WalletGeneration>) -> Self {
-        Self {
-            core_wallet,
-            generation,
-            identity_manager: IdentityManager::new(),
-            tracked_asset_locks: Default::default(),
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            dpns_name_states: Default::default(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-            tracked_collaterals: Default::default(),
-            funding_issuance_floors: Default::default(),
-        }
-    }
-}
 
 #[cfg(test)]
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
@@ -1476,8 +1446,6 @@ pub(crate) async fn platform_wallet_with_sdk_and_persister(
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(AtomicBool::new(false)),
         DurableCursors::default(),
-        #[cfg(feature = "shielded")]
-        Default::default(),
     )
 }
 
@@ -1657,50 +1625,6 @@ pub(crate) mod tracing_capture {
     }
 }
 
-/// A host that stores nothing and attests
-/// [`PersistenceCapabilities::SHIELDED_STATE_WIPE`], counting the wipes a
-/// shielded Clear asks of it.
-#[cfg(all(test, feature = "shielded"))]
-#[derive(Default)]
-pub(crate) struct WipeCountingPersistence {
-    wipes: AtomicUsize,
-}
-
-#[cfg(all(test, feature = "shielded"))]
-impl WipeCountingPersistence {
-    pub(crate) fn wipe_count(&self) -> usize {
-        self.wipes.load(Ordering::SeqCst)
-    }
-}
-
-#[cfg(all(test, feature = "shielded"))]
-impl PlatformWalletPersistence for WipeCountingPersistence {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-
-    fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        PersistenceCapabilities::SHIELDED_STATE_WIPE
-    }
-
-    fn wipe_shielded_state(&self, _network: Network) -> Result<(), PersistenceError> {
-        self.wipes.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod block_rescan {
     use std::collections::{BTreeSet, HashSet};
@@ -1718,7 +1642,6 @@ pub(crate) mod block_rescan {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::RwLock;
 
-    use crate::test_support::PlatformWalletInfoFixture;
     use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
     pub(crate) fn new_wallet() -> Wallet {

@@ -25,7 +25,6 @@ async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
-        Default::default(),
     )
 }
 
@@ -129,7 +128,6 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
         Arc::new(SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
-        Default::default(),
     );
     assert_eq!(
         wallet

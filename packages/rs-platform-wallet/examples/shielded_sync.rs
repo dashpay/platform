@@ -260,7 +260,7 @@ async fn run_wallet_sync_test(wallet: WalletIndex) {
         .await
         .expect("shielded_coordinator must exist after configure_shielded");
     platform_wallet
-        .bind_shielded(&shielded_seed, &[0u32])
+        .bind_shielded(&shielded_seed, &[0u32], &coordinator)
         .await
         .expect("bind_shielded");
 
@@ -303,7 +303,7 @@ async fn run_wallet_sync_test(wallet: WalletIndex) {
     //        informationally. We bound account 0 only, so we expect exactly
     //        one entry. ---
     let balances = platform_wallet
-        .shielded_balances()
+        .shielded_balances(&coordinator)
         .await
         .expect("shielded_balances");
     let total_balance: u64 = balances.values().sum();

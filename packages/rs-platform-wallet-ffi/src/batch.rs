@@ -210,7 +210,7 @@ pub unsafe extern "C" fn platform_wallet_batch_execute(
         block_on_worker(async move {
             // Before anything is read, reserved or signed: a wallet with nowhere durable to
             // keep the batch signs none.
-            let store = wallet.pending_batch_store().await?;
+            let store = wallet.pending_batch_store()?;
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
             let resolved = ResolvedBatch::resolve(wallet.sdk(), identity_id, items)
                 .await

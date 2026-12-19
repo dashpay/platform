@@ -81,8 +81,6 @@ final class InvitationPersistenceTests: XCTestCase {
             // Identity recipients: the handler wires both recipient slots and
             // lands the bytes on `PersistentAssetLock.identityRecipient`.
             | PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients
-            // Shielded state wipe: the handler wires `on_wipe_shielded_state_fn`.
-            | PlatformWalletPersistenceCapabilities.shieldedStateWipe
 
         XCTAssertEqual(
             capabilities.version,

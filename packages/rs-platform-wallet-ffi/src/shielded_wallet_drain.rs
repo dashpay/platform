@@ -25,7 +25,7 @@ use crate::error::{
 use crate::handle::Handle;
 use crate::persistence::{funding_type_from_u8, status_from_u8};
 use crate::runtime::block_on_worker;
-use crate::shielded_send::{resolve_shielded_wallet, resolve_wallet};
+use crate::shielded_send::resolve_wallet_and_coordinator;
 use crate::types::FFINetwork;
 
 use std::sync::Arc;
@@ -158,7 +158,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_wallet_drain_preview(
     let mut wallet_id = [0; 32];
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
     catch_wallet_drain_read_panic("shielded wallet drain preview", || {
-        let wallet = match resolve_shielded_wallet(handle, &wallet_id) {
+        let (wallet, _) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
             Ok(value) => value,
             Err(error) => return error,
         };
@@ -232,10 +232,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
                     )
                 }
             };
-            // Not `resolve_shielded_wallet`: the wallet refuses an
-            // unconfigured manager itself and names a retried drain's lock as
-            // held.
-            let wallet = match resolve_wallet(handle, &wallet_id) {
+            let (wallet, coordinator) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
                 Ok(value) => value,
                 Err(error) => return error,
             };
@@ -254,6 +251,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
                 };
                 wallet
                     .shielded_fund_from_asset_lock(
+                        &coordinator,
                         AssetLockFunding::DrainWalletBalance {
                             account_index,
                             minimum_lock_duffs: (minimum_lock_duffs != 0)
@@ -307,7 +305,7 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_wallet_drain_status(
     std::ptr::copy_nonoverlapping(wallet_id_bytes, wallet_id.as_mut_ptr(), 32);
     std::ptr::copy_nonoverlapping(operation_id_bytes, operation_id.as_mut_ptr(), 16);
     catch_wallet_drain_read_panic("shielded wallet drain status", || {
-        let wallet = match resolve_shielded_wallet(handle, &wallet_id) {
+        let (wallet, _) = match resolve_wallet_and_coordinator(handle, &wallet_id) {
             Ok(value) => value,
             Err(error) => return error,
         };

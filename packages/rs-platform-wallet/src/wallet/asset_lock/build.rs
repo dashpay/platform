@@ -1,6 +1,7 @@
 //! Asset lock transaction building.
 
 use crate::broadcaster::TransactionBroadcaster;
+use crate::WalletResult;
 use dash_sdk::Sdk;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -157,7 +158,7 @@ pub enum AssetLockBuildAmount {
 fn hold_top_up_to_minimum(
     funding_type: AssetLockFundingType,
     amount: AssetLockBuildAmount,
-) -> Result<AssetLockBuildAmount, PlatformWalletError> {
+) -> WalletResult<AssetLockBuildAmount> {
     if !matches!(
         funding_type,
         AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound
@@ -240,7 +241,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(Transaction, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(Transaction, DerivationPath)> {
         self.build_asset_lock_transaction_with_funding(
             AssetLockBuildAmount::Exact(amount_duffs),
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -296,15 +297,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<
-        (
-            Transaction,
-            DerivationPath,
-            Option<key_wallet::ReservationToken>,
-            Vec<AccountType>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Transaction,
+        DerivationPath,
+        Option<key_wallet::ReservationToken>,
+        Vec<AccountType>,
+    )> {
         if let AssetLockBuildAmount::DrainAll { .. } = amount {
             return Err(PlatformWalletError::InvalidParameter(
                 "a drain is held to its redemption floor only by the funded asset-lock pipeline; \
@@ -333,15 +331,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<
-        (
-            Transaction,
-            DerivationPath,
-            Option<key_wallet::ReservationToken>,
-            Vec<AccountType>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Transaction,
+        DerivationPath,
+        Option<key_wallet::ReservationToken>,
+        Vec<AccountType>,
+    )> {
         // An unbound top-up lock pays only the identity its tracked row
         // records, and this form tracks nothing: the lock would surface
         // later, rebuilt from the chain, with no recipient. The funded
@@ -395,18 +390,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: ChildIndex,
         signer: &S,
-    ) -> Result<
-        (
-            Transaction,
-            DerivationPath,
-            Option<key_wallet::ReservationToken>,
-            Vec<AccountType>,
-            InBroadcastPin,
-            Vec<AccountAddressPoolEntry>,
-            u64,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Transaction,
+        DerivationPath,
+        Option<key_wallet::ReservationToken>,
+        Vec<AccountType>,
+        InBroadcastPin,
+        Vec<AccountAddressPoolEntry>,
+        u64,
+    )> {
         // Every top-up lock, whichever entry builds it: the funded pipeline,
         // the funded-proof export and the build-only (signed-transaction)
         // export all come through here.
@@ -424,10 +416,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ));
         }
 
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            .get_wallet_mut_and_info_mut(&self.core.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
 
         // Only on the generation this manager was created for. A caller can
         // await (an identity lookup, a quote) between taking its handle and
@@ -438,9 +430,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // spend the replacement's funds. Checked before anything is derived,
         // reserved or signed, under the write guard the pin is created under,
         // so the generation cannot change in between.
-        if !Arc::ptr_eq(&info.generation, &self.generation) {
+        if !self.core.owns(info) {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
+                self.core.wallet_id,
             )));
         }
 
@@ -599,7 +591,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: ChildIndex,
         issuance_floors: &BTreeMap<AccountType, u32>,
-    ) -> Result<DashAddress, PlatformWalletError> {
+    ) -> WalletResult<DashAddress> {
         let managed_account = match funding_type {
             AssetLockFundingType::IdentityRegistration => wallet_info
                 .accounts
@@ -723,7 +715,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         info: &mut PlatformWalletInfo,
         identity_index: ChildIndex,
         signer: &S,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let account_type = AccountType::IdentityTopUp {
             registration_index: identity_index,
         };
@@ -906,7 +898,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_observed(
             AssetLockBuildAmount::Exact(amount_duffs),
             account_index,
@@ -931,7 +923,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_pooled(
             amount,
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -981,8 +973,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
-        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk)
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
+        let amount = resolve_public_drain_amount(amount, funding_type, &self.core.sdk)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         self.create_funded_asset_lock_proof_with_funding_observed(
@@ -1061,8 +1053,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
-        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk)
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
+        let amount = resolve_public_drain_amount(amount, funding_type, &self.core.sdk)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         self.create_funded_asset_lock_proof_pooled(
@@ -1094,7 +1086,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_pooled(
             amount,
             &[AccountTypePreference::from(funding_account)],
@@ -1121,7 +1113,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         let (path, out_point) = self
             .broadcast_funded_asset_lock_tracked(
                 amount,
@@ -1150,7 +1142,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_with_funding(
             AssetLockBuildAmount::Exact(amount_duffs),
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -1179,7 +1171,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
         held: HeldLifecycleGate<'_>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_tracked_gated(
             AssetLockBuildAmount::Exact(amount_duffs),
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -1207,7 +1199,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_with_operation(
             amount,
             funding_sources,
@@ -1234,7 +1226,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         operation: &AssetLockOperationContext,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.require_wallet_drain_persistence()?;
         let (path, out_point) = self
             .broadcast_funded_asset_lock_tracked(
@@ -1268,7 +1260,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         operation: Option<&AssetLockOperationContext>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_tracked(
             amount,
             funding_sources,
@@ -1299,8 +1291,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) {
         in_broadcast_pin.settle_released_on_drop();
         crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-            &self.wallet_manager,
-            &self.wallet_id,
+            &self.core.wallet_manager,
+            &self.core.wallet_id,
             funding_accounts,
             tx,
             reservation_token,
@@ -1336,8 +1328,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if funding_type == AssetLockFundingType::IdentityInvitation {
             return;
         }
-        let mut wm = self.wallet_manager.write().await;
-        if let Some((_, info)) = wm.get_wallet_mut_and_info_mut(&self.wallet_id) {
+        let mut wm = self.core.wallet_manager.write().await;
+        if let Some((_, info)) = wm.get_wallet_mut_and_info_mut(&self.core.wallet_id) {
             if in_broadcast_pin.is_on(&info.generation) {
                 let released = Self::release_discarded_funding_index(
                     &mut info.core_wallet,
@@ -1390,7 +1382,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// atomic changeset keeps a crash from committing one without the other;
     /// and the credit output's key index is recoverable only from the stored
     /// address pool. Checked before anything is built, reserved or assigned.
-    pub(crate) fn require_identity_recipient_persistence(&self) -> Result<(), PlatformWalletError> {
+    pub(crate) fn require_identity_recipient_persistence(&self) -> WalletResult<()> {
         let capabilities = self.persister.persistence_capabilities();
         let required = PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP;
         if capabilities.contains(required) {
@@ -1423,7 +1415,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         drain: Option<(&AssetLockOperationContext, Option<u64>)>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_tracked_gated(
             amount,
             funding_sources,
@@ -1454,7 +1446,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
         held_gate: Option<HeldLifecycleGate<'_>>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         let source_index = asset_lock_child_index(source_index, "funding account index")?;
         let identity_index = asset_lock_child_index(identity_index, "identity index")?;
         let (operation, minimum_recipient_credits) = match drain {
@@ -1493,13 +1485,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
         #[cfg(test)]
         let _gate_gauge = {
-            self.build_serial_gate
+            self.operations
+                .build_serial_gate
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            GateGauge(&self.build_serial_gate)
+            GateGauge(&self.operations.build_serial_gate)
+        };
+        // The build runs under its generation's lifecycle gate, taken without
+        // waiting: a teardown queued for it refuses the build before anything
+        // is reserved, and one queued after waits for the send. A caller that
+        // holds the gate already (see `HeldLifecycleGate`) builds under its
+        // permit: a second take would fail behind a teardown queued behind it.
+        let gate_held_by_caller =
+            held_gate.is_some_and(|held| Arc::ptr_eq(held.generation, self.core.generation()));
+        let lifecycle = if gate_held_by_caller {
+            None
+        } else {
+            Some(self.core.try_asset_lock_dispatch_guard().await?)
         };
         // Owned, so an abandoned build's settling task can carry it past a
         // cancelled caller.
-        let build_persist_guard = Arc::clone(&self.build_persist_serial).lock_owned().await;
+        let build_persist_guard = Arc::clone(&self.operations.build_persist_serial)
+            .lock_owned()
+            .await;
 
         let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =
             self.build_asset_lock_transaction_fenced(
@@ -1523,7 +1530,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
 
         let abandon =
-            input_cap_violation(&tx, self.sdk.version(), false).or_else(|| match amount {
+            input_cap_violation(&tx, self.core.sdk.version(), false).or_else(|| match amount {
                 AssetLockBuildAmount::DrainAll {
                     minimum_lock_duffs: Some(minimum),
                 } if locked_amount_duffs < minimum => {
@@ -1549,20 +1556,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
                 crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                    &self.wallet_manager,
-                    &self.wallet_id,
+                    &self.core.wallet_manager,
+                    &self.core.wallet_id,
                     &funding_accounts,
                     &tx,
                     reservation_token,
                 )
                 .await;
                 {
-                    // Only on the generation this build ran on. The build's
-                    // guard has ended: the wallet may since have been removed
-                    // and re-created from the same seed, and the new generation
-                    // may already have published a lock at this very index.
-                    let mut wm = self.wallet_manager.write().await;
-                    if let Some((_, info)) = wm.get_wallet_mut_and_info_mut(&self.wallet_id) {
+                    let mut wm = self.core.wallet_manager.write().await;
+                    if let Some((_, info)) = wm
+                        .get_wallet_mut_and_info_mut(&self.core.wallet_id)
+                        .filter(|(_, info)| self.core.owns(info))
+                    {
                         if in_broadcast_pin.is_on(&info.generation) {
                             Self::release_discarded_funding_index(
                                 &mut info.core_wallet,
@@ -1703,13 +1709,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ..Default::default()
                 })
                 .and_then(|()| self.persister.flush())
-                .map_err(|error| {
-                    PlatformWalletError::Persistence(format!(
-                        "drain asset lock was not made durable before dispatch: {error}"
-                    ))
-                })?;
-            self.track_asset_lock(tracked, in_broadcast_pin.generation())
-                .await;
+                .map_err(PlatformWalletError::persistence_failure(
+                    "drain asset lock was not made durable before dispatch",
+                ))?;
+            self.track_asset_lock(tracked).await;
             operation.clear_checkpoint();
         } else if recipient_must_be_durable {
             if let Some(on_built) = on_built {
@@ -1845,7 +1848,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                              removed meanwhile, so a wallet now under that id may have \
                              restored the lock and may still send it; resume it instead of \
                              funding another: {error}",
-                            hex::encode(self.wallet_id)
+                            hex::encode(self.core.wallet_id)
                         ),
                     ));
                 }
@@ -1864,12 +1867,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     retryable: transient,
                 });
             }
-            self.track_asset_lock(tracked, in_broadcast_pin.generation())
-                .await;
+            self.track_asset_lock(tracked).await;
         } else {
-            let cs_built = self
-                .track_asset_lock(tracked, in_broadcast_pin.generation())
-                .await;
+            let cs_built = self.track_asset_lock(tracked).await;
             if cs_built.asset_locks.contains_key(&out_point) {
                 if let Some(on_built) = on_built {
                     on_built(out_point);
@@ -1884,55 +1884,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             "Asset lock tracked as Built and queued for persistence; broadcasting."
         );
 
-        //
-        //    The send runs under the build generation's lifecycle gate, after
-        //    checking that generation is still the wallet's: a removal can
-        //    otherwise complete while the build or its durability gate is
-        //    awaiting, discarding the reservation, and a stale handle would then
-        //    push the removed wallet's transaction onto the network beside
-        //    whatever the wallet (or one re-created under its id) builds from
-        //    the same inputs. A removed generation sends nothing. The gate is
-        //    taken holding no manager lock, as teardown takes it.
-        //
-        //    It is taken without waiting. A shielded funding reaches here
-        //    holding `shield_guard`, which ranks after the gate: a bind holds
-        //    the gate and waits for `shield_guard`, so waiting here behind a
-        //    teardown queued behind that bind would deadlock all three. A
-        //    gate held or queued for by a teardown means the generation is
-        //    being removed; waiting would only reach the removed-generation
-        //    outcome below, so it is reported now.
-        //
-        //    A caller that holds this generation's gate already (see
-        //    `HeldLifecycleGate`) sends under its permit: a second take would
-        //    fail behind a teardown queued behind that permit, which cannot
-        //    complete until the caller returns.
-        let gate_held_by_caller =
-            held_gate.is_some_and(|held| in_broadcast_pin.is_on(held.generation));
-        let lifecycle = if gate_held_by_caller {
-            None
-        } else {
-            in_broadcast_pin.generation().try_payment_guard_owned()
-        };
-        let is_current = (gate_held_by_caller || lifecycle.is_some())
-            && self
-                .wallet_manager
-                .read()
-                .await
-                .get_wallet_info(&self.wallet_id)
-                .is_some_and(|info| in_broadcast_pin.is_on(&info.generation));
-        if !is_current {
-            // This generation's teardown has completed; there is nothing left
-            // for its gate to exclude.
-            drop(lifecycle);
+        // The gate admitted the build, so no teardown can complete before
+        // the send; the generation is checked again anyway, since a stale
+        // handle must never push a removed wallet's transaction.
+        if !self.core.is_current_generation().await {
             // Nothing was sent by this call, but the outcome is unknown, never
             // a retry-safe removal: the row was published (and possibly
             // stored) before the gate, so a resume may have sent it already,
             // a wallet re-created under this id may have restored it, or a
-            // load may be about to publish it from the store. None of that can
-            // be ruled out from here, and deleting the row then releasing the
-            // inputs would let the caller's retry pay the recipient twice. The
-            // row and the in-broadcast fence stay; the caller resumes this
-            // outpoint (or lets the row settle) instead of retrying.
+            // load may be about to publish it from the store. The row and the
+            // in-broadcast fence stay; the caller resumes this outpoint (or
+            // lets the row settle) instead of retrying.
+            drop(lifecycle);
             in_broadcast_pin.settle_pending_spend();
             return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
                 format!(
@@ -1941,12 +1904,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                      a resume or by the \
                      wallet now under that id, so its row and inputs stay; resume it instead \
                      of funding another",
-                    hex::encode(self.wallet_id)
+                    hex::encode(self.core.wallet_id)
                 ),
             ));
         }
         on_dispatch(out_point);
-        let broadcast_outcome = self.broadcaster.broadcast(&tx).await;
+        let broadcast_outcome = self.core.broadcaster.broadcast(&tx).await;
         // On an error the gate stays held through the cleanup below (every
         // arm returns): a teardown that completed in between could otherwise
         // hand the outpoint to a wallet re-created under this id, whose
@@ -2004,7 +1967,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                     .is_ok();
                                 restored
                                     && self
-                                        .track_asset_lock(row, in_broadcast_pin.generation())
+                                        .track_asset_lock(row)
                                         .await
                                         .asset_locks
                                         .contains_key(&out_point)
@@ -2039,8 +2002,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     let mut in_broadcast_pin = in_broadcast_pin;
                     in_broadcast_pin.settle_released_on_drop();
                     crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                        &self.wallet_manager,
-                        &self.wallet_id,
+                        &self.core.wallet_manager,
+                        &self.core.wallet_id,
                         &funding_accounts,
                         &tx,
                         reservation_token,
@@ -2063,7 +2026,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // Lock order is the one every build takes: this gate,
                     // then the manager.
                     if removal_must_be_durable {
-                        let build_persist_guard = self.build_persist_serial.lock().await;
+                        let build_persist_guard = self.operations.build_persist_serial.lock().await;
                         self.hand_back_unsent_funding_index(
                             &in_broadcast_pin,
                             funding_type,
@@ -2107,10 +2070,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         //    The gate is no longer held, so the wallet can be removed, or the
         //    row with it, before this write. The network has the lock by then:
-        //    a "wallet not found" or "not tracked" here must not reach the
-        //    caller as one, since `WalletNotFound` reads as nothing sent and a
-        //    retry would fund a second lock. Such a miss is the unknown
-        //    outcome the removed-generation path reports.
+        //    a row missing here is the unknown outcome, and a removed wallet's
+        //    `WalletNotFound` is reported as maybe sent, never as nothing sent.
         let advanced = self
             .with_funded_lock(Some(out_point), async {
                 match self
@@ -2137,16 +2098,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     ///
-    /// Every caller has had the lock accepted by the network, so a missing
-    /// wallet or row (or a failed lookup of it) here is reported as the
-    /// unknown outcome [`PlatformWalletError::TransactionBroadcastUnconfirmed`],
-    /// never as `WalletNotFound`, which reads as nothing sent. A finality
-    /// timeout and a confirmed use keep their own errors.
+    /// Every caller has had the lock accepted by the network, so a row
+    /// missing from a wallet still current (or a failed lookup of it) here is
+    /// reported as the unknown outcome
+    /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`]. A removed or
+    /// replaced wallet ends the wait with `WalletNotFound`, reported as maybe
+    /// sent. A finality timeout and a confirmed use keep their own errors.
     pub(crate) async fn wait_for_funded_asset_lock_proof(
         &self,
         out_point: &OutPoint,
         account_index: u32,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         self.with_funded_lock(Some(*out_point), async {
             match self
                 .wait_for_accepted_asset_lock_proof(out_point, account_index)
@@ -2163,23 +2125,27 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// Converts an error met after the network accepted `out_point`.
     ///
-    /// A `WalletNotFound` or `AssetLockProofWait` once the wallet or the
-    /// lock's row is gone becomes the unknown outcome
+    /// A `WalletNotFound` or `AssetLockProofWait` once the lock's row is gone
+    /// from a wallet still current becomes the unknown outcome
     /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`]: the lock is
     /// out, nothing tracked is left to resume, and a retry that funds another
     /// lock would pay twice. While the row is still tracked (a read that
     /// failed, say) the error is kept, and the funded-lock seam names the
-    /// lock as held. Every other error is kept too.
+    /// lock as held. A removed or replaced wallet keeps its `WalletNotFound`,
+    /// which the funded-lock seam reports as maybe sent. Every other error is
+    /// kept too.
     async fn after_acceptance(
         &self,
         out_point: &OutPoint,
         before: &str,
         error: PlatformWalletError,
     ) -> PlatformWalletError {
+        // A removed or replaced wallet ends the wait with its own error.
         if !matches!(
             error,
             PlatformWalletError::WalletNotFound(_) | PlatformWalletError::AssetLockProofWait(_)
-        ) || self.tracked_resume_metadata(out_point).await.is_some()
+        ) || !self.core.is_current_generation().await
+            || self.tracked_resume_metadata(out_point).await.is_some()
         {
             return error;
         }
@@ -2192,7 +2158,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         PlatformWalletError::TransactionBroadcastUnconfirmed(format!(
             "asset lock {out_point} was sent, but wallet {} or its row was removed before \
              {before}; resume it instead of funding another: {error}",
-            hex::encode(self.wallet_id)
+            hex::encode(self.core.wallet_id)
         ))
     }
 
@@ -2200,7 +2166,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         account_index: u32,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         // 5. Wait for proof via SPV events. The 300s bound is an
         //    InstantSend-preference window, NOT a finality timeout: on
         //    expiry the resolver falls back to an unbounded ChainLock wait
@@ -2247,7 +2213,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 fn recorded_recipients(
     funding_type: AssetLockFundingType,
     recipient: Option<AssetLockRecipient>,
-) -> Result<(Option<ShieldedRecipientRaw>, Option<Identifier>), PlatformWalletError> {
+) -> WalletResult<(Option<ShieldedRecipientRaw>, Option<Identifier>)> {
     match (funding_type, recipient) {
         (
             AssetLockFundingType::AssetLockShieldedAddressTopUp,
@@ -2269,9 +2235,7 @@ fn recorded_recipients(
     }
 }
 
-/// `index` as a BIP32 child index. One of 2^31 or above names no account, so
-/// the build is refused before anything is reserved.
-fn asset_lock_child_index(index: u32, name: &str) -> Result<ChildIndex, PlatformWalletError> {
+fn asset_lock_child_index(index: u32, name: &str) -> WalletResult<ChildIndex> {
     ChildIndex::new(index).map_err(|e| {
         PlatformWalletError::AssetLockTransaction(format!("Invalid {name} {index}: {e}"))
     })
@@ -2283,7 +2247,7 @@ async fn resolve_public_drain_amount(
     amount: AssetLockBuildAmount,
     funding_type: AssetLockFundingType,
     sdk: &Sdk,
-) -> Result<AssetLockBuildAmount, PlatformWalletError> {
+) -> WalletResult<AssetLockBuildAmount> {
     let AssetLockBuildAmount::DrainAll { minimum_lock_duffs } = amount else {
         return Ok(amount);
     };
@@ -2408,10 +2372,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let task = tokio::spawn(async move {
             let still_current = removal_durable
                 && manager
+                    .core
                     .wallet_manager
                     .read()
                     .await
-                    .get_wallet_info(&manager.wallet_id)
+                    .get_wallet_info(&manager.core.wallet_id)
                     .is_some_and(|info| pin.is_on(&info.generation));
             if still_current {
                 pin.settle_released_on_drop();

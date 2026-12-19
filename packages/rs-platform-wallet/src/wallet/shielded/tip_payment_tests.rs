@@ -2,7 +2,7 @@
 //! read back from its saved transition, the confirmed recipients a wallet
 //! keeps, and the refusals of a tip send.
 
-use crate::test_support::{prelude::*, WipeCountingPersistence};
+use crate::test_support::prelude::*;
 use std::path::PathBuf;
 
 use dpp::{
@@ -544,68 +544,6 @@ fn should_keep_unloaded_a_transfer_whose_row_lost_its_note_list() {
     );
 }
 
-/// A wallet purge whose token note delete fails keeps the guard of the
-/// wallet's damaged recovery row, though the row itself is gone: its spend may
-/// still land, so a sweep must not release the token note holds that remain.
-#[test]
-fn should_keep_a_damaged_rows_guard_until_the_wallets_token_notes_are_gone() {
-    let (mut store, path) = store_at("purge_keeps_unloaded_guard");
-    let id = SubwalletId::new(WALLET, 0);
-    let payer = keys_of(1, 0);
-    arm_spend(
-        &mut store,
-        id,
-        transfer_paying(&payer, keys_of(2, 0).default_address),
-    );
-    drop(store);
-    let connection = rusqlite::Connection::open(&path).expect("open the store file");
-    connection
-        .execute("UPDATE shielded_pending_spends SET nullifiers = x''", [])
-        .expect("empty the note list");
-    connection
-        .execute(
-            "INSERT INTO shielded_token_pool_notes \
-             (wallet_id, account_index, token_id, position, cmx, nullifier, value, \
-              note_data, block_height) \
-             VALUES (?1, 0, ?2, 0, ?3, ?4, ?5, ?6, 10)",
-            rusqlite::params![
-                WALLET.as_slice(),
-                [0x7Au8; 32].as_slice(),
-                [0x01u8; 32].as_slice(),
-                [0x0Du8; 32].as_slice(),
-                500u64.to_le_bytes().as_slice(),
-                [0u8; 115].as_slice(),
-            ],
-        )
-        .expect("token note");
-    connection
-        .execute_batch(
-            "CREATE TRIGGER keep_token_notes BEFORE DELETE ON shielded_token_pool_notes \
-             BEGIN SELECT RAISE(ABORT, 'token notes kept'); END;",
-        )
-        .expect("trigger");
-
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-    assert!(store.has_unloaded_note_spends(WALLET));
-    assert!(store.purge_wallet(WALLET).is_err());
-    assert!(store.has_unloaded_note_spends(WALLET));
-    assert_eq!(
-        connection
-            .query_row("SELECT COUNT(*) FROM shielded_pending_spends", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .expect("count"),
-        0,
-        "the damaged row is deleted"
-    );
-
-    connection
-        .execute_batch("DROP TRIGGER keep_token_notes;")
-        .expect("drop trigger");
-    store.purge_wallet(WALLET).expect("purge");
-    assert!(!store.has_unloaded_note_spends(WALLET));
-}
-
 #[test]
 fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_wallet_is_removed() {
     let (mut store, path) = store_at("tip_confirmed_recipients");
@@ -656,7 +594,7 @@ fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_walle
 
 #[tokio::test]
 async fn should_admit_one_tip_at_a_time_and_only_on_its_own_wallet() {
-    let (wallet, seed, id, _coordinator) = tip_race_fixture("tip_admission").await;
+    let (wallet, seed, id, coordinator) = tip_race_fixture("tip_admission").await;
     let first = wallet.admit_shielded_tip().unwrap();
     assert_matches!(
         wallet.admit_shielded_tip(),
@@ -673,6 +611,7 @@ async fn should_admit_one_tip_at_a_time_and_only_on_its_own_wallet() {
     let result = wallet
         .send_shielded_tip(
             other.admit_shielded_tip().unwrap(),
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Identity(id),
             "alice",
@@ -696,12 +635,13 @@ async fn should_refuse_a_name_that_belongs_to_another_identity_than_expected() {
         Err(PlatformWalletError::ShieldedTipRecipientMismatch { expected, resolved })
             if expected == contact && resolved == moved_to);
 
-    let (wallet, seed, id, _coordinator) = tip_race_fixture("tip_expected_identity").await;
+    let (wallet, seed, id, coordinator) = tip_race_fixture("tip_expected_identity").await;
     let reviewed = recipient(2, [4; 43]);
     let prover = CachedOrchardProver::new();
     let result = wallet
         .send_shielded_tip(
             wallet.admit_shielded_tip().unwrap(),
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Identity(id),
             "alice",
@@ -719,6 +659,7 @@ async fn should_refuse_a_name_that_belongs_to_another_identity_than_expected() {
     let result = wallet
         .send_shielded_tip(
             wallet.admit_shielded_tip().unwrap(),
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Identity(id),
             "alice",
@@ -824,6 +765,7 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
     let paid = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
     let result = wallet
         .send_resolved_shielded_tip(
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Account(0),
             0,
@@ -837,6 +779,7 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
     assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
     let result = wallet
         .send_resolved_shielded_tip(
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Account(5),
             5,
@@ -859,106 +802,22 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
     );
 }
 
-/// A balance read copies its amount, then checks that the identity's account
-/// still stands prepared. A Clear that ran in between, followed by a bind and
-/// a preparation of the same account, leaves that check with nothing to
-/// object to: the account stands again and no Clear is running. The Clear
-/// epoch is what tells the read its amount came from the wiped ledger, so it
-/// reports busy and the caller reads again.
-#[tokio::test]
-async fn should_not_report_an_amount_read_before_a_clear_once_the_account_is_prepared_again() {
-    let (wallet, seed, id, coordinator) = tip_race_fixture("tip_balance_across_clear").await;
-    wallet
-        .prepare_shielded_identity_address(&seed[..], &id)
-        .await
-        .expect("prepare");
-    let account = shielded_identity_account_index(2).unwrap();
-    {
-        let mut store = coordinator.store().write().await;
-        for scanned in wallet.shielded_account_indices().await {
-            store
-                .set_last_synced_note_index(SubwalletId::new(wallet.wallet_id(), scanned), 0)
-                .expect("complete a scan");
-        }
-        store
-            .save_note(
-                SubwalletId::new(wallet.wallet_id(), account),
-                &ShieldedNote {
-                    position: 1,
-                    cmx: [1; 32],
-                    nullifier: [1; 32],
-                    block_height: 1,
-                    is_spent: false,
-                    value: 4_200,
-                    note_data: vec![1; 115],
-                },
-            )
-            .expect("save a note");
-    }
-    assert_eq!(
-        wallet.shielded_identity_balance(&id).await.unwrap(),
-        ShieldedIdentityBalance::Available {
-            account,
-            credits: 4_200
-        }
-    );
-
-    // The read is held right after it copied its amount.
-    let (copied, resume) = super::tips::test_hooks::pause_after_balance_read(&wallet);
-    let read = {
-        let wallet = wallet.clone();
-        tokio::spawn(async move { wallet.shielded_identity_balance(&id).await })
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(5), copied)
-        .await
-        .expect("the balance read reaches its pause point")
-        .expect("the read copied its amount");
-
-    coordinator
-        .clear(&WipeCountingPersistence::default())
-        .await
-        .expect("clear");
-    wallet.bind_shielded(&seed[..], &[0]).await.expect("bind");
-    wallet
-        .prepare_shielded_identity_address(&seed[..], &id)
-        .await
-        .expect("prepare again");
-    assert_eq!(
-        wallet.prepared_shielded_identity_account(&id).await,
-        Some(account),
-        "the same account stands prepared again"
-    );
-
-    resume.send(()).expect("the read is waiting");
-    let resumed = tokio::time::timeout(std::time::Duration::from_secs(5), read)
-        .await
-        .expect("the read finishes")
-        .expect("the read task");
-    assert!(
-        matches!(resumed, Err(PlatformWalletError::ShieldedBalanceBusy)),
-        "{resumed:?}"
-    );
-    assert_eq!(
-        wallet.shielded_identity_balance(&id).await.unwrap(),
-        ShieldedIdentityBalance::Unavailable { account },
-        "read again, the cleared ledger is not a known amount"
-    );
-}
-
 #[tokio::test]
 async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tip_balance_read_and_clear").await;
     wallet
-        .prepare_shielded_identity_address(&seed[..], &id)
+        .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
         .await
         .unwrap();
     let account = shielded_identity_account_index(2).unwrap();
     assert!(!coordinator.clear_in_progress());
 
     let scan = coordinator.store().write().await;
-    let busy = wallet.shielded_identity_balance_now(&id).await;
+    let busy = wallet
+        .shielded_identity_balance_now(&coordinator, &id)
+        .await;
     assert_matches!(busy, Err(PlatformWalletError::ShieldedBalanceBusy));
-    let mut waiting = Box::pin(wallet.shielded_identity_balance(&id));
+    let mut waiting = Box::pin(wallet.shielded_identity_balance(&coordinator, &id));
     assert!(futures::poll!(&mut waiting).is_pending());
     let admission = coordinator.try_admit_clear().unwrap();
     assert!(coordinator.clear_in_progress());
@@ -971,7 +830,10 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     drop(admission);
     assert!(!coordinator.clear_in_progress());
     assert_eq!(
-        wallet.shielded_identity_balance(&id).await.unwrap(),
+        wallet
+            .shielded_identity_balance(&coordinator, &id)
+            .await
+            .unwrap(),
         ShieldedIdentityBalance::Unavailable { account }
     );
     drop(coordinator.try_admit_clear().unwrap());
@@ -979,17 +841,20 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     coordinator
         .try_admit_clear()
         .unwrap()
-        .clear(&WipeCountingPersistence::default())
+        .clear()
         .await
         .unwrap();
     assert!(!coordinator.clear_in_progress());
     assert_eq!(
-        wallet.shielded_identity_balance(&id).await.unwrap(),
+        wallet
+            .shielded_identity_balance(&coordinator, &id)
+            .await
+            .unwrap(),
         ShieldedIdentityBalance::Unverified
     );
     assert_matches!(
         wallet
-            .shielded_identity_balance_now(&identifier(0x01))
+            .shielded_identity_balance_now(&coordinator, &identifier(0x01))
             .await,
         Err(PlatformWalletError::IdentityNotFound(_))
     );
@@ -999,7 +864,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
 async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tip_to_own_account").await;
     wallet
-        .prepare_shielded_identity_address(&seed[..], &id)
+        .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
         .await
         .unwrap();
     let identity_account = shielded_identity_account_index(2).unwrap();
@@ -1012,6 +877,7 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
 
     let result = wallet
         .send_resolved_shielded_tip(
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Identity(id),
             identity_account,
@@ -1035,6 +901,7 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
 
     let result = wallet
         .send_resolved_shielded_tip(
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Account(0),
             0,
@@ -1055,11 +922,37 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
 }
 
 #[tokio::test]
+async fn should_refuse_a_review_and_a_balance_on_a_coordinator_the_wallet_is_not_bound_on() {
+    let (wallet, seed, id, coordinator) = tip_race_fixture("tip_other_coordinator").await;
+    wallet
+        .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
+        .await
+        .unwrap();
+    let other = coordinator_at(&temp_dir("tip_other_coordinator_second"));
+    assert_matches!(
+        wallet.review_shielded_tip(&other, "alice", None).await,
+        Err(PlatformWalletError::ShieldedNotBound)
+    );
+    assert_matches!(
+        wallet.shielded_identity_balance(&other, &id).await,
+        Err(PlatformWalletError::ShieldedNotBound)
+    );
+    assert!(wallet
+        .shielded_identity_balance(&coordinator, &id)
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
 async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
     let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_bind_drops_payer").await;
-    wallet.bind_shielded(&seed[..], &[0, 1]).await.unwrap();
+    wallet
+        .bind_shielded(&seed[..], &[0, 1], &coordinator)
+        .await
+        .unwrap();
     let payer = wallet
-        .shielded_keys
+        .shielded()
+        .keys
         .read()
         .await
         .as_ref()
@@ -1071,7 +964,7 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
     let spent = record.nullifiers[0];
     arm_spend(&mut *coordinator.store().write().await, payer_id, record);
 
-    let result = wallet.bind_shielded(&seed[..], &[0]).await;
+    let result = wallet.bind_shielded(&seed[..], &[0], &coordinator).await;
     assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedRecoveryKeysRequired {
@@ -1079,7 +972,7 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
             ..
         })
     );
-    let keys = wallet.shielded_keys.read().await.clone().unwrap();
+    let keys = wallet.shielded().keys.read().await.clone().unwrap();
     assert_eq!(
         unresolved_transfer_recipients(
             &*coordinator.store().read().await,
@@ -1096,7 +989,10 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
         .await
         .clear_pending(payer_id, &spent)
         .unwrap());
-    wallet.bind_shielded(&seed[..], &[0]).await.unwrap();
+    wallet
+        .bind_shielded(&seed[..], &[0], &coordinator)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1110,6 +1006,7 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
 
     let result = wallet
         .send_resolved_shielded_tip(
+            &coordinator,
             &seed[..],
             gone,
             identity_account,
@@ -1138,6 +1035,7 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
     for source in [gone, held_by_number] {
         let result = wallet
             .send_resolved_shielded_tip(
+                &coordinator,
                 &seed[..],
                 source,
                 identity_account,
@@ -1188,11 +1086,8 @@ async fn should_refuse_a_first_bind_without_the_account_of_an_unresolved_spend()
         );
     }
     let coordinator = coordinator_at(&dir);
-    wallet
-        .attach_shielded_coordinator_for_test(&coordinator)
-        .await;
 
-    let result = wallet.bind_shielded(&BIND_SEED, &[0]).await;
+    let result = wallet.bind_shielded(&BIND_SEED, &[0], &coordinator).await;
     assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedRecoveryKeysRequired {
@@ -1200,7 +1095,10 @@ async fn should_refuse_a_first_bind_without_the_account_of_an_unresolved_spend()
             ..
         })
     );
-    wallet.bind_shielded(&BIND_SEED, &[0, 1]).await.unwrap();
+    wallet
+        .bind_shielded(&BIND_SEED, &[0, 1], &coordinator)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1231,17 +1129,17 @@ async fn should_refuse_a_bind_that_drops_an_account_while_a_damaged_spend_record
         .execute("UPDATE shielded_pending_spends SET anchor = x'00'", [])
         .unwrap();
     let coordinator = coordinator_at(&dir);
-    wallet
-        .attach_shielded_coordinator_for_test(&coordinator)
-        .await;
     assert!(coordinator
         .store()
         .read()
         .await
         .has_unloaded_note_spends(wallet.wallet_id()));
 
-    wallet.bind_shielded(&BIND_SEED, &[0, 1]).await.unwrap();
-    let result = wallet.bind_shielded(&BIND_SEED, &[0]).await;
+    wallet
+        .bind_shielded(&BIND_SEED, &[0, 1], &coordinator)
+        .await
+        .unwrap();
+    let result = wallet.bind_shielded(&BIND_SEED, &[0], &coordinator).await;
     assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
@@ -1376,7 +1274,8 @@ async fn should_pay_an_identitys_tip_from_the_account_the_seed_proves() {
 async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unresolved() {
     let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_unresolved_send").await;
     let payer = wallet
-        .shielded_keys
+        .shielded()
+        .keys
         .read()
         .await
         .as_ref()
@@ -1400,6 +1299,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
 
     let result = wallet
         .send_resolved_shielded_tip(
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Account(0),
             0,
@@ -1424,6 +1324,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
     let rotated = recipient(1, other.address);
     let result = wallet
         .send_resolved_shielded_tip(
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Account(0),
             0,
@@ -1447,6 +1348,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
 
     let result = wallet
         .send_resolved_shielded_tip(
+            &coordinator,
             &seed[..],
             ShieldedTipSource::Account(0),
             0,
@@ -1479,27 +1381,35 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
 async fn should_report_an_identitys_shielded_balance_only_once_it_is_known() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tip_identity_balance").await;
     assert_matches!(
-        wallet.shielded_identity_balance(&identifier(0x01)).await,
+        wallet
+            .shielded_identity_balance(&coordinator, &identifier(0x01))
+            .await,
         Err(PlatformWalletError::IdentityNotFound(_))
     );
     assert_eq!(
-        wallet.shielded_identity_balance(&id).await.unwrap(),
+        wallet
+            .shielded_identity_balance(&coordinator, &id)
+            .await
+            .unwrap(),
         ShieldedIdentityBalance::Unverified
     );
 
     wallet
-        .prepare_shielded_identity_address(&seed[..], &id)
+        .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
         .await
         .unwrap();
     let account = shielded_identity_account_index(2).unwrap();
     assert_eq!(
-        wallet.shielded_identity_balance(&id).await.unwrap(),
+        wallet
+            .shielded_identity_balance(&coordinator, &id)
+            .await
+            .unwrap(),
         ShieldedIdentityBalance::Unavailable { account }
     );
 
     let other = add_identity_at_slot(&wallet, &seed[..], 0x67, 3).await;
     wallet
-        .prepare_shielded_identity_address(&seed[..], &other)
+        .prepare_shielded_identity_address(&seed[..], &other, &coordinator)
         .await
         .unwrap();
     let identity_subwallet = SubwalletId::new(wallet.wallet_id(), account);
@@ -1521,14 +1431,20 @@ async fn should_report_an_identitys_shielded_balance_only_once_it_is_known() {
             .unwrap();
     }
     assert_eq!(
-        wallet.shielded_identity_balance(&id).await.unwrap(),
+        wallet
+            .shielded_identity_balance(&coordinator, &id)
+            .await
+            .unwrap(),
         ShieldedIdentityBalance::Available {
             account,
             credits: 4_200
         }
     );
     assert_eq!(
-        wallet.shielded_identity_balance(&other).await.unwrap(),
+        wallet
+            .shielded_identity_balance(&coordinator, &other)
+            .await
+            .unwrap(),
         ShieldedIdentityBalance::Available {
             account: shielded_identity_account_index(3).unwrap(),
             credits: 0

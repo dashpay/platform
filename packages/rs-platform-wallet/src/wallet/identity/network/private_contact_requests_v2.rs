@@ -200,7 +200,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let sdk = std::sync::Arc::clone(&self.sdk);
+        let sdk = std::sync::Arc::clone(&self.core.sdk);
         self.sync_private_contact_requests_v2_from(sdk.as_ref(), sdk.as_ref(), crypto)
             .await
     }
@@ -217,7 +217,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let _reads = self.generation.lock_key_exchange_reads().await;
+        let _reads = self.core.generation().lock_key_exchange_reads().await;
         self.sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
             .await
     }
@@ -234,12 +234,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let contract = dashpay_contract()?;
         let mut report = PrivateContactRequestV2SyncReport::default();
         let owners = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             let mut owners = Vec::new();
             for managed in info
                 .identity_manager
-                .wallet_managed_identities(&self.wallet_id)
+                .wallet_managed_identities(&self.core.wallet_id)
             {
                 let Some(identity_index) = managed.identity_index else {
                     continue;
@@ -462,7 +462,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         let contents = match PrivateContactRequestV2::from_payload(
                             &contract,
                             &payload,
-                            self.sdk.version(),
+                            self.core.sdk.version(),
                         ) {
                             Ok(request) => PrivateContactRequestV2Contents::Request(request),
                             Err(e) => {
@@ -641,14 +641,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         read_by: &[(Identifier, BookIncarnation)],
     ) -> Result<BTreeSet<Identifier>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         Ok(read_by
             .iter()
             .filter(|(id, book)| {
                 !info
                     .identity_manager
-                    .holds_key_exchange_book(&self.wallet_id, id, book)
+                    .holds_key_exchange_book(&self.core.wallet_id, id, book)
             })
             .map(|(id, _)| *id)
             .collect())

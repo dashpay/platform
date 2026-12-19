@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 use dash_async::WorkerStatus;
 
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::store::ShieldedStore;
 use crate::{
     changeset::{flush_ledger::FlushLedgers, FlushLedger},
     events::EventHandler,
@@ -205,37 +207,6 @@ fn make_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
     ))
 }
 
-/// A manager dropped while a wallet is reading its coordinator slot still
-/// empties the slot once that read ends, so a wallet kept past the manager
-/// reads as unconfigured and the coordinator is released.
-#[cfg(feature = "shielded")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_empty_a_coordinator_slot_read_while_the_manager_drops() {
-    let dir = tempfile::tempdir().expect("a directory");
-    let mgr = make_manager();
-    mgr.configure_shielded(dir.path().join("tree.sqlite"))
-        .await
-        .expect("configured");
-    let slot = Arc::clone(&mgr.shielded_coordinator);
-    let released = Arc::downgrade(slot.read().await.as_ref().expect("configured"));
-    let reading = slot.read().await;
-
-    drop(Arc::into_inner(mgr).expect("the only manager handle"));
-    assert!(reading.is_some(), "the read in progress is not disturbed");
-    drop(reading);
-
-    let emptied = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while slot.read().await.is_some() || released.strong_count() > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await;
-    assert!(
-        emptied.is_ok(),
-        "the slot is emptied and the coordinator released"
-    );
-}
-
 #[tokio::test]
 async fn constructor_wires_spend_observation_into_the_event_fanout() {
     let mgr = make_manager();
@@ -256,8 +227,6 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
-        #[cfg(feature = "shielded")]
-        Arc::clone(&mgr.shielded_coordinator),
     ));
     mgr.wallets.rcu(|wallets| {
         let mut next = BTreeMap::clone(wallets);
@@ -465,7 +434,7 @@ async fn timed_out_drain_latches_gate_closed_until_a_successful_drain() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
+async fn clear_latch_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let gate = QuiesceGate::default();
@@ -478,14 +447,14 @@ async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after(
     );
     assert!(gate.is_closed());
 
-    assert!(!gate.reopen_if_drained(&is_syncing));
+    assert!(!gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
 
     is_syncing.store(false, Ordering::Release);
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(!gate.is_closed());
 
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(!gate.is_closed());
 
     is_syncing.store(true, Ordering::Release);
@@ -496,13 +465,13 @@ async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after(
     );
     is_syncing.store(false, Ordering::Release);
     let hold = gate.hold();
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
     drop(hold);
     assert!(!gate.is_closed());
 
     gate.seal();
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
 }
 
@@ -568,24 +537,43 @@ async fn balance_snapshot_survives_wallets_map_write_contention() {
     writer.join().unwrap();
 }
 
-/// A shutdown releases the shielded store's file even while a wallet
-/// handle, which holds the manager's coordinator slot, is still alive: a
-/// manager configured on the same path afterwards opens it.
+#[cfg(feature = "shielded")]
+const REFUSAL_WAIT: Duration = Duration::from_secs(10);
+
 #[cfg(feature = "shielded")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_release_the_shielded_store_on_shutdown_while_a_wallet_holds_the_slot() {
+async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operation_is_admitted() {
     let manager = make_manager();
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("tree.sqlite");
-    manager.configure_shielded(&path).await.unwrap();
-    // What a wallet handle holds.
-    let wallet_slot = Arc::clone(&manager.shielded_coordinator);
+    manager
+        .configure_shielded(dir.path().join("tree.sqlite"))
+        .await
+        .unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
+    coordinator
+        .store()
+        .write()
+        .await
+        .append_commitment(&[7u8; 32], true)
+        .unwrap();
+    manager.shielded_sync_arc().start();
+    assert!(manager.shielded_sync().is_running());
 
-    let _report = manager.shutdown().await;
+    let operation = coordinator.operation_guard().await;
+    let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
+        .await
+        .expect("a refused Clear returns without waiting for the operation");
+    assert_matches!(
+        refused,
+        Err(PlatformWalletError::ShieldedOperationInProgress)
+    );
+    assert!(manager.shielded_sync().is_running());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
 
-    assert!(wallet_slot.read().await.is_none());
-    let replacement = make_manager();
-    replacement.configure_shielded(&path).await.unwrap();
+    drop(operation);
+    manager.clear_shielded().await.unwrap();
+    assert!(!manager.shielded_sync().is_running());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -611,6 +599,24 @@ async fn should_deliver_a_balance_event_through_the_manager_fanout_to_a_live_wal
         });
 
     assert_eq!(wallet.balance().confirmed(), snapshot.confirmed());
+}
+
+#[tokio::test]
+async fn should_rejoin_the_adapter_after_a_cancelled_shutdown() {
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    let mut slot = Some(tokio::spawn(async move { blocked.await.unwrap() }));
+    let worker = WalletWorker::EventAdapter;
+    {
+        let mut drain = Box::pin(join_worker(&mut slot, EVENT_ADAPTER_JOIN_BUDGET, worker));
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+    }
+    assert!(slot.is_some());
+    release.send(()).unwrap();
+    assert_matches!(
+        join_worker(&mut slot, EVENT_ADAPTER_JOIN_BUDGET, worker).await,
+        WorkerStatus::Ok
+    );
+    assert!(slot.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

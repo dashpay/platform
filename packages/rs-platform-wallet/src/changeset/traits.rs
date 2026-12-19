@@ -663,32 +663,6 @@ pub trait PlatformWalletPersistence: Send + Sync {
         Ok(())
     }
 
-    /// Delete every shielded row this backend keeps for `network`: the
-    /// viewing keys, notes, outgoing notes, sync watermarks and activity of
-    /// every wallet it holds on that network, whether or not the wallet is
-    /// loaded. One atomic deletion: it completes, or it fails with the rows
-    /// in place. Rows of a wallet whose network the backend does not know go
-    /// too: they may be `network`'s, and refusing them would fail every retry
-    /// of the Clear after its native reset.
-    ///
-    /// Called only by a shielded Clear, after the native reset and before
-    /// the Clear returns, while every other shielded operation on the
-    /// network is held out (see
-    /// [`PersistenceCapabilities::SHIELDED_STATE_WIPE`], which a backend
-    /// implementing this attests). A host deletes nothing of its own around
-    /// the Clear call.
-    ///
-    /// Default: fails, and the capability is not attested, so a Clear
-    /// refuses before it resets anything. The same reentrancy contract as
-    /// [`Self::store`] applies.
-    #[cfg(feature = "shielded")]
-    fn wipe_shielded_state(&self, network: dashcore::Network) -> Result<(), PersistenceError> {
-        let _ = network;
-        Err(PersistenceError::backend(
-            "this persistence backend cannot wipe shielded state",
-        ))
-    }
-
     /// Load the persisted tracked-masternode set for `network`. Default:
     /// empty (see [`Self::persist_tracked_masternodes`]).
     fn load_tracked_masternodes(
@@ -821,6 +795,7 @@ pub trait PlatformWalletPersistence: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
 
     #[test]
     fn should_do_nothing_for_a_platform_address_reset_by_default() {
@@ -867,19 +842,7 @@ mod tests {
     fn reissue_attestation_defaults_to_fail_closed() {
         struct BareMinimum;
         impl PlatformWalletPersistence for BareMinimum {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(store, flush, load);
         }
         assert!(!BareMinimum.store_transient_is_reissuable());
     }
@@ -888,26 +851,11 @@ mod tests {
     fn should_not_offer_the_atomic_step_unless_the_backend_attests_it() {
         struct BareMinimum;
         impl PlatformWalletPersistence for BareMinimum {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(store, flush, load);
         }
         assert!(!BareMinimum.offers_store_and_commit());
         let refused = BareMinimum.store_and_commit([0; 32], PlatformWalletChangeSet::default());
-        assert!(
-            matches!(&refused, Err(StoreAndCommitError::NotStaged(error)) if !error.is_transient()),
-            "{refused:?}"
-        );
+        std::assert_matches!(&refused, Err(StoreAndCommitError::NotStaged(error)) if !error.is_transient());
     }
 
     #[test]

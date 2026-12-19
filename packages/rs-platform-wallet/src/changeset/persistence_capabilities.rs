@@ -146,18 +146,12 @@ impl PersistenceCapabilities {
     /// which records an assigned recipient alone on the stored row.
     pub const ASSET_LOCK_IDENTITY_RECIPIENTS: Self = Self(1 << 18);
 
-    /// The backend implements
-    /// [`wipe_shielded_state`](super::PlatformWalletPersistence::wipe_shielded_state).
-    /// A shielded Clear requires it and refuses before resetting anything
-    /// without it.
-    pub const SHIELDED_STATE_WIPE: Self = Self(1 << 19);
-
     /// Index of the highest bit declared above. It lives here, beside the constants, so adding a
     /// bit and bumping this is one edit in one place — and `every_declared_bit_has_a_stable_name`
     /// walks up to it, so a new bit that never reaches `KNOWN` fails a test instead of gating
     /// behaviour invisibly. The same test asserts nothing above it is named, which is what catches
     /// a bit added without bumping this.
-    const HIGHEST_DECLARED_BIT: u32 = 19;
+    const HIGHEST_DECLARED_BIT: u32 = 18;
 
     /// Capabilities required before exporting and funding an invitation voucher.
     pub const INVITATION_CREATION: Self = Self(
@@ -301,10 +295,6 @@ impl PersistenceCapabilities {
                 PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS,
                 "asset_lock_identity_recipients",
             ),
-            (
-                PersistenceCapabilities::SHIELDED_STATE_WIPE,
-                "shielded_state_wipe",
-            ),
         ];
 
         KNOWN
@@ -315,7 +305,7 @@ impl PersistenceCapabilities {
 }
 
 const _: () = assert!(
-    PersistenceCapabilities::SHIELDED_STATE_WIPE.bits()
+    PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS.bits()
         == 1u64 << PersistenceCapabilities::HIGHEST_DECLARED_BIT,
     "HIGHEST_DECLARED_BIT must name the highest declared capability bit"
 );
@@ -364,7 +354,6 @@ mod tests {
             PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS.bits(),
             0x40000
         );
-        assert_eq!(PersistenceCapabilities::SHIELDED_STATE_WIPE.bits(), 0x80000);
         assert_eq!(PersistenceCapabilities::WALLET_DRAIN.bits(), 0x2285);
         assert_eq!(
             PersistenceCapabilities::ASSET_LOCK_RECONCILIATION.bits(),

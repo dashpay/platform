@@ -1859,7 +1859,10 @@ mod whole_send {
             )
             .await
             .expect("wallet");
-        wallet.bind_shielded(&SEED, &[0]).await.expect("bound");
+        wallet
+            .bind_shielded(&SEED, &[0], &coordinator)
+            .await
+            .expect("bound");
         {
             let mut wm = manager.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
@@ -2032,7 +2035,7 @@ mod whole_send {
         let carol = Party::new(0xC0, &[(5, 0x49)]);
         let dave = Party::new(0xD0, &[(5, 0x4A)]);
         let dir = tempfile::tempdir().expect("temporary shielded store");
-        let (_manager, wallet, _coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
         let crypto = WriterCrypto::of(&[&alice]);
         let source = SharedSource(AsyncMutex::new(TestSource::new(&[
             &alice, &bob, &carol, &dave,
@@ -2043,6 +2046,7 @@ mod whole_send {
         let to_bob = LiveWrites::new(&alice, &bob, &source);
         let outcome = wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &bob.id,
@@ -2076,6 +2080,7 @@ mod whole_send {
         source.0.lock().await.append(bucket, entry);
         let again = wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &bob.id,
@@ -2099,8 +2104,10 @@ mod whole_send {
 
         // To carol, with a payment that appends the entry: read back, proved
         let to_carol = LiveWrites::new(&alice, &carol, &source);
+        let other_handle = wallet.as_ref().clone();
         let outcome = wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &carol.id,
@@ -2145,8 +2152,9 @@ mod whole_send {
         // wallet reads counts of that block or a later one, no send goes through on its
         // reading of the buckets: an entry the payment appended may not be in them
         let to_dave = LiveWrites::new(&alice, &dave, &source);
-        let behind = wallet
+        let behind = other_handle
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &dave.id,
@@ -2209,6 +2217,7 @@ mod whole_send {
         let to_bob = LiveWrites::new(&alice, &bob, &source);
         let behind = wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &bob.id,
@@ -2235,6 +2244,7 @@ mod whole_send {
         let to_carol = LiveWrites::new(&alice, &carol, &source);
         wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &carol.id,
@@ -2248,6 +2258,7 @@ mod whole_send {
         assert_eq!(kept(&coordinator).await, 0);
         let behind = wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &bob.id,
@@ -2291,9 +2302,10 @@ mod whole_send {
         let to_bob = LiveWrites::new(&alice, &bob, &source);
 
         let dir = tempfile::tempdir().expect("temporary shielded store");
-        let (_manager, wallet, _coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
+        let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
         let unconfirmed = wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &bob.id,
@@ -2326,6 +2338,7 @@ mod whole_send {
         let crypto = WriterCrypto::of(&[&alice]);
         let refused = unfunded
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &bob.id,
@@ -2367,6 +2380,7 @@ mod whole_send {
         let refused = || async {
             wallet
                 .send_key_exchange_through(
+                    &coordinator,
                     0,
                     &alice.id,
                     &bob.id,
@@ -2455,6 +2469,7 @@ mod whole_send {
         // is broadcast, and its result is not known
         let unconfirmed = wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &bob.id,
@@ -2494,7 +2509,7 @@ mod whole_send {
         assert_eq!(unconfirmed.payment_delivery(), PaymentDelivery::MaybeSent);
         assert_eq!(
             wallet
-                .shielded_balances()
+                .shielded_balances(&coordinator)
                 .await
                 .expect("the balance reads")
                 .get(&0),
@@ -2504,6 +2519,7 @@ mod whole_send {
 
         let again = wallet
             .send_key_exchange_through(
+                &coordinator,
                 0,
                 &alice.id,
                 &bob.id,

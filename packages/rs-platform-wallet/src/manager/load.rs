@@ -97,8 +97,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         self.load_tracked_masternodes_from_persistence();
 
-        let persister_dyn: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
-
         // Track every wallet successfully inserted into
         // `wallet_manager` and `self.wallets` during this call so the
         // batch is transactional: if any later iteration fails (id
@@ -194,10 +192,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 core_balance.locked(),
             );
             let mut platform_info = PlatformWalletInfo {
-                observed_input_conflicts: Default::default(),
-                finalized_spends: Default::default(),
-                core_wallet: wallet_info,
-                generation: Arc::clone(&generation),
                 identity_manager: {
                     if !self
                         .persister
@@ -218,11 +212,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     identity_manager
                 },
                 tracked_asset_locks,
-                dpns_name_states: std::collections::BTreeMap::new(),
                 dashpay_backfill,
-                rewind_barrier: Default::default(),
-                tracked_collaterals: Default::default(),
                 funding_issuance_floors,
+                ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
             let mut load_locks = replay_locks;
             load_locks.extend(platform_info.lock_known_masternode_collaterals(
@@ -363,9 +355,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
             inserted_in_manager.push(wallet_id);
 
-            let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(Arc::clone(
-                &self.spv_manager,
-            )));
+            let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation));
 
             // Replay accounting before returning sends to SPV's rebroadcast timer, or another
             // transaction could spend the same inputs. Registration is idempotent per txid. Do
@@ -373,25 +363,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             if !unconfirmed_outgoing_txs.is_empty() {
                 pending_resends.push((
                     wallet_id,
-                    Arc::clone(&generation),
-                    Arc::clone(&broadcaster),
+                    generation,
+                    Arc::clone(&platform_wallet.core().broadcaster),
                     unconfirmed_outgoing_txs,
                 ));
             }
-
-            let platform_wallet = PlatformWallet::new(
-                Arc::clone(&self.sdk),
-                wallet_id,
-                Arc::clone(&self.wallet_manager),
-                generation,
-                Arc::clone(&self.lock_notify),
-                Arc::clone(&persister_dyn),
-                broadcaster,
-                Arc::clone(&self.sync_fault),
-                Arc::clone(&self.durable_cursors),
-                #[cfg(feature = "shielded")]
-                Arc::clone(&self.shielded_coordinator),
-            );
 
             if let Some(persisted) = platform_addresses.remove(&wallet_id) {
                 if let Err(e) = platform_wallet
@@ -447,37 +423,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         drop(held);
 
         if let Some(err) = load_error {
-            // A handle a caller obtained while this load published it is
-            // retired before the id is freed, in `remove_wallet`'s lock
-            // order: under its lifecycle gate, re-checked as still this
-            // load's, then `shield_guard`, the coordinator resolved under
-            // them and its removal admission. The wallet is marked detached
-            // and its live registration dropped; its store rows, including
-            // signed recovery records, stay for the next load.
-            #[cfg(feature = "shielded")]
-            {
-                let published = self.wallets.load_full();
-                for id in rollback_targets(&inserted_in_wallets, &published) {
-                    let wallet = Arc::clone(&published[&id]);
-                    let _teardown = wallet.generation().teardown_guard().await;
-                    let still_ours = self.wallets.load().get(&id).is_some_and(|current| {
-                        Arc::ptr_eq(current.generation(), wallet.generation())
-                    });
-                    if !still_ours {
-                        continue;
-                    }
-                    let _shield_guard = wallet.shield_guard.lock().await;
-                    let coordinator = self.shielded_coordinator().await;
-                    let _admission = match coordinator.as_ref() {
-                        Some(coordinator) => Some(coordinator.admit_removal().await),
-                        None => None,
-                    };
-                    wallet.mark_shielded_detached();
-                    if let Some(coordinator) = coordinator.as_ref() {
-                        coordinator.release_wallet(id).await;
-                    }
-                }
-            }
             let rolled_back = std::cell::RefCell::new(Vec::<WalletId>::new());
             if !inserted_in_wallets.is_empty() {
                 self.wallets.rcu(|wallets| {
