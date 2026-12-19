@@ -1667,6 +1667,12 @@ impl WasmSdk {
                     None,
                 ),
             },
+            Some(ResponseVersion::V1(_)) => {
+                return Err(WasmSdkError::generic(
+                    "Unexpected V1 waitForStateTransitionResult response to a V0 request"
+                        .to_string(),
+                ));
+            }
             None => (
                 "UNKNOWN".to_string(),
                 Some("No version in response".to_string()),

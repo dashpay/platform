@@ -11,6 +11,7 @@ use dapi_grpc::platform::v0::{
 use dpp::version::PlatformVersion;
 
 mod v0;
+mod v1;
 
 impl<C> Platform<C> {
     /// Querying of an identity by a public key hash
@@ -36,6 +37,7 @@ impl<C> Platform<C> {
 
         let feature_version = match &version {
             RequestVersion::V0(_) => 0,
+            RequestVersion::V1(_) => 1,
         };
 
         if !feature_version_bounds.check_version(feature_version) {
@@ -61,6 +63,19 @@ impl<C> Platform<C> {
                 Ok(
                     request.map(|response_v0| GetIdentityByPublicKeyHashResponse {
                         version: Some(ResponseVersion::V0(response_v0)),
+                    }),
+                )
+            }
+            RequestVersion::V1(request_v1) => {
+                let request = self.query_identity_by_unique_public_key_hash_v1(
+                    request_v1,
+                    platform_state,
+                    platform_version,
+                )?;
+
+                Ok(
+                    request.map(|response_v1| GetIdentityByPublicKeyHashResponse {
+                        version: Some(ResponseVersion::V1(response_v1)),
                     }),
                 )
             }

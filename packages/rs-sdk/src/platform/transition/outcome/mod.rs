@@ -33,7 +33,10 @@ use dpp::address_funds::PlatformAddress;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::identifier::Identifier;
-use dpp::identity::identity_nonce::{validate_identity_nonce_update, MergeIdentityNonceResult};
+use dpp::identity::identity_nonce::{
+    validate_identity_contract_nonce_against_stored, validate_identity_nonce_update,
+    MergeIdentityNonceResult,
+};
 use dpp::prelude::IdentityNonce;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -234,14 +237,17 @@ impl Sdk {
             TransitionInputs::Shielded(spends) => {
                 read_shielded_spend(self, &spends, evidence.anchors_recorded_by).await?
             }
-            TransitionInputs::Nonces(nonces) => self.read_nonces(&nonces).await?,
+            TransitionInputs::Nonces(nonces) => {
+                self.read_nonces(&nonces, matches!(transition, StateTransition::Batch(_)))
+                    .await?
+            }
         };
         outcome_from(reads)
     }
 
     /// Read every nonce a transition takes, each as its own proven read: the address nonces
     /// in one read, each identity and identity-contract nonce in one read of its own.
-    async fn read_nonces(&self, nonces: &[NonceInput]) -> Result<Reads, Error> {
+    async fn read_nonces(&self, nonces: &[NonceInput], batch: bool) -> Result<Reads, Error> {
         let mut reads = Vec::with_capacity(nonces.len());
 
         let addresses: BTreeSet<PlatformAddress> = nonces
@@ -261,8 +267,7 @@ impl Sdk {
 
         let mut identity_nonces: BTreeMap<Identifier, (Option<IdentityNonce>, u64)> =
             BTreeMap::new();
-        let mut contract_nonces: BTreeMap<(Identifier, Identifier), (Option<IdentityNonce>, u64)> =
-            BTreeMap::new();
+        let mut contract_nonces = BTreeMap::new();
 
         for input in nonces {
             let read = match *input {
@@ -308,21 +313,27 @@ impl Sdk {
                     nonce,
                 } => {
                     let key = (identity_id, contract_id);
-                    let (stored, height) = match contract_nonces.get(&key) {
+                    let (stored, height, protocol) = match contract_nonces.get(&key) {
                         Some(read) => *read,
                         None => {
                             let (stored, metadata) =
                                 IdentityContractNonceFetcher::fetch_with_metadata(self, key, None)
                                     .await?;
-                            let read = (stored.map(|stored| stored.0), metadata.height);
+                            let read = (
+                                stored.map(|stored| stored.0),
+                                metadata.height,
+                                metadata.protocol_version,
+                            );
                             contract_nonces.insert(key, read);
                             read
                         }
                     };
-                    InputRead {
-                        consumed: identity_nonce_taken(stored, nonce, identity_id),
-                        height,
-                    }
+                    let consumed = if batch {
+                        batch_nonce_taken(stored, nonce, identity_id, protocol)?
+                    } else {
+                        identity_nonce_taken(stored, nonce, identity_id)
+                    };
+                    InputRead { consumed, height }
                 }
             };
             reads.push(read);
@@ -645,18 +656,41 @@ fn identity_nonce_taken(
     let Some(existing) = stored else {
         return false;
     };
-    validate_identity_nonce_update(existing, nonce, identity_id)
-        .errors
-        .iter()
-        .any(|error| match error {
-            ConsensusError::StateError(StateError::InvalidIdentityNonceError(error)) => matches!(
-                error.error(),
-                MergeIdentityNonceResult::NonceAlreadyPresentAtTip
-                    | MergeIdentityNonceResult::NonceAlreadyPresentInPast(_)
-                    | MergeIdentityNonceResult::NonceTooFarInPast
-            ),
-            _ => false,
-        })
+    permanently_unavailable(&validate_identity_nonce_update(existing, nonce, identity_id).errors)
+}
+
+/// Use the nonce rule of the block that proved the contract window.
+pub(crate) fn batch_nonce_taken(
+    stored: Option<IdentityNonce>,
+    nonce: IdentityNonce,
+    identity_id: Identifier,
+    protocol: u32,
+) -> Result<bool, Error> {
+    let revision = PlatformVersion::get(protocol)?
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .revision;
+    if revision >= 1 {
+        Ok(permanently_unavailable(
+            &validate_identity_contract_nonce_against_stored(stored, nonce, identity_id).errors,
+        ))
+    } else {
+        Ok(identity_nonce_taken(stored, nonce, identity_id))
+    }
+}
+
+fn permanently_unavailable(errors: &[ConsensusError]) -> bool {
+    errors.iter().any(|error| match error {
+        ConsensusError::StateError(StateError::InvalidIdentityNonceError(error)) => matches!(
+            error.error(),
+            MergeIdentityNonceResult::NonceAlreadyPresentAtTip
+                | MergeIdentityNonceResult::NonceAlreadyPresentInPast(_)
+                | MergeIdentityNonceResult::NonceTooFarInPast
+        ),
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -1159,6 +1193,37 @@ mod sdk_tests {
             )
             .await
             .expect("expected to register the contract nonce");
+    }
+
+    #[tokio::test]
+    async fn should_follow_the_proved_batch_nonce_window_at_distance_24() {
+        let stored = 41 | (1u64 << 63);
+        for (version, taken) in [
+            (15, false),
+            (PlatformVersion::latest().protocol_version, true),
+        ] {
+            let mut sdk = mock_sdk();
+            expect_contract_nonce(&mut sdk, stored).await;
+            sdk.mock()
+                .set_response_protocol_version(version)
+                .set_response_height(42);
+            let outcome = sdk
+                .state_transition_outcome(&document_batch(), OutcomeEvidence::default())
+                .await
+                .unwrap();
+            let expected = if taken {
+                TransitionOutcome::ExecutedOrSuperseded {
+                    consumed_by_height: 42,
+                }
+            } else {
+                TransitionOutcome::StillPossible {
+                    checked_at_height: 42,
+                    anchors_recorded_at: None,
+                    until_height: None,
+                }
+            };
+            assert_eq!(outcome, expected, "protocol {version}");
+        }
     }
 
     #[tokio::test]

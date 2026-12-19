@@ -8,7 +8,14 @@ impl ValidationSchema {
     /// Generation 0 of the builder: [`Self::try_from_root`]. It reads each `pattern`'s syntax
     /// and compiles none: the native validator compiles a pattern the first time a value
     /// reaches it.
-    pub(super) fn try_from_root_v0(root: &Value) -> Result<Self, DataContractError> {
+    ///
+    /// `integer_type_names` says whether a `type` may name the integer type a value is stored
+    /// as (`u8` to `i64`), which a schema writes from protocol version 16: where it may not,
+    /// such a name is refused as any text that names no type is.
+    pub(super) fn try_from_root_v0(
+        root: &Value,
+        integer_type_names: bool,
+    ) -> Result<Self, DataContractError> {
         // The document validator converts the whole schema before it compiles it, so a value
         // JSON cannot hold anywhere, even one the validator would then ignore or drop as a
         // shadowed entry of a repeated key, leaves it nothing to compile
@@ -18,7 +25,10 @@ impl ValidationSchema {
                  compiles: {error}"
             ))
         })?;
-        let mut reached = Reached::default();
+        let mut reached = Reached {
+            integer_type_names,
+            ..Default::default()
+        };
         let root_node = build_node(root, Reading::Document, &mut reached)?;
         refuse_identifiers_that_may_move_a_reference(root)?;
         let mut references = BTreeMap::new();
@@ -89,6 +99,8 @@ static URI_REFERENCE: Lazy<regex::Regex> = Lazy::new(|| {
 struct Reached {
     /// Every `$ref` met, with the reading of the schema it reaches, to build.
     pending: VecDeque<(String, Reading)>,
+    /// Whether a `type` may name the integer type a value is stored as.
+    integer_type_names: bool,
 }
 
 /// How consensus reads a schema node, for the three keywords the module documentation says
@@ -224,21 +236,11 @@ fn refuse_identifiers_that_may_move_a_reference(root: &Value) -> Result<(), Data
 fn refuse_identifiers_that_are_not_plain_names(value: &Value) -> Result<(), DataContractError> {
     match value {
         Value::Map(map) => last_wins(map)?.into_iter().try_for_each(|(key, value)| {
-            if matches!(key, "enum" | "const") {
+            if is_instance_data(key) {
                 return Ok(());
             }
             if let ("$id", Some(id)) = (key, value.as_text()) {
-                let plain = !id.is_empty()
-                    && id
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '$'));
-                if !plain {
-                    return Err(structure_error(format!(
-                        "`$id` `{id}` is not a plain name (ASCII letters, digits, `_`, `-`, `.` \
-                         and `$`), so the JSON Schema validator may resolve a `$ref` through it or \
-                         against it, which the validation schema does not represent"
-                    )));
-                }
+                refuse_an_identifier_that_is_not_a_plain_name(id)?;
             }
             refuse_identifiers_that_are_not_plain_names(value)
         }),
@@ -247,6 +249,28 @@ fn refuse_identifiers_that_are_not_plain_names(value: &Value) -> Result<(), Data
             .try_for_each(refuse_identifiers_that_are_not_plain_names),
         _ => Ok(()),
     }
+}
+
+/// Whether the value of the key `key` is instance data the JSON Schema validator's resolver
+/// skips when it looks for an `$id`: the values of `enum` and `const`.
+fn is_instance_data(key: &str) -> bool {
+    matches!(key, "enum" | "const")
+}
+
+/// Refuses `id`, the text of an `$id`, unless it is a plain name.
+fn refuse_an_identifier_that_is_not_a_plain_name(id: &str) -> Result<(), DataContractError> {
+    let plain = !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '$'));
+    if !plain {
+        return Err(structure_error(format!(
+            "`$id` `{id}` is not a plain name (ASCII letters, digits, `_`, `-`, `.` \
+             and `$`), so the JSON Schema validator may resolve a `$ref` through it or \
+             against it, which the validation schema does not represent"
+        )));
+    }
+    Ok(())
 }
 
 /// The entries of a schema map as the JSON Schema validator reads them: a map converts to
@@ -476,9 +500,13 @@ fn number(value: &Value, keyword: &str) -> Result<Value, DataContractError> {
     }
 }
 
-fn types(value: &Value) -> Result<JsonTypes, DataContractError> {
+fn types(value: &Value, integer_type_names: bool) -> Result<JsonTypes, DataContractError> {
+    // Through protocol version 15 `integer_type_names` is false, and the name of an integer
+    // type is refused as the unknown type it was before the names existed
     let json_type = |name: &str| {
-        JsonType::from_name(name).ok_or_else(|| structure_error(format!("unknown type `{name}`")))
+        JsonType::from_name(name)
+            .filter(|json_type| integer_type_names || json_type.integer_range().is_none())
+            .ok_or_else(|| unknown_type(name))
     };
     match value {
         Value::Text(name) => Ok(JsonTypes::One(json_type(name)?)),
@@ -492,6 +520,11 @@ fn types(value: &Value) -> Result<JsonTypes, DataContractError> {
             "`type` must be a string or an array of strings".to_string(),
         )),
     }
+}
+
+/// The refusal of a `type` naming no JSON type.
+fn unknown_type(name: &str) -> DataContractError {
+    structure_error(format!("unknown type `{name}`"))
 }
 
 /// Refuses a document schema the JSON Schema validator compiles nothing for. Before it
@@ -557,13 +590,19 @@ fn refuse_what_the_meta_schema_refuses_at_the_root(
             _ => continue,
         };
         if !admitted(&as_validated(value, name)?) {
-            return Err(structure_error(format!(
-                "the JSON Schema validator's draft 2020-12 meta-schema refuses the document \
-                 schema's `{name}`, so it compiles nothing for it"
-            )));
+            return Err(meta_schema_refusal(name));
         }
     }
     Ok(())
+}
+
+/// The refusal of the document schema's root key `name`, which the validator's check of the
+/// document schema against its meta-schema refuses.
+fn meta_schema_refusal(name: &str) -> DataContractError {
+    structure_error(format!(
+        "the JSON Schema validator's draft 2020-12 meta-schema refuses the document \
+         schema's `{name}`, so it compiles nothing for it"
+    ))
 }
 
 /// Builds the node of `schema`, read by consensus as `reading`, and queues every `$ref` it
@@ -598,17 +637,7 @@ fn build_node(
             continue;
         };
         if !reading.checks(keyword, has_reference) {
-            let place = match reading {
-                Reading::Contains => "inside `contains`, where it constrains nothing",
-                Reading::Property => {
-                    "beside a property's `$ref`, whose referenced schema the document type \
-                     parser reads in its place"
-                }
-                _ => "where the document type parser does not read it",
-            };
-            return Err(structure_error(format!(
-                "`{name}` is read {place}, so consensus does not check it there"
-            )));
+            return Err(not_checked_there(name, reading));
         }
         let below = reading.below(keyword, has_reference);
         match keyword {
@@ -618,7 +647,7 @@ fn build_node(
                     reached.pending.push_back((reference.clone(), below));
                     node.reference = Some(reference);
                 }
-                AnyKeyword::Type => node.types = Some(types(value)?),
+                AnyKeyword::Type => node.types = Some(types(value, reached.integer_type_names)?),
                 AnyKeyword::Enum => {
                     let Value::Array(values) = as_validated(value, name)? else {
                         return Err(structure_error("`enum` must be an array".to_string()));
@@ -670,10 +699,7 @@ fn build_node(
                         .map(|(property_name, names)| {
                             let names = texts_of(names, name)?;
                             if repeats_an_entry(names.iter().map(String::as_str)) {
-                                return Err(structure_error(format!(
-                                    "`{name}` lists a name twice for `{property_name}`, and the \
-                                     JSON Schema validator compiles no schema that does"
-                                )));
+                                return Err(listed_twice(name, property_name));
                             }
                             Ok((property_name.to_string(), names))
                         })
@@ -740,10 +766,7 @@ fn build_node(
                     FormatKeyword::Format => {
                         let format_name = text(value, name)?;
                         let Some(validator_format) = validator_format(format_name) else {
-                            return Err(structure_error(format!(
-                                "the JSON Schema validator knows no format `{format_name}` and \
-                                 compiles no schema that names it"
-                            )));
+                            return Err(unknown_format(format_name));
                         };
                         format.format = Some(validator_format)
                     }
@@ -763,6 +786,37 @@ fn build_node(
         }
     }
     Ok(node)
+}
+
+/// The refusal of the keyword `name`, read `reading`, where consensus does not check it.
+fn not_checked_there(name: &str, reading: Reading) -> DataContractError {
+    let place = match reading {
+        Reading::Contains => "inside `contains`, where it constrains nothing",
+        Reading::Property => {
+            "beside a property's `$ref`, whose referenced schema the document type \
+             parser reads in its place"
+        }
+        _ => "where the document type parser does not read it",
+    };
+    structure_error(format!(
+        "`{name}` is read {place}, so consensus does not check it there"
+    ))
+}
+
+/// The refusal of a `dependentRequired` (`name`) listing a name twice for `property_name`.
+fn listed_twice(name: &str, property_name: &str) -> DataContractError {
+    structure_error(format!(
+        "`{name}` lists a name twice for `{property_name}`, and the \
+         JSON Schema validator compiles no schema that does"
+    ))
+}
+
+/// The refusal of a `format` the validator does not know.
+fn unknown_format(format_name: &str) -> DataContractError {
+    structure_error(format!(
+        "the JSON Schema validator knows no format `{format_name}` and \
+         compiles no schema that names it"
+    ))
 }
 
 /// The format named `name` among those generation 0 admits: the draft 2020-12 formats the
@@ -800,12 +854,16 @@ fn resolve_reference<'a>(root: &'a Value, reference: &str) -> Result<&'a Value, 
              schema does not represent"
         ))
     })?;
-    follow_json_pointer(root, pointer).ok_or_else(|| {
-        structure_error(format!(
-            "`$ref` `{reference}` does not resolve within the document schema"
-        ))
-    })
+    follow_json_pointer(root, pointer).ok_or_else(|| does_not_resolve(reference))
+}
+
+/// The refusal of a `$ref` whose pointer reaches nothing in the document schema.
+fn does_not_resolve(reference: &str) -> DataContractError {
+    structure_error(format!(
+        "`$ref` `{reference}` does not resolve within the document schema"
+    ))
 }
 
 #[cfg(test)]
 mod tests;
+mod typed;

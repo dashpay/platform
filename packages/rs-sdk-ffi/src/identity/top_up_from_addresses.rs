@@ -138,7 +138,7 @@ unsafe fn dash_sdk_identity_top_up_from_addresses_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(input.address, input.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(
@@ -160,7 +160,12 @@ unsafe fn dash_sdk_identity_top_up_from_addresses_inner(
             }
         };
 
-        signer.add_key(&address, private_key);
+        if let Err(e) = signer.add_key(&address, private_key) {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                format!("Input {}: {}", i, e),
+            ));
+        }
         input_map.insert(address, input.amount);
     }
 

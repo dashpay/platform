@@ -36,16 +36,17 @@ export default class BaseCommand extends Command {
     return createDIContainer(options);
   }
 
-  async init() {
-    // Read environment variables from .env file
-    dotenv.config();
+  async init({ loadDotenv = true, environment = process.env } = {}) {
+    if (loadDotenv) {
+      dotenv.config();
+    }
 
     const { args, flags } = await this.parse(this.constructor);
 
     this.parsedArgs = args;
     this.parsedFlags = flags;
 
-    this.container = await this.createContainer(process.env);
+    this.container = await this.createContainer(environment);
 
     // Load configs
     /**

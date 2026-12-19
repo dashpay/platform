@@ -16,14 +16,15 @@
 //! them back to `UInt64`.
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
 use std::os::raw::c_char;
 
 use dpp::balances::credits::TokenAmount;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
 
-use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
+use crate::error::{
+    paid_output, paid_output_c_string, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 
 /// Serialize a `BTreeMap<Identifier, TokenAmount>` into a heap-allocated
 /// C string holding the `{"<base58Id>": "<decimal>"}` JSON object.
@@ -66,27 +67,20 @@ pub(crate) fn write_empty_balances_json() -> Result<*mut c_char, PlatformWalletF
 fn json_map_to_cstring(
     map: &BTreeMap<String, String>,
 ) -> Result<*mut c_char, PlatformWalletFFIResult> {
-    let json = serde_json::to_string(map).map_err(|e| {
-        PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorSerialization,
-            format!("failed to serialize token balances: {e}"),
-        )
-    })?;
-
-    let c_str = CString::new(json).map_err(|e| {
-        PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorUtf8Conversion,
-            format!("token balances JSON contained an interior NUL byte: {e}"),
-        )
-    })?;
-
-    Ok(c_str.into_raw())
+    // Every caller writes the balances of a token action that already
+    // succeeded, so a failure here is a handback failure.
+    let json = paid_output(
+        serde_json::to_string(map),
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "failed to serialize token balances",
+    )?;
+    paid_output_c_string(json, "token balances JSON contained an interior NUL byte")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::CStr;
+    use std::ffi::{CStr, CString};
 
     /// Free a `*mut c_char` produced by the helpers under test, mirroring
     /// `platform_wallet_string_free`.

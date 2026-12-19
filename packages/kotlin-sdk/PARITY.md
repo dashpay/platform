@@ -1,8 +1,10 @@
 # SwiftExampleApp → KotlinExampleApp Parity Checklist
 
 > Executable capability status and authoritative totals live in
-> [`PARITY_SUMMARY.md`](PARITY_SUMMARY.md), generated from
 > [`docs/sdk/sdk-parity-manifest.json`](../../docs/sdk/sdk-parity-manifest.json).
+> The rendered summary is not committed: read it in the job summary of the
+> "Build and test Kotlin SDK" CI run, or print it locally with
+> `python3 scripts/check_sdk_parity_manifest.py --print-summary`.
 > This checklist remains the detailed view-by-view mapping.
 
 One row per Swift view in
@@ -24,7 +26,7 @@ Status legend:
 
 | Swift file | Android file / route | Status |
 | --- | --- | --- |
-| AddIdentityKeyView.swift | ui/identity/AddIdentityKeyScreen.kt · `AddIdentityKey` | ported — full form (locked purpose/level/type combos, contract-bounds picker, auto-assigned slot) + submit over `IdentityUpdates.update`; slot derive via the keypair-returning `IdentityNative.deriveIdentityKeyPairWithResolver` (private scalar Keystore-persisted, public half in the update row) |
+| AddIdentityKeyView.swift | ui/identity/AddIdentityKeyScreen.kt · `AddIdentityKey` | ported — full form (locked purpose/level/type combos, contract-bounds picker, auto-assigned slot) + submit over `IdentityUpdates.update`; slot derive by key type via `IdentityNative.deriveIdentityKeyOfTypeWithResolver` (private key Keystore-persisted, Rust's key data in the update row) |
 | AddressFundFromAssetLockProgressView.swift | ui/funding/AddressFundProgressScreen.kt · `AddressFundProgress` | ported (controller/coordinator dismissal-safe like iOS) |
 | AddressQueriesView.swift | ui/diagnostics/AddressQueriesScreen.kt · `AddressQueries` | ported — single + batch execution wired over the now-bridged `Sdk.addresses.fetchInfo` / `fetchInfos` (`dash_sdk_address_fetch_info` / `dash_sdk_addresses_fetch_infos`), plus the local Platform-address browser |
 | BannedAddressesView.swift | ui/diagnostics/BannedAddressesScreen.kt · `BannedAddresses` | ported — live ban list from `PlatformWalletManager.addressBanInfo()` (the now-bridged `platform_wallet_manager_address_ban_info`), keeping the iOS empty-state semantics |
@@ -106,9 +108,9 @@ verbatim. Documented deviations from iOS are listed after the table.
 | HiddenContactsView.swift | ui/dashpay/HiddenContactsScreen.kt · `DashPayHidden` | ported — client-side hidden-established grouping with Unhide (`setContactInfo displayHidden=false`, preserving alias/note) + sync kick |
 | DashPayContactMeta.swift | ui/dashpay/DashPayContactMeta.kt (+ DashPayJson.kt) | ported — `DashPayContactMetaStore` (SharedPreferences, same key shape, `version` StateFlow), `dashPayContactDisplayName` precedence, `txidDisplayHex`, the `DashPayAvatar` composable (Coil), plus the org.json parsers for profile / DPNS-search / account-balance / payment reads |
 | InvitationsView.swift | ui/dashpay/InvitationsScreen.kt · `DashPayInvitations` | ported — Room-Flow sent-invitations list (`InvitationDao.observeAll`, filtered to loaded wallets, per-row wallet-scoped reclaim entry on `Created` rows), status badges, toolbar entries on the DashPay tab (`dashpay.openSentInvitations` / `dashpay.claimInvitation`) |
-| CreateInvitationSheet.swift | ui/dashpay/CreateInvitationSheet.kt | ported — default 0.03 DASH + 0.003–0.05 mirror copy, contact-request-back toggle (username-gated), `Dashpay.createInvitation`, in-memory QR + text-only share + sensitive/auto-cleared clipboard copy (Android has no local-only/expiring clipboard — documented gap) |
-| ClaimInvitationSheet.swift | ui/dashpay/ClaimInvitationSheet.kt | ported — paste/deep-link seed → `parseInvitation` preview → 6-key pre-persist → `claimInvitation` (fresh-invitee capable), post-claim "Add \<username\>?" → DPNS resolve → contact request. Adapted: deep links park until a wallet exists instead of iOS's walletless drop (flagged upstream) |
-| ReclaimInvitationSheet.swift | ui/dashpay/ReclaimInvitationSheet.kt (+ InvitationReclaimLogic.kt) | ported — top-up / register targets (`reclaimInvitationAsTopUp` / `reclaimInvitationAsNewIdentity`, the only `consumeInvitationVoucher = true` call sites; register = base 4-key set), `reclaimInFlight` marker discipline, verbatim outcome classifier + copy (unit-pinned matrix) |
+| CreateInvitationSheet.swift | ui/dashpay/CreateInvitationSheet.kt | ported — default 0.03 DASH + Rust's bounds (the minimum asked from the network, with retry; Create waits for it), contact-request-back toggle (username-gated), `Dashpay.createInvitation`, in-memory QR + text-only share + sensitive/auto-cleared clipboard copy (Android has no local-only/expiring clipboard — documented gap) |
+| ClaimInvitationSheet.swift | ui/dashpay/ClaimInvitationSheet.kt | ported — paste/deep-link seed → `parseInvitation` preview → pre-persist of Rust's key set (six keys from protocol version 16, the last two bound to `keyExchange`; below it the four own keys plus the classical DashPay pair, added only where `NewIdentityKeySet.takesClassicalDashPayKeys` says so) → `claimInvitation` (fresh-invitee capable), post-claim "Add \<username\>?" → DPNS resolve → contact request. Adapted: deep links park until a wallet exists instead of iOS's walletless drop (flagged upstream) |
+| ReclaimInvitationSheet.swift | ui/dashpay/ReclaimInvitationSheet.kt (+ InvitationReclaimLogic.kt) | ported — top-up / register targets (`reclaimInvitationAsTopUp` / `reclaimInvitationAsNewIdentity`, the only `consumeInvitationVoucher = true` call sites; register = Rust's own key set, no DashPay pair), `reclaimInFlight` marker discipline, verbatim outcome classifier + copy (unit-pinned matrix) |
 
 **Deviations from iOS (all intentional, K3):**
 
@@ -153,6 +155,22 @@ version 15.
 | MultipleChoiceProposalsView.swift | ui/identity/MultipleChoiceProposalsScreen.kt · `MultipleChoiceProposalsList` | ported: Mine / Newest listings, paged, over `Sdk.multipleChoiceProposals.listByOwner` / `listByCreatedAt`; reached from the Platform Queries list (`votingQueries.multipleChoiceProposalsLink`) as on iOS |
 | MultipleChoiceProposalDetailView.swift | ui/identity/MultipleChoiceProposalDetailScreen.kt · `MultipleChoiceProposalDetail` | ported: proposal, its choices with their tallies while the vote runs, the outcome and the kept choice once it ended (`vote` / `keptChoice`); masternode vote and answer lookup over `castVote` / `masternodeVote` with the contest screen's credential form (voting key masked, FLAG_SECURE held while the dialog is open, no dismissal while a call runs), the answers being the vote's choices by document id, none of the choices and abstain |
 | MultipleChoiceProposalFormViews.swift | ui/identity/MultipleChoiceProposalsScreen.kt · `CreateMultipleChoiceProposal` (create); ui/identity/MultipleChoiceProposalDetailScreen.kt (enter a choice and edit dialogs) | ported: create through `PlatformWalletManager.multipleChoiceProposals.create` (`platform_wallet_multiple_choice_proposal_create`), showing the processing fee read through `Sdk.multipleChoiceProposals.processingFee`; enter a choice through `.enterChoice` (`platform_wallet_multiple_choice_proposal_enter_choice`), showing the contest fund read through `choiceFundToJoin`; edit through `.edit` (`platform_wallet_multiple_choice_proposal_edit`), sending only the changed fields, with keep / set / remove for the url and the description document. The create and the choice entry each run in a back-stack-entry ViewModel with Back held while they run, and the dialogs cannot be dismissed while they run. Adapted: the choice entry and the edit are dialogs of the detail screen rather than pushed views. Who may enter a choice and how long the edit stays open are left to Platform, which refuses what it does not accept |
+
+## Views/EmergencySwitches/
+
+Emergency switches (protocol version 16). `Sdk.emergencySwitches.snapshot()`
+reads them through `EmergencySwitchesNative.getSwitches`
+(`dash_sdk_emergency_switches_get`), with the protocol version, height and time
+of the block that answered; Rust decides which switches exist at that block's
+protocol version, their names, and whether each is paused at that block's time.
+Compile-verified, with JVM tests of the JSON decoding and of the screen's load
+states and wording; the device run waits on a rebuilt `libdash_sdk_jni.so` and
+a network at protocol version 16.
+
+| Swift file | Android file / route | Status |
+| --- | --- | --- |
+| EmergencySwitchesView.swift | ui/voting/EmergencySwitchesScreen.kt · `EmergencySwitchesList` | ported: every switch the SDK returns, in its order, with its state (off since, paused until, not paused), the share of evonodes that flipped it, the pause tiers spent and when the last pause ended, under an all-clear or incident summary with the block the read describes (`emergencySwitches.block`, "As of block <height> · <date> · protocol version <n>"); read-only on both; reached from the Platform Queries list (`votingQueries.emergencySwitchesLink`) as on iOS, with the iOS identifiers (`emergencySwitches.*`) as testTags. Adapted: a toolbar Refresh only (no pull to refresh); as on iOS, a refresh keeps the list, and here its block line, until the new read returns |
+| EmergencySwitchPresentation.swift | ui/voting/EmergencySwitchesViewModel.kt (`EmergencySwitchRow`, `EmergencySwitchesSummary`) | ported: the same wording, the share cut rather than rounded up; a date is the locale's medium date and short time with the zone name rather than the `yMMMdjmz` template |
 
 ## Views/Components/
 
@@ -207,7 +225,7 @@ version 15.
   TransitionDetailView, WalletMemoryExplorerView, and CoreContentView)
 - **deferred**: 0
 
-The generated [`PARITY_SUMMARY.md`](PARITY_SUMMARY.md) remains authoritative
-for capability totals. Partial view rows above name their concrete remaining
+The manifest and its rendered summary remain authoritative for capability
+totals. Partial view rows above name their concrete remaining
 FFI, persistence, device, or restart gate; deliberately unavailable catalog
 operations surface the missing bridge at the point of use.

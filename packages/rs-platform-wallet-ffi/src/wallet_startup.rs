@@ -17,7 +17,7 @@ use crate::dashpay::resolver_contact_crypto_provider;
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use crate::handle::{Handle, PLATFORM_WALLET_MANAGER_STORAGE};
 use crate::identity_keys_from_mnemonic::{
-    resolve_master_from_resolver_classified, ResolveFailureKind,
+    resolve_seed_from_resolver_classified, ResolveFailureKind,
 };
 use crate::runtime::run_on_big_stack_thread;
 
@@ -162,9 +162,10 @@ pub unsafe extern "C" fn platform_wallet_manager_start_wallet_subsystems(
         );
     };
 
-    // The master xpriv is resolved lazily, by the library, on the branch that
-    // actually scans — this crate no longer predicts when that is. Erasure is
-    // the library's too: it resolved the key, so it clears it.
+    // The wallet's BIP-39 seed is resolved lazily, by the library, on the
+    // branch that actually scans — this crate no longer predicts when that is.
+    // Erasure is the library's too: the seed arrives `Zeroizing` and is wiped
+    // when the library drops it.
     //
     // The handle is carried as a `usize` so the closure stays `Send + Sync`;
     // it is valid for the duration of this call, which is the only time the
@@ -174,29 +175,25 @@ pub unsafe extern "C" fn platform_wallet_manager_start_wallet_subsystems(
     // the library classifies as retryable or terminal per `ScanKeyError`.
     let resolver_addr = mnemonic_resolver_handle as usize;
     let resolve_scan_key = move || {
-        resolve_master_from_resolver_classified(
-            resolver_addr as *mut MnemonicResolverHandle,
-            &wid,
-            network,
-        )
-        .map_err(|failure| {
-            tracing::warn!(
-                wallet_id = %hex::encode(wid),
-                code = ?failure.result.code,
-                kind = ?failure.kind,
-                "startup: could not resolve the wallet mnemonic for the identity scan"
-            );
-            // Carried as an outcome the library classifies, not as an FFI
-            // throw: the documented contract is that only handle and wallet-id
-            // problems throw, and a locked device is neither. The permanence
-            // travels with it — a phrase that is not BIP-39 must not be
-            // reported as something the next launch might fix.
-            let detail = format!("mnemonic resolver failed ({:?})", failure.result.code);
-            match failure.kind {
-                ResolveFailureKind::Unavailable => ScanKeyError::Unavailable(detail),
-                ResolveFailureKind::Permanent => ScanKeyError::Invalid(detail),
-            }
-        })
+        resolve_seed_from_resolver_classified(resolver_addr as *mut MnemonicResolverHandle, &wid)
+            .map_err(|failure| {
+                tracing::warn!(
+                    wallet_id = %hex::encode(wid),
+                    code = ?failure.result.code,
+                    kind = ?failure.kind,
+                    "startup: could not resolve the wallet mnemonic for the identity scan"
+                );
+                // Carried as an outcome the library classifies, not as an FFI
+                // throw: the documented contract is that only handle and wallet-id
+                // problems throw, and a locked device is neither. The permanence
+                // travels with it — a phrase that is not BIP-39 must not be
+                // reported as something the next launch might fix.
+                let detail = format!("mnemonic resolver failed ({:?})", failure.result.code);
+                match failure.kind {
+                    ResolveFailureKind::Unavailable => ScanKeyError::Unavailable(detail),
+                    ResolveFailureKind::Permanent => ScanKeyError::Invalid(detail),
+                }
+            })
     };
     let scan_key = (!mnemonic_resolver_handle.is_null())
         .then_some(&resolve_scan_key as &(dyn Fn() -> Result<_, _> + Send + Sync));

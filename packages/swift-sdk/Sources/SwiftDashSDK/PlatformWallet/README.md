@@ -824,6 +824,29 @@ key that carries no budget or that the identity does not have. The network
 read runs on the SDK's query queue, so awaiting it does not hold the caller's
 actor.
 
+## BIP-39 passphrase
+
+A wallet can be created with a BIP-39 passphrase (the "25th word"). The
+passphrase is part of the seed, so the same phrase with a passphrase is a
+different wallet with a different id. Rust does not keep it: the app stores it
+in the Keychain beside the mnemonic, and every `MnemonicResolver` hands it to
+Rust together with the mnemonic.
+
+```swift
+let walletId = try Mnemonic.walletId(for: mnemonic, passphrase: passphrase, network: .testnet)
+try WalletStorage().storeMnemonic(mnemonic, passphrase: passphrase, for: walletId)
+let wallet = try await manager.createWallet(
+    mnemonic: mnemonic, passphrase: passphrase, network: .testnet)
+```
+
+`nil` and `""` mean no passphrase and behave as before. A wallet stored
+without one needs no migration. A wallet whose passphrase should be in the
+Keychain and is missing or unreadable derives nothing from the mnemonic,
+instead of deriving the keys of the wallet without it. Signing that needs
+such a derivation fails; an identity private key already stored in the
+Keychain still signs. Which passphrases are accepted (fewer than 1024 UTF-8
+bytes) is checked in Rust.
+
 ## See Also
 
 - [SwiftExampleApp Integration](../../../SwiftExampleApp/SwiftExampleApp/Services/DashPayService.swift) - Real-world usage example

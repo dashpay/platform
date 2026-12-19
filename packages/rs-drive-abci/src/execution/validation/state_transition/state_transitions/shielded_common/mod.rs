@@ -1,3 +1,8 @@
+mod strict;
+pub(crate) use strict::SignedBundles;
+
+pub use strict::{verify_bundles_strict, ShieldedBundleInput, ShieldedBundleVerificationFailure};
+
 use crate::error::Error;
 use dpp::consensus::state::shielded::insufficient_pool_notes_error::InsufficientPoolNotesError;
 use dpp::consensus::state::shielded::invalid_anchor_error::InvalidAnchorError;
@@ -380,6 +385,9 @@ pub fn validate_minimum_pool_notes(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod verification_bench;
 
 #[cfg(test)]
 mod tests {

@@ -1,29 +1,4 @@
 //! A wallet's notes in token shielded pools.
-//!
-//! Every token whose configuration has a shielded pool keeps its own Orchard
-//! commitment tree, nullifier set and anchors, separate from the credit pool.
-//! A wallet cannot scan every token's pool, so it scans the pools it watches:
-//! a token is watched once the wallet buys it into its pool (type 28) or the
-//! host asks for it ([`NetworkShieldedCoordinator::watch_token_pool`]).
-//!
-//! The state lives in the shielded store's SQLite file, in the tables
-//! [`create_tables`] makes, and nowhere else: unlike the credit pool's notes
-//! it is not handed to the host's persister.
-//!
-//! - `shielded_token_pool_watches`: which wallet watches which token. A
-//!   Clear keeps them; everything else is scan state a sync rebuilds.
-//! - `shielded_token_pool_scans`: per token, the pool's note count, the
-//!   height of the last chunk read and the last scan error.
-//! - `shielded_token_pool_watermarks`: per account and token, how many of
-//!   the pool's notes, from position 0 without a gap, the account has
-//!   trial-decrypted.
-//! - `shielded_token_pool_leaves`: every note commitment of a watched pool
-//!   by position, for the Merkle paths a spend of a token note needs.
-//! - `shielded_token_pool_notes`: the notes an account decrypted, and
-//!   whether the scan has seen their nullifiers.
-//!
-//! [`NetworkShieldedCoordinator::watch_token_pool`]:
-//!     super::NetworkShieldedCoordinator::watch_token_pool
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,9 +46,8 @@ pub struct ShieldedTokenPoolBalance {
     pub watch: ShieldedTokenPoolWatch,
     /// The Orchard account the notes belong to.
     pub account_index: u32,
-    /// The value of the account's notes whose nullifiers the scan has not
-    /// seen and that no spend in flight holds, in the token's smallest unit:
-    /// what a token pool spend can use now.
+    /// The value of the account's notes whose nullifiers the scan has not seen and that no spend in
+    /// flight holds, in the token's smallest unit: what a token pool spend can use now.
     pub balance: u64,
     /// How many notes make up [`Self::balance`].
     pub unspent_note_count: u32,
@@ -83,16 +57,13 @@ pub struct ShieldedTokenPoolBalance {
     pub reserved_balance: u64,
     /// How many of the pool's notes, from the first without a gap, were
     /// checked for this account; `None` before the first scan reached it.
-    /// The balance covers exactly these.
     pub scanned_note_count: Option<u64>,
-    /// The highest note count a page of the pool's scans has proved, `None`
-    /// before any. A page answered by a lagging node never lowers it, and it
-    /// does not mean a scan covered it: `scanned_note_count` is what was
-    /// checked for this account.
+    /// The highest note count a page of the pool's scans has proved, `None` before any. A page
+    /// answered by a lagging node never lowers it, and it does not mean a scan covered it:
+    /// `scanned_note_count` is what was checked for this account.
     pub pool_note_count: Option<u64>,
-    /// The highest height a page of the pool's scans was proven at, `None`
-    /// before any. It does not by itself certify that a scan reached the
-    /// pool's end.
+    /// The highest height a page of the pool's scans was proven at, `None` before any. It does not
+    /// by itself certify that a scan reached the pool's end.
     pub scanned_height: Option<u64>,
     /// Why the last scan of the pool stopped early, if it did. Cleared by the
     /// next chunk read.
@@ -211,7 +182,6 @@ impl TokenPoolNoteSource for dash_sdk::Sdk {
                 .max_query_chunks,
         )
         .max(1);
-        // The query handler also caps one answer at `u16::MAX` notes.
         u32::try_from(
             CHUNK_SIZE
                 .saturating_mul(chunks)
@@ -221,11 +191,11 @@ impl TokenPoolNoteSource for dash_sdk::Sdk {
     }
 }
 
-fn storage(context: &str) -> impl Fn(rusqlite::Error) -> PlatformWalletError + '_ {
+pub(super) fn storage(context: &str) -> impl Fn(rusqlite::Error) -> PlatformWalletError + '_ {
     move |e| PlatformWalletError::ShieldedStoreError(format!("token pool {context}: {e}"))
 }
 
-fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
+pub(super) fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
     i64::try_from(value).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!(
             "token pool {what} {value} is past SQLite's integers"
@@ -233,7 +203,7 @@ fn to_sql_u64(value: u64, what: &str) -> Result<i64, PlatformWalletError> {
     })
 }
 
-fn from_sql_u64(value: i64, what: &str) -> Result<u64, PlatformWalletError> {
+pub(super) fn from_sql_u64(value: i64, what: &str) -> Result<u64, PlatformWalletError> {
     u64::try_from(value).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!("token pool {what} {value} is negative"))
     })
@@ -295,10 +265,35 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS shielded_token_pool_sweep (
             id           INTEGER NOT NULL PRIMARY KEY CHECK (id = 0),
             credit_height INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS shielded_token_pool_deposits (
+            wallet_id        BLOB    NOT NULL,
+            token_id         BLOB    NOT NULL,
+            identity_id      BLOB    NOT NULL,
+            cmx              BLOB    NOT NULL,
+            nonce            INTEGER NOT NULL,
+            consumed_height  INTEGER,
+            PRIMARY KEY (wallet_id, token_id, identity_id, cmx)
+        );
+        CREATE TABLE IF NOT EXISTS shielded_token_pool_identity_spends (
+            wallet_id        BLOB    NOT NULL,
+            account_index    INTEGER NOT NULL,
+            token_id         BLOB    NOT NULL,
+            marker           BLOB    NOT NULL,
+            identity_id      BLOB    NOT NULL,
+            data_contract_id BLOB    NOT NULL,
+            nonce            INTEGER NOT NULL,
+            anchor           BLOB    NOT NULL,
+            anchor_height    INTEGER NOT NULL,
+            transition       BLOB    NOT NULL,
+            consumed_height  INTEGER,
+            anchor_gone_height INTEGER,
+            rebroadcasts     INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (wallet_id, account_index, token_id, marker)
         );",
     )?;
-    // The protocol version of the block a pool's last chunk was proven at;
-    // added to a table made before it was kept.
+    // The deposit judgment reads which nonces an unresolved batch holds.
+    super::pending_batches::create_tables(conn)?;
     let scan_columns = conn
         .prepare("PRAGMA table_info(shielded_token_pool_scans)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -312,14 +307,6 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
-    // The spend in flight holding a note ([`TokenNoteReservation`]), whether
-    // it was signed at a protocol version that binds its token bundle to its
-    // fee bundle (set when the hold moves to its activity id), whether that
-    // spend's record was saved (set in the transaction that saves it,
-    // so a spend never sent is told from one that was), and whether the
-    // credit pool pruned the anchor of its fee bundle after it was saved
-    // ([`mark_fee_anchor_pruned`]); added to a table made before
-    // reservations were kept.
     let columns = conn
         .prepare("PRAGMA table_info(shielded_token_pool_notes)")?
         .query_map([], |row| row.get::<_, String>(1))?
@@ -351,8 +338,6 @@ pub(super) fn create_tables(conn: &Connection) -> rusqlite::Result<()> {
             [],
         )?;
     }
-    // Finds a spend's holds without reading the account's token note
-    // history: saving any spend's record looks them up.
     conn.execute(
         "CREATE INDEX IF NOT EXISTS shielded_token_pool_notes_by_reservation \
          ON shielded_token_pool_notes (wallet_id, account_index, reserved_by) \
@@ -383,19 +368,12 @@ pub(super) fn insert_watch(
     Ok(())
 }
 
-/// Stop `wallet_id` watching `token_id`'s pool, dropping its notes and scan
-/// state there, and the pool's own state once no wallet watches it. Refused
-/// ([`PlatformWalletError::TokenShieldedPoolSpendPending`]) while a spend in
-/// flight or a saved record holds any of the wallet's notes there.
 pub(super) fn remove_watch(
     conn: &mut Connection,
     wallet_id: WalletId,
     token_id: Identifier,
 ) -> Result<(), PlatformWalletError> {
     let tx = conn.transaction().map_err(storage("unwatch"))?;
-    // Unwatching forgets the wallet's notes, and with them the holds of a
-    // spend that may still land; watching again would offer those notes to
-    // another spend. Refused, inside the same transaction, until it settles.
     if has_held_notes(&tx, wallet_id, token_id)? {
         return Err(PlatformWalletError::TokenShieldedPoolSpendPending { token_id });
     }
@@ -430,13 +408,14 @@ fn drop_unwatched_pools(conn: &Connection) -> Result<(), PlatformWalletError> {
     Ok(())
 }
 
-/// Drop everything kept for `wallet_id`, as its removal does.
 pub(super) fn purge_wallet(conn: &mut Connection, wallet_id: WalletId) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     for table in [
         "shielded_token_pool_watches",
         "shielded_token_pool_watermarks",
         "shielded_token_pool_notes",
+        "shielded_token_pool_deposits",
+        "shielded_token_pool_identity_spends",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE wallet_id = ?1"),
@@ -455,13 +434,12 @@ pub(super) fn purge_wallet(conn: &mut Connection, wallet_id: WalletId) -> rusqli
     tx.commit()
 }
 
-/// Drop one account's notes and scan state in every pool, as dropping or
-/// re-keying the account does. The wallet keeps watching its pools.
 pub(super) fn purge_subwallet(conn: &mut Connection, id: SubwalletId) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     for table in [
         "shielded_token_pool_watermarks",
         "shielded_token_pool_notes",
+        "shielded_token_pool_identity_spends",
     ] {
         tx.execute(
             &format!("DELETE FROM {table} WHERE wallet_id = ?1 AND account_index = ?2"),
@@ -471,10 +449,6 @@ pub(super) fn purge_subwallet(conn: &mut Connection, id: SubwalletId) -> rusqlit
     tx.commit()
 }
 
-/// Drop every token pool row but the watches, as clearing the shielded store
-/// does: like the credit pool after a Clear, the next sync scans the watched
-/// pools again from the start. The watches stay because nothing else would
-/// bring them back, so the tokens they hold would stay unseen.
 pub(super) fn purge_all(conn: &mut Connection) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
     for table in [
@@ -482,6 +456,7 @@ pub(super) fn purge_all(conn: &mut Connection) -> rusqlite::Result<()> {
         "shielded_token_pool_watermarks",
         "shielded_token_pool_leaves",
         "shielded_token_pool_notes",
+        "shielded_token_pool_identity_spends",
         "shielded_token_pool_sweep",
     ] {
         tx.execute(&format!("DELETE FROM {table}"), [])?;
@@ -489,7 +464,6 @@ pub(super) fn purge_all(conn: &mut Connection) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Every watch, by wallet.
 pub(super) fn watches(
     conn: &Connection,
 ) -> Result<BTreeMap<WalletId, Vec<ShieldedTokenPoolWatch>>, PlatformWalletError> {
@@ -524,7 +498,6 @@ pub(super) fn watches(
     Ok(out)
 }
 
-/// The number of the pool's notes `id` has checked, `None` before any scan.
 pub(super) fn watermark(
     conn: &Connection,
     id: SubwalletId,
@@ -546,7 +519,6 @@ pub(super) fn watermark(
     .transpose()
 }
 
-/// Every note `id` holds in `token_id`'s pool, spent or not, by position.
 #[cfg(test)]
 pub(crate) fn notes(
     conn: &Connection,
@@ -556,9 +528,8 @@ pub(crate) fn notes(
     notes_where(conn, id, token_id, "")
 }
 
-/// The notes `id` holds in `token_id`'s pool that a spend can take: unspent
-/// and held by no spend in flight, by position. Filtered in the query, so a
-/// long history of spent notes is never read.
+/// The notes `id` holds in `token_id`'s pool that a spend can take: unspent and held by no spend in
+/// flight, by position. Filtered in the query, so a long history of spent notes is never read.
 fn spendable_notes(
     conn: &Connection,
     id: SubwalletId,
@@ -567,8 +538,6 @@ fn spendable_notes(
     notes_where(conn, id, token_id, " AND spent = 0 AND reserved_by IS NULL")
 }
 
-/// `id`'s notes in `token_id`'s pool matching `filter`, a fixed SQL condition
-/// appended to the account and token match, by position.
 fn notes_where(
     conn: &Connection,
     id: SubwalletId,
@@ -633,9 +602,6 @@ fn notes_where(
     Ok(out)
 }
 
-/// The values of `id`'s unspent notes in `token_id`'s pool, each with
-/// whether a spend in flight holds it, read alone: a balance needs nothing
-/// else of the notes.
 fn unspent_values(
     conn: &Connection,
     id: SubwalletId,
@@ -724,8 +690,6 @@ fn record_scan_error(
     Ok(())
 }
 
-/// The balances of `accounts` of `wallet_id` in every pool the wallet
-/// watches, by token then account.
 pub(super) fn balances(
     conn: &Connection,
     wallet_id: WalletId,
@@ -775,12 +739,10 @@ pub(super) fn balances(
     Ok(out)
 }
 
-/// The markers of the token note reservations this process holds now: a
-/// reservation marker from [`reserve_token_notes`] until the spend's activity
-/// id replaces it, then that id until the spend has settled. Read with the
-/// reservations under the connection's lock, so the sweep
-/// ([`release_orphaned_reservations`]) never releases a spend still being
-/// built or settled.
+/// The markers of the token note reservations this process holds now: a reservation marker from
+/// [`reserve_token_notes`] until the spend's activity id replaces it, then that id until the spend
+/// has settled. Read with the reservations under the connection's lock, so the sweep
+/// ([`release_orphaned_reservations`]) never releases a spend still being built or settled.
 static IN_FLIGHT: std::sync::Mutex<BTreeSet<[u8; 32]>> = std::sync::Mutex::new(BTreeSet::new());
 
 fn in_flight() -> std::sync::MutexGuard<'static, BTreeSet<[u8; 32]>> {
@@ -790,24 +752,19 @@ fn in_flight() -> std::sync::MutexGuard<'static, BTreeSet<[u8; 32]>> {
 }
 
 /// The token notes one spend holds ([`reserve_token_notes`]).
-///
-/// The reservation is kept in the store, so it outlives the process; what
-/// releases it is either the spend's own settlement ([`Self::release`], for a
-/// spend that never reached the network) or the sweep, for a reservation
-/// whose spend is no longer in flight here and has no saved record left: the
-/// scan found its fee notes spent or their anchor pruned, or the process that
-/// made it is gone. A note the scan sees spent stays spent whatever its
-/// reservation says.
 #[derive(Debug)]
 pub(crate) struct TokenNoteReservation {
     marker: [u8; 32],
 }
 
 impl TokenNoteReservation {
-    /// Hold the notes under `activity_id`, the id of the spend's saved
-    /// record, from now on, noting whether the spend was signed at a protocol
-    /// version that binds its token bundle to its fee bundle (`signed_bound`):
-    /// one that does not can land with another fee bundle, so its fee side
+    pub(crate) fn marker(&self) -> [u8; 32] {
+        self.marker
+    }
+
+    /// Hold the notes under `activity_id`, the id of the spend's saved record, from now on, noting
+    /// whether the spend was signed at a protocol version that binds its token bundle to its fee
+    /// bundle (`signed_bound`): one that does not can land with another fee bundle, so its fee side
     /// alone never settles it.
     pub(crate) fn rekey<S: TokenPoolConnection>(
         &mut self,
@@ -831,7 +788,6 @@ impl TokenNoteReservation {
         Ok(())
     }
 
-    /// Release the notes, for a spend that cannot execute.
     pub(crate) fn release<S: TokenPoolConnection>(self, store: &S) {
         let marker = self.marker;
         if let Err(e) = store.with_token_pool_conn(|conn| {
@@ -843,7 +799,6 @@ impl TokenNoteReservation {
             )
             .map_err(storage("release reservation"))
         }) {
-            // Left reserved, the notes come back at the next sweep.
             warn!(error = %e, "releasing token notes failed; the next sync releases them");
         }
     }
@@ -855,8 +810,6 @@ impl Drop for TokenNoteReservation {
     }
 }
 
-/// A reservation marker no other reservation of this or an earlier process
-/// shares: a hash of the process id, the time and a counter.
 fn new_reservation_marker() -> [u8; 32] {
     use sha2::{Digest, Sha256};
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -875,11 +828,6 @@ fn new_reservation_marker() -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Reserve `id`'s unspent, unreserved notes in `token_id`'s pool covering
-/// `amount`, largest first, at most `max_notes` of them. Refuses an amount the
-/// notes do not cover ([`PlatformWalletError::TokenShieldedInsufficientBalance`])
-/// and one needing more notes than allowed
-/// ([`PlatformWalletError::ShieldedTooManyNotes`]) without reserving anything.
 pub(crate) fn reserve_token_notes<S: TokenPoolConnection>(
     store: &S,
     id: SubwalletId,
@@ -919,8 +867,6 @@ pub(crate) fn reserve_token_notes<S: TokenPoolConnection>(
     })
 }
 
-/// The notes [`reserve_token_notes`] would reserve, refused as it refuses,
-/// without reserving them.
 pub(crate) fn select_token_notes(
     conn: &Connection,
     id: SubwalletId,
@@ -959,11 +905,6 @@ pub(crate) fn select_token_notes(
     Ok(selected)
 }
 
-/// One reservation as read: wallet id, account, token id, marker bytes,
-/// whether its spend was signed bound, whether its record was saved, whether
-/// its fee anchor was pruned, whether any and whether every note it holds is
-/// spent, and the height and protocol version the token pool's last scan read
-/// at.
 type HeldReservation = (
     Vec<u8>,
     u32,
@@ -982,28 +923,22 @@ pub(crate) struct OrphanedReservation {
     /// The marker it holds them under: the spend's activity id once moved to
     /// its saved record.
     pub marker: [u8; 32],
-    /// Whether the spend's saved record was dropped because the credit pool
-    /// pruned its fee bundle's anchor ([`mark_fee_anchor_pruned`]), so the
-    /// spend may have been sent.
+    /// Whether the spend's saved record was dropped because the credit pool pruned its fee bundle's
+    /// anchor ([`mark_fee_anchor_pruned`]), so the spend may have been sent.
     pub fee_anchor_pruned: bool,
     /// Whether the spend's record was ever saved: set in the transaction
     /// that saves it, so a hold without it belongs to a spend never sent.
     pub record_saved: bool,
-    /// Whether the spend was signed at a protocol version that binds its
-    /// token bundle to its fee bundle, so it cannot land without that fee
-    /// bundle.
+    /// Whether the spend was signed at a protocol version that binds its token bundle to its fee
+    /// bundle, so it cannot land without that fee bundle.
     pub signed_bound: bool,
     /// Whether any note it holds is spent, as the token pool's scan, which
     /// reached the credit scan's height, has seen.
     pub any_spent: bool,
-    /// Whether every note it holds is spent. A spend's bundle spends all its
-    /// notes at once, so some spent and some not means another spend used
-    /// some: this one did not land and can no longer.
+    /// Whether every note it holds is spent.
     pub all_spent: bool,
     /// The protocol version of the block the token pool's last scan was
-    /// proven at. Protocol versions only rise, so a scan at a version that
-    /// binds a token bundle to its fee bundle saw every block in which an
-    /// unbound spend could still execute.
+    /// proven at.
     pub scanned_protocol_version: Option<u32>,
 }
 
@@ -1036,22 +971,34 @@ pub(crate) fn raise_sweep_height(
     })
 }
 
-/// The reservations of `owners` in the pools of `scanned` (the pools this
-/// pass scanned to their end) that neither a spend in flight here nor a saved
-/// record in `live_records` holds, whether or not the scan has seen their
-/// notes spent: their spend is not being built or settled in this process
-/// and has no record left, so its fee bundle can no longer land or it never
-/// left the wallet. Only a pool whose scan reached `scanned_from` counts, the
-/// height [`raise_sweep_height`] returns: a credit pool scan that dropped a
-/// landed spend's record read up to at most that height, so a token pool
-/// scan answered from below it may not show that spend's token notes spent
-/// yet. Only the reservations of `owners`, the
-/// accounts whose saved records `live_records` holds, are judged: an account
-/// not registered now has records nobody read.
-///
-/// Reads only; [`release_reservations`] releases. The spends in flight are
-/// read once, up front: a reservation or a rekey takes the same connection,
-/// so none lands during the read.
+/// The height [`raise_sweep_height`] keeps: the highest height a credit pool
+/// scan has read before it marked notes spent, 0 when none has. Read by a
+/// payment that must know how far the chain had got when a saved record of
+/// its kind was last dropped.
+pub(crate) fn sweep_height(conn: &Connection) -> Result<u64, PlatformWalletError> {
+    let height: Option<i64> = conn
+        .query_row(
+            "SELECT credit_height FROM shielded_token_pool_sweep WHERE id = 0",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage("read sweep height"))?;
+    let height = height.unwrap_or(0);
+    u64::try_from(height).map_err(|_| {
+        PlatformWalletError::ShieldedStoreError(format!("sweep height {height} is negative"))
+    })
+}
+
+/// The reservations of `owners` in the pools of `scanned` (the pools this pass scanned to their
+/// end) that neither a spend in flight here nor a saved record in `live_records` holds, whether or
+/// not the scan has seen their notes spent: their spend is not being built or settled in this
+/// process and has no record left, so its fee bundle can no longer land or it never left the
+/// wallet. Only a pool whose scan reached `scanned_from` counts, the height [`raise_sweep_height`]
+/// returns: a credit pool scan that dropped a landed spend's record read up to at most that height,
+/// so a token pool scan answered from below it may not show that spend's token notes spent yet.
+/// Only the reservations of `owners`, the accounts whose saved records `live_records` holds, are
+/// judged: an account not registered now has records nobody read.
 pub(crate) fn orphaned_reservations(
     conn: &Connection,
     owners: &BTreeSet<SubwalletId>,
@@ -1131,12 +1078,10 @@ pub(crate) fn orphaned_reservations(
     Ok(orphaned)
 }
 
-/// Note that the credit pool pruned the anchor of the fee bundle of `id`'s
-/// spend saved as `activity_id`, before its saved record is dropped for it:
-/// a spend signed at a binding version can then never execute, even if a
-/// note it holds was spent by another spend, which tells the sweep it failed
-/// ([`orphaned_reservations`]). Changes nothing for a spend holding no token
-/// notes.
+/// Note that the credit pool pruned the anchor of the fee bundle of `id`'s spend saved as
+/// `activity_id`, before its saved record is dropped for it: a spend signed at a binding version
+/// can then never execute, even if a note it holds was spent by another spend, which tells the
+/// sweep it failed ([`orphaned_reservations`]). Changes nothing for a spend holding no token notes.
 pub(crate) fn mark_fee_anchor_pruned(
     conn: &Connection,
     id: SubwalletId,
@@ -1155,8 +1100,6 @@ pub(crate) fn mark_fee_anchor_pruned(
     Ok(())
 }
 
-/// Release the token notes `releases` hold, in one transaction: a failure
-/// part way leaves every reservation as it was, for a later pass.
 pub(crate) fn release_reservations<'a>(
     conn: &Connection,
     releases: impl IntoIterator<Item = &'a OrphanedReservation>,
@@ -1182,9 +1125,6 @@ pub(crate) fn release_reservations<'a>(
     Ok(())
 }
 
-/// Whether `wallet_id` holds token notes in `token_id`'s pool under a spend in
-/// flight or a saved record, spent or not: a hold on notes another spend used
-/// is still the sweep's only link to the activity row it settles.
 fn has_held_notes(
     conn: &Connection,
     wallet_id: WalletId,
@@ -1201,11 +1141,6 @@ fn has_held_notes(
     .map_err(storage("read held notes"))
 }
 
-/// The Merkle paths of `selected`, notes of `token_id`'s pool, and the anchor
-/// they share: the root of the pool's tree over the leaves the scan kept, from
-/// position 0 to the first one missing. That is the pool's root when its last
-/// scan ended, which is one of the anchors the pool records while it keeps
-/// it; the caller checks that it is.
 pub(crate) fn spend_paths(
     conn: &Connection,
     token_id: Identifier,
@@ -1263,18 +1198,12 @@ pub(crate) fn spend_paths(
     Ok((paths, anchor))
 }
 
-/// A token pool's tree that does not build from the leaves the scan kept.
-/// No sync repairs it, so it is a store fault, not the retryable witness
-/// refusal [`PlatformWalletError::ShieldedMerkleWitnessUnavailable`] (code 88), which
-/// [`spend_paths`] keeps for a note past the leaves kept.
 fn tree_build_error(token_id: Identifier, error: CommitmentTreeError) -> PlatformWalletError {
     PlatformWalletError::ShieldedStoreError(format!(
         "the tree of the shielded pool of token {token_id} does not build: {error}"
     ))
 }
 
-/// Insert `note` as the scan would have, for tests that start from owned
-/// token notes.
 #[cfg(test)]
 pub(crate) fn insert_note_for_test(
     conn: &Connection,
@@ -1303,9 +1232,8 @@ pub(crate) fn insert_note_for_test(
     Ok(())
 }
 
-/// The accounts that scan one pool and the viewing keys they decrypt with,
-/// each with its watermark row there as this scan last read or wrote it
-/// (`None`: no row).
+/// The accounts that scan one pool and the viewing keys they decrypt with, each with its watermark
+/// row there as this scan last read or wrote it (`None`: no row).
 struct PoolScanner<'a> {
     token_id: Identifier,
     accounts: Vec<(SubwalletId, &'a AccountViewingKeys, Option<u64>)>,
@@ -1316,12 +1244,7 @@ struct PoolScanner<'a> {
 struct ChunkOutcome {
     new_notes: usize,
     newly_spent: usize,
-    /// No account scans the pool any more (see [`apply_chunk`]): the scan
-    /// ends.
     stopped: bool,
-    /// The scan read the pool to its end, covering the highest note count
-    /// any page of it has proved, so it saw every spend up to the height that
-    /// count was proved at ([`scan_pool`]).
     covered: bool,
 }
 
@@ -1341,19 +1264,6 @@ fn is_watched(
     .map_err(storage("read watch"))
 }
 
-/// Apply one chunk read from `start_index` to the store in one transaction:
-/// keep its commitments, save the notes each account decrypts at a position
-/// it had not checked, mark the account notes whose nullifiers the chunk
-/// reveals spent (after the saves, so a note received and spent within the
-/// chunk ends spent), and raise every account's watermark to the chunk's end.
-///
-/// The chunk was read without the store, so a purge may have landed since the
-/// scan last wrote (an unwatch, a wallet's removal, a Clear, an account a
-/// rebind dropped). Inside the transaction, so no purge can land between the
-/// check and the writes, it keeps only the accounts whose wallet still
-/// watches the pool and whose watermark row is still what this scan last read
-/// or wrote; the others are dropped from the scan. With none left, nothing is
-/// written and the scan stops, so a purge is never undone.
 fn apply_chunk(
     conn: &mut Connection,
     scanner: &mut PoolScanner<'_>,
@@ -1476,10 +1386,6 @@ fn apply_chunk(
          scanned_protocol_version = \
          MAX(COALESCE(scanned_protocol_version, 0), excluded.scanned_protocol_version), \
          last_error = NULL",
-        // Each only rises: a page answered by a node a block behind, with a
-        // shorter tree, does not lower what an earlier page proved, and the
-        // scan counts as complete only once it covers the highest count seen
-        // (`scan_pool`).
         params![
             token.as_slice(),
             to_sql_u64(chunk.total_count, "pool note count")?,
@@ -1501,12 +1407,6 @@ pub trait TokenPoolConnection: Send + Sync {
     ) -> Result<T, PlatformWalletError>;
 }
 
-/// Scan one pool for `scanner`'s accounts, chunk by chunk from the lowest
-/// watermark rounded down to a chunk boundary, until a chunk comes back
-/// short. Chunks are read one after another and each is applied whole
-/// before the next is asked for, so a watermark only ever covers positions
-/// that were all read: a chunk proven at an earlier height that comes back
-/// short ends the pass there, and the next pass reads on from it.
 async fn scan_pool<F, S>(
     source: &F,
     store: &RwLock<S>,
@@ -1544,10 +1444,6 @@ where
             return Ok(total);
         }
         if read < u64::from(capacity) {
-            // A short page ends the pass. It counts as the pool's end only if
-            // it reaches the highest note count a page has proved: a node a
-            // block behind answers with a shorter tree, and the notes past it
-            // may hold a spend this pass has not seen.
             let end = start + read;
             let highest_count = store.read().await.with_token_pool_conn(|conn| {
                 scan_state(conn, scanner.token_id).map(|state| state.pool_note_count)
@@ -1559,10 +1455,9 @@ where
     }
 }
 
-/// Scan every watched pool for the registered `accounts` of the wallets that
-/// watch it. A pool whose scan fails keeps its error for the balances to
-/// show, and the others are still scanned. The store lock is taken once per
-/// chunk, never across a network read.
+/// Scan every watched pool for the registered `accounts` of the wallets that watch it. A pool whose
+/// scan fails keeps its error for the balances to show, and the others are still scanned. The store
+/// lock is taken once per chunk, never across a network read.
 pub(crate) async fn sync_token_pools<F, S>(
     source: &F,
     store: &RwLock<S>,

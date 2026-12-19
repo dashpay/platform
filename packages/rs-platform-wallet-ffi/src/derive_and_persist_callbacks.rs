@@ -66,27 +66,33 @@ use std::os::raw::c_char;
 /// # Field invariants
 ///
 /// - `wallet_id_bytes` always points at 32 readable bytes.
-/// - `derivation_path_cstr` is a NUL-terminated UTF-8 string of
-///   the canonical DIP-9 form
-///   (`"m/9'/coin'/5'/0'/0'/identity_index'/key_index'"`).
-/// - `public_key_bytes` / `public_key_len` carry the raw
-///   compressed secp256k1 pubkey (currently always 33 bytes;
-///   the explicit length is defensive against future key types).
-/// - `public_key_hash_bytes` always points at 20 readable bytes
-///   (the HASH160 of the compressed pubkey, computed once on the
-///   Rust side via [`crate::utils::platform_wallet_hash160`] so
-///   Swift doesn't have to recompute it for the Keychain
-///   metadata).
-/// - `private_key_bytes` always points at 32 readable bytes
-///   (the raw ECDSA scalar). Treat as sensitive — copy into the
-///   Keychain immediately and let the local reference drop.
+/// - `derivation_path_cstr` is a NUL-terminated UTF-8 string, the
+///   path the wallet derives the key at for its type: DIP-9's ECDSA
+///   identity path `"m/9'/coin'/5'/0'/0'/identity_index'/key_index'"`
+///   for an `ECDSA_SECP256K1` key, the hardened tree's
+///   `"m/9'/coin'/5'/0'/5'/identity_index'/key_index'"` for an
+///   `ML_DSA_65` key.
+/// - `public_key_bytes` / `public_key_len` carry the key's data as
+///   the identity registers it: 33 bytes for a compressed secp256k1
+///   key, 1,952 bytes for an `ML_DSA_65` key. Read `public_key_len`.
+/// - `public_key_hash_bytes` always points at 20 readable bytes:
+///   dpp's hash of the key, the HASH160 of the compressed key for a
+///   secp256k1 key, computed once on the Rust side so Swift doesn't
+///   have to recompute it for the Keychain metadata.
+/// - `private_key_bytes` points at `private_key_len` readable bytes:
+///   the private key in the form dpp signs with
+///   (`KeyType::private_key_size`), 32 bytes for the secp256k1 scalar
+///   of an `ECDSA_SECP256K1` key or the seed of an `ML_DSA_65` or
+///   `ML_DSA_44` key pair, 80 bytes for the seed and scalar of an
+///   `ML_DSA_65_ECDSA_P384` key, 112 bytes for the ML-KEM seed and P-384
+///   scalar of an `ML_KEM_768_ECDH_P384` key (a new identity's key 4, which
+///   signs nothing but opens key exchanges). Read `private_key_len`. Treat as
+///   sensitive: copy into the Keychain immediately and let the local
+///   reference drop.
 /// - `key_type` / `purpose` / `security_level` are the DPP
 ///   discriminant bytes (see
-///   `dpp::identity::{KeyType, Purpose, SecurityLevel}`). For the
-///   identity-registration flow this is always
-///   `(ECDSA_SECP256K1=0, AUTHENTICATION=0, MASTER=0 | HIGH=2)` —
-///   the MASTER-vs-HIGH choice belongs in Rust where DPP's enum
-///   discriminants live, not Swift.
+///   `dpp::identity::{KeyType, Purpose, SecurityLevel}`), decided in
+///   Rust. Swift writes what it is told.
 #[repr(C)]
 pub struct PersistKeyArgs {
     pub wallet_id_bytes: *const u8,
@@ -101,12 +107,13 @@ pub struct PersistKeyArgs {
     pub key_type: u8,
     pub purpose: u8,
     pub security_level: u8,
+    pub private_key_len: usize,
 }
 
-// Compile-time layout assertions. Mirrors the runtime
-// `assertPersistKeyArgsLayout` check on the Swift side. If any
-// field is added / reordered / resized below, BOTH sides need
-// to be updated; the constants here turn drift into a build
+// Compile-time layout assertions. The Swift side reads the struct at
+// these offsets, so a layout check of its own belongs beside its
+// trampoline. If any field is added / reordered / resized below, BOTH
+// sides need to be updated; the constants here turn drift into a build
 // failure rather than an EXC_BAD_ACCESS at trampoline time.
 //
 // Layout on 64-bit ABI:
@@ -127,9 +134,10 @@ pub struct PersistKeyArgs {
 // | 65     | purpose                | 1    |
 // | 66     | security_level         | 1    |
 // | 67     | (padding)              | 5    |
+// | 72     | private_key_len        | 8    |
 //
-// Total = 72 bytes, alignment = 8 (pointer / usize).
-const _: [u8; 72] = [0u8; std::mem::size_of::<PersistKeyArgs>()];
+// Total = 80 bytes, alignment = 8 (pointer / usize).
+const _: [u8; 80] = [0u8; std::mem::size_of::<PersistKeyArgs>()];
 const _: [u8; 8] = [0u8; std::mem::align_of::<PersistKeyArgs>()];
 
 /// Function pointer type for the per-key persist callback.
@@ -276,6 +284,7 @@ mod tests {
                 key_type: 0,
                 purpose: 0,
                 security_level: 0,
+                private_key_len: privkey.len(),
             };
             let ok = ((*(*h).vtable).persist_key)((*h).ctx, &args);
             assert_eq!(ok, PERSIST_KEY_SUCCESS);

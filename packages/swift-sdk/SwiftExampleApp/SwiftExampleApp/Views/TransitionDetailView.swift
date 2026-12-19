@@ -866,7 +866,9 @@ struct TransitionDetailView: View {
         switch keyType {
         case .ecdsaSecp256k1, .ecdsaHash160:
           break
-        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160:
+        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160, .mlDsa65,
+          .mlKem768, .mlKem1024, .slhDsaSha2128s, .mlDsa65Hash256, .ecdsaP384,
+          .mlDsa65EcdsaP384, .mlDsa44, .mlKem768EcdhP384:
           throw SDKError.invalidParameter(
             "Key type \(keyTypeStr) is not supported by this flow; "
               + "use ECDSA_SECP256K1 or ECDSA_HASH160"
@@ -936,7 +938,7 @@ struct TransitionDetailView: View {
       )
     }
 
-    let network = appState.sdk?.network ?? appState.currentNetwork
+    let network = ownerIdentity.network
 
     // Derive + validate + Keychain-persist the new keys, then build
     // their IdentityPubkey rows (no broadcast yet). Mirrors the exact
@@ -954,7 +956,7 @@ struct TransitionDetailView: View {
     // MASTER auth key via the trampoline and broadcasts; the
     // persister callback writes the new PersistentPublicKey rows when
     // the transition lands on-chain.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
     try await wallet.updateIdentity(
       identityId: ownerIdentity.identityId,
       addPublicKeys: addPublicKeys,
@@ -1013,7 +1015,7 @@ struct TransitionDetailView: View {
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: fromIdentity.network)
 
     print("🔑 Using transfer key #\(transferKey.id)")
 
@@ -1068,7 +1070,7 @@ struct TransitionDetailView: View {
 
     // External-signer pattern. The trampoline picks the transfer
     // key off the identity at sign time.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let newBalance = try await sdk.withdrawFromIdentity(
       dppIdentity,
@@ -1167,7 +1169,7 @@ struct TransitionDetailView: View {
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
 
@@ -1212,7 +1214,7 @@ struct TransitionDetailView: View {
     // External-signer pattern (see executeDataContractCreate for the
     // architectural rationale). Rust calls back through the
     // `KeychainSigner` trampoline when it needs a signature.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     // Call the document delete function
     try await sdk.documentDelete(
@@ -1247,7 +1249,7 @@ struct TransitionDetailView: View {
           let documentId = Data.identifier(fromBase58: documentText) else {
       throw SDKError.invalidParameter("Document ID is required")
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: signingIdentity.network)
     let outcome: DocumentEraseOutcome
     do {
       outcome = try await wallet.eraseDocumentAndObserve(
@@ -1257,9 +1259,12 @@ struct TransitionDetailView: View {
         documentId: documentId,
         signer: signer
       )
-    } catch PlatformWalletError.transactionBroadcastUnconfirmed(_) {
+    } catch let error where PaymentFailure.holdsSubmission(after: error) {
+      // Keep Rust's class on the rethrow, as it came (none stays none):
+      // the class, not this case, is what holds the erase.
       throw PlatformWalletError.transactionBroadcastUnconfirmed(
-        "Erase outcome unknown; do not resubmit automatically; read history first."
+        "Erase outcome unknown; do not resubmit automatically; read history first.",
+        payment: PaymentFailure.paymentClass(of: error)
       )
     }
     var result: [String: Any] = ["message": describeDocumentEraseOutcome(outcome)]
@@ -1334,7 +1339,7 @@ struct TransitionDetailView: View {
     )
 
     // External-signer pattern.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     // Call the document transfer function
     let result = try await sdk.documentTransfer(
@@ -1389,7 +1394,7 @@ struct TransitionDetailView: View {
     )
 
     // External-signer pattern.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     // Call the document update price function
     let result = try await sdk.documentUpdatePrice(
@@ -1447,7 +1452,7 @@ struct TransitionDetailView: View {
     )
 
     // External-signer pattern.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: purchaserIdentity.network)
 
     // Call the document purchase function
     let result = try await sdk.documentPurchase(
@@ -1543,7 +1548,7 @@ struct TransitionDetailView: View {
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
 
@@ -1645,7 +1650,7 @@ struct TransitionDetailView: View {
       }
       return auth
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     print("🔑 TOKEN MINT: Selected key \(mintingKey.id) with purpose \(mintingKey.purpose) and security level \(mintingKey.securityLevel)")
 
@@ -1721,7 +1726,7 @@ struct TransitionDetailView: View {
       }
       return auth
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -1774,7 +1779,7 @@ struct TransitionDetailView: View {
     let freezingKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -1824,7 +1829,7 @@ struct TransitionDetailView: View {
     let unfreezingKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let result = try await sdk.tokenUnfreeze(
       contractId: contractId,
@@ -1872,7 +1877,7 @@ struct TransitionDetailView: View {
     let destroyKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let result = try await sdk.tokenDestroyFrozenFunds(
       contractId: contractId,
@@ -1920,7 +1925,7 @@ struct TransitionDetailView: View {
     let claimingKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
@@ -1979,7 +1984,7 @@ struct TransitionDetailView: View {
     let transferKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -2033,7 +2038,7 @@ struct TransitionDetailView: View {
     let pricingKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
@@ -2223,7 +2228,7 @@ struct TransitionDetailView: View {
     // External-signer pattern (matches identity flows after #3541):
     // Rust calls back into Swift over the `KeychainSigner`
     // trampoline whenever it needs a signature.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     let contractId = try await wallet.createDataContract(
       ownerIdentityId: ownerIdentity.identityId,
@@ -2380,7 +2385,7 @@ struct TransitionDetailView: View {
     // External-signer pattern (matches contract create): Rust calls
     // back into Swift over the `KeychainSigner` trampoline whenever
     // it needs a signature.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     let updatedContractId = try await wallet.updateDataContract(
       ownerIdentityId: ownerIdentity.identityId,

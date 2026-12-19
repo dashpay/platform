@@ -1,3 +1,14 @@
+use platform_serialization_derive::PlatformSplitContent;
+use super::{
+    document_create_transition::DocumentCreateTransitionSplitContent,
+    document_replace_transition::DocumentReplaceTransitionSplitContent,
+    document_delete_transition::DocumentDeleteTransitionSplitContent,
+    document_transfer_transition::DocumentTransferTransitionSplitContent,
+    document_update_price_transition::DocumentUpdatePriceTransitionSplitContent,
+    document_purchase_transition::DocumentPurchaseTransitionSplitContent,
+    document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionSplitContent,
+    document_erase_transition::DocumentEraseTransitionSplitContent,
+};
 use crate::state_transition::batch_transition::batched_transition::DocumentEraseTransition;
 use platform_value::{Identifier, Value};
 use std::collections::BTreeMap;
@@ -39,6 +50,8 @@ use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionRes
     // constant on the parent batch transition.
     serde(tag = "$action", rename_all = "camelCase")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum DocumentTransition {
     #[display("CreateDocumentTransition({})", "_0")]
     Create(DocumentCreateTransition),

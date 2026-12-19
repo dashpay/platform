@@ -1,66 +1,142 @@
+use crate::version::drive_versions::drive_address_funds_method_versions::v3::DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_contract_method_versions::{
-    DriveContractFeePotMethodVersions, DriveContractMethodVersions,
+    DriveContractApplyMethodVersions, DriveContractCostsMethodVersions, DriveContractMethodVersions,
 };
+use crate::version::drive_versions::drive_credit_pool_method_versions::v2::CREDIT_POOL_METHOD_VERSIONS_V2;
 use crate::version::drive_versions::drive_identity_method_versions::{
-    DriveIdentityCostEstimationMethodVersions, DriveIdentityMethodVersions,
+    DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
+    DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysMethodVersions,
+    DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
 };
-use crate::version::drive_versions::drive_token_method_versions::v3::DRIVE_TOKEN_METHOD_VERSIONS_V3;
+use crate::version::drive_versions::drive_state_transition_method_versions::v6::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6;
 use crate::version::drive_versions::drive_verify_method_versions::v5::DRIVE_VERIFY_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::drive_vote_method_versions::v5::DRIVE_VOTE_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::v10::DRIVE_VERSION_V10;
 use crate::version::drive_versions::{
-    DriveInitializationMethodVersions, DriveMethodVersions,
-    DrivePrefundedSpecializedMethodVersions, DriveVersion,
+    DriveInitializationMethodVersions, DriveMethodVersions, DriveProveMethodVersions, DriveVersion,
 };
 
 /// Drive version 11, introduced in protocol v16:
 ///
-/// * **Token marketplace** (protocol v16 note 1): `create_initial_state_structure` 5 creates
-///   the two escrow trees at genesis: `[Tokens, TOKEN_ORDER_ESCROW_KEY]`, a BigSumTree of one
-///   SumTree per token of the tokens its open listings hold, and
-///   `[PreFundedSpecializedBalances, PREFUNDED_BALANCES_FOR_TOKEN_ORDERS]`, a SumTree of the
-///   credits open offers hold. The upgrade to protocol v16 inserts them through the same
-///   helper (`Drive::insert_token_order_escrow_trees`). `DRIVE_TOKEN_METHOD_VERSIONS_V3`:
-///   `calculate_total_tokens_balance` 2 counts the escrowed tokens on the balance side of the
-///   token conservation check, and the escrow methods (`order_escrow`), `None` in every earlier
-///   table, are active.
-/// * **Escrow layers described as deep as they are**: the offers' escrow key sits a level
-///   below the other keys of the prefunded specialized balances layer, so
-///   `estimated_cost_for_prefunded_specialized_balance_update` 2 and
-///   `add_estimation_costs_for_contract_fee_pot_update` 1 keep a deeper description of that
-///   layer another write of the batch registered, rather than lowering it to their keys' level.
-///   Likewise the listings' escrow key sits deeper in the Tokens layer than the balances key,
-///   and both escrows sit deeper in the root tree than the identity and token balances, so
-///   `for_balances` 1 and `for_token_balances` 1 keep a deeper description of those layers.
+/// * **Emergency switches** (protocol v16 note 2): `create_initial_state_structure` 5 creates
+///   the emergency switches branch of the votes tree at genesis, and the upgrade to protocol
+///   v16 inserts it through the same helper (`Drive::insert_emergency_switch_trees`).
+///   `DRIVE_VOTE_METHOD_VERSIONS_V5` stores the flips and the statuses, and
+///   `DRIVE_VERIFY_METHOD_VERSIONS_V5` verifies their proofs. The token marketplace's escrow
+///   trees are not part of protocol v16: generation 6, which no protocol version of this
+///   release selects, adds them to what generation 5 creates.
+/// * **Archive fee pool**. Genesis and the upgrade create the pool below the first epoch key.
+///   In `CREDIT_POOL_METHOD_VERSIONS_V2`, generation 1 of
+///   `get_epoch_total_credits_for_distribution` includes the epoch's archive share.
+/// * **Epoch query bounds**. In `CREDIT_POOL_METHOD_VERSIONS_V2`, generation 1 of
+///   `add_update_epoch_storage_fee_pools_sequence_operations` matches balances by two-byte
+///   epoch key. Generation 1 of `get_epochs_infos`, `prove_epochs_infos`,
+///   `get_epochs_protocol_versions`, `get_first_epoch_start_block_info_between_epochs`,
+///   `get_finalized_epoch_infos` and `prove_finalized_epoch_infos` excludes pool root keys
+///   before applying query limits. In `DRIVE_VERIFY_METHOD_VERSIONS_V5`, generation 1 of
+///   `verify_epoch_infos` and `verify_finalized_epoch_infos` uses the same bounds.
+/// * **Contracts stored as typed definitions**: from protocol v16 a contract held as typed
+///   definitions is stored in format version 3, its typed definitions alone, with no compiled
+///   document type, and one held as JSON schemas in format version 2, as before.
+///   `apply_contract_with_serialization` 2 writes nothing for a contract applied again at its
+///   own version that is the stored contract in the form both are held in: two held as
+///   definitions when their typed definitions and other fields are the same, where
+///   generation 1 compared the two in format version 1, which writes every schema back, and
+///   two held as schemas when they are the same in format version 1, as in generation 1. A
+///   contract applied in the other form than the stored one is held in counts as changed, and
+///   goes through the rules of an update as any changed contract does: it is written in the
+///   form it is held in, unless the stored contract is read-only, which an update refuses to
+///   change (`UpdatingReadOnlyImmutableContract`), so that one stays stored as it was.
+/// * **Post-quantum platform addresses** (protocol v16 note 12): `create_initial_state_structure`
+///   5 also creates `[AddressBalances, ADDRESS_PUBLIC_KEYS]`, the tree of the public keys that
+///   `P2pqkh` addresses asked to have stored, and the upgrade to protocol v16 inserts it
+///   through the same helper (`Drive::insert_address_public_keys_tree`).
+///   `DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3`: the methods that write, read and prove a stored
+///   key, `None` in every earlier table, are active, and `for_address_balance_update` 2
+///   describes the balances layer with a 33 byte key and the layer above it with the tree of
+///   the stored public keys.
+///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_address_public_keys` `Some(0)`.
+/// * **A key that is not unique pays for the hash it is found by** (protocol v16 note 5):
+///   `insert_reference_to_non_unique_key` 1 returns the operation that pays for hashing the
+///   key, for a key whose hash is computed from its data: an ML_KEM_768, ML_KEM_1024,
+///   ML_KEM_768_ECDH_P384 or ML_DSA_65_HASH256 key, the key types of protocol v16 that are
+///   not unique. Generation 0
+///   built the operation and left it out of what it returned, which cost nothing while the
+///   data of every such key was its hash already.
+/// * **A unique key pays for the hash it is found by** (protocol v16 note 20):
+///   `insert_reference_to_unique_key` 1 returns the same operation for a key of a unique
+///   type, whose hash is always computed from its data. Generation 0 built the operation and
+///   left it out of what it returned, so no unique key paid for its hash before protocol v16.
+/// * **An identity with the keys a request selects** (protocol v16 note 21):
+///   `fetch_identity_with_keys` `Some(0)` and `prove_identity_with_keys` `Some(0)`, `None` in
+///   every earlier table, read and prove an identity's balance and revision with the keys a
+///   request names, or with one page of all its keys.
+///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_identity_with_keys` `Some(0)`.
+/// * **A write in the document owner's name** (protocol v16 note 28):
+///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`: `document_replace_transition` 1 and
+///   `document_update_price_transition` 2 write a replace and a price update in the name of
+///   the stored document's owner, its storage flags naming whoever holds its storage, and bump
+///   the signer's nonce, for the writes document permissions grant to another identity. A write
+///   by the owner is written as before. `estimated_contract_fetch_cost` `Some(0)` (`None` in
+///   every earlier table) prices, without reading state, the fetch of a stored contract of the
+///   most it can take, which check tx reserves for each other contract a permission role reads.
+/// * **Batch final state**: `prove_batch_state_transition` is `Some(0)`.
+///   It and verifier generation 2 require a batch limit above one. The singleton
+///   layout still follows `prove_state_transition` 1.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
     methods: DriveMethodVersions {
-        initialization: DriveInitializationMethodVersions {
-            create_initial_state_structure: 5, // changed in v11: the token order escrow trees
+        credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: archive credits, keyed storage updates and bounded epoch reads and proofs
+        prove: DriveProveMethodVersions {
+            prove_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
+            ..DRIVE_VERSION_V10.methods.prove
         },
-        token: DRIVE_TOKEN_METHOD_VERSIONS_V3, // changed in v11: escrow methods, escrow in the token conservation check
+        initialization: DriveInitializationMethodVersions {
+            create_initial_state_structure: 5, // changed in v11: the emergency switches branch, stored address public keys and archive fee pool
+        },
         vote: DRIVE_VOTE_METHOD_VERSIONS_V5, // changed in v11: the emergency switches' flips and statuses; register_identity_vote 2 and remove_all_votes_given_by_identities 2 know a flip
-        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: the emergency switch status and flip proof verifiers
+        address_funds: DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3, // changed in v11: the stored public keys of P2pqkh addresses; for_address_balance_update 2 describes their 33 byte keys and the stored keys tree in the layer above
+        verify: DRIVE_VERIFY_METHOD_VERSIONS_V5, // changed in v11: emergency switch proofs and generation 1 of verify_epoch_infos and verify_finalized_epoch_infos
         contract: DriveContractMethodVersions {
-            fee_pots: DriveContractFeePotMethodVersions {
-                add_estimation_costs_for_contract_fee_pot_update: 1, // changed in v11: keeps a deeper layer description
-                ..DRIVE_VERSION_V10.methods.contract.fee_pots
+            apply: DriveContractApplyMethodVersions {
+                apply_contract_with_serialization: 2, // changed in v11: an unchanged contract is told by its typed definitions
+                ..DRIVE_VERSION_V10.methods.contract.apply
+            },
+            costs: DriveContractCostsMethodVersions {
+                estimated_contract_fetch_cost: Some(0), // changed in v11: check tx reserves the fetch of another contract a permission role reads (note 28)
+                ..DRIVE_VERSION_V10.methods.contract.costs
             },
             ..DRIVE_VERSION_V10.methods.contract
         },
         identity: DriveIdentityMethodVersions {
-            cost_estimation: DriveIdentityCostEstimationMethodVersions {
-                for_balances: 1,       // changed in v11: keeps a deeper layer description
-                for_token_balances: 1, // changed in v11: keeps a deeper layer description
-                ..DRIVE_VERSION_V10.methods.identity.cost_estimation
+            keys: DriveIdentityKeysMethodVersions {
+                insert_key_hash_identity_reference:
+                    DriveIdentityKeyHashesToIdentityInsertMethodVersions {
+                        insert_reference_to_non_unique_key: 1, // changed in v11: a key whose hash is computed from its data pays for the hash
+                        insert_reference_to_unique_key: 1, // changed in v11: a unique key pays for the hash computed from its data
+                        ..DRIVE_VERSION_V10
+                            .methods
+                            .identity
+                            .keys
+                            .insert_key_hash_identity_reference
+                    },
+                ..DRIVE_VERSION_V10.methods.identity.keys
+            },
+            fetch: DriveIdentityFetchMethodVersions {
+                full_identity: DriveIdentityFetchFullIdentityMethodVersions {
+                    fetch_identity_with_keys: Some(0), // changed in v11: an identity with the keys a request selects
+                    ..DRIVE_VERSION_V10.methods.identity.fetch.full_identity
+                },
+                ..DRIVE_VERSION_V10.methods.identity.fetch
+            },
+            prove: DriveIdentityProveMethodVersions {
+                prove_identity_with_keys: Some(0), // changed in v11: an identity with the keys a request selects
+                ..DRIVE_VERSION_V10.methods.identity.prove
             },
             ..DRIVE_VERSION_V10.methods.identity
         },
-        prefunded_specialized_balances: DrivePrefundedSpecializedMethodVersions {
-            estimated_cost_for_prefunded_specialized_balance_update: 2, // changed in v11: keeps a deeper layer description
-            ..DRIVE_VERSION_V10.methods.prefunded_specialized_balances
-        },
+        state_transitions: DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6, // changed: a replace and a price update written in the document owner's name
         ..DRIVE_VERSION_V10.methods
     },
     ..DRIVE_VERSION_V10

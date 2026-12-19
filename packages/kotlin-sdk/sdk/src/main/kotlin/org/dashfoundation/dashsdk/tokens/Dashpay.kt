@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.tokens
 
+import org.dashfoundation.dashsdk.errors.owningPaidHandle
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
 
 import java.util.concurrent.atomic.AtomicLong
@@ -62,7 +64,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 accountLabel, autoAcceptProof, signerHandle, coreSignerHandle,
             )
         }
-        ContactRequestRef(handle)
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
     }
 
     /**
@@ -82,7 +91,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 walletHandle, request.value, signerHandle, coreSignerHandle,
             )
         }
-        EstablishedContactRef(handle)
+        // The reply already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the established contact",
+            handle,
+            TokensNative::establishedContactDestroy,
+            own = ::EstablishedContactRef,
+        )
     }
 
     /**
@@ -139,10 +155,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 coreSignerHandle,
             )
         } ?: return@op null
-        check(packed.size == 40) { "expected 40-byte txid||fee, got ${packed.size}" }
-        var fee = 0L
-        for (i in 0 until 8) fee = fee or ((packed[32 + i].toLong() and 0xFF) shl (8 * i))
-        SendPaymentResult(txid = packed.copyOfRange(0, 32), feeDuffs = fee)
+        // The payment already went out: a result Kotlin cannot read carries
+        // Rust's handback class.
+        readingPaidOutput("the DashPay payment result") {
+            check(packed.size == 40) { "expected 40-byte txid||fee, got ${packed.size}" }
+            var fee = 0L
+            for (i in 0 until 8) fee = fee or ((packed[32 + i].toLong() and 0xFF) shl (8 * i))
+            SendPaymentResult(txid = packed.copyOfRange(0, 32), feeDuffs = fee)
+        }
     }
 
     /**
@@ -168,7 +188,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * avatarHash hex, avatarFingerprint hex, and the published
      * corePaymentAddress / platformPaymentAddress / shieldedAddress in their
      * stored form as hex, rendered by [DashPayPaymentAddresses.string]) or
-     * null when there is no cached profile.
+     * null when there is no cached profile. The Platform address is 21 bytes
+     * for a P2PKH or P2SH address and 33 for a post-quantum one.
      */
     suspend fun getProfile(identityId: ByteArray): String? = withContext(Dispatchers.IO) {
         mapNativeErrors { TokensNative.getDashPayProfile(walletHandle, identityId) }
@@ -679,7 +700,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 walletHandle, senderIdentityId, uri, signerHandle, coreSignerHandle,
             )
         }
-        ContactRequestRef(handle)
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
     }
 
     // ── DIP-13 invitations ────────────────────────────────────────────
@@ -703,6 +731,21 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * The smallest amount, in duffs, [createInvitation] funds a voucher with
+     * from this wallet, for a screen to show and check first. Rust's figure:
+     * what a claim needs to register a new identity's keys at the protocol
+     * version the network proves now, or at the latest this build knows when
+     * that costs more. Needs no seed. Asks the network; runs on IO.
+     * ← Swift `ManagedPlatformWallet.invitationMinimumDuffs()`.
+     *
+     * Throws `DashSdkError` when the network's protocol version cannot be
+     * proved or is one this build does not know. Nothing is sent.
+     */
+    suspend fun invitationMinimumDuffs(): Long = gate.op {
+        mapNativeErrors { DashpayNative.invitationMinimumDuffs(walletHandle) }
+    }
+
+    /**
      * Create a DashPay invitation voucher and return the shareable
      * `dashpay://invite` link. Blocking (builds + broadcasts an L1 asset
      * lock at the DIP-13 invitation path and waits for its InstantSend
@@ -712,9 +755,10 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * ← Swift `ManagedPlatformWallet.createInvitation`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift).
      *
-     * Amount bounds ([minInvitationDuffs], [maxInvitationDuffs]) are
-     * enforced in Rust — a voucher below the floor could fund neither a
-     * claim nor a reclaim.
+     * Amount bounds ([invitationMinimumDuffs], [maxInvitationDuffs]) are
+     * enforced in Rust: a smaller voucher is refused with
+     * `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum` before
+     * anything is funded.
      *
      * Pass a non-null [inviterIdentityId] (32 bytes) + [inviterUsername]
      * to opt into the contact-bootstrap (the link then carries the
@@ -750,7 +794,11 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 inviterIdentityId, inviterUsername, nowUnix, coreSignerHandle,
             )
         }
-        checkNotNull(uri) { "native createInvitation returned no link" }
+        // The voucher is already funded: a missing link carries Rust's
+        // handback class.
+        readingPaidOutput("the invitation link") {
+            checkNotNull(uri) { "native createInvitation returned no link" }
+        }
     }
 
     // ── Profile / contactInfo writes (upstream #3841 parity) ──────────
@@ -888,9 +936,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
         val maxInvitationDuffs: Long get() = DashpayNative.invitationMaxDuffs()
 
         /**
-         * Lower bound, in duffs, on the amount an invitation voucher may
-         * lock — the Rust-enforced floor [createInvitation] rejects below
-         * (a smaller voucher can fund neither a claim nor a reclaim).
+         * Fixed floor, in duffs, under every invitation voucher. Not the
+         * minimum a new one needs, which depends on the network: ask
+         * [invitationMinimumDuffs] for the amount [createInvitation] takes.
          * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
          */
         val minInvitationDuffs: Long get() = DashpayNative.invitationMinDuffs()

@@ -1,3 +1,5 @@
+use super::pricing::{PoolSpend, Quote, SpendAmount};
+use crate::state_transition::split_form::StateTransitionForm;
 use grovedb_commitment_tree::{Anchor, FullViewingKey, SpendAuthorizingKey};
 
 use crate::address_funds::OrchardAddress;
@@ -20,12 +22,22 @@ use crate::state_transition::state_transitions::shielded::identity_create_from_s
     derive_identity_id_from_actions, identity_id_from_nullifiers,
     IdentityCreateFromShieldedPoolTransition,
 };
+use crate::state_transition::split_form::sign::SplitSigning;
+use crate::state_transition::split_form::{
+    require_split_form, split_signed_part, RawStateTransition,
+};
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 
-use super::{build_spend_bundle_with, serialize_authorized_bundle, OrchardProver, SpendableNote};
+use super::split_form::{
+    check_value_balance, prove_and_sign_bundles, single_bundle, UnprovenBundle,
+};
+use super::{
+    build_spend_bundle_with, serialize_authorized_bundle, spend_builder, OrchardProver,
+    SpendableNote,
+};
 
 /// Output of [`build_identity_create_from_shielded_pool_transition`]: everything the SDK's
 /// `IdentityCreateFromShieldedPool::identity_create_from_shielded_pool` broadcast helper needs.
@@ -111,71 +123,18 @@ where
     P: OrchardProver,
     S: Signer<IdentityPublicKey>,
 {
-    if denomination > i64::MAX as u64 {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "denomination {} exceeds maximum allowed value {}",
-            denomination,
-            i64::MAX as u64
-        )));
-    }
-    if public_keys.is_empty() {
-        return Err(ProtocolError::ShieldedBuildError(
-            "identity-create-from-shielded-pool requires at least one public key".to_string(),
-        ));
-    }
-
-    // Reject a non-member denomination before any (expensive) proving — Type 20 exits are a
-    // protocol-versioned fixed set, so an unsupported value would be rejected at `validate_structure`
-    // after the Orchard proof anyway. Fail fast.
-    if !is_allowed_identity_create_denomination(denomination, platform_version) {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "denomination {denomination} is not a member of the allowed exit-denomination set \
-             of protocol version {}",
-            platform_version.protocol_version
-        )));
-    }
-
-    // Checked: a large spend set could otherwise overflow u64 (release builds wrap silently).
-    let total_spent = spends
-        .iter()
-        .try_fold(0u64, |acc, s| acc.checked_add(s.note.value().inner()))
-        .ok_or_else(|| {
-            ProtocolError::ShieldedBuildError(
-                "identity-create-from-shielded-pool total spent value overflows u64".to_string(),
-            )
-        })?;
-    if denomination > total_spent {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "denomination {} exceeds total spendable value {}",
-            denomination, total_spent
-        )));
-    }
-
-    // The whole denomination leaves the pool; the excess re-enters as a single change note. There
-    // is NO shielded recipient — the value funds the (transparent) new identity, not another note.
-    // Cannot underflow: the `denomination > total_spent` guard above already rejected that case.
-    let change_amount = total_spent - denomination;
-
-    // Orchard's BundleType::DEFAULT pads single-spend bundles to a 2-action minimum, matching the
-    // other spend-side builders. The fee predictor is only informational here (the metered fee at
-    // execution is authoritative); we report it so the caller's reservation math lines up.
-    let num_actions = spends.len().max(2);
-    let fee =
-        compute_shielded_identity_create_fee(num_actions, public_keys.len(), platform_version)?;
-
-    // The metered fee is carved from the denomination at execution; if the predicted fee already
-    // meets/exceeds it, the new identity could not be created with a positive balance (consensus
-    // rejects `total_fee >= denomination`). Fail fast rather than after proving.
-    if fee >= denomination {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "predicted fee {fee} is not less than the denomination {denomination}; the new identity would have a non-positive balance"
-        )));
-    }
-
     // Build the in-creation key list (transition order) up front — it is bound, together with the
     // id and the denomination, into the Orchard sighash.
     let in_creation_keys: Vec<IdentityPublicKeyInCreation> =
         public_keys.iter().map(|(_, c)| c.clone()).collect();
+    let (quote, change_amount) = identity_create_amounts(
+        &in_creation_keys,
+        denomination,
+        &spends,
+        send_to_address_on_creation_failure,
+        StateTransitionForm::Legacy,
+        platform_version,
+    )?;
 
     // The id is `double_sha256(sorted PUBLISHED nullifiers)`. The published set is only known once
     // the bundle is built: `BundleType::DEFAULT` pads a single-spend bundle with a dummy action
@@ -183,26 +142,6 @@ where
     // nullifiers (dummies are indistinguishable by design). So derive the id inside the
     // post-build hook — after the action set is fixed, before the sighash is bound.
     let mut bound_identity_id: Option<Identifier> = None;
-    // Consensus refuses a key bound to a contract group in this transition (its Orchard sighash
-    // layout predates group bounds); refuse it here before a proof is generated.
-    if let Some(key) =
-        IdentityPublicKeyInCreation::first_bound_to_a_contract_group(&in_creation_keys)
-    {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "key {} is bound to a contract group, which an identity created from the shielded \
-             pool cannot register; add it with an identity update",
-            key.id()
-        )));
-    }
-    // Likewise for a key that carries a budget or an expiry: neither is in the sighash layout,
-    // so it would not be bound to the spend. A version 1 key without limits is accepted.
-    if let Some(key) = IdentityPublicKeyInCreation::first_with_limits(&in_creation_keys) {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "key {} carries a budget or an expiry, which an identity created from the shielded \
-             pool cannot register; add it with an identity update",
-            key.id()
-        )));
-    }
 
     let bundle = build_spend_bundle_with(
         spends,
@@ -284,7 +223,16 @@ where
     // Hand the PoP-signed keys + the bundle params back to the caller (the wallet), which feeds them
     // to the SDK broadcast helper. The helper re-assembles the transition via `try_from_bundle`,
     // preserving these signatures.
-    let signed_public_keys = std::mem::take(&mut v0.public_keys);
+    quote.verify_legacy(&state_transition)?;
+    let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(signed),
+    ) = state_transition
+    else {
+        return Err(ProtocolError::ShieldedBuildError(
+            "expected a signed identity create".into(),
+        ));
+    };
+    let signed_public_keys = signed.public_keys;
 
     Ok(IdentityCreateFromShieldedPoolBuildResult {
         public_keys: signed_public_keys,
@@ -295,8 +243,208 @@ where
             binding_signature: sb.binding_signature,
         },
         identity_id,
-        predicted_fee: fee,
+        predicted_fee: quote.fee,
     })
+}
+
+/// Builds the split form of an `IdentityCreateFromShieldedPool`: the transaction and its
+/// witness. The keys, the denomination, the spends and the change are those of
+/// [`build_identity_create_from_shielded_pool_transition`], with the same checks before
+/// proving; `public_keys` are the keys in creation in transition order.
+///
+/// The new identity's id is derived from the bundle's action nullifiers, which are fixed once
+/// the bundle is built, so the transition is complete before anything is signed. The bundle
+/// signs the split sighash of its slot, which binds the id, the denomination, the failure
+/// address and every key; `identity_signer` then signs the signed part as the proof of
+/// possession of each key whose type is unique to its identity, asked with
+/// `IdentityPublicKey::from(key)`. Any other key carries no signature. Returns the pair together
+/// with the predicted fee; the id is the one the transaction's content derives. The split form
+/// must be available at `platform_version`; that is checked before proving.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_split_identity_create_from_shielded_pool_transition<P, S>(
+    public_keys: Vec<IdentityPublicKeyInCreation>,
+    denomination: u64,
+    send_to_address_on_creation_failure: PlatformAddress,
+    spends: Vec<SpendableNote>,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    identity_signer: &S,
+    memo: [u8; 36],
+    platform_version: &PlatformVersion,
+) -> Result<(RawStateTransition, Credits), ProtocolError>
+where
+    P: OrchardProver,
+    S: Signer<IdentityPublicKey>,
+{
+    require_split_form(platform_version)?;
+    let (quote, change_amount) = identity_create_amounts(
+        &public_keys,
+        denomination,
+        &spends,
+        send_to_address_on_creation_failure,
+        StateTransitionForm::Split,
+        platform_version,
+    )?;
+    let proofs_of_possession: Vec<usize> = public_keys
+        .iter()
+        .enumerate()
+        .filter(|(_, key)| key.key_type().is_unique_key_type())
+        .map(|(index, _)| index)
+        .collect();
+    // The unproved bundle is not `Send`; it ends with this block, before the signer is
+    // awaited, so the future stays `Send`.
+    let (transition, _) = {
+        let builder = spend_builder(spends, change_address, change_amount, memo, fvk, anchor)?;
+        let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
+        check_value_balance(
+            "identity create from shielded pool",
+            &bundle,
+            denomination as i64,
+        )?;
+        prove_and_sign_bundles(
+            vec![bundle],
+            prover,
+            |bundles| {
+                let sb = single_bundle(bundles)?;
+                IdentityCreateFromShieldedPoolTransition::try_from_bundle(
+                    public_keys.clone(),
+                    denomination,
+                    send_to_address_on_creation_failure,
+                    sb.actions,
+                    sb.anchor,
+                    sb.proof,
+                    sb.binding_signature,
+                    platform_version,
+                )
+            },
+            |transition| split_signed_part(transition, platform_version),
+            platform_version,
+        )?
+    };
+    let mut signing = SplitSigning::new(transition, platform_version)?;
+    for index in proofs_of_possession {
+        signing
+            .sign_proof_of_possession_external(index, identity_signer)
+            .await?;
+    }
+    let raw = signing.into_raw(platform_version)?;
+    quote.verify_split(&raw, platform_version)?;
+    Ok((raw, quote.fee))
+}
+
+/// Checks an identity creation that `spends` fund with `denomination` and that registers
+/// `in_creation_keys`, before anything is proved, and returns its predicted fee and the change
+/// that re-enters the pool.
+fn identity_create_amounts(
+    in_creation_keys: &[IdentityPublicKeyInCreation],
+    denomination: u64,
+    spends: &[SpendableNote],
+    fallback: PlatformAddress,
+    form: StateTransitionForm,
+    platform_version: &PlatformVersion,
+) -> Result<(Quote, u64), ProtocolError> {
+    if denomination > i64::MAX as u64 {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "denomination {} exceeds maximum allowed value {}",
+            denomination,
+            i64::MAX as u64
+        )));
+    }
+    if in_creation_keys.is_empty() {
+        return Err(ProtocolError::ShieldedBuildError(
+            "identity-create-from-shielded-pool requires at least one public key".to_string(),
+        ));
+    }
+
+    // Reject a non-member denomination before any (expensive) proving — Type 20 exits are a
+    // protocol-versioned fixed set, so an unsupported value would be rejected at `validate_structure`
+    // after the Orchard proof anyway. Fail fast.
+    if !is_allowed_identity_create_denomination(denomination, platform_version) {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "denomination {denomination} is not a member of the allowed exit-denomination set \
+             of protocol version {}",
+            platform_version.protocol_version
+        )));
+    }
+
+    // Checked: a large spend set could otherwise overflow u64 (release builds wrap silently).
+    let total_spent = spends
+        .iter()
+        .try_fold(0u64, |acc, s| acc.checked_add(s.note.value().inner()))
+        .ok_or_else(|| {
+            ProtocolError::ShieldedBuildError(
+                "identity-create-from-shielded-pool total spent value overflows u64".to_string(),
+            )
+        })?;
+    if denomination > total_spent {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "denomination {} exceeds total spendable value {}",
+            denomination, total_spent
+        )));
+    }
+
+    // The whole denomination leaves the pool; the excess re-enters as a single change note. There
+    // is NO shielded recipient — the value funds the (transparent) new identity, not another note.
+    // Cannot underflow: the `denomination > total_spent` guard above already rejected that case.
+    let change_amount = total_spent - denomination;
+
+    // Orchard's BundleType::DEFAULT pads single-spend bundles to a 2-action minimum, matching the
+    // other spend-side builders. The fee predictor is only informational here (the metered fee at
+    // execution is authoritative); we report it so the caller's reservation math lines up.
+    let num_actions = spends.len().max(2);
+    let fee = compute_shielded_identity_create_fee(
+        num_actions,
+        in_creation_keys.len(),
+        platform_version,
+    )?;
+
+    // The metered fee is carved from the denomination at execution; if the predicted fee already
+    // meets/exceeds it, the new identity could not be created with a positive balance (consensus
+    // rejects `total_fee >= denomination`). Fail fast rather than after proving.
+    let quote = PoolSpend::Create {
+        keys: in_creation_keys,
+        fallback,
+        denomination,
+    }
+    .quote(
+        num_actions,
+        fee,
+        SpendAmount::Gross(denomination),
+        form,
+        platform_version,
+    )?;
+    let fee = quote.fee;
+    if fee >= denomination {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "predicted fee {fee} is not less than the denomination {denomination}; the new identity would have a non-positive balance"
+        )));
+    }
+
+    // Consensus refuses a key bound to a contract group in this transition (its Orchard sighash
+    // layout predates group bounds); refuse it here before a proof is generated.
+    if let Some(key) =
+        IdentityPublicKeyInCreation::first_bound_to_a_contract_group(in_creation_keys)
+    {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "key {} is bound to a contract group, which an identity created from the shielded \
+             pool cannot register; add it with an identity update",
+            key.id()
+        )));
+    }
+    // Likewise for a key that carries a budget or an expiry: neither is in the sighash layout,
+    // so it would not be bound to the spend. A version 1 key without limits is accepted.
+    if let Some(key) = IdentityPublicKeyInCreation::first_with_limits(in_creation_keys) {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "key {} carries a budget or an expiry, which an identity created from the shielded \
+             pool cannot register; add it with an identity update",
+            key.id()
+        )));
+    }
+
+    Ok((quote, change_amount))
 }
 
 #[cfg(test)]

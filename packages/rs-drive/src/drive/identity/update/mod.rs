@@ -307,9 +307,11 @@ mod tests {
         #[test]
         fn should_add_two_dozen_new_keys_to_identity_latest_version_apply() {
             let platform_version = PlatformVersion::latest();
+            // From protocol version 16 a unique key pays for the hash it is found by: 14 of
+            // the 24 random keys are of a unique type, 11_000 credits each.
             let expected_fee_result = FeeResult {
                 storage_fee: 347382000,
-                processing_fee: 6819260,
+                processing_fee: 6973260,
                 ..Default::default()
             };
 
@@ -323,9 +325,11 @@ mod tests {
         #[test]
         fn should_add_two_dozen_new_keys_to_identity_latest_version_estimated() {
             let platform_version = PlatformVersion::latest();
+            // From protocol version 16 a unique key pays for the hash it is found by: 14 of
+            // the 24 random keys are of a unique type, 11_000 credits each.
             let expected_fee_result = FeeResult {
                 storage_fee: 356211000,
-                processing_fee: 11699520,
+                processing_fee: 11853520,
                 ..Default::default()
             };
 

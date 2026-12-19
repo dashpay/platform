@@ -124,13 +124,16 @@ mod tests {
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::ConsensusError;
     use dpp::dash_to_credits;
+    use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::core_script::CoreScript;
     use dpp::identity::KeyType::{ECDSA_HASH160, ECDSA_SECP256K1};
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
         IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
     };
+    use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
     use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+    use dpp::state_transition::{GetDataContractSecurityLevelRequirementFn, StateTransition};
     use dpp::withdrawal::Pooling;
     use platform_version::version::v1::PROTOCOL_VERSION_1;
     use platform_version::version::PlatformVersion;
@@ -608,8 +611,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn test_masternode_credit_withdrawal_with_withdrawal_address_creates_when_signing_with_owner_key_should_fail(
-        ) {
+        async fn should_refuse_a_raw_owner_signed_withdrawal_with_an_output_script() {
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -629,7 +631,7 @@ mod tests {
 
             fast_forward_to_block(&platform, 1_200_000_000, 900, 42, 1, false); //next epoch
 
-            let (identity, signer, _, _) = setup_masternode_owner_identity(
+            let (identity, signer, owner_key, _) = setup_masternode_owner_identity(
                 &mut platform,
                 rng.gen(),
                 dash_to_credits!(0.5),
@@ -638,25 +640,25 @@ mod tests {
 
             let platform_state = platform.state.load();
 
-            let withdrawal_amount = dash_to_credits!(0.1);
-
-            let credit_withdrawal_transition =
-                IdentityCreditWithdrawalTransition::try_from_identity(
-                    &identity,
-                    Some(CoreScript::random_p2pkh(&mut rng)),
-                    withdrawal_amount,
-                    Pooling::Never,
-                    1,
-                    0,
-                    signer,
-                    None,
-                    PreferredKeyPurposeForSigningWithdrawal::OwnerOnly,
-                    2,
-                    platform_version,
-                    None,
+            // Build the raw transition so this test exercises the node's refusal.
+            let mut credit_withdrawal_transition =
+                StateTransition::from(IdentityCreditWithdrawalTransitionV1 {
+                    identity_id: identity.id(),
+                    amount: dash_to_credits!(0.1),
+                    core_fee_per_byte: 1,
+                    pooling: Pooling::Never,
+                    output_script: Some(CoreScript::random_p2pkh(&mut rng)),
+                    nonce: 2,
+                    ..Default::default()
+                });
+            credit_withdrawal_transition
+                .sign_external(
+                    &owner_key,
+                    &signer,
+                    None::<GetDataContractSecurityLevelRequirementFn>,
                 )
                 .await
-                .expect("expected a credit withdrawal transition");
+                .expect("expected a signed credit withdrawal transition");
 
             let credit_withdrawal_transition_serialized_transition = credit_withdrawal_transition
                 .serialize_to_bytes()
@@ -684,6 +686,161 @@ mod tests {
                         BasicError::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError(_)
                     )
                 )]
+            );
+        }
+    }
+
+    /// A withdrawal that reserves more than the floor of the Core-anchored limit (1500 Dash)
+    /// is accepted only while Platform holds 50,000 Dash of credits (protocol version 16).
+    mod large_withdrawal_total_credits {
+        use super::*;
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::raise_total_credits_to_large_withdrawal_minimum;
+        use crate::rpc::core::MockCoreRPCLike;
+        use crate::test::helpers::setup::TempPlatform;
+        use crate::test::helpers::state_mutation_guard::{
+            assert_check_tx_valid_at_all_levels, check_tx_at_all_levels,
+        };
+        use dpp::consensus::state::state_error::StateError;
+        use dpp::fee::Credits;
+
+        /// A platform with an identity holding 2000 Dash, and that identity's signed
+        /// withdrawal of `amount`.
+        async fn platform_and_withdrawal_of(
+            amount: Credits,
+        ) -> (TempPlatform<MockCoreRPCLike>, Vec<u8>) {
+            let platform_version = PlatformVersion::latest();
+            let platform_config = PlatformConfig {
+                testing_configs: PlatformTestConfig {
+                    disable_instant_lock_signature_verification: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            let mut rng = StdRng::seed_from_u64(567);
+
+            let mut platform = TestPlatformBuilder::new()
+                .with_config(platform_config)
+                .with_latest_protocol_version()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            fast_forward_to_block(&platform, 1_200_000_000, 900, 42, 1, false); //next epoch
+
+            let (identity, signer, _, withdrawal_key) =
+                setup_identity_with_withdrawal_key_and_system_credits(
+                    &mut platform,
+                    rng.gen(),
+                    ECDSA_SECP256K1,
+                    dash_to_credits!(2000),
+                );
+
+            let withdrawal = IdentityCreditWithdrawalTransition::try_from_identity(
+                &identity,
+                Some(CoreScript::random_p2pkh(&mut rng)),
+                amount,
+                Pooling::Never,
+                1,
+                0,
+                signer,
+                Some(&withdrawal_key),
+                PreferredKeyPurposeForSigningWithdrawal::Any,
+                2,
+                platform_version,
+                None,
+            )
+            .await
+            .expect("expected a credit withdrawal transition")
+            .serialize_to_bytes()
+            .expect("expected a serialized state transition");
+
+            (platform, withdrawal)
+        }
+
+        /// What a block does with `withdrawal`; the block is not committed.
+        fn execute_in_a_block(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            withdrawal: &[u8],
+        ) -> Vec<StateTransitionExecutionResult> {
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+
+            platform
+                .platform
+                .process_raw_state_transitions(
+                    &vec![withdrawal.to_vec()],
+                    &platform_state,
+                    &BlockInfo::default_with_time(1_200_001_000),
+                    &transaction,
+                    PlatformVersion::latest(),
+                    false,
+                    None,
+                )
+                .expect("expected to process state transition")
+                .execution_results()
+                .to_vec()
+        }
+
+        #[tokio::test]
+        async fn should_refuse_without_a_fee_a_withdrawal_above_1500_dash_until_platform_holds_50000_dash(
+        ) {
+            let amount = dash_to_credits!(1500) + 1;
+            let (platform, withdrawal) = platform_and_withdrawal_of(amount).await;
+
+            // One credit short of 50,000 Dash.
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 1);
+
+            // Check tx refuses it on arrival, and on a recheck evicts one admitted earlier.
+            for (level, result) in check_tx_at_all_levels(&platform, &withdrawal) {
+                let result = result.expect("expected check tx to run");
+                assert_matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::StateError(
+                        StateError::LargeWithdrawalTotalCreditsTooLowError(error)
+                    )] if error.amount() == amount
+                        && error.largest_unconditional_amount() == dash_to_credits!(1500)
+                        && error.total_credits() == dash_to_credits!(50000) - 1
+                        && error.min_total_credits() == dash_to_credits!(50000),
+                    "check tx {level:?}"
+                );
+            }
+
+            // A block refuses it without a fee.
+            assert_matches!(
+                execute_in_a_block(&platform, &withdrawal).as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::StateError(StateError::LargeWithdrawalTotalCreditsTooLowError(
+                        _
+                    ))
+                )]
+            );
+
+            // At 50,000 Dash the same withdrawal is accepted.
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 0);
+
+            assert_check_tx_valid_at_all_levels(
+                &platform,
+                &withdrawal,
+                "a withdrawal above 1500 Dash from a platform holding 50,000 Dash",
+            );
+            assert_matches!(
+                execute_in_a_block(&platform, &withdrawal).as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+        }
+
+        #[tokio::test]
+        async fn should_accept_a_withdrawal_of_1500_dash_whatever_platform_holds() {
+            let (platform, withdrawal) = platform_and_withdrawal_of(dash_to_credits!(1500)).await;
+
+            assert_check_tx_valid_at_all_levels(
+                &platform,
+                &withdrawal,
+                "a withdrawal of 1500 Dash from a platform holding 2000 Dash",
+            );
+            assert_matches!(
+                execute_in_a_block(&platform, &withdrawal).as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
             );
         }
     }

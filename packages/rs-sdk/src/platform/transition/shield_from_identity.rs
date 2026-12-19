@@ -58,7 +58,6 @@ impl ShieldFromIdentity for Identity {
         )
         .await?;
 
-        let new_identity_nonce = sdk.get_identity_nonce(self.id(), true, settings).await?;
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)
@@ -71,21 +70,27 @@ impl ShieldFromIdentity for Identity {
             binding_signature,
         } = bundle;
 
-        let state_transition = ShieldFromIdentityTransition::try_from_bundle_with_identity_signer(
-            self,
-            amount,
-            actions,
-            anchor,
-            proof,
-            binding_signature,
-            user_fee_increase,
-            signer,
-            signing_transfer_key_to_use,
-            new_identity_nonce,
-            sdk.version(),
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        let state_transition = sdk
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let state_transition =
+                    ShieldFromIdentityTransition::try_from_bundle_with_identity_signer(
+                        self,
+                        amount,
+                        actions,
+                        anchor,
+                        proof,
+                        binding_signature,
+                        user_fee_increase,
+                        signer,
+                        signing_transfer_key_to_use,
+                        new_identity_nonce,
+                        sdk.version(),
+                    )
+                    .await?;
+                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                Ok(state_transition)
+            })
+            .await?;
 
         let (st_result, metadata) = state_transition
             .broadcast_and_wait_for_affected_state_with_metadata::<StateTransitionProofResult>(

@@ -4,6 +4,7 @@ import lodash from 'lodash';
 import path from 'path';
 
 import {
+  NETWORK_DEVNET,
   NETWORK_LOCAL,
   NETWORK_MAINNET,
   NETWORK_TESTNET,
@@ -2021,6 +2022,51 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
               tenderdash.docker.image = 'dashpay/tenderdash:2.0';
             }
           });
+
+        return configFile;
+      },
+      // Re-render bootstrap peers even for configurations with current stock seeds.
+      '5.1.1': (configFile) => configFile,
+      // Re-render the Tenderdash config for the larger transactions of protocol version 16.
+      '5.2.0-dev.1': (configFile) => configFile,
+      // The bytes all pending transactions may take together (`maxTxsBytes`) go
+      // from 1 GiB to 100 MiB. 1 GiB was never reached: 5000 transactions of 20480
+      // bytes are 102.4 MB, so the transaction count was the mempool's byte budget
+      // too. With larger transactions the byte budget keeps pending bytes near
+      // the previous maximum. Only the previous default is replaced so any value
+      // an operator chose stays.
+      //
+      // An entry of its own, after the one above: a config a development build
+      // already stamped `5.2.0-dev.1` has run that entry and would never run it
+      // again.
+      '5.2.0-dev.2': (configFile) => {
+        const previousDefaultMaxTxsBytes = 1073741824;
+        const maxTxsBytes = 104857600;
+
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const mempool = options.platform?.drive?.tenderdash?.mempool;
+
+            if (mempool?.maxTxsBytes === previousDefaultMaxTxsBytes) {
+              mempool.maxTxsBytes = maxTxsBytes;
+            }
+          });
+
+        return configFile;
+      },
+      // Re-render max-tx-bytes at 113024 even on nodes already using the new mempool budget.
+      '5.2.0-dev.3': (configFile) => configFile,
+      // Pin the genesis version when upgrading private networks so a later
+      // change to the default cannot silently change their starting state.
+      '5.2.0-dev.4': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (tenderdash && [NETWORK_LOCAL, NETWORK_DEVNET].includes(options.network)) {
+            const legacy = Number(tenderdash.genesis?.consensus_params?.version?.app_version);
+            const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
+            tenderdash.initialProtocolVersion ??= legacyVersion ?? 16;
+          }
+        }
 
         return configFile;
       },

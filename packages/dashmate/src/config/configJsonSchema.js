@@ -1371,6 +1371,11 @@ export default {
                 moniker: {
                   type: ['string', 'null'],
                 },
+                initialProtocolVersion: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 4294967295,
+                },
                 genesis: {
                   type: 'object',
                 },

@@ -22,6 +22,8 @@ use platform_version::version::PlatformVersion;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
+pub(super) mod typed;
+
 /// The keys of a dynamic reference beside its `type`.
 const DYNAMIC_KEYS: [&str; 3] = [
     property_names::CONTRACT_ID,
@@ -34,7 +36,7 @@ const TARGET_KEYS: [&str; 2] = [property_names::CONTRACT_ID, property_names::DOC
 
 /// The `refersTo` `type`s of a reference to a document, on each of which version 0 of
 /// `apply_property_reference` reads `contractId` as an identifier.
-const DOCUMENT_REFERENCE_TYPES: [&str; 3] = [
+pub(super) const DOCUMENT_REFERENCE_TYPES: [&str; 3] = [
     "permanentDocument",
     "moderatedDocument",
     "deletableDocument",
@@ -147,12 +149,17 @@ pub(super) fn refuse_dynamic_target(
     place: &str,
 ) -> Result<(), DataContractError> {
     if refers_to_value.is_some_and(declares_dynamic_target_anywhere) {
-        return Err(refused(format!(
-            "a refersTo reading its contractId and documentType from the referring document \
-             is not allowed {place}: it sits on an identifier property, alone"
-        )));
+        return Err(dynamic_target_not_allowed(place));
     }
     Ok(())
+}
+
+/// The refusal of a dynamic target where a reference cannot be one, `place`.
+pub(super) fn dynamic_target_not_allowed(place: &str) -> DataContractError {
+    refused(format!(
+        "a refersTo reading its contractId and documentType from the referring document \
+         is not allowed {place}: it sits on an identifier property, alone"
+    ))
 }
 
 /// A name of 1 to 64 letters, digits or underscores: a top-level property, a document

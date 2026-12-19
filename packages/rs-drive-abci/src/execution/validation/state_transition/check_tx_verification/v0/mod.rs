@@ -1,4 +1,9 @@
+mod asset_lock_recheck;
+
+pub(super) use asset_lock_recheck::recheck_asset_lock;
+use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionStructureKnownInStateValidationForAddressFundingFromAssetLockTransition;
 use crate::error::Error;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::block::block_info::BlockInfo;
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
@@ -10,6 +15,7 @@ use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
+use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::serialization::Signable;
@@ -22,8 +28,10 @@ use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::execution::validation::state_transition::batch::choose_first_reservation;
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
+use crate::execution::validation::state_transition::batch::permission_reservation;
 use crate::execution::validation::state_transition::batch::reference_lookup_reservation;
 use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
 use crate::execution::validation::state_transition::processor::address_witnesses::{StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0};
@@ -33,6 +41,7 @@ use crate::execution::validation::state_transition::processor::traits::shielded_
 };
 use crate::execution::validation::state_transition::processor::addresses_minimum_balance::StateTransitionAddressesMinimumBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
+use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
@@ -45,16 +54,30 @@ use crate::execution::validation::state_transition::processor::traits::address_b
 use crate::execution::validation::state_transition::batch::BatchTransitionCheckTxStateValidatingTransformer;
 use crate::execution::validation::state_transition::identity_update::added_key_proofs_of_possession::v0::IdentityUpdateAddedKeyProofsOfPossessionValidationV0;
 use crate::execution::validation::state_transition::common::validate_identity_public_key_ids_exist_in_state::validate_identity_public_key_ids_exist_in_state;
+use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
+use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::check_tx_schema_patterns::validate_contract_schema_patterns_for_check_tx;
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::StateTransitionAction;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use dpp::address_funds::PlatformAddress;
+use dpp::consensus::basic::identity::DuplicatedIdentityPublicKeyIdBasicError;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::signature::{IdentityNotFoundError, SignatureError};
+use dpp::consensus::state::identity::duplicated_identity_public_key_id_state_error::DuplicatedIdentityPublicKeyIdStateError;
+use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
+use dpp::consensus::state::state_error::StateError;
+use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
-use dpp::identity::PartialIdentity;
+use dpp::identity::{KeyID, PartialIdentity};
 use dpp::prelude::AddressNonce;
+use dpp::validation::SimpleConsensusValidationResult;
+use drive::drive::Drive;
 
 #[allow(clippy::too_many_arguments)]
 fn transform_into_action_for_check_tx<C: CoreRPCLike>(
@@ -70,15 +93,27 @@ fn transform_into_action_for_check_tx<C: CoreRPCLike>(
     proof_verifier: &CheckTxProofVerifier,
 ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
     match state_transition {
+        // A batch is built at the block it would join, so the heights its documents are
+        // stamped with are the ones that block stamps, whether its state is judged here or not
         StateTransition::Batch(transition) if validate_batch_against_state => transition
             .transform_into_action_validating_against_state_for_check_tx(
+                TransitionForm::Legacy,
                 platform,
-                platform.state.last_block_info(),
+                &next_block_info(platform.state.last_block_info()),
                 signer_identity,
                 validation_mode,
                 execution_context,
                 None,
             ),
+        StateTransition::Batch(_) => state_transition.transform_into_action_for_signer(
+            platform,
+            &next_block_info(platform.state.last_block_info()),
+            remaining_address_balances,
+            signer_identity,
+            validation_mode,
+            execution_context,
+            None,
+        ),
         StateTransition::ShieldFromAssetLock(transition) => transition
             .transform_into_action_for_shield_from_asset_lock_transition(
                 platform,
@@ -112,20 +147,157 @@ fn transform_into_action_for_check_tx<C: CoreRPCLike>(
     }
 }
 
+/// The block a batch would join: the one after the last committed block, so the block heights
+/// its documents are stamped with, and an age counted in blocks (a `refersTo`'s
+/// `minimumAgeBlocks`), are the ones that block sees. The first check and every recheck build
+/// every batch here, and judge here the state of one whose signer relies on a gas sponsor.
+/// Only the height moves: the time, epoch and core height stay the last block's, as the next
+/// block's are not known yet.
+pub(in crate::execution) fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
+    BlockInfo {
+        height: last_block_info.height.saturating_add(1),
+        ..*last_block_info
+    }
+}
+
+/// Checks that none of `public_keys` will fail Drive's dry-run key reference insertion with
+/// `IdentityError::UniqueKeyAlreadyExists` during CheckTx fee estimation.
+///
+/// Computes each hashable key's hash once, queries the unique public key hash tree via
+/// `drive.has_any_of_unique_public_key_hashes`, and then checks unique-type keys against the
+/// non-unique public key hash tree (`drive.has_non_unique_public_key_hash`), mirroring Drive's
+/// `insert_unique_public_key_hash_reference_to_identity_operations_v0`. Any collision is returned
+/// as the version-appropriate consensus error so CheckTx never surfaces an internal `DriveError`.
+/// Non-consensus mempool admission helper only.
+pub(super) fn validate_public_key_hashes_not_in_state_for_check_tx(
+    public_keys: &[IdentityPublicKeyInCreation],
+    drive: &Drive,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    if public_keys.is_empty() {
+        return Ok(SimpleConsensusValidationResult::default());
+    }
+
+    // Only hashable keys can be looked up in the key-hash trees. For
+    // `IdentityCreateFromShieldedPool` on `FirstTimeCheck`, this runs before
+    // `validate_shielded_proof` (which validates key structure and refuses malformed
+    // key data such as wrong-length hash keys with `InvalidIdentityPublicKeyDataError`).
+    // Skipping unhashable keys here lets `validate_shielded_proof` surface the consensus
+    // error instead of propagating `key.hash()` as an internal `ProtocolError`.
+    let mut hashable_keys: Vec<(&IdentityPublicKeyInCreation, [u8; 20])> =
+        Vec::with_capacity(public_keys.len());
+    let mut key_ids_map: HashMap<[u8; 20], KeyID> = HashMap::with_capacity(public_keys.len());
+    for key in public_keys {
+        if let Ok(key_hash) = key.hash() {
+            hashable_keys.push((key, key_hash));
+            key_ids_map.insert(key_hash, key.id());
+        }
+    }
+
+    if key_ids_map.is_empty() {
+        return Ok(SimpleConsensusValidationResult::default());
+    }
+
+    let unique_duplicates = drive.has_any_of_unique_public_key_hashes(
+        key_ids_map.keys().copied().collect(),
+        None,
+        platform_version,
+    )?;
+
+    let duplicate_ids = if !unique_duplicates.is_empty() {
+        unique_duplicates
+            .into_iter()
+            .map(|duplicate_key_hash| {
+                key_ids_map
+                    .get(duplicate_key_hash.as_slice())
+                    .copied()
+                    .ok_or(Error::Execution(ExecutionError::CorruptedDriveResponse(
+                        "we should always have a value".to_string(),
+                    )))
+            })
+            .collect::<Result<Vec<KeyID>, Error>>()?
+    } else {
+        let mut non_unique_duplicate_ids = Vec::new();
+        for (key, key_hash) in hashable_keys {
+            if !key.key_type().is_unique_key_type() {
+                continue;
+            }
+            if drive.has_non_unique_public_key_hash(key_hash, None, &platform_version.drive)? {
+                non_unique_duplicate_ids.push(key.id());
+            }
+        }
+        non_unique_duplicate_ids
+    };
+
+    if duplicate_ids.is_empty() {
+        return Ok(SimpleConsensusValidationResult::default());
+    }
+
+    let error: ConsensusError = match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .common_validation_methods
+        .validate_unique_identity_public_key_hashes_in_state
+    {
+        0 => BasicError::DuplicatedIdentityPublicKeyIdBasicError(
+            DuplicatedIdentityPublicKeyIdBasicError::new(duplicate_ids),
+        )
+        .into(),
+        1 => StateError::DuplicatedIdentityPublicKeyIdStateError(
+            DuplicatedIdentityPublicKeyIdStateError::new(duplicate_ids),
+        )
+        .into(),
+        version => {
+            return Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                method: "validate_unique_identity_public_key_hashes_in_state".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }));
+        }
+    };
+
+    Ok(SimpleConsensusValidationResult::new_with_error(error))
+}
+
 /// Changes the state transition to the execution event.
 /// As this is for check tx it normally does not need to be versioned.
 /// We keep the version here just in case for a future radical change.
 pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     state_transition: &StateTransition,
+    archive_bytes: ArchiveBytes,
     check_tx_level: CheckTxLevel,
     proof_verifier: &CheckTxProofVerifier,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
-    // we need to validate the structure, the fees, and the signature
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+    state_transition_execution_context.set_archive_bytes(archive_bytes);
+    // Generation 0 keeps the default context with only the archive byte counts
+    // and passes no preloaded signer, preserving its state reads and fees.
+    legacy_event(
+        platform,
+        state_transition,
+        check_tx_level,
+        proof_verifier,
+        None,
+        state_transition_execution_context,
+        platform_version,
+    )
+}
 
+/// Generation zero supplies the archive byte counts and no signer. A recheck that
+/// loads the signer shares the same fee estimate with the key limits attached.
+pub(super) fn legacy_event<'a, C: CoreRPCLike>(
+    platform: &'a PlatformRef<C>,
+    state_transition: &StateTransition,
+    check_tx_level: CheckTxLevel,
+    proof_verifier: &CheckTxProofVerifier,
+    rechecked_identity: Option<PartialIdentity>,
+    mut state_transition_execution_context: StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<Option<CheckTxExecutionEvent<'a>>>, Error> {
     // TODO: There is no point to have it here. There is "_" arm implemented.
     #[allow(unreachable_patterns)]
     match check_tx_level {
@@ -140,6 +312,8 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
 
             if state_transition.has_address_witness_validation(platform_version)? {
                 let result = state_transition.validate_address_witnesses(
+                    platform.drive,
+                    None,
                     &mut state_transition_execution_context,
                     platform_version,
                 )?;
@@ -203,7 +377,11 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             // Only applies to ShieldedTransfer/Unshield/ShieldedWithdrawal — Shield pays from
             // address inputs and ShieldFromAssetLock pays from the asset lock.
             if state_transition.has_shielded_minimum_fee_validation() {
-                let result = state_transition.validate_minimum_shielded_fee(platform_version)?;
+                // Shipped generations discard the byte charge, which is zero there.
+                let result = state_transition.validate_minimum_shielded_fee(
+                    state_transition_execution_context.archive_fee(platform_version)?,
+                    platform_version,
+                )?;
                 if !result.is_valid() {
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
@@ -275,6 +453,29 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 return Ok(ConsensusValidationResult::new_with_errors(result.errors));
             }
 
+            // Validate DataContractCreate's stateless advanced structure (contract ID derivation,
+            // and initial version on earlier protocol versions) on first admission so mismatched
+            // contract IDs are refused in the mempool rather than entering blocks as paid errors.
+            // Called directly on DataContractCreate instead of gating on
+            // `has_advanced_structure_validation_without_state()`, because IdentityUpdate's
+            // advanced structure also verifies proofs of possession, which are handled separately
+            // below. Skipped on Recheck because contract ID derivation is stateless.
+            if let StateTransition::DataContractCreate(contract_create) = state_transition {
+                let identity = maybe_identity
+                    .as_ref()
+                    .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "identity must be known to validate data contract create advanced structure",
+                )))?;
+                let result = contract_create.validate_advanced_structure(
+                    identity,
+                    &mut state_transition_execution_context,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                }
+            }
+
             // For identity credit withdrawal and identity credit transfers we have a balance pre check that includes a
             // processing amount and the transfer amount.
             // For other state transitions we only check a min balance for an amount set per version.
@@ -289,29 +490,51 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                             "identity must be known to validate the balance".to_string(),
                         ))?;
 
-                let result = state_transition
-                    .validate_identity_minimum_balance_pre_check(identity, platform_version)?;
+                let result = state_transition.validate_identity_minimum_balance_pre_check(
+                    identity,
+                    state_transition_execution_context.archive_bytes(),
+                    platform_version,
+                )?;
 
                 if !result.is_valid() {
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
             }
 
-            // An identity update's signature does not cover the proofs of possession of the keys
-            // it adds, and from protocol version 15 a block refuses without a fee an update whose
-            // proof does not verify. The proofs are verified here, after the identity signature, so
-            // such an update does not enter the mempool, and their verification counts in the fee
-            // estimate as it does in a block. Only the proofs: an update queued behind another of
-            // the same identity carries a revision the state does not hold yet, so the revision is
-            // left to the block. Admission is not consensus, so every protocol version gets this.
-            // They are verified by generation 0, the generation identity update advanced structure
-            // validation 1 uses, so admission refuses the same proofs such a block refuses.
-            // The proofs are signatures, verified as identity create verifies the same proofs,
-            // without the check_tx proof capacity: that capacity bounds shielded proof verification,
-            // and an update that had to take it would be answered busy whenever shielded proofs
-            // hold it, while updates with a failing proof, which no fee pays for, would keep it
-            // from shielded transitions.
+            // Mempool admission policy for identity updates (non-consensus; applies to every
+            // protocol version).
+            //
+            // First, enforce `current_revision + 1 == transition.revision` against the committed
+            // identity revision already fetched during signature validation. Together with
+            // revision-keyed mempool sender deduplication (`IdentityUpdateTransitionV0::unique_identifiers`)
+            // and the matching recheck below, this keeps wrong-revision and stale updates out of
+            // the mempool instead of letting them enter blocks as paid errors.
+            //
+            // Second, verify the proofs of possession of added keys after the identity signature:
+            // the outer signature does not cover them, and from protocol version 15 a block
+            // refuses a failing proof unpaid. Verifying them here with generation 0 refuses the
+            // same invalid proofs and counts their verification in the fee estimate without taking
+            // the check_tx shielded proof capacity.
             if let StateTransition::IdentityUpdate(identity_update) = state_transition {
+                let revision = maybe_identity
+                    .as_ref()
+                    .and_then(|identity| identity.revision)
+                    .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                        "revision should exist for identity update",
+                    )))?;
+
+                if revision.checked_add(1) != Some(identity_update.revision()) {
+                    return Ok(ConsensusValidationResult::new_with_error(
+                        StateError::InvalidIdentityRevisionError(
+                            InvalidIdentityRevisionError::new(
+                                identity_update.identity_id(),
+                                revision,
+                            ),
+                        )
+                        .into(),
+                    ));
+                }
+
                 let result = identity_update.validate_added_key_proofs_of_possession_v0(
                     &state_transition.signable_bytes()?,
                     &mut state_transition_execution_context,
@@ -343,6 +566,19 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                         return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                     }
                 }
+
+                // Fee estimation dry-runs Drive's key reference insertion, which returns an
+                // internal `UniqueKeyAlreadyExists` error when an added key's hash already exists
+                // in either the unique or non-unique key hash tree. Check after signature and
+                // proofs of possession so CheckTx returns a consensus error instead.
+                let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                    identity_update.public_keys_to_add(),
+                    platform.drive,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                }
             }
 
             // A signer who got through the pre-check on a request for gas sponsorship alone
@@ -351,9 +587,11 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             // would execute for free never reaches the mempool. The validation mode stays
             // `CheckTx`: it names where validation runs, not how deep it goes.
             let relies_on_gas_sponsor_to_pay = match maybe_identity.as_ref() {
-                Some(identity) => {
-                    state_transition.relies_on_gas_sponsor_to_pay(identity, platform_version)?
-                }
+                Some(identity) => state_transition.relies_on_gas_sponsor_to_pay(
+                    identity,
+                    state_transition_execution_context.archive_fee(platform_version)?,
+                    platform_version,
+                )?,
                 None => false,
             };
 
@@ -412,6 +650,30 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 if !result.is_valid() {
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
+
+                // Check duplicate public key hashes after asset-lock / address-witness and
+                // proof-of-possession authorization so dry-run fee estimation never returns an
+                // internal `UniqueKeyAlreadyExists` error.
+                let create_public_keys = match state_transition {
+                    StateTransition::IdentityCreate(identity_create) => {
+                        Some(identity_create.public_keys())
+                    }
+                    StateTransition::IdentityCreateFromAddresses(identity_create) => {
+                        Some(identity_create.public_keys())
+                    }
+                    _ => None,
+                };
+                if let Some(public_keys) = create_public_keys {
+                    let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                        public_keys,
+                        platform.drive,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
+                }
+
                 Some(action)
             } else {
                 None
@@ -430,6 +692,7 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     .validate_identity_minimum_balance_once_gas_payer_is_known(
                         identity,
                         action,
+                        state_transition_execution_context.archive_fee(platform_version)?,
                         platform_version,
                     )?;
                 if !result.is_valid() {
@@ -441,13 +704,9 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 state_transition.validates_full_state_on_check_tx() || relies_on_gas_sponsor_to_pay;
             let action = if validates_state {
                 // A sponsored batch joins the next block, so its state is judged at that
-                // block's height: an age counted in blocks (a `refersTo`'s
-                // `minimumAgeBlocks`) is then the one the block sees
+                // block's height (see `next_block_info`)
                 let last_block_info = platform.state.last_block_info();
-                let next_block_info = BlockInfo {
-                    height: last_block_info.height.saturating_add(1),
-                    ..*last_block_info
-                };
+                let next_block_info = next_block_info(last_block_info);
                 let block_info = if relies_on_gas_sponsor_to_pay {
                     &next_block_info
                 } else {
@@ -501,6 +760,50 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 state_transition_action_result.into_data()?
             };
 
+            // A funding whose outputs exceed its principal pays a penalty capped by
+            // the lock, even when its inputs could cover the entire fee. Estimate
+            // that action instead of charging the outputs it will never create.
+            let action = match (state_transition, action) {
+                (
+                    StateTransition::AddressFundingFromAssetLock(funding),
+                    StateTransitionAction::AddressFundingFromAssetLock(action),
+                ) if platform_version.dpp.methods.archive_fee.is_some() => {
+                    let result = funding.validate_advanced_structure_from_state_for_address_funding_from_asset_lock_transition(
+                        action.clone(), &mut state_transition_execution_context, platform_version,
+                    )?;
+                    if result.is_valid() {
+                        // Both block processors retain the original output indices, including
+                        // a zero remainder removed from the validator's copy.
+                        StateTransitionAction::AddressFundingFromAssetLock(action)
+                    } else if matches!(
+                        result.data,
+                        Some(StateTransitionAction::PartiallyUseAssetLockAction(_))
+                    ) {
+                        result.into_data()?
+                    } else {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
+                }
+                (_, action) => action,
+            };
+
+            // For IdentityCreateFromShieldedPool, reject duplicate public key hashes after the
+            // shielded pool state checks and before Halo 2 proof verification, avoiding both
+            // wasted proof capacity and an internal `UniqueKeyAlreadyExists` error during dry-run
+            // fee estimation.
+            if let StateTransition::IdentityCreateFromShieldedPool(identity_create) =
+                state_transition
+            {
+                let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                    identity_create.public_keys(),
+                    platform.drive,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                }
+            }
+
             // ShieldFromIdentity is deferred until the caller has performed
             // authoritative execution-event fee admission. Other shielded
             // transitions retain their existing proof-validation order.
@@ -547,20 +850,37 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
             )))
         }
         CheckTxLevel::Recheck => {
+            // A proof admitted under the previous schedule still binds its old value balance.
+            if platform_version.dpp.methods.archive_fee.is_some()
+                && state_transition.has_shielded_minimum_fee_validation()
+            {
+                let result = state_transition.validate_minimum_shielded_fee(
+                    state_transition_execution_context.archive_fee(platform_version)?,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                }
+            }
             // A transition admitted before an emergency switch was flipped leaves the mempool
-            // once the switch gates it. A recheck verifies no signature and loads no signing
-            // key, so while the switch of a key type refuses the signing key is read for it:
+            // once the switch gates it. Even when key eligibility is not rechecked,
+            // the signing key must be read while a switch gates its type:
             // without that, a transition signed with a key of a gated type would stay in every
             // mempool until a proposer tried it.
             let last_block_time_ms = platform.state.last_block_info().time_ms;
-            let signing_identity = state_transition.emergency_switch_signing_identity_for_recheck(
-                platform.drive,
-                platform.state,
-                last_block_time_ms,
-                platform_version,
-            )?;
+            // Generation 0 always passes None and performs its original switch lookup.
+            let switch_identity = if rechecked_identity.is_none() {
+                state_transition.emergency_switch_signing_identity_for_recheck(
+                    platform.drive,
+                    platform.state,
+                    last_block_time_ms,
+                    platform_version,
+                )?
+            } else {
+                None
+            };
             let result = state_transition.validate_emergency_switches(
-                signing_identity.as_ref(),
+                rechecked_identity.as_ref().or(switch_identity.as_ref()),
                 platform.state,
                 last_block_time_ms,
                 platform_version,
@@ -569,21 +889,56 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 return Ok(ConsensusValidationResult::new_with_errors(result.errors));
             }
 
-            if let Some(asset_lock_proof) = state_transition.optional_asset_lock_proof() {
+            // Address funding exposes its proof separately. With archive fees enabled
+            // it needs the lock and fee-strategy checks without rebuilding the action.
+            let proof = match state_transition {
+                StateTransition::AddressFundingFromAssetLock(funding)
+                    if platform_version.dpp.methods.archive_fee.is_some() =>
+                {
+                    Some(funding.asset_lock_proof())
+                }
+                _ => state_transition.optional_asset_lock_proof(),
+            };
+            if let Some(asset_lock_proof) = proof {
                 let mut signable_bytes_hasher =
                     SignableBytesHasher::Bytes(state_transition.signable_bytes()?);
-                // we should check that the asset lock is still valid
+                let minimum = state_transition
+                    .required_asset_lock_balance_for_processing_start(platform_version)?;
                 let validation_result = asset_lock_proof
                     .verify_is_not_spent_and_has_enough_balance(
                         platform,
                         &mut signable_bytes_hasher,
-                        state_transition
-                            .required_asset_lock_balance_for_processing_start(platform_version)?,
+                        minimum,
                         None,
                         platform_version,
                     )?;
 
                 if validation_result.is_valid() {
+                    // The lock floor and the payer's ability to cover the fee are independent.
+                    if platform_version.dpp.methods.archive_fee.is_some() {
+                        let result = recheck_asset_lock(
+                            platform,
+                            state_transition,
+                            asset_lock_proof,
+                            validation_result.data.as_ref(),
+                            minimum,
+                            &mut state_transition_execution_context,
+                            platform_version,
+                        )?;
+                        if !result.is_valid() {
+                            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                        }
+                    }
+                    if let StateTransition::IdentityCreate(identity_create) = state_transition {
+                        let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                            identity_create.public_keys(),
+                            platform.drive,
+                            platform_version,
+                        )?;
+                        if !result.is_valid() {
+                            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                        }
+                    }
                     Ok(ConsensusValidationResult::new_with_data(None))
                 } else {
                     Ok(ConsensusValidationResult::new_with_errors(
@@ -626,7 +981,10 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     }
                 }
 
-                let maybe_identity = if state_transition.uses_identity_in_state() {
+                // Generation 0 always passes None and still fetches the identity with its balance.
+                let maybe_identity = if rechecked_identity.is_some() {
+                    rechecked_identity
+                } else if state_transition.uses_identity_in_state() {
                     if let Some(owner_id) = state_transition.owner_id() {
                         platform.drive.fetch_identity_with_balance(
                             owner_id.to_buffer(),
@@ -640,14 +998,69 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     None
                 };
 
+                // Mempool admission policy: evict stale identity updates whose target revision no
+                // longer matches `committed_revision + 1` after another update committed.
+                if let StateTransition::IdentityUpdate(identity_update) = state_transition {
+                    let Some(revision) = platform.drive.fetch_identity_revision(
+                        identity_update.identity_id().to_buffer(),
+                        true,
+                        None,
+                        platform_version,
+                    )?
+                    else {
+                        return Ok(ConsensusValidationResult::new_with_error(
+                            SignatureError::IdentityNotFoundError(IdentityNotFoundError::new(
+                                identity_update.identity_id(),
+                            ))
+                            .into(),
+                        ));
+                    };
+
+                    if revision.checked_add(1) != Some(identity_update.revision()) {
+                        return Ok(ConsensusValidationResult::new_with_error(
+                            StateError::InvalidIdentityRevisionError(
+                                InvalidIdentityRevisionError::new(
+                                    identity_update.identity_id(),
+                                    revision,
+                                ),
+                            )
+                            .into(),
+                        ));
+                    }
+
+                    let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                        identity_update.public_keys_to_add(),
+                        platform.drive,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
+                }
+
+                if let StateTransition::IdentityCreateFromAddresses(identity_create) =
+                    state_transition
+                {
+                    let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                        identity_create.public_keys(),
+                        platform.drive,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
+                }
+
                 // What the first time check decided for a signer who relies on a gas sponsor
                 // holds on every recheck: the tokens or the state the batch depends on may have
                 // been spent since it was admitted, and nobody could be charged for its failure,
                 // so its state is validated in full again.
                 let relies_on_gas_sponsor_to_pay = match maybe_identity.as_ref() {
-                    Some(identity) => {
-                        state_transition.relies_on_gas_sponsor_to_pay(identity, platform_version)?
-                    }
+                    Some(identity) => state_transition.relies_on_gas_sponsor_to_pay(
+                        identity,
+                        state_transition_execution_context.archive_fee(platform_version)?,
+                        platform_version,
+                    )?,
                     None => false,
                 };
 
@@ -664,8 +1077,8 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     state_transition,
                     platform,
                     &remaining_address_balances,
-                    // A recheck does not run advanced structure validation, the only consumer
-                    // of what the transformer resolves for the signer, and loads no signer keys.
+                    // Advanced structure validation is the only consumer of what
+                    // this transformer resolves for the signer. Recheck skips it.
                     None,
                     ValidationMode::RecheckTx,
                     relies_on_gas_sponsor_to_pay,
@@ -680,6 +1093,22 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 }
                 let action = state_transition_action_result.into_data()?;
 
+                // IdentityCreateFromShieldedPool re-runs dry-run fee estimation on Recheck via
+                // `PaidFromShieldedPoolToNewIdentity`, so evict stale duplicate public keys as a
+                // consensus error before `validate_fees_of_event`.
+                if let StateTransition::IdentityCreateFromShieldedPool(identity_create) =
+                    state_transition
+                {
+                    let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                        identity_create.public_keys(),
+                        platform.drive,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
+                }
+
                 // As on the first check: a batch naming no sponsor is the signer's to pay
                 if let (true, Some(identity)) =
                     (relies_on_gas_sponsor_to_pay, maybe_identity.as_ref())
@@ -688,6 +1117,7 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                         .validate_identity_minimum_balance_once_gas_payer_is_known(
                             identity,
                             &action,
+                            state_transition_execution_context.archive_fee(platform_version)?,
                             platform_version,
                         )?;
                     if !result.is_valid() {
@@ -696,11 +1126,14 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 }
 
                 let action = if relies_on_gas_sponsor_to_pay {
+                    // At the next block's height, as on the first check: judged at the last
+                    // block's, a reveal exactly old enough for the next block would leave the
+                    // mempool although that block accepts it
                     let result = state_transition.validate_state(
                         Some(action),
                         platform,
                         ValidationMode::RecheckTx,
-                        platform.state.last_block_info(),
+                        &next_block_info(platform.state.last_block_info()),
                         &mut state_transition_execution_context,
                         None,
                     )?;
@@ -762,13 +1195,16 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
 /// (`erase_refund_recipient_reservation`, priced at the epoch check tx estimates in), and the
 /// `refersTo` lookups of its creates (`reference_lookup_reservation`: the computed keys' hashes,
 /// an allowance for each lookup query and the delete of each document a lookup consumes, priced
-/// in the block check tx estimates in). Fee validation holds the payer to all of them; the gas
-/// check tx reports leaves out the bounds (see `CheckTxReservation`).
+/// in the block check tx estimates in), and the permission decisions of its document actions
+/// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
+/// and the fetch of each other contract a leaf reads).
+/// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
+/// bounds (see `CheckTxReservation`).
 ///
 /// Mempool admission only, at every protocol version: a block validates the state and bills
-/// what it reads. No erase exists before protocol version 15 and no lookup before 14, so their
-/// reservations add nothing there.
-fn reserve_unvalidated_state_work<C>(
+/// what it reads. No erase exists before protocol version 15, no lookup before 14 and no
+/// permissions before 16, so their reservations add nothing there.
+pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     action: &StateTransitionAction,
     platform: &PlatformRef<C>,
     platform_version: &PlatformVersion,
@@ -794,6 +1230,12 @@ fn reserve_unvalidated_state_work<C>(
         platform.state.last_block_info(),
         platform_version,
     )?);
+    reserved.extend(permission_reservation(
+        action,
+        platform.drive,
+        platform.state.last_block_info(),
+        platform_version,
+    )?);
     Ok(reserved)
 }
 
@@ -809,7 +1251,7 @@ mod tests {
     use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::platform_state::PlatformStateV0Methods;
     use crate::rpc::core::MockCoreRPCLike;
-    use crate::test::helpers::setup::TestPlatformBuilder;
+    use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
     use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
@@ -911,6 +1353,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &shielded_transfer_with_dummy_proof(missing_anchor),
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &verifier,
                 platform_version,
@@ -926,6 +1369,7 @@ mod tests {
             let error = match state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &shielded_transfer_with_dummy_proof(missing_anchor),
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &verifier,
                 platform_version,
@@ -957,6 +1401,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -992,6 +1437,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1059,6 +1505,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1127,6 +1574,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1196,6 +1644,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::FirstTimeCheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1214,6 +1663,355 @@ mod tests {
                 )),
                 "expected InvalidIdentityNonceError but got: {:?}",
                 validation_result.errors
+            );
+        }
+
+        #[tokio::test]
+        async fn should_reject_data_contract_create_with_mismatched_contract_id_in_check_tx_and_keep_paid_error_in_block(
+        ) {
+            use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+            use dpp::consensus::basic::BasicError;
+            use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+            use dpp::prelude::Identifier;
+            use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            let (identity, signer, key) = setup_identity(&mut platform, 959, dash_to_credits!(2.0));
+
+            let mut data_contract = json_document_to_contract_with_ids(
+                "tests/supporting_files/contract/dpns/dpns-contract-contested-unique-index.json",
+                None,
+                None,
+                false,
+                platform_version,
+            )
+            .expect("expected to get contract");
+            data_contract
+                .set_config(DataContractConfig::default_for_version(platform_version).unwrap());
+
+            let valid_transition: StateTransition =
+                DataContractCreateTransition::new_from_data_contract(
+                    data_contract.clone(),
+                    1,
+                    &identity.clone().into_partial_identity_info(),
+                    key.id(),
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+                .expect("expected to create valid transition");
+
+            let valid_bytes = valid_transition
+                .serialize_to_bytes()
+                .expect("expected to serialize valid transition");
+
+            let mut bad_contract = data_contract.clone();
+            bad_contract.set_owner_id(identity.id());
+            bad_contract.set_id(Identifier::new([0xAB; 32]));
+            let bad_contract_serialized =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &bad_contract,
+                    platform_version,
+                )
+                .expect("expected to convert bad contract for transition");
+
+            let mut invalid_transition = valid_transition.clone();
+            match &mut invalid_transition {
+                StateTransition::DataContractCreate(create) => {
+                    create.set_data_contract(bad_contract_serialized);
+                }
+                _ => panic!("expected DataContractCreate"),
+            }
+            invalid_transition
+                .sign_external(
+                    &key,
+                    &signer,
+                    None::<
+                        fn(
+                            Identifier,
+                            String,
+                        )
+                            -> Result<dpp::identity::SecurityLevel, dpp::ProtocolError>,
+                    >,
+                )
+                .await
+                .expect("expected to sign invalid transition");
+
+            let invalid_bytes = invalid_transition
+                .serialize_to_bytes()
+                .expect("expected to serialize invalid transition");
+
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+
+            let valid_check = platform
+                .check_tx(
+                    valid_bytes.as_slice(),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from check_tx for valid contract create");
+            assert!(
+                valid_check.is_valid(),
+                "valid contract create must pass CheckTx: {:?}",
+                valid_check.errors
+            );
+
+            let invalid_check = platform
+                .check_tx(
+                    invalid_bytes.as_slice(),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok with consensus error from check_tx");
+            assert!(
+                !invalid_check.is_valid(),
+                "mismatched contract id must be rejected in CheckTx"
+            );
+            assert!(
+                matches!(
+                    invalid_check.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidDataContractIdError(_)
+                    )]
+                ),
+                "expected InvalidDataContractIdError, got: {:?}",
+                invalid_check.errors
+            );
+
+            // Block execution remains unchanged: mismatched contract ID is still a PaidConsensusError.
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    std::slice::from_ref(&invalid_bytes),
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected block execution to succeed with PaidConsensusError");
+            assert!(
+                matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::PaidConsensusError {
+                        error: ConsensusError::BasicError(
+                            BasicError::InvalidDataContractIdError(_)
+                        ),
+                        ..
+                    }]
+                ),
+                "expected PaidConsensusError(InvalidDataContractIdError) in block execution, got: {:?}",
+                processing_result.execution_results()
+            );
+        }
+
+        #[tokio::test]
+        async fn should_reject_identity_update_with_invalid_revision_in_check_tx_and_recheck() {
+            use crate::execution::validation::state_transition::state_transitions::tests::setup_identity_return_master_key;
+            use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+            use dpp::identity::signer::Signer;
+            use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+            use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            let (identity, signer, _, master_key) =
+                setup_identity_return_master_key(&mut platform, 960, dash_to_credits!(1.0));
+
+            let build_signed_update = |revision: u64, nonce: u64| {
+                let identity_id = identity.id();
+                let master_key = master_key.clone();
+                let signer = signer.clone();
+                async move {
+                    let update: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                        identity_id,
+                        revision,
+                        nonce,
+                        add_public_keys: vec![],
+                        disable_public_keys: vec![1],
+                        user_fee_increase: 0,
+                        signature_public_key_id: master_key.id(),
+                        signature: Default::default(),
+                    }
+                    .into();
+                    let mut st: StateTransition = update.into();
+                    let signable = st.signable_bytes().expect("expected signable bytes");
+                    st.set_signature(
+                        signer
+                            .sign(&master_key, signable.as_slice())
+                            .await
+                            .expect("expected to sign"),
+                    );
+                    st.serialize_to_bytes().expect("expected to serialize")
+                }
+            };
+
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+
+            // Identity starts at revision 0: revisions 0, 2, and u64::MAX must be rejected on FirstTimeCheck.
+            for bad_revision in [0u64, 2, u64::MAX] {
+                let raw_tx = build_signed_update(bad_revision, 1).await;
+                let result = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::FirstTimeCheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected Ok with consensus error");
+                assert!(
+                    !result.is_valid(),
+                    "revision {bad_revision} must fail CheckTx"
+                );
+                assert!(
+                    matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::StateError(
+                            StateError::InvalidIdentityRevisionError(err)
+                        )] if err.current_revision() == &0
+                    ),
+                    "revision {bad_revision}: expected InvalidIdentityRevisionError(0), got: {:?}",
+                    result.errors
+                );
+            }
+
+            // Valid revision 1 passes FirstTimeCheck and Recheck.
+            let rev1_nonce1 = build_signed_update(1, 1).await;
+            let valid_first = platform
+                .check_tx(
+                    rev1_nonce1.as_slice(),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from FirstTimeCheck");
+            assert!(
+                valid_first.is_valid(),
+                "valid revision 1 should pass FirstTimeCheck: {:?}",
+                valid_first.errors
+            );
+            let valid_recheck = platform
+                .check_tx(
+                    rev1_nonce1.as_slice(),
+                    CheckTxLevel::Recheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from Recheck");
+            assert!(
+                valid_recheck.is_valid(),
+                "valid revision 1 should pass Recheck: {:?}",
+                valid_recheck.errors
+            );
+
+            // Commit rev1_nonce1 so on-chain revision becomes 1.
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    std::slice::from_ref(&rev1_nonce1),
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process update");
+            assert!(
+                matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+                ),
+                "expected successful execution, got: {:?}",
+                processing_result.execution_results()
+            );
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+
+            // A stale revision 1 tx with a fresh nonce (nonce 2) must be evicted at Recheck
+            // because committed revision is now 1 (expected next revision is 2).
+            let stale_rev1_nonce2 = build_signed_update(1, 2).await;
+            let recheck_stale = platform
+                .check_tx(
+                    stale_rev1_nonce2.as_slice(),
+                    CheckTxLevel::Recheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok with consensus error on Recheck");
+            assert!(
+                !recheck_stale.is_valid(),
+                "stale revision 1 must be evicted on Recheck"
+            );
+            assert!(
+                matches!(
+                    recheck_stale.errors.as_slice(),
+                    [ConsensusError::StateError(
+                        StateError::InvalidIdentityRevisionError(err)
+                    )] if err.current_revision() == &1
+                ),
+                "expected InvalidIdentityRevisionError(1) on Recheck, got: {:?}",
+                recheck_stale.errors
+            );
+
+            // A fresh revision 2 tx passes FirstTimeCheck and Recheck after revision 1 has been committed.
+            let rev2_bytes = build_signed_update(2, 2).await;
+
+            let first_valid_rev2 = platform
+                .check_tx(
+                    rev2_bytes.as_slice(),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from FirstTimeCheck for revision 2");
+            assert!(
+                first_valid_rev2.is_valid(),
+                "revision 2 should pass FirstTimeCheck after revision 1 committed: {:?}",
+                first_valid_rev2.errors
+            );
+
+            let recheck_valid_rev2 = platform
+                .check_tx(
+                    rev2_bytes.as_slice(),
+                    CheckTxLevel::Recheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from Recheck for revision 2");
+            assert!(
+                recheck_valid_rev2.is_valid(),
+                "revision 2 should pass Recheck after revision 1 committed: {:?}",
+                recheck_valid_rev2.errors
             );
         }
     }
@@ -1240,6 +2038,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::Recheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1303,6 +2102,7 @@ mod tests {
             let result = state_transition_to_execution_event_for_check_tx_v0(
                 &platform_ref,
                 &state_transition,
+                Default::default(),
                 CheckTxLevel::Recheck,
                 &platform.check_tx_proof_verifier,
                 platform_version,
@@ -1322,6 +2122,853 @@ mod tests {
                 "expected InvalidIdentityNonceError but got: {:?}",
                 validation_result.errors
             );
+        }
+    }
+
+    mod duplicate_unique_public_key {
+        use super::*;
+        use crate::config::{PlatformConfig, PlatformTestConfig};
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+            create_output_address_for, create_p2pqkh_address, insert_dummy_encrypted_notes,
+            setup_address_with_balance, TestAddressSigner,
+        };
+        use crate::execution::validation::state_transition::state_transitions::tests::setup_identity_return_master_key;
+        use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep};
+        use dpp::dashcore::{Network, PrivateKey};
+        use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::signer::Signer;
+        use dpp::identity::{
+            Identity, IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel,
+        };
+        use dpp::native_bls::NativeBlsModule;
+        use dpp::platform_value::BinaryData;
+        use dpp::prelude::Identifier;
+        use dpp::shielded::SerializedAction;
+        use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
+        use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+        use dpp::state_transition::identity_create_transition::methods::IdentityCreateTransitionMethodsV0;
+        use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+        use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+        use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+        use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
+        use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+        use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::derive_identity_id_from_actions;
+        use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0;
+        use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
+        use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
+        use rand::rngs::StdRng;
+        use rand::SeedableRng;
+        use simple_signer::signer::SimpleSigner;
+
+        #[derive(Copy, Clone, Debug)]
+        enum CollisionTree {
+            Unique,
+            NonUnique,
+        }
+
+        /// Inserts an existing identity holding `colliding_key` either directly in the unique
+        /// public-key-hash tree or as a hash-typed key in the non-unique public-key-hash tree.
+        fn insert_existing_identity_holding_key_hash(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            existing_id_byte: u8,
+            colliding_key: &IdentityPublicKey,
+            tree: CollisionTree,
+            platform_version: &PlatformVersion,
+        ) {
+            let stored_key: IdentityPublicKey = match tree {
+                CollisionTree::Unique => colliding_key.clone(),
+                CollisionTree::NonUnique => {
+                    let hash = colliding_key
+                        .public_key_hash()
+                        .expect("expected colliding key hash");
+                    IdentityPublicKeyV0 {
+                        id: 0,
+                        purpose: Purpose::AUTHENTICATION,
+                        security_level: SecurityLevel::HIGH,
+                        contract_bounds: None,
+                        key_type: KeyType::ECDSA_HASH160,
+                        read_only: false,
+                        data: BinaryData::new(hash.to_vec()),
+                        disabled_at: None,
+                    }
+                    .into()
+                }
+            };
+
+            let existing_identity: Identity = IdentityV0 {
+                id: Identifier::new([existing_id_byte; 32]),
+                public_keys: BTreeMap::from([(stored_key.id(), stored_key)]),
+                balance: dash_to_credits!(1.0),
+                revision: 0,
+            }
+            .into();
+
+            platform
+                .drive
+                .add_new_identity(
+                    existing_identity,
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to insert existing identity");
+        }
+
+        #[tokio::test]
+        async fn should_reject_identity_create_with_duplicate_unique_key_as_consensus_error() {
+            let platform_version = PlatformVersion::latest();
+            for tree in [CollisionTree::Unique, CollisionTree::NonUnique] {
+                let platform = TestPlatformBuilder::new()
+                    .with_config(PlatformConfig {
+                        testing_configs: PlatformTestConfig {
+                            disable_instant_lock_signature_verification: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                let mut rng = StdRng::seed_from_u64(7101);
+                let mut signer = SimpleSigner::default();
+
+                let (master_key, master_priv) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        0,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected master key");
+                signer.add_identity_public_key(master_key.clone(), master_priv);
+
+                let (dup_key, dup_priv) =
+                    IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                        1,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected second key");
+                signer.add_identity_public_key(dup_key.clone(), dup_priv);
+
+                insert_existing_identity_holding_key_hash(
+                    &platform,
+                    0xA1,
+                    &dup_key,
+                    tree,
+                    platform_version,
+                );
+
+                let (_, asset_lock_pk) = KeyType::ECDSA_SECP256K1
+                    .random_public_and_private_key_data(&mut rng, platform_version)
+                    .expect("expected asset lock key");
+                let asset_lock_proof = instant_asset_lock_proof_fixture(
+                    Some(PrivateKey::from_byte_array(&asset_lock_pk, Network::Testnet).unwrap()),
+                    None,
+                );
+                let new_identity: Identity = IdentityV0 {
+                    id: asset_lock_proof
+                        .create_identifier()
+                        .expect("expected identifier"),
+                    public_keys: BTreeMap::from([(0, master_key), (1, dup_key)]),
+                    balance: 0,
+                    revision: 0,
+                }
+                .into();
+
+                let transition: StateTransition =
+                    IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
+                        &new_identity,
+                        asset_lock_proof,
+                        asset_lock_pk.as_slice(),
+                        &signer,
+                        &NativeBlsModule,
+                        0,
+                        platform_version,
+                    )
+                    .await
+                    .expect("expected signed identity create");
+                let raw_tx = transition.serialize_to_bytes().expect("serializes");
+
+                let platform_state = platform.state.load();
+                let platform_ref = PlatformRef {
+                    drive: &platform.drive,
+                    state: &platform_state,
+                    config: &platform.config,
+                    core_rpc: &platform.core_rpc,
+                };
+
+                let result = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::FirstTimeCheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .unwrap_or_else(|err| {
+                        panic!("IdentityCreate ({tree:?}) must return ConsensusError, got internal Err: {err:?}")
+                    });
+
+                assert!(
+                    matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::StateError(
+                            StateError::DuplicatedIdentityPublicKeyIdStateError(err)
+                        )] if err.duplicated_ids() == &[1]
+                    ),
+                    "IdentityCreate ({tree:?}): expected DuplicatedIdentityPublicKeyIdStateError([1]), got: {:?}",
+                    result.errors
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn should_evict_identity_create_on_recheck_when_unique_key_becomes_occupied() {
+            let platform_version = PlatformVersion::latest();
+            for tree in [CollisionTree::Unique, CollisionTree::NonUnique] {
+                let platform = TestPlatformBuilder::new()
+                    .with_config(PlatformConfig {
+                        testing_configs: PlatformTestConfig {
+                            disable_instant_lock_signature_verification: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                let mut rng = StdRng::seed_from_u64(7107);
+                let mut signer = SimpleSigner::default();
+
+                let (master_key, master_priv) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        0,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected master key");
+                signer.add_identity_public_key(master_key.clone(), master_priv);
+
+                let (second_key, second_priv) =
+                    IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                        1,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected second key");
+                signer.add_identity_public_key(second_key.clone(), second_priv);
+
+                let (_, asset_lock_pk) = KeyType::ECDSA_SECP256K1
+                    .random_public_and_private_key_data(&mut rng, platform_version)
+                    .expect("expected asset lock key");
+                let asset_lock_proof = instant_asset_lock_proof_fixture(
+                    Some(PrivateKey::from_byte_array(&asset_lock_pk, Network::Testnet).unwrap()),
+                    None,
+                );
+                let new_identity: Identity = IdentityV0 {
+                    id: asset_lock_proof
+                        .create_identifier()
+                        .expect("expected identifier"),
+                    public_keys: BTreeMap::from([(0, master_key), (1, second_key.clone())]),
+                    balance: 0,
+                    revision: 0,
+                }
+                .into();
+
+                let transition: StateTransition =
+                    IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
+                        &new_identity,
+                        asset_lock_proof,
+                        asset_lock_pk.as_slice(),
+                        &signer,
+                        &NativeBlsModule,
+                        0,
+                        platform_version,
+                    )
+                    .await
+                    .expect("expected signed identity create");
+                let raw_tx = transition.serialize_to_bytes().expect("serializes");
+
+                let platform_state = platform.state.load();
+                let platform_ref = PlatformRef {
+                    drive: &platform.drive,
+                    state: &platform_state,
+                    config: &platform.config,
+                    core_rpc: &platform.core_rpc,
+                };
+
+                // Non-colliding control: admitted on FirstTimeCheck and stays valid on Recheck.
+                let first_check = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::FirstTimeCheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected Ok on FirstTimeCheck");
+                assert!(
+                    first_check.is_valid(),
+                    "IdentityCreate ({tree:?}) should pass FirstTimeCheck before collision: {:?}",
+                    first_check.errors
+                );
+
+                let valid_recheck = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::Recheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected Ok on Recheck before collision");
+                assert!(
+                    valid_recheck.is_valid(),
+                    "IdentityCreate ({tree:?}) should pass Recheck before collision: {:?}",
+                    valid_recheck.errors
+                );
+
+                // Another identity registers a colliding key in either the unique or non-unique tree.
+                insert_existing_identity_holding_key_hash(
+                    &platform,
+                    0xA5,
+                    &second_key,
+                    tree,
+                    platform_version,
+                );
+
+                // Recheck must evict the stale IdentityCreate with a consensus error.
+                let stale_recheck = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::Recheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected Ok with consensus error on Recheck after collision");
+                assert!(
+                    matches!(
+                        stale_recheck.errors.as_slice(),
+                        [ConsensusError::StateError(
+                            StateError::DuplicatedIdentityPublicKeyIdStateError(err)
+                        )] if err.duplicated_ids() == &[1]
+                    ),
+                    "IdentityCreate Recheck ({tree:?}): expected DuplicatedIdentityPublicKeyIdStateError([1]), got: {:?}",
+                    stale_recheck.errors
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn should_reject_identity_create_from_addresses_with_duplicate_unique_key_as_consensus_error(
+        ) {
+            let platform_version = PlatformVersion::latest();
+            for tree in [CollisionTree::Unique, CollisionTree::NonUnique] {
+                let mut platform = TestPlatformBuilder::new()
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                let mut rng = StdRng::seed_from_u64(7102);
+                let mut address_signer = TestAddressSigner::new();
+                let input_address = address_signer.add_p2pqkh([0x55; 32]);
+                setup_address_with_balance(&mut platform, input_address, 0, dash_to_credits!(2.0));
+
+                let mut identity_signer = SimpleSigner::default();
+                let (master_key, master_priv) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        0,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected master key");
+                identity_signer.add_identity_public_key(master_key.clone(), master_priv);
+
+                let (dup_key, dup_priv) =
+                    IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                        1,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected second key");
+                identity_signer.add_identity_public_key(dup_key.clone(), dup_priv);
+
+                insert_existing_identity_holding_key_hash(
+                    &platform,
+                    0xA2,
+                    &dup_key,
+                    tree,
+                    platform_version,
+                );
+
+                let identity: Identity = IdentityV0 {
+                    id: Identifier::new([0x33; 32]),
+                    public_keys: BTreeMap::from([(0, master_key), (1, dup_key)]),
+                    balance: 0,
+                    revision: 0,
+                }
+                .into();
+
+                let inputs = BTreeMap::from([(input_address, (1, dash_to_credits!(1.0)))]);
+                let fee_strategy = AddressFundsFeeStrategy::from(vec![
+                    AddressFundsFeeStrategyStep::DeductFromInput(0),
+                ]);
+
+                let transition =
+                    IdentityCreateFromAddressesTransition::try_from_inputs_with_signer(
+                        &identity,
+                        inputs,
+                        None,
+                        fee_strategy,
+                        &identity_signer,
+                        &address_signer,
+                        0,
+                        platform_version,
+                    )
+                    .await
+                    .expect("expected signed identity create from addresses");
+                let raw_tx = transition.serialize_to_bytes().expect("serializes");
+
+                let platform_state = platform.state.load();
+                let platform_ref = PlatformRef {
+                    drive: &platform.drive,
+                    state: &platform_state,
+                    config: &platform.config,
+                    core_rpc: &platform.core_rpc,
+                };
+
+                for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                    let result = platform
+                        .check_tx(
+                            raw_tx.as_slice(),
+                            level,
+                            &platform_ref,
+                            platform_version,
+                        )
+                        .unwrap_or_else(|err| {
+                            panic!(
+                                "IdentityCreateFromAddresses ({tree:?}, {level:?}) must return ConsensusError, got internal Err: {err:?}"
+                            )
+                        });
+
+                    assert!(
+                        matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::StateError(
+                                StateError::DuplicatedIdentityPublicKeyIdStateError(err)
+                            )] if err.duplicated_ids() == &[1]
+                        ),
+                        "IdentityCreateFromAddresses ({tree:?}, {level:?}): expected DuplicatedIdentityPublicKeyIdStateError([1]), got: {:?}",
+                        result.errors
+                    );
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn should_reject_identity_update_with_duplicate_unique_key_as_consensus_error() {
+            let platform_version = PlatformVersion::latest();
+            for tree in [CollisionTree::Unique, CollisionTree::NonUnique] {
+                let mut platform = TestPlatformBuilder::new()
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                let (identity, mut signer, _, master_key) =
+                    setup_identity_return_master_key(&mut platform, 7103, dash_to_credits!(1.0));
+
+                let mut rng = StdRng::seed_from_u64(7104);
+                let (dup_key, dup_priv) =
+                    IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                        5,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected added key");
+                signer.add_identity_public_key(dup_key.clone(), dup_priv);
+
+                insert_existing_identity_holding_key_hash(
+                    &platform,
+                    0xA3,
+                    &dup_key,
+                    tree,
+                    platform_version,
+                );
+
+                let key_in_creation: IdentityPublicKeyInCreation = dup_key.clone().into();
+                let mut update: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                    identity_id: identity.id(),
+                    revision: 1,
+                    nonce: 1,
+                    add_public_keys: vec![key_in_creation],
+                    disable_public_keys: vec![],
+                    user_fee_increase: 0,
+                    signature_public_key_id: master_key.id(),
+                    signature: Default::default(),
+                }
+                .into();
+
+                let signable_bytes = StateTransition::from(update.clone())
+                    .signable_bytes()
+                    .expect("expected signable bytes");
+                let pop_sig = signer
+                    .sign(&dup_key, signable_bytes.as_slice())
+                    .await
+                    .expect("expected proof of possession signature");
+                match &mut update {
+                    IdentityUpdateTransition::V0(v0) => {
+                        v0.add_public_keys[0].set_signature(pop_sig);
+                    }
+                }
+                let mut st: StateTransition = update.into();
+                let master_sig = signer
+                    .sign(&master_key, signable_bytes.as_slice())
+                    .await
+                    .expect("expected master signature");
+                st.set_signature(master_sig);
+                let raw_tx = st.serialize_to_bytes().expect("serializes");
+
+                let platform_state = platform.state.load();
+                let platform_ref = PlatformRef {
+                    drive: &platform.drive,
+                    state: &platform_state,
+                    config: &platform.config,
+                    core_rpc: &platform.core_rpc,
+                };
+
+                for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                    let result = platform
+                        .check_tx(
+                            raw_tx.as_slice(),
+                            level,
+                            &platform_ref,
+                            platform_version,
+                        )
+                        .unwrap_or_else(|err| {
+                            panic!(
+                                "IdentityUpdate ({tree:?}, {level:?}) must return ConsensusError, got internal Err: {err:?}"
+                            )
+                        });
+
+                    assert!(
+                        matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::StateError(
+                                StateError::DuplicatedIdentityPublicKeyIdStateError(err)
+                            )] if err.duplicated_ids() == &[5]
+                        ),
+                        "IdentityUpdate ({tree:?}, {level:?}): expected DuplicatedIdentityPublicKeyIdStateError([5]), got: {:?}",
+                        result.errors
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn should_reject_identity_create_from_shielded_pool_with_duplicate_unique_key_as_consensus_error(
+        ) {
+            let platform_version = PlatformVersion::latest();
+            const DENOMINATION: u64 = 10_000_000_000;
+            const ANCHOR: [u8; 32] = [0x44; 32];
+
+            for tree in [CollisionTree::Unique, CollisionTree::NonUnique] {
+                let platform = setup_platform();
+                set_pool_total_balance(&platform, DENOMINATION * 10);
+                insert_anchor_into_state(&platform, &ANCHOR);
+                insert_dummy_encrypted_notes(
+                    &platform,
+                    platform_version
+                        .drive_abci
+                        .validation_and_processing
+                        .event_constants
+                        .minimum_pool_notes_for_outgoing
+                        .max(1),
+                );
+
+                let mut rng = StdRng::seed_from_u64(7105);
+                let (master_key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        0,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected master key");
+                let (dup_key, _) =
+                    IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                        1,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected second key");
+
+                insert_existing_identity_holding_key_hash(
+                    &platform,
+                    0xA4,
+                    &dup_key,
+                    tree,
+                    platform_version,
+                );
+
+                let actions = vec![
+                    SerializedAction {
+                        nullifier: [0x11; 32],
+                        rk: [0x22; 32],
+                        cmx: [0x33; 32],
+                        encrypted_note: vec![0x44; 216],
+                        cv_net: [0x55; 32],
+                        spend_auth_sig: [0x66; 64],
+                    },
+                    SerializedAction {
+                        nullifier: [0x12; 32],
+                        rk: [0x22; 32],
+                        cmx: [0x33; 32],
+                        encrypted_note: vec![0x44; 216],
+                        cv_net: [0x55; 32],
+                        spend_auth_sig: [0x66; 64],
+                    },
+                ];
+                let identity_id = derive_identity_id_from_actions(&actions);
+                let transition: StateTransition = IdentityCreateFromShieldedPoolTransition::V0(
+                    IdentityCreateFromShieldedPoolTransitionV0 {
+                        public_keys: vec![master_key.into(), dup_key.into()],
+                        denomination: DENOMINATION,
+                        actions,
+                        anchor: ANCHOR,
+                        proof: vec![0u8; 100],
+                        binding_signature: [0u8; 64],
+                        send_to_address_on_creation_failure: create_p2pqkh_address(0x5C),
+                        identity_id,
+                    },
+                )
+                .into();
+                let raw_tx = transition.serialize_to_bytes().expect("serializes");
+
+                let platform_state = platform.state.load();
+                let platform_ref = PlatformRef {
+                    drive: &platform.drive,
+                    state: &platform_state,
+                    config: &platform.config,
+                    core_rpc: &platform.core_rpc,
+                };
+
+                // Occupy proof capacity on FirstTimeCheck to prove duplicate-key rejection runs
+                // BEFORE Halo 2 proof verification / proof capacity acquisition.
+                let _held_permit = platform
+                    .check_tx_proof_verifier
+                    .try_acquire(usize::MAX)
+                    .expect("expected to hold proof verifier permit");
+
+                for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+                    let result = platform
+                        .check_tx(
+                            raw_tx.as_slice(),
+                            level,
+                            &platform_ref,
+                            platform_version,
+                        )
+                        .unwrap_or_else(|err| {
+                            panic!(
+                                "IdentityCreateFromShieldedPool ({tree:?}, {level:?}) must return ConsensusError, got internal Err: {err:?}"
+                            )
+                        });
+
+                    assert!(
+                        matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::StateError(
+                                StateError::DuplicatedIdentityPublicKeyIdStateError(err)
+                            )] if err.duplicated_ids() == &[1]
+                        ),
+                        "IdentityCreateFromShieldedPool ({tree:?}, {level:?}): expected DuplicatedIdentityPublicKeyIdStateError([1]), got: {:?}",
+                        result.errors
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn should_reject_identity_create_from_shielded_pool_with_wrong_length_hash_key_as_consensus_error(
+        ) {
+            use dpp::consensus::codes::ErrorWithCode;
+            use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
+
+            const INVALID_IDENTITY_PUBLIC_KEY_DATA: u32 = 10511;
+            const DENOMINATION: u64 = 10_000_000_000;
+            const ANCHOR: [u8; 32] = [0x45; 32];
+
+            for protocol_version in [15, PlatformVersion::latest().protocol_version] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("expected platform version");
+                let platform = TestPlatformBuilder::new()
+                    .with_initial_protocol_version(protocol_version)
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                set_pool_total_balance(&platform, DENOMINATION * 10);
+                insert_anchor_into_state(&platform, &ANCHOR);
+                insert_dummy_encrypted_notes(
+                    &platform,
+                    platform_version
+                        .drive_abci
+                        .validation_and_processing
+                        .event_constants
+                        .minimum_pool_notes_for_outgoing
+                        .max(1),
+                );
+
+                let mut rng = StdRng::seed_from_u64(7106);
+                let (master_key, _) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        0,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected master key");
+
+                let actions = vec![
+                    SerializedAction {
+                        nullifier: [0x21; 32],
+                        rk: [0x22; 32],
+                        cmx: [0x33; 32],
+                        encrypted_note: vec![0x44; 216],
+                        cv_net: [0x55; 32],
+                        spend_auth_sig: [0x66; 64],
+                    },
+                    SerializedAction {
+                        nullifier: [0x22; 32],
+                        rk: [0x22; 32],
+                        cmx: [0x33; 32],
+                        encrypted_note: vec![0x44; 216],
+                        cv_net: [0x55; 32],
+                        spend_auth_sig: [0x66; 64],
+                    },
+                ];
+                let identity_id = derive_identity_id_from_actions(&actions);
+                let fallback_address = create_output_address_for(0x5C, platform_version);
+
+                let platform_state = platform.state.load();
+                let platform_ref = PlatformRef {
+                    drive: &platform.drive,
+                    state: &platform_state,
+                    config: &platform.config,
+                    core_rpc: &platform.core_rpc,
+                };
+
+                // Wrong-length hash keys (0, 19, 21 bytes) must return
+                // InvalidIdentityPublicKeyDataError (10511) on both PV15 and PV16, never Err.
+                for data_len in [0usize, 19, 21] {
+                    let bad_hash_key: IdentityPublicKeyInCreation = IdentityPublicKeyInCreationV0 {
+                        id: 1,
+                        key_type: KeyType::ECDSA_HASH160,
+                        purpose: Purpose::AUTHENTICATION,
+                        security_level: SecurityLevel::HIGH,
+                        contract_bounds: None,
+                        read_only: false,
+                        data: BinaryData::new(vec![0x72; data_len]),
+                        signature: BinaryData::default(),
+                    }
+                    .into();
+                    let transition: StateTransition = IdentityCreateFromShieldedPoolTransition::V0(
+                        IdentityCreateFromShieldedPoolTransitionV0 {
+                            public_keys: vec![master_key.clone().into(), bad_hash_key],
+                            denomination: DENOMINATION,
+                            actions: actions.clone(),
+                            anchor: ANCHOR,
+                            proof: vec![0u8; 100],
+                            binding_signature: [0u8; 64],
+                            send_to_address_on_creation_failure: fallback_address,
+                            identity_id,
+                        },
+                    )
+                    .into();
+                    let raw_tx = transition.serialize_to_bytes().expect("serializes");
+
+                    let result = platform
+                        .check_tx(
+                            raw_tx.as_slice(),
+                            CheckTxLevel::FirstTimeCheck,
+                            &platform_ref,
+                            platform_version,
+                        )
+                        .unwrap_or_else(|err| {
+                            panic!(
+                                "PV{protocol_version} len={data_len}: expected InvalidIdentityPublicKeyDataError (10511), got internal Err: {err:?}"
+                            )
+                        });
+                    assert_eq!(
+                        result.errors.len(),
+                        1,
+                        "PV{protocol_version} len={data_len}: {:?}",
+                        result.errors
+                    );
+                    assert_eq!(
+                        result.errors[0].code(),
+                        INVALID_IDENTITY_PUBLIC_KEY_DATA,
+                        "PV{protocol_version} len={data_len}: {:?}",
+                        result.errors
+                    );
+                }
+
+                // Valid non-colliding control: passes duplicate-key check without internal error
+                // and reaches proof-of-possession verification in validate_shielded_proof.
+                let valid_hash_key: IdentityPublicKeyInCreation = if protocol_version == 15 {
+                    IdentityPublicKeyInCreationV0 {
+                        id: 1,
+                        key_type: KeyType::ECDSA_HASH160,
+                        purpose: Purpose::AUTHENTICATION,
+                        security_level: SecurityLevel::HIGH,
+                        contract_bounds: None,
+                        read_only: false,
+                        data: BinaryData::new(vec![0x73; 20]),
+                        signature: BinaryData::default(),
+                    }
+                    .into()
+                } else {
+                    IdentityPublicKeyInCreationV0 {
+                        id: 1,
+                        key_type: KeyType::ML_DSA_65_HASH256,
+                        purpose: Purpose::AUTHENTICATION,
+                        security_level: SecurityLevel::HIGH,
+                        contract_bounds: None,
+                        read_only: false,
+                        data: BinaryData::new(vec![0x73; 32]),
+                        signature: BinaryData::default(),
+                    }
+                    .into()
+                };
+                let control_transition: StateTransition =
+                    IdentityCreateFromShieldedPoolTransition::V0(
+                        IdentityCreateFromShieldedPoolTransitionV0 {
+                            public_keys: vec![master_key.into(), valid_hash_key],
+                            denomination: DENOMINATION,
+                            actions,
+                            anchor: ANCHOR,
+                            proof: vec![0u8; 100],
+                            binding_signature: [0u8; 64],
+                            send_to_address_on_creation_failure: fallback_address,
+                            identity_id,
+                        },
+                    )
+                    .into();
+                let control_raw_tx = control_transition.serialize_to_bytes().expect("serializes");
+
+                let control_result = platform
+                    .check_tx(
+                        control_raw_tx.as_slice(),
+                        CheckTxLevel::FirstTimeCheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .unwrap_or_else(|err| {
+                        panic!("PV{protocol_version} control: unexpected internal Err: {err:?}")
+                    });
+                assert!(
+                    matches!(
+                        control_result.errors.as_slice(),
+                        [ConsensusError::SignatureError(_)]
+                    ),
+                    "PV{protocol_version} control: expected SignatureError from placeholder PoP, got: {:?}",
+                    control_result.errors
+                );
+            }
         }
     }
 }

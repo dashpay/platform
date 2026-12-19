@@ -44,6 +44,7 @@ pub fn data_trigger_bindings_list(
 
 #[cfg(test)]
 mod tests {
+    use platform_version::version::mocks::v6_test::TEST_PLATFORM_V6;
     use super::*;
     use crate::execution::types::state_transition_execution_context::v0::StateTransitionExecutionContextV0;
     use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
@@ -107,12 +108,19 @@ mod tests {
                     creator_id: None,
                     moderated_at: None,
                     moderated_by: None,
+                    editor_id: None,
                     property_constraint_reads: None,
+                    stored_owner_id: None,
+                    storage_holder_id: None,
+                    bar: None,
+                    judged: None,
                 }),
             ),
-            DocumentTransitionActionType::Delete => DocumentTransitionAction::DeleteAction(
-                DocumentDeleteTransitionAction::V0(DocumentDeleteTransitionActionV0 { base }),
-            ),
+            DocumentTransitionActionType::Delete => {
+                DocumentTransitionAction::DeleteAction(DocumentDeleteTransitionAction::V0(
+                    DocumentDeleteTransitionActionV0 { base, bar: None },
+                ))
+            }
             other => panic!("not an order write: {other:?}"),
         }
     }
@@ -120,11 +128,14 @@ mod tests {
     /// Through the version dispatch: the latest bindings bind exactly one trigger to each
     /// replace and delete of an `ask` and a `bid`, and running it refuses the write with
     /// `DataTriggerConditionError`. Protocol version 14 binds none of them. The token market
-    /// contract exists from protocol version 16, so the platform is born at the latest version.
+    /// contract exists from protocol version 17, which no protocol version of this release
+    /// reaches, so the platform is born at the marketplace mock version, whose validation
+    /// tables, the bindings among them, are the latest version's.
     #[test]
     fn should_refuse_order_writes_through_the_latest_bindings_and_bind_none_before_15() {
+        let latest = &TEST_PLATFORM_V6;
         let platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(latest.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
         let state = platform.state.load();
@@ -133,7 +144,6 @@ mod tests {
             state: &state,
             config: &platform.config,
         };
-        let latest = PlatformVersion::latest();
         let contract = platform
             .drive
             .get_contract_with_fetch_info(

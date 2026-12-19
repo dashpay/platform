@@ -20,7 +20,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::wallet::platform_wallet::WalletId;
 
-/// The identity id and raw Orchard address of a confirmed recipient.
 pub(super) type ConfirmedTipRecipient = ([u8; 32], [u8; 43]);
 
 pub(super) fn create_table(conn: &Connection) -> rusqlite::Result<()> {
@@ -47,8 +46,6 @@ pub(super) fn create_table(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The stored identity id and address last confirmed for `label` from
-/// `wallet_id`, as the row holds them: the caller checks their widths.
 pub(super) fn confirmed(
     conn: &Connection,
     wallet_id: WalletId,

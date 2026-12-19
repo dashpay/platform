@@ -23,6 +23,7 @@ use crate::data_contract::document_type::schema::validation_schema::{
     RelationshipKeyword, ResolutionKeyword, SchemaKeyword, StorageKeyword, StringKeyword,
 };
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::document_type::{DocumentType, PrivateDocumentConfig};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::DataContract;
@@ -883,7 +884,7 @@ fn should_keep_the_declaration_in_the_stored_form() {
     let document_type = parse(schema.clone(), true).expect("parses");
     let read_back = DocumentTypeInSerializationFormat::try_from_document_type(
         document_type.as_ref(),
-        None,
+        ContractSchemaDefinitions::None,
         platform_version,
     )
     .expect("expected the type to compile")

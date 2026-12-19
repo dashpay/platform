@@ -170,11 +170,13 @@ mod creation_tests {
     }
 
     /// Up to protocol version 14 the profile data trigger checks the type byte of
-    /// both DIP-33 payment addresses; from 15 the DashPay v3 rules
-    /// `corePaymentAddressType` and `platformPaymentAddressType` do.
+    /// both DIP-33 payment addresses; at 15 the DashPay v3 rules
+    /// `corePaymentAddressType` and `platformPaymentAddressType` do. From 16 DashPay
+    /// v4 takes a post-quantum Platform address and no new one of these two types
+    /// (`dashpay_v4`).
     #[tokio::test]
     async fn should_enforce_profile_payment_address_type_bytes() {
-        for protocol_version in [14, PlatformVersion::latest().protocol_version] {
+        for protocol_version in [14, 15] {
             enforce_profile_payment_address_type_bytes_at(protocol_version).await;
         }
     }
@@ -719,6 +721,7 @@ mod creation_tests {
         assert_eq!(
             processing_result.execution_results().first().unwrap(),
             &PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::BasicError(BasicError::DocumentFieldMaxSizeExceededError(
                     DocumentFieldMaxSizeExceededError::new(
                         "avatar".to_string(),
@@ -733,6 +736,7 @@ mod creation_tests {
                     fee_refunds: FeeRefunds::default(),
                     removed_bytes_from_system: 0,
                     lifetime_storage_fees: Default::default(),
+                    archive_fee: 43_544_250,
                 },
                 address_balance_changes: std::collections::BTreeMap::new()
             }

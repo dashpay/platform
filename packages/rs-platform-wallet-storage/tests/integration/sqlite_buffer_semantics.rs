@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use common::{ensure_wallet_meta, fresh_persister, fresh_persister_with_mode, ro_conn, wid};
 
+use key_wallet::bip32::ChildIndex;
 use platform_wallet::changeset::{
     CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
@@ -210,7 +211,7 @@ fn tc001_get_core_tx_record_roundtrip() {
     let record = TransactionRecord::new(
         dummy_tx,
         key_wallet::account::AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
         },
         TransactionContext::InChainLockedBlock(BlockInfo::new(

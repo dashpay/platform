@@ -16,17 +16,14 @@ impl PrivateDocumentCreateFromShieldedPoolTransitionAction {
         current_total_balance: Credits,
         fee_amount: Credits,
     ) -> ConsensusValidationResult<Self> {
-        match value {
-            PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => {
-                PrivateDocumentCreateFromShieldedPoolTransitionActionV0::try_from_transition(
-                    v0,
-                    data_contract,
-                    store_chunk_power,
-                    current_total_balance,
-                    fee_amount,
-                )
-                .map(|action| action.into())
-            }
-        }
+        // Both versions build the same action: version 0 appends to bucket 0
+        PrivateDocumentCreateFromShieldedPoolTransitionActionV0::try_from_transition(
+            value,
+            data_contract,
+            store_chunk_power,
+            current_total_balance,
+            fee_amount,
+        )
+        .map(|action| action.into())
     }
 }

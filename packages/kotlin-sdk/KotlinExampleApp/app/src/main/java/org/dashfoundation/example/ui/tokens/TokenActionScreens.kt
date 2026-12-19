@@ -37,7 +37,6 @@ import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.flowOf
 import org.dashfoundation.dashsdk.Network
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.tokens.GroupAction
 import org.dashfoundation.dashsdk.tokens.TokenConfigChange
@@ -62,6 +61,7 @@ import org.dashfoundation.example.ui.components.RecipientPicker
 import org.dashfoundation.example.ui.components.RecipientSelection
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
 import java.math.BigInteger
 
@@ -992,7 +992,7 @@ internal suspend fun identityPurchaseNotice(
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
-    if (!identityPurchaseMayHaveGoneThrough(e)) throw e
+    if (!paymentMayHaveGoneThrough(e)) throw e
     TokenActionNotice(
         title = "Purchase may have gone through",
         message = "The purchase of $amountText for $totalCost credits was sent, but its result " +
@@ -1001,11 +1001,6 @@ internal suspend fun identityPurchaseNotice(
         testTag = "tokenPurchase.outcome",
     )
 }
-
-/** The typed outcomes of a broadcast that may have executed. */
-internal fun identityPurchaseMayHaveGoneThrough(error: Throwable): Boolean =
-    error is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed ||
-        error is DashSdkError.StateTransitionResultUnconfirmed
 
 /** The shielded account a purchase spends from, as on iOS. */
 private const val SHIELDED_PURCHASE_ACCOUNT = 0

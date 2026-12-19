@@ -56,6 +56,43 @@ macro_rules! keywords {
             )*
         }
 
+        impl $name {
+            /// The keywords the group declares, in the order of the grammar: those it always
+            /// holds, then each optional one it holds.
+            #[allow(dead_code)]
+            pub(crate) fn declared_keywords(&self) -> Vec<&'static str> {
+                #[allow(unused_mut)]
+                let mut keywords = vec![$($( $always_key, )*)?];
+                $(
+                    if self.$field.is_some() {
+                        keywords.push($key);
+                    }
+                )*
+                keywords
+            }
+        }
+
+        // An object of the keywords it holds, in the order declared, as `serde` writes it
+        #[cfg(any(feature = "validation", feature = "json-conversion"))]
+        impl $crate::data_contract::document_type::definition::v0::written::WrittenShape
+            for $name
+        {
+            fn written(
+                &self,
+            ) -> $crate::data_contract::document_type::definition::v0::written::Written<'_> {
+                use $crate::data_contract::document_type::definition::v0::written::Written;
+                #[allow(unused_mut)]
+                let mut entries: Vec<(&str, Written<'_>)> =
+                    vec![$($( ($always_key, Written::Of(&self.$always_field)), )*)?];
+                $(
+                    if let Some(value) = &self.$field {
+                        entries.push(($key, Written::Of(value)));
+                    }
+                )*
+                Written::Map(entries)
+            }
+        }
+
         #[cfg(test)]
         impl $crate::data_contract::document_type::definition::v0::layout::EncodingOrder
             for $name

@@ -20,9 +20,11 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 
 use dpp::identity::Purpose;
+#[cfg(any(test, feature = "shielded"))]
+use platform_wallet::PrivateDocumentSenderAuth;
 use platform_wallet::{
     private_document_create_fee, private_document_recipient_key_choices,
-    PrivateDocumentEntryCreated, PrivateDocumentRecipientKey, PrivateDocumentSenderAuth,
+    PrivateDocumentEntryCreated, PrivateDocumentRecipientKey,
 };
 
 use crate::error::*;
@@ -163,6 +165,7 @@ impl From<PrivateDocumentEntryCreated> for PrivateDocumentEntryCreatedFFI {
 
 /// The sender authentication `auth_mode` names: 0 anonymous, 1 deniable MAC.
 /// A signed entry (2, as an opened entry reports DashPay's) is not created.
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) fn sender_auth(
     auth_mode: u8,
 ) -> Result<PrivateDocumentSenderAuth, PlatformWalletFFIResult> {

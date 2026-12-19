@@ -4,10 +4,14 @@ import { PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
 import ContainerIsNotPresentError
   from '../../../../src/docker/errors/ContainerIsNotPresentError.js';
 import DockerComposeError from '../../../../src/docker/errors/DockerComposeError.js';
+import ServiceIsNotRunningError
+  from '../../../../src/docker/errors/ServiceIsNotRunningError.js';
 import providers from '../../../../src/status/providers.js';
 import determineStatus from '../../../../src/status/determineStatus.js';
 import getConfigMock from '../../../../src/test/mock/getConfigMock.js';
-import getPlatformScopeFactory from '../../../../src/status/scopes/platform.js';
+import getPlatformScopeFactory, {
+  EMERGENCY_SWITCHES_DEADLINE_MS,
+} from '../../../../src/status/scopes/platform.js';
 import { DockerStatusEnum } from '../../../../src/status/enums/dockerStatus.js';
 import { PortStateEnum } from '../../../../src/status/enums/portState.js';
 import { ServiceStatusEnum } from '../../../../src/status/enums/serviceStatus.js';
@@ -82,7 +86,7 @@ describe('getPlatformScopeFactory', () => {
       mockDockerCompose.execCommand.withArgs(config, 'drive_abci', 'drive-abci version').resolves({ exitCode: 0, out: '1.4.1' });
       mockMNOWatchProvider.returns(Promise.resolve('OPEN'));
 
-      // node_info app differs from consensus params so the expectation pins the live source
+      // node_info app differs from the latest block so the expectation pins the live source
       const mockStatus = {
         node_info: {
           protocol_version: {
@@ -99,6 +103,7 @@ describe('getPlatformScopeFactory', () => {
         },
         sync_info: {
           catching_up: false,
+          latest_app_version: '3',
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1,
           latest_block_hash: 'DEADBEEF',
@@ -113,13 +118,6 @@ describe('getPlatformScopeFactory', () => {
           app_version: 4,
           last_block_height: 90,
           last_block_app_hash: 's0CySQxgRg96DrnJ7HCsql+k/Sk4JiT3y0psCaUI3TI=',
-        },
-      };
-      const mockConsensusParams = {
-        consensus_params: {
-          version: {
-            app_version: '3',
-          },
         },
       };
 
@@ -156,6 +154,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.up,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       mockFetch
@@ -164,9 +163,7 @@ describe('getPlatformScopeFactory', () => {
         .onSecondCall()
         .returns(Promise.resolve({ json: () => Promise.resolve(mockNetInfo) }))
         .onThirdCall()
-        .resolves({ json: () => Promise.resolve(mockAbciInfo) })
-        .onCall(3)
-        .resolves({ json: () => Promise.resolve(mockConsensusParams) });
+        .resolves({ json: () => Promise.resolve(mockAbciInfo) });
       mockMNOWatchProvider.returns(Promise.resolve('OPEN'));
 
       const scope = await getPlatformScope(config);
@@ -181,11 +178,10 @@ describe('getPlatformScopeFactory', () => {
      * @param {Object} options
      * @param {string} options.nodeInfoApp - node_info.protocol_version.app (process-start snapshot)
      * @param {number} options.abciAppVersion - abci_info app_version (installed/desired)
-     * @param {Object} [options.consensusParams] - /consensus_params response body
-     * @param {Error} [options.consensusParamsError] - reject the /consensus_params request instead
+     * @param {*} [options.latestAppVersion] - /status sync_info.latest_app_version
      */
     function mockHealthyPlatform({
-      nodeInfoApp, abciAppVersion, consensusParams, consensusParamsError,
+      nodeInfoApp, abciAppVersion, latestAppVersion,
     }) {
       mockDetermineDockerStatus.returns(DockerStatusEnum.running);
       mockRpcClient.mnsync.withArgs('status').returns({ result: { IsSynced: true } });
@@ -214,6 +210,7 @@ describe('getPlatformScopeFactory', () => {
         },
         sync_info: {
           catching_up: false,
+          latest_app_version: latestAppVersion,
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1,
           latest_block_hash: 'DEADBEEF',
@@ -237,19 +234,12 @@ describe('getPlatformScopeFactory', () => {
         .resolves({ json: () => Promise.resolve(mockNetInfo) })
         .onThirdCall()
         .resolves({ json: () => Promise.resolve(mockAbciInfo) });
-
-      if (consensusParamsError) {
-        mockFetch.onCall(3).rejects(consensusParamsError);
-      } else {
-        mockFetch.onCall(3).resolves({ json: () => Promise.resolve(consensusParams) });
-      }
     }
 
-    it('should fall back to node_info app version when consensus params omit app_version', async () => {
+    it('should fall back to node_info app version when status omits latest_app_version', async () => {
       mockHealthyPlatform({
         nodeInfoApp: '3',
         abciAppVersion: 4,
-        consensusParams: { consensus_params: { block: { max_bytes: '2097152' } } },
       });
 
       const scope = await getPlatformScope(config);
@@ -258,13 +248,13 @@ describe('getPlatformScopeFactory', () => {
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(4);
     });
 
-    it('should fall back to node_info app version when consensus params app_version is not a plain integer', async () => {
+    it('should fall back to node_info app version when latest_app_version is not a plain integer', async () => {
       // '3.5' would parseInt to 3 and mask the fallback; it must be rejected
       // whole. node_info is 2 here so a leaked prefix-parse (3) fails the test.
       mockHealthyPlatform({
         nodeInfoApp: '2',
         abciAppVersion: 4,
-        consensusParams: { consensus_params: { version: { app_version: '3.5' } } },
+        latestAppVersion: '3.5',
       });
 
       const scope = await getPlatformScope(config);
@@ -273,12 +263,12 @@ describe('getPlatformScopeFactory', () => {
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(4);
     });
 
-    it('should fall back to node_info app version when consensus params app_version is not a primitive', async () => {
+    it('should fall back to node_info app version when latest_app_version is not a primitive', async () => {
       // [3] would coerce to '3' via String(); non-primitives must be rejected.
       mockHealthyPlatform({
         nodeInfoApp: '2',
         abciAppVersion: 4,
-        consensusParams: { consensus_params: { version: { app_version: [3] } } },
+        latestAppVersion: [3],
       });
 
       const scope = await getPlatformScope(config);
@@ -287,11 +277,11 @@ describe('getPlatformScopeFactory', () => {
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(4);
     });
 
-    it('should fall back to node_info app version when the consensus params request fails', async () => {
+    it('should fall back to node_info app version before the first block', async () => {
       mockHealthyPlatform({
         nodeInfoApp: '3',
         abciAppVersion: 4,
-        consensusParamsError: new Error('consensus_params endpoint unavailable'),
+        latestAppVersion: '0',
       });
 
       const scope = await getPlatformScope(config);
@@ -301,18 +291,131 @@ describe('getPlatformScopeFactory', () => {
     });
 
     it('should keep active consensus protocol distinct from newer desired version during rollout', async () => {
-      // Mid-rollout (#4135): consensus already activated 11, the installed
+      // Consensus already activated 11, the installed
       // software supports 12, and node_info still snapshots pre-upgrade 10.
       mockHealthyPlatform({
         nodeInfoApp: '10',
         abciAppVersion: 12,
-        consensusParams: { consensus_params: { version: { app_version: '11' } } },
+        latestAppVersion: '11',
       });
 
       const scope = await getPlatformScope(config);
 
+      expect(mockFetch).to.have.been.calledThrice();
       expect(scope.tenderdash.protocolVersion).to.equal(11);
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(12);
+    });
+
+    describe('emergency switches', () => {
+      const emergencySwitchesCommand = 'drive-abci emergency-switches';
+      const report = {
+        protocolVersion: 16,
+        blockHeight: 1234,
+        blockTimeMs: 1800000000000,
+        switches: [
+          {
+            emergencySwitch: 'stopTransfersToCore',
+            id: 0,
+            flippedEvonodes: 2,
+            totalEvonodes: 4,
+            pauseTiersFired: 2,
+            pausedUntilMs: 1800021600000,
+            offSinceMs: null,
+            off: false,
+            paused: true,
+          },
+        ],
+      };
+
+      beforeEach(() => {
+        mockHealthyPlatform({
+          nodeInfoApp: '16',
+          abciAppVersion: 16,
+          latestAppVersion: '16',
+        });
+      });
+
+      it('should read where every switch stands from Drive', async () => {
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .resolves({ exitCode: 0, out: `${JSON.stringify(report)}\n` });
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.emergencySwitches).to.deep.equal(report);
+      });
+
+      it('should report the switches as not available when Drive cannot tell, below protocol version 16 or on a Drive without the command', async () => {
+        // drive-abci exits non-zero when its gRPC server refuses the query, as it does below
+        // protocol version 16, and when it has no such command
+        const error = new DockerComposeError({
+          exitCode: 1,
+          out: '',
+          err: 'can\'t request the emergency switches: status: InvalidArgument',
+        });
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .rejects(error);
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.emergencySwitches).to.be.null();
+        expect(scope.drive.serviceStatus).to.equal(ServiceStatusEnum.up);
+      });
+
+      it('should report the switches as not available when Drive prints no report', async () => {
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .resolves({ exitCode: 0, out: 'not json' });
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.emergencySwitches).to.be.null();
+      });
+
+      it('should read the switches even when Drive did not answer its status check', async () => {
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', 'drive-abci status')
+          .rejects(new DockerComposeError({ exitCode: 1, out: '', err: '' }));
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .resolves({ exitCode: 0, out: JSON.stringify(report) });
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.drive.serviceStatus).to.equal(ServiceStatusEnum.error);
+        expect(scope.emergencySwitches).to.deep.equal(report);
+      });
+
+      it('should read the switches even when Core cannot be reached', async () => {
+        mockRpcClient.mnsync.withArgs('status').throws(new Error('Core is down'));
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .resolves({ exitCode: 0, out: JSON.stringify(report) });
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.coreIsSynced).to.be.null();
+        expect(scope.drive.serviceStatus).to.be.null();
+        expect(scope.emergencySwitches).to.deep.equal(report);
+      });
+
+      it('should report the switches as not available when Docker Compose does not answer in time', async function it() {
+        const clock = this.sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        // A stalled `compose ps` or `compose exec` never settles
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .returns(new Promise(() => {}));
+
+        const scopePromise = getPlatformScope(config);
+        await clock.tickAsync(EMERGENCY_SWITCHES_DEADLINE_MS);
+        const scope = await scopePromise;
+
+        expect(scope.emergencySwitches).to.be.null();
+        expect(scope.drive.serviceStatus).to.equal(ServiceStatusEnum.up);
+      });
+
+      it('should report the switches as not available when the Drive container is not running', async () => {
+        mockDockerCompose.execCommand.withArgs(config, 'drive_abci', emergencySwitchesCommand)
+          .rejects(new ServiceIsNotRunningError(config.getName(), 'drive_abci'));
+
+        const scope = await getPlatformScope(config);
+
+        expect(scope.emergencySwitches).to.be.null();
+      });
     });
 
     it('should return platform syncing when it is catching up', async () => {
@@ -345,6 +448,7 @@ describe('getPlatformScopeFactory', () => {
         },
         sync_info: {
           catching_up: true,
+          latest_app_version: '3',
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1337,
           latest_block_hash: 'DEADBEEF',
@@ -359,13 +463,6 @@ describe('getPlatformScopeFactory', () => {
           app_version: 4,
           last_block_height: 90,
           last_block_app_hash: 's0CySQxgRg96DrnJ7HCsql+k/Sk4JiT3y0psCaUI3TI=',
-        },
-      };
-      const mockConsensusParams = {
-        consensus_params: {
-          version: {
-            app_version: '3',
-          },
         },
       };
 
@@ -402,6 +499,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.up,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       mockFetch
@@ -410,9 +508,7 @@ describe('getPlatformScopeFactory', () => {
         .onSecondCall()
         .returns(Promise.resolve({ json: () => Promise.resolve(mockNetInfo) }))
         .onThirdCall()
-        .resolves({ json: () => Promise.resolve(mockAbciInfo) })
-        .onCall(3)
-        .resolves({ json: () => Promise.resolve(mockConsensusParams) });
+        .resolves({ json: () => Promise.resolve(mockAbciInfo) });
       mockMNOWatchProvider.returns(Promise.resolve('OPEN'));
 
       const scope = await getPlatformScope(config);
@@ -461,6 +557,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: null,
           version: null,
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);
@@ -516,6 +613,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.wait_for_core,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);
@@ -575,6 +673,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.up,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);
@@ -620,6 +719,7 @@ describe('getPlatformScopeFactory', () => {
         },
         sync_info: {
           catching_up: false,
+          latest_app_version: '3',
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1,
           latest_block_hash: 'DEADBEEF',
@@ -636,13 +736,6 @@ describe('getPlatformScopeFactory', () => {
           last_block_app_hash: 's0CySQxgRg96DrnJ7HCsql+k/Sk4JiT3y0psCaUI3TI=',
         },
       };
-      const mockConsensusParams = {
-        consensus_params: {
-          version: {
-            app_version: '3',
-          },
-        },
-      };
 
       mockFetch
         .onFirstCall()
@@ -650,9 +743,7 @@ describe('getPlatformScopeFactory', () => {
         .onSecondCall()
         .returns(Promise.resolve({ json: () => Promise.resolve(mockNetInfo) }))
         .onThirdCall()
-        .resolves({ json: () => Promise.resolve(mockAbciInfo) })
-        .onCall(3)
-        .resolves({ json: () => Promise.resolve(mockConsensusParams) });
+        .resolves({ json: () => Promise.resolve(mockAbciInfo) });
 
       const expectedScope = {
         platformActivation: 'Activated (at height 1337)',
@@ -687,6 +778,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.stopped,
           version: null,
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);
@@ -745,6 +837,7 @@ describe('getPlatformScopeFactory', () => {
           serviceStatus: ServiceStatusEnum.up,
           version: '1.4.1',
         },
+        emergencySwitches: null,
       };
 
       const scope = await getPlatformScope(config);

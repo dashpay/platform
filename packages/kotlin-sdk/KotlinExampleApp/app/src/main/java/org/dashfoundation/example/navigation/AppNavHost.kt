@@ -6,6 +6,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.toRoute
+import org.dashfoundation.example.ui.tokens.BatchTransactionsScreen
 import org.dashfoundation.example.ui.contracts.ContractsHomeScreen
 import org.dashfoundation.example.ui.contracts.CountDocumentsScreen
 import org.dashfoundation.example.ui.contracts.CreateDocumentScreen
@@ -106,6 +107,7 @@ import org.dashfoundation.example.ui.storage.StorageModelListScreen
 import org.dashfoundation.example.ui.storage.StorageRecordDetailScreen
 import org.dashfoundation.example.ui.scanner.QrScannerScreen
 import org.dashfoundation.example.ui.sync.SyncStatusScreen
+import org.dashfoundation.example.ui.voting.EmergencySwitchesScreen
 import org.dashfoundation.example.ui.wallet.AccountDetailScreen
 import org.dashfoundation.example.ui.wallet.CoreAddressDetailScreen
 import org.dashfoundation.example.ui.wallet.CreateWalletScreen
@@ -450,6 +452,9 @@ fun AppNavHost(
         // ── Tokens graph (hosted under the Contracts tab) ──────────────
 
         composable<TokensHome> { TokensScreen(navController) }
+        composable<BatchTransactions> { entry ->
+            BatchTransactionsScreen(entry.toRoute<BatchTransactions>(), navController)
+        }
 
         composable<TokenSearch> { TokenSearchScreen(navController) }
 
@@ -567,6 +572,8 @@ fun AppNavHost(
                 navController,
             )
         }
+
+        composable<EmergencySwitchesList> { EmergencySwitchesScreen(navController) }
 
         composable<MultipleChoiceProposalsList> { MultipleChoiceProposalsScreen(navController) }
 
