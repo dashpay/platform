@@ -213,6 +213,13 @@ impl PlatformWallet {
         // by an earlier attempt, so its refusal keeps the conservative class.
         ensure_shield_batch_fits(num_actions, self.core().sdk.version())
             .map_err(|error| funding.refused_before_funding(error))?;
+        // Nothing is funded while a Clear's host wipe is pending. The Clear generation fences the
+        // activity write the funding ends with: the broadcast and ChainLock wait below hold no
+        // admission, so a Clear may complete meanwhile.
+        coordinator
+            .ensure_host_wiped()
+            .map_err(|error| funding.refused_before_funding(error))?;
+        let funding_clear_generation = coordinator.clear_generation();
         // So is a surplus output Platform may not credit at the network's version (of a type
         // that version lacks, such as a post-quantum one before 16, or one dpp's rule refuses,
         // from 16 a P2PKH or a P2SH address), with the same class: Platform's own checks run
@@ -596,6 +603,7 @@ impl PlatformWallet {
             coordinator,
             &landed.actions,
             landed.shield_amount,
+            funding_clear_generation,
         )
         .await;
 
@@ -778,13 +786,28 @@ impl PlatformWallet {
         ))
     }
 
+    /// Record the confirmed `ShieldFromAssetLock` activity of a landed funding, best-effort.
+    ///
+    /// Written under the wallet's spend admission, and only while the wallet is still current
+    /// and bound and no Clear completed since the funding started (`funding_clear_generation`):
+    /// a removal or a Clear in between dropped the state the entry belongs to, and the host may
+    /// have deleted its rows already.
     #[cfg(feature = "shielded")]
     pub(super) async fn record_shield_from_asset_lock_activity(
         &self,
-        coordinator: &crate::wallet::shielded::NetworkShieldedCoordinator,
+        coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         actions: &[dpp::shielded::SerializedAction],
         shield_amount: Credits,
+        funding_clear_generation: u64,
     ) {
+        let Ok(_admission) = self.admit_current_generation(coordinator).await else {
+            return;
+        };
+        if coordinator.clear_generation() != funding_clear_generation
+            || self.ensure_shielded_attached().is_err()
+        {
+            return;
+        }
         use crate::wallet::shielded::activity::{
             ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
         };

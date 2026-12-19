@@ -226,6 +226,9 @@ impl PlatformWallet {
         acknowledge_possible_execution: bool,
     ) -> WalletResult<()> {
         let _shield_guard = self.shielded().funding.lock().await;
+        // A handle kept past its wallet's removal changes no record, and none changes while a
+        // Clear runs or its host wipe is pending.
+        let _admission = self.admit_current_generation(coordinator).await?;
         coordinator
             .abandon_identity_debit(
                 self.wallet_id(),

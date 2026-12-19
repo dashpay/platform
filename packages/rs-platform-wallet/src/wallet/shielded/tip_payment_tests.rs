@@ -71,7 +71,10 @@ fn output_rng(recipient: &PaymentAddress, keyed: bool) -> StdRng {
     StdRng::seed_from_u64(u64::from_le_bytes(seed) ^ u64::from(keyed))
 }
 
-fn output_to(recipient: PaymentAddress, ovk: Option<OutgoingViewingKey>) -> SerializedAction {
+pub(super) fn output_to(
+    recipient: PaymentAddress,
+    ovk: Option<OutgoingViewingKey>,
+) -> SerializedAction {
     let mut rng = output_rng(&recipient, ovk.is_some());
     let (nullifier, rho) = loop {
         let bytes = random_bytes(&mut rng);

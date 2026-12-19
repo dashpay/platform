@@ -439,7 +439,7 @@ fn ensure_ordinary_shielded_accounts(accounts: &[u32]) -> Result<(), PlatformWal
 /// lifecycle gate, so a removal of the wallet waits for the spend, and the
 /// coordinator's operation admission, so a Clear does not run under it.
 #[cfg(feature = "shielded")]
-struct ShieldedSpendAdmission<'a> {
+pub(crate) struct ShieldedSpendAdmission<'a> {
     _lifecycle: RwLockReadGuard<'a, ()>,
     _operation: RwLockReadGuard<'a, ()>,
 }
@@ -1154,7 +1154,7 @@ impl PlatformWallet {
     }
 
     #[cfg(feature = "shielded")]
-    async fn admit_current_generation<'a>(
+    pub(crate) async fn admit_current_generation<'a>(
         &'a self,
         coordinator: &'a Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<ShieldedSpendAdmission<'a>> {

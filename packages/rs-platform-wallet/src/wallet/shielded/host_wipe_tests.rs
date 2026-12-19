@@ -1,7 +1,8 @@
 //! The host half of a shielded Clear: the wipe of the host's shielded rows
 //! that Clear runs under its exclusive admission, the durable mark that
-//! refuses shielded work until that wipe succeeded, and the identity accounts
-//! kept through it.
+//! refuses shielded work until that wipe succeeded, the identity accounts
+//! kept through it, and the writes a funding or a kept handle may no longer
+//! make once a Clear or a removal went past them.
 
 use crate::test_support::{prelude::*, NoopTestEventHandler as NoopEventHandler};
 use std::sync::{
@@ -10,8 +11,8 @@ use std::sync::{
 };
 
 use super::{
-    keys::OrchardKeySet, shielded_identity_account_index,
-    store::ShieldedStore, NetworkShieldedCoordinator, SubwalletId,
+    activity::compute_activity_id, keys::OrchardKeySet, shielded_identity_account_index,
+    store::ShieldedStore, tip_payment_tests::output_to, NetworkShieldedCoordinator, SubwalletId,
 };
 
 const SEED: [u8; 64] = [0x42; 64];
@@ -346,6 +347,87 @@ async fn should_bind_an_identity_account_again_after_a_clear_wiped_its_row() {
         host.viewing_key_accounts(),
         BTreeSet::from([0, identity_account]),
         "the identity account's row is written again"
+    );
+}
+
+/// The activity of a funding whose broadcast a Clear followed is not
+/// written, to the store or the host, once the wallet is bound again; one
+/// that started after the Clear is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn should_record_no_funding_activity_after_a_clear_that_followed_its_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = WipingHost::new();
+    let (manager, wallet, coordinator) = configured(&host, &dir).await;
+    wallet
+        .bind_shielded(&SEED, &[0], &coordinator)
+        .await
+        .unwrap();
+    let id = SubwalletId::new(wallet.wallet_id(), 0);
+    let keys = OrchardKeySet::from_seed(&SEED, Network::Testnet, 0).unwrap();
+    let actions = [output_to(keys.default_address, None)];
+    let funding_generation = coordinator.clear_generation();
+
+    manager.clear_shielded().await.unwrap();
+    wallet
+        .bind_shielded(&SEED, &[0], &coordinator)
+        .await
+        .unwrap();
+    wallet
+        .record_shield_from_asset_lock_activity(&coordinator, &actions, 1_000, funding_generation)
+        .await;
+
+    let store = coordinator.store().read().await;
+    assert!(store.get_activity_ids(id).unwrap().is_empty());
+    drop(store);
+    assert_eq!(host.activity_rows.load(Ordering::SeqCst), 0);
+
+    wallet
+        .record_shield_from_asset_lock_activity(
+            &coordinator,
+            &actions,
+            1_000,
+            coordinator.clear_generation(),
+        )
+        .await;
+    assert_eq!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .get_activity_ids(id)
+            .unwrap(),
+        BTreeSet::from([compute_activity_id(&[actions[0].cmx])])
+    );
+    assert_eq!(host.activity_rows.load(Ordering::SeqCst), 1);
+}
+
+/// A handle kept past its wallet's removal records no funding activity and
+/// abandons no identity debit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn should_refuse_shielded_writes_from_a_handle_kept_past_its_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = WipingHost::new();
+    let (manager, wallet, coordinator) = configured(&host, &dir).await;
+    wallet
+        .bind_shielded(&SEED, &[0], &coordinator)
+        .await
+        .unwrap();
+    let keys = OrchardKeySet::from_seed(&SEED, Network::Testnet, 0).unwrap();
+    let actions = [output_to(keys.default_address, None)];
+    let funding_generation = coordinator.clear_generation();
+
+    manager.remove_wallet(&wallet.wallet_id()).await.unwrap();
+
+    wallet
+        .record_shield_from_asset_lock_activity(&coordinator, &actions, 1_000, funding_generation)
+        .await;
+    assert_eq!(host.activity_rows.load(Ordering::SeqCst), 0);
+    let refused = wallet
+        .abandon_shielded_identity_debit(&coordinator, 0, [0x33; 32], true)
+        .await;
+    assert_matches!(
+        refused,
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_))
     );
 }
 
