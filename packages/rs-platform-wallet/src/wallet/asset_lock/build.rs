@@ -1,6 +1,7 @@
 //! Asset lock transaction building.
 
 use crate::broadcaster::TransactionBroadcaster;
+use dash_sdk::Sdk;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,11 +33,15 @@ use crate::changeset::{
 use crate::error::PlatformWalletError;
 use crate::wallet::core::{InBroadcastPin, WalletGeneration, CORE_FEE_RATE_DUFFS_PER_KB};
 use crate::wallet::persister::NotDurable;
+use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::PlatformWallet;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
 use super::funding_account::funding_account_type;
 use super::manager::AssetLockManager;
+use super::orchestration::verified_network_version;
+use super::shielded_fee::{drain_lock_floor, shield_from_asset_lock_num_actions};
 use super::top_up_floor::min_top_up_duffs;
 use super::tracked::{AssetLockStatus, TrackedAssetLock};
 use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationState};
@@ -275,13 +280,52 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// ([`Self::broadcast_funded_asset_lock_tracked`]) takes the fenced form instead and
     /// carries the pin through to its own broadcast.
     ///
-    /// The drain floor of [`AssetLockBuildAmount::DrainAll`] is judged on the
-    /// built transaction by that pipeline and is not run here. A fee ceiling
-    /// is not either, so [`AssetLockBuildAmount::ExactWithFeeCeiling`] is
-    /// refused with [`PlatformWalletError::InvalidParameter`] before anything
-    /// is selected or reserved: this form returns no fee to judge it by.
+    /// The drain floor of [`AssetLockBuildAmount::DrainAll`] and a fee ceiling
+    /// are judged on the built transaction only by that pipeline, so both
+    /// [`AssetLockBuildAmount::DrainAll`] and
+    /// [`AssetLockBuildAmount::ExactWithFeeCeiling`] are refused with
+    /// [`PlatformWalletError::InvalidParameter`] before anything is selected or
+    /// reserved. Drain through [`Self::create_funded_asset_lock_proof_with_sources`]
+    /// or [`Self::create_funded_asset_lock_proof_with_funding`].
     #[allow(clippy::type_complexity)]
     pub async fn build_asset_lock_transaction_with_funding<S: ExtendedPubKeySigner>(
+        &self,
+        amount: AssetLockBuildAmount,
+        funding_sources: &[AccountTypePreference],
+        source_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        signer: &S,
+    ) -> Result<
+        (
+            Transaction,
+            DerivationPath,
+            Option<key_wallet::ReservationToken>,
+            Vec<AccountType>,
+        ),
+        PlatformWalletError,
+    > {
+        if let AssetLockBuildAmount::DrainAll { .. } = amount {
+            return Err(PlatformWalletError::InvalidParameter(
+                "a drain is held to its redemption floor only by the funded asset-lock pipeline; \
+                 use create_funded_asset_lock_proof_with_sources or \
+                 create_funded_asset_lock_proof_with_funding"
+                    .to_string(),
+            ));
+        }
+        self.build_unsent_asset_lock_transaction(
+            amount,
+            funding_sources,
+            source_index,
+            funding_type,
+            identity_index,
+            signer,
+        )
+        .await
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(crate) async fn build_unsent_asset_lock_transaction<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
         funding_sources: &[AccountTypePreference],
@@ -902,11 +946,34 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
-    /// Whole-balance drain form of [`Self::create_funded_asset_lock_proof`]: the caller names the
-    /// ONE account to drain (`AssetLockFundingAccount`), which is how the CoinJoin → shielded path
-    /// funds a lock directly from mixed coins. A drain has no change output, so the question a
-    /// pooled source list answers — which account supplies change — does not arise, and CoinJoin
-    /// must not be pooled with transparent sources anyway.
+    /// Whole-balance drain form of [`Self::create_funded_asset_lock_proof`]:
+    /// the caller names the ONE account to drain (`AssetLockFundingAccount`),
+    /// which is how the CoinJoin → shielded path funds a lock directly from
+    /// mixed coins. A drain has no change output, so the question a pooled
+    /// source list answers — which account supplies change — does not arise,
+    /// and CoinJoin must not be pooled with transparent sources anyway.
+    ///
+    /// [`AssetLockBuildAmount::DrainAll`] requires a positive
+    /// `minimum_lock_duffs` floor (`Some(floor)` with `floor > 0`); `None` or
+    /// `Some(0)` is refused with [`PlatformWalletError::InvalidParameter`]
+    /// before touching wallet state. `DrainAll` is also refused with
+    /// [`PlatformWalletError::InvalidParameter`] for
+    /// [`AssetLockFundingType::IdentityRegistration`] and
+    /// [`AssetLockFundingType::IdentityInvitation`] because their required
+    /// balance depends on the registration's key count. For single-recipient
+    /// shielded (two-action bundle), single-output Platform-address, and
+    /// identity top-up drains, the pre-broadcast floor is raised to at least
+    /// the versioned DPP minimum needed to redeem that transition so small
+    /// drains cannot burn Core coins into an unredeemable lock. Callers
+    /// planning a larger redemption (more Platform-address outputs or shielded
+    /// actions) must pass a `minimum_lock_duffs` that covers it.
+    /// [`AssetLockFundingType::IdentityTopUpNotBound`] is refused here because
+    /// these entry points cannot name the identity the lock pays.
+    /// Shielded and Platform-address floors are priced under the network's
+    /// verified protocol version, and a shielded drain whose SDK and network fee
+    /// schedules differ is refused with
+    /// [`PlatformWalletError::ShieldedProtocolVersionMismatch`], both before any
+    /// input is reserved.
     pub async fn create_funded_asset_lock_proof_with_funding<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
@@ -915,6 +982,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         self.create_funded_asset_lock_proof_with_funding_observed(
             amount,
             funding_account,
@@ -928,6 +998,89 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
+    /// Source-list form of [`Self::create_funded_asset_lock_proof`]: pools
+    /// `funding_sources` at `source_index` with the amount semantics of
+    /// `amount` (exact or whole-balance [`AssetLockBuildAmount::DrainAll`]),
+    /// running the same build → track → broadcast → proof pipeline.
+    ///
+    /// Pass [`ASSET_LOCK_FUNDING_SOURCES`] with
+    /// [`AssetLockBuildAmount::DrainAll`] to drain BIP44, BIP32 and every
+    /// DashPay receiving account into one asset lock with no change output.
+    ///
+    /// * [`AssetLockBuildAmount::DrainAll`] requires a positive
+    ///   `minimum_lock_duffs` floor (`Some(floor)` with `floor > 0`); `None` or
+    ///   `Some(0)` is refused with [`PlatformWalletError::InvalidParameter`]
+    ///   before touching wallet state. `DrainAll` is also refused with
+    ///   [`PlatformWalletError::InvalidParameter`] for
+    ///   [`AssetLockFundingType::IdentityRegistration`] and
+    ///   [`AssetLockFundingType::IdentityInvitation`] because their required
+    ///   balance depends on the registration's key count. For single-recipient
+    ///   shielded (two-action bundle), single-output Platform-address, and
+    ///   identity top-up drains, the pre-broadcast floor is raised to at least
+    ///   the versioned DPP minimum needed to redeem that transition so small
+    ///   drains cannot burn Core coins into an unredeemable lock. Callers
+    ///   planning a larger redemption (more Platform-address outputs or
+    ///   shielded actions) must pass a `minimum_lock_duffs` that covers it.
+    ///   [`AssetLockFundingType::IdentityTopUpNotBound`] is refused here because
+    ///   these entry points cannot name the identity the lock pays.
+    ///   Shielded and Platform-address floors are priced under the network's
+    ///   verified protocol version, and a shielded drain whose SDK and network fee
+    ///   schedules differ is refused with
+    ///   [`PlatformWalletError::ShieldedProtocolVersionMismatch`], both before any
+    ///   input is reserved.
+    /// * An empty `funding_sources` slice does **not** select zero sources:
+    ///   key-wallet substitutes [`AccountTypePreference::DEFAULT`] (BIP44 and
+    ///   BIP32 at `source_index`, without DashPay or CoinJoin), so `DrainAll`
+    ///   with an empty slice drains those default accounts.
+    /// * For exact forms (`Exact`, `ExactWithFeeCeiling`), the first source
+    ///   supplies the change address (see
+    ///   [`Self::build_asset_lock_transaction_with_funding`]).
+    /// * `DrainAll` consumes the final (spendable, unreserved) inputs of the
+    ///   selected sources, not necessarily every coin those accounts hold.
+    /// * CoinJoin funding remains drain-only and unpooled (enforced by
+    ///   key-wallet's builder).
+    /// * Like [`Self::create_funded_asset_lock_proof`] and
+    ///   [`Self::create_funded_asset_lock_proof_with_funding`], this is a
+    ///   low-level `AssetLockManager` entry point: it passes no operation
+    ///   context, shielded recipient, or pre-dispatch outpoint observer, so
+    ///   the tracked lock row is persisted best-effort and the outpoint is
+    ///   returned only after proof resolution. A host-side intent journal
+    ///   therefore does not hold the lock outpoint if the process exits
+    ///   between broadcast and return, and recovery must reconcile from
+    ///   tracked wallet state or a chain rescan. For shielded drains with
+    ///   durable operation-ID tracking and recipient binding, use
+    ///   `AssetLockFunding::DrainWalletBalance` (shielded-only, and requires a
+    ///   persister advertising
+    ///   [`PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS`], which
+    ///   `SqlitePersister` does not advertise).
+    pub async fn create_funded_asset_lock_proof_with_sources<S: ExtendedPubKeySigner>(
+        &self,
+        amount: AssetLockBuildAmount,
+        funding_sources: &[AccountTypePreference],
+        source_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        signer: &S,
+    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+        let amount = resolve_public_drain_amount(amount, funding_type, &self.sdk)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        self.create_funded_asset_lock_proof_pooled(
+            amount,
+            funding_sources,
+            source_index,
+            funding_type,
+            identity_index,
+            None,
+            signer,
+            None,
+            |_| {},
+        )
+        .await
+    }
+
+    /// [`Self::create_funded_asset_lock_proof_with_funding`] that reports the
+    /// built lock's outpoint to `on_built` (see [`AssetLockBuiltObserver`]).
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn create_funded_asset_lock_proof_with_funding_observed<
         S: ExtendedPubKeySigner,
@@ -2121,6 +2274,64 @@ fn recorded_recipients(
 fn asset_lock_child_index(index: u32, name: &str) -> Result<ChildIndex, PlatformWalletError> {
     ChildIndex::new(index).map_err(|e| {
         PlatformWalletError::AssetLockTransaction(format!("Invalid {name} {index}: {e}"))
+    })
+}
+
+/// A public `DrainAll` floor is priced under the network's verified protocol version, not the
+/// SDK's own, so a pinned or lagging SDK cannot lock coins below the active redemption minimum.
+async fn resolve_public_drain_amount(
+    amount: AssetLockBuildAmount,
+    funding_type: AssetLockFundingType,
+    sdk: &Sdk,
+) -> Result<AssetLockBuildAmount, PlatformWalletError> {
+    let AssetLockBuildAmount::DrainAll { minimum_lock_duffs } = amount else {
+        return Ok(amount);
+    };
+    let Some(caller_floor) = minimum_lock_duffs.filter(|&floor| floor > 0) else {
+        return Err(PlatformWalletError::InvalidParameter(
+            "DrainAll requires a positive minimum_lock_duffs floor".to_string(),
+        ));
+    };
+    let effective_floor = match funding_type {
+        AssetLockFundingType::AssetLockShieldedAddressTopUp => {
+            let network_version =
+                verified_network_version(|| sdk.network_protocol_version_now()).await?;
+            let sdk_version = sdk.version();
+            let num_actions = shield_from_asset_lock_num_actions(0);
+            let lock_fee = PlatformWallet::lock_floor_fee(num_actions, None, network_version)?;
+            if sdk_version.protocol_version != network_version.protocol_version
+                && (sdk_version.dpp.methods.archive_fee.is_some()
+                    || network_version.dpp.methods.archive_fee.is_some()
+                    || PlatformWallet::lock_floor_fee(num_actions, None, sdk_version)? != lock_fee)
+            {
+                return Err(PlatformWalletError::ShieldedProtocolVersionMismatch {
+                    sdk_version: sdk_version.protocol_version,
+                    network_version: network_version.protocol_version,
+                });
+            }
+            drain_lock_floor(Some(caller_floor), lock_fee)
+        }
+        AssetLockFundingType::AssetLockAddressTopUp => {
+            let network_version =
+                verified_network_version(|| sdk.network_protocol_version_now()).await?;
+            caller_floor
+                .max(minimum_address_funding_asset_lock_duffs(1, network_version))
+                .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()))
+        }
+        AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound => {
+            caller_floor.max(min_top_up_duffs()?)
+        }
+        AssetLockFundingType::IdentityRegistration | AssetLockFundingType::IdentityInvitation => {
+            return Err(PlatformWalletError::InvalidParameter(
+                "DrainAll is not supported for identity registration or invitation locks because \
+                 the required balance depends on the registration's key count; use key-aware \
+                 identity funding or pass an Exact amount"
+                    .to_string(),
+            ));
+        }
+    };
+    Ok(AssetLockBuildAmount::DrainAll {
+        minimum_lock_duffs: Some(effective_floor),
     })
 }
 
