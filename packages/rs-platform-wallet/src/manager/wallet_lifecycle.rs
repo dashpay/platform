@@ -1,5 +1,6 @@
 //! Wallet creation, registration, and removal on [`PlatformWalletManager`].
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -83,7 +84,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         network: Network,
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
+    ) -> WalletResult<Arc<PlatformWallet>> {
         // Built from the seed, not with `Wallet::from_mnemonic`: key-wallet's
         // mnemonic wallet always derives without a passphrase. Both read the
         // same root key off the same seed, so `""` keeps its id and accounts.
@@ -114,7 +115,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         seed_bytes: &[u8; 64],
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
+    ) -> WalletResult<Arc<PlatformWallet>> {
         let seed = zeroize::Zeroizing::new(*seed_bytes);
         let wallet = Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
             PlatformWalletError::WalletCreation(format!(
@@ -130,7 +131,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self,
         mut wallet: Wallet,
         birth_height_override: Option<u32>,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
+    ) -> WalletResult<Arc<PlatformWallet>> {
         let birth_height: u32 = match birth_height_override {
             Some(h) => h,
             None => {
@@ -261,19 +262,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(|root| Wallet::compute_wallet_id_from_root_extended_pub_key(&root, None))
             .unwrap_or(wallet.wallet_id);
 
-        let mut platform_info = PlatformWalletInfo {
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            core_wallet: wallet_info,
-            generation: Arc::clone(&generation),
-            identity_manager: crate::wallet::identity::IdentityManager::new(),
-            tracked_asset_locks: std::collections::BTreeMap::new(),
-            dpns_name_states: std::collections::BTreeMap::new(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-            tracked_collaterals: Default::default(),
-            funding_issuance_floors: Default::default(),
-        };
+        let mut platform_info = PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation));
         let registration_locks = platform_info.lock_known_masternode_collaterals(
             &self.tracked_masternodes_service().known_collaterals(),
         );
@@ -507,23 +496,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return Err(PlatformWalletError::from_store_failure(&*self.persister, e));
         }
 
-        // Build the PlatformWallet handle.
-        let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(Arc::clone(
-            &self.spv_manager,
-        )));
-
-        let persister_dyn: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
-        let platform_wallet = PlatformWallet::new(
-            Arc::clone(&self.sdk),
-            wallet_id,
-            Arc::clone(&self.wallet_manager),
-            generation,
-            Arc::clone(&self.lock_notify),
-            persister_dyn,
-            broadcaster,
-            Arc::clone(&self.sync_fault),
-            Arc::clone(&self.durable_cursors),
-        );
+        let platform_wallet = self.wallet_session(wallet_id, generation);
 
         platform_wallet
             .platform()
@@ -586,15 +559,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Remove a wallet from the manager.
-    ///
-    /// Runs under the removed generation's lifecycle gate — see
-    /// [`remove_wallet_with_teardown`](Self::remove_wallet_with_teardown), of
-    /// which this is the no-extra-teardown case, also for what dropping the
-    /// future part way leaves behind.
-    pub async fn remove_wallet(
-        &self,
-        wallet_id: &WalletId,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
+    pub async fn remove_wallet(&self, wallet_id: &WalletId) -> WalletResult<Arc<PlatformWallet>> {
         self.remove_wallet_with_teardown(wallet_id, |_| {}).await
     }
 
@@ -622,7 +587,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self,
         wallet_id: &WalletId,
         tear_down: F,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError>
+    ) -> WalletResult<Arc<PlatformWallet>>
     where
         F: FnOnce(&Arc<PlatformWallet>),
     {
@@ -797,18 +762,18 @@ mod scoped_wallet_id_tests {
          abandon abandon abandon abandon abandon about";
 
     fn wallet_id_for(network: Network) -> [u8; 32] {
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
         let wallet =
             Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default)
-                .expect("wallet construction");
+                .unwrap();
         wallet.wallet_id
     }
 
     fn wallet_group_id_for(network: Network) -> [u8; 32] {
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
         let wallet =
             Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default)
-                .expect("wallet construction");
+                .unwrap();
         wallet
             .root_extended_pub_key_cow()
             .map(|root| Wallet::compute_wallet_id_from_root_extended_pub_key(&root, None))
@@ -857,18 +822,11 @@ mod scoped_wallet_id_tests {
         let g_dev = wallet_group_id_for(Network::Devnet);
         let g_reg = wallet_group_id_for(Network::Regtest);
 
-        // Same seed → identical group id across every network.
-        assert_eq!(g_main, g_test, "group id must not depend on network");
-        assert_eq!(g_main, g_dev, "group id must not depend on network");
-        assert_eq!(g_main, g_reg, "group id must not depend on network");
+        assert_eq!(g_main, g_test);
+        assert_eq!(g_main, g_dev);
+        assert_eq!(g_main, g_reg);
 
-        // …but the group id is NOT the scoped id (else grouping siblings
-        // by it would degenerate to the per-network id and miss them).
-        assert_ne!(
-            g_main,
-            wallet_id_for(Network::Mainnet),
-            "group id must differ from the network-scoped id"
-        );
+        assert_ne!(g_main, wallet_id_for(Network::Mainnet));
     }
 }
 

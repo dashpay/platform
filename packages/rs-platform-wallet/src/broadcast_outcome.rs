@@ -130,6 +130,7 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     })
     .await
 }
+
 /// Track the admitting node while checking the creation fee schedule before each attempt.
 #[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn broadcast_tracking_endpoint<E>(
@@ -153,6 +154,7 @@ pub(crate) async fn broadcast_tracking_endpoint<E>(
     })
     .await
 }
+
 #[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn track_endpoint<E, F, Fut>(
     sdk: &dash_sdk::Sdk,
@@ -208,6 +210,7 @@ where
     };
     Ok((delivery, endpoint))
 }
+
 #[cfg(test)]
 pub(crate) async fn track_delivery<F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
@@ -285,6 +288,7 @@ where
         )),
     })
 }
+
 #[cfg(any(test, feature = "shielded"))]
 pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> bool {
     match result {
@@ -371,7 +375,7 @@ pub(crate) mod test_sdks {
         builder(addresses)
             .with_version(PlatformVersion::latest())
             .build()
-            .expect("a network SDK")
+            .unwrap()
     }
 
     fn builder(addresses: AddressList) -> dash_sdk::SdkBuilder {
@@ -388,7 +392,7 @@ pub(crate) mod test_sdks {
         sdk((0..nodes)
             .map(|n| {
                 dash_sdk::sdk::Address::from_str(&format!("http://127.0.0.1:{}", 20_001 + n))
-                    .expect("an address")
+                    .unwrap()
             })
             .collect::<AddressList>())
     }
@@ -406,17 +410,17 @@ pub(crate) mod test_sdks {
 
     pub(crate) fn cold_sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
         let (addresses, port) = refusing_port();
-        (builder(addresses).build().expect("a network SDK"), port)
+        (builder(addresses).build().unwrap(), port)
     }
 
     fn refusing_port() -> (AddressList, RefusingPort) {
-        let bound = tokio::net::TcpSocket::new_v4().expect("a socket");
+        let bound = tokio::net::TcpSocket::new_v4().unwrap();
         bound
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("a loopback port");
-        let address = bound.local_addr().expect("its address");
+            .unwrap();
+        let address = bound.local_addr().unwrap();
         (
-            AddressList::from_str(&format!("http://{address}")).expect("an address"),
+            AddressList::from_str(&format!("http://{address}")).unwrap(),
             RefusingPort { _bound: bound },
         )
     }
