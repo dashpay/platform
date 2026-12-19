@@ -635,8 +635,8 @@ final class DashModelMigrationTests: XCTestCase {
         }
     }
 
-    /// V7 adds one optional contact-request column and the post-quantum
-    /// Platform address table to the published V6.
+    /// V7 adds one optional contact-request column, one optional asset-lock
+    /// column and the post-quantum Platform address table to the published V6.
     func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
         let v6 = Schema(versionedSchema: DashSchemaV6.self)
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
@@ -650,6 +650,12 @@ final class DashModelMigrationTests: XCTestCase {
             Set(added.attributesByName.keys).symmetricDifference(published.attributesByName.keys),
             ["externalAccountReference"])
         XCTAssertEqual(added.attributesByName["externalAccountReference"]?.isOptional, true)
+        let publishedLock = try XCTUnwrap(v6.entities.first { $0.name == "PersistentAssetLock" })
+        let addedLock = try XCTUnwrap(v7.entities.first { $0.name == "PersistentAssetLock" })
+        XCTAssertEqual(
+            Set(addedLock.attributesByName.keys).symmetricDifference(publishedLock.attributesByName.keys),
+            ["identityRecipient"])
+        XCTAssertEqual(addedLock.attributesByName["identityRecipient"]?.isOptional, true)
     }
 
     /// V5 adds the payment-address, locked-outpoint and private-contact
