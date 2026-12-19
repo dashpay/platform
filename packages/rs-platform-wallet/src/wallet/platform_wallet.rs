@@ -21,7 +21,8 @@ use super::asset_lock::manager::AssetLockManager;
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs,
+    identity_create_size_for_inputs, identity_funding_counted_archive_for_inputs,
+    identity_funding_fee_for_inputs, identity_funding_fee_for_selection,
     refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
     top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
@@ -1000,6 +1001,10 @@ impl PlatformWallet {
                     user_fee_increase,
                     network_version,
                 )?;
+                let counted_archive = identity_funding_counted_archive_for_inputs(
+                    identity.public_keys().values(),
+                    network_version,
+                )?;
                 let create_size = identity_create_size_for_inputs(
                     identity.public_keys().values(),
                     output,
@@ -1015,12 +1020,17 @@ impl PlatformWallet {
                         account_index,
                         total,
                         &excluded,
-                        |_, _| {
-                            Ok(|inputs: &Vec<(PlatformAddress, Credits)>| {
-                                fee_for_inputs(inputs.len())
-                            })
+                        |candidates, p2pqkh_key_types| {
+                            identity_funding_fee_for_selection(
+                                fee_for_inputs,
+                                &counted_archive,
+                                &create_size,
+                                candidates,
+                                p2pqkh_key_types,
+                                network_version,
+                            )
                         },
-                        create_size,
+                        &create_size,
                         input_address_signer,
                     )
                     .await
