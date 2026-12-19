@@ -121,7 +121,7 @@ class CallsTest {
         assertEquals(emptyList<String>(), reports)
     }
 
-        /** A call made after teardown never starts, and still rejects, once. */
+    /** A call made after teardown never starts, and still rejects, once. */
     @Test
     fun shouldRejectACallMadeAfterTeardown() {
         val target = RecordingTarget()
