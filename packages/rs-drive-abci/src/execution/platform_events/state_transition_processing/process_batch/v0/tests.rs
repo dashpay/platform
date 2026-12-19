@@ -1139,17 +1139,13 @@ async fn should_apply_the_fee_increase_once_to_each_batch_total() {
     assert_eq!(prices[1], (prices[0].0 * 2, prices[0].1 * 2));
 }
 
-#[tokio::test]
-async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
-    let f = Fixture::new();
-    let v = version();
-    let block = BlockInfo::default();
-    let fixed = multiple_choice_proposal_processing_fee(&v);
-    assert!(fixed > 0);
-    let sponsor = f.recipient;
-    // Isolate the reservation from storage estimates with a known metered cost per item.
-    let metered = 100;
-    let item = |balance, additional_fixed_fee_cost| ExecutionEvent::Paid {
+fn sponsored_item(
+    f: &Fixture,
+    balance: u64,
+    metered: u64,
+    additional_fixed_fee_cost: Option<u64>,
+) -> ExecutionEvent<'static> {
+    ExecutionEvent::Paid {
         archive_fee: 0,
         identity: PartialIdentity {
             id: f.owner,
@@ -1168,12 +1164,115 @@ async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
         user_fee_increase: 0,
         signing_key_limits: None,
         gas_sponsor: Some(ResolvedGasSponsor {
-            identity_id: sponsor,
+            identity_id: f.recipient,
             balance,
             strict: true,
         }),
         action_fees: vec![],
+    }
+}
+
+#[tokio::test]
+async fn should_charge_shared_overhead_to_a_sole_sponsor_only_when_fully_covered() {
+    let f = Fixture::new();
+    let v = version();
+    let block = BlockInfo::default();
+    let StateTransition::Batch(mut batch) =
+        f.pair(f.transfer(1, 2).await, f.transfer(1, 3).await).await
+    else {
+        panic!()
     };
+    let bytes = ArchiveBytes::legacy(200);
+    let processing = 300;
+    let archive = archive_fee(bytes, &v).unwrap();
+    assert!(archive > 0);
+    let overhead = processing + archive;
+    let metered = 100;
+    for (shortfall, increase) in [(0, 0), (1, 0), (0, 100)] {
+        let BatchTransition::V1(inner) = &mut batch else {
+            panic!()
+        };
+        inner.user_fee_increase = increase;
+        let bid = if increase == 0 {
+            0
+        } else {
+            2 * metered + processing
+        };
+        let opening = 2 * metered + overhead - shortfall;
+        let tx = f.platform.drive.grove.start_transaction();
+        let mut trial = Trial {
+            tx: &tx,
+            drive: &f.platform.drive,
+            proposer: false,
+            witness_budget_exceeded: false,
+            owner: f.owner,
+            paid_limit: v.system_limits.max_paid_rewinds_per_block.unwrap(),
+            rewinds: &mut BatchRewinds::default(),
+            inner: false,
+            clean: true,
+        };
+        let mut context =
+            StateTransitionExecutionContext::default_for_platform_version(&v).unwrap();
+        context.set_archive_bytes(bytes);
+        context.add_operation(ValidationOperation::PrecalculatedOperation(
+            FeeResult::new_from_processing_fee(processing),
+        ));
+        let first = sponsored_item(&f, opening, metered, None);
+        let ExecutionEvent::Paid { identity, .. } = &first else {
+            panic!()
+        };
+        let mut settlement = Settlement::new(
+            [(f.recipient, opening)].into(),
+            &batch,
+            TransitionForm::Legacy,
+            identity,
+            &block.epoch,
+            context,
+            trial.drive,
+            Some(trial.tx),
+            &block,
+            &v,
+        )
+        .unwrap();
+        for event in [first, sponsored_item(&f, opening - metered, metered, None)] {
+            assert_eq!(
+                settlement
+                    .apply(&f.platform, event, &mut trial, &block, &v)
+                    .unwrap(),
+                None
+            );
+        }
+        let Outcome::SuccessfulExecution { fee_result, .. } =
+            settlement.success(&f.platform, &trial, &block, &v).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(fee_result.archive_fee, archive);
+        assert_eq!(fee_result.processing_fee, 2 * metered + processing + bid);
+        let signer_cost = if shortfall == 0 { bid } else { overhead + bid };
+        assert_eq!(f.balance(&tx) as u64, 100_000_000_000 - signer_cost);
+        assert_eq!(
+            f.platform
+                .drive
+                .fetch_identity_balance(f.recipient.to_buffer(), Some(&tx), &v)
+                .unwrap(),
+            Some(100_000_000_000 - (2 * metered + overhead + bid - signer_cost))
+        );
+        trial.finish().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn should_reserve_the_flat_proposal_fee_once_for_two_sponsored_items() {
+    let f = Fixture::new();
+    let v = version();
+    let block = BlockInfo::default();
+    let fixed = multiple_choice_proposal_processing_fee(&v);
+    assert!(fixed > 0);
+    let sponsor = f.recipient;
+    // Isolate the reservation from storage estimates with a known metered cost per item.
+    let metered = 100;
+    let item = |balance, fixed| sponsored_item(&f, balance, metered, fixed);
     let StateTransition::Batch(mut batch) =
         f.pair(f.transfer(1, 2).await, f.transfer(1, 3).await).await
     else {
