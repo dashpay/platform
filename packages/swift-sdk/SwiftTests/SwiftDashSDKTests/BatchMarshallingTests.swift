@@ -609,34 +609,42 @@ final class BatchMarshallingTests: XCTestCase {
     }
 
     func testShouldKeepTheStoredRecordBesideAFailedResolution() throws {
-        let envelope = Self.envelope(error: "null", intent: Self.intentJSON(state: Self.unresolved, wallet: true))
-        // The class describes the resolution, never the batch an earlier call
-        // signed: not even a not-sent class reads the record as never sent.
-        let deliveries = [
-            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
-            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT,
-            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN,
-        ]
-        for delivery in deliveries {
+        func failure(_ state: String, _ delivery: PlatformWalletFFIPaymentDelivery) throws -> BatchError {
+            let envelope = Self.envelope(error: "null", intent: Self.intentJSON(state: state, wallet: true))
             var thrown: Error?
             XCTAssertThrowsError(try BatchIntent.resolved(
                 Self.walletResult(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION, delivery),
                 recordJSON: nil,
                 errorJSON: envelope)) { thrown = $0 }
-            let error = try XCTUnwrap(thrown as? BatchError)
-            guard case .unresolvedAfterSigning(_, let intent) = error else {
-                XCTFail("expected the stored record to stay unresolved under \(delivery), got \(error)")
-                continue
-            }
-            XCTAssertEqual(intent.intentId, Self.id(2))
-            XCTAssertEqual(intent.wallet?.firstContract, Self.id(3))
-            XCTAssertFalse(intent.neverSent)
-            XCTAssertTrue(error.mayStillExecute)
-            XCTAssertEqual(error.intent, intent)
+            return try XCTUnwrap(thrown as? BatchError)
         }
+
+        // Rust classes every failed resolution as possibly sent; the stored
+        // record stays beside the wallet's typed error.
+        let error = try failure(Self.unresolved, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT)
+        guard case .resolutionFailed(.pendingBatchResolution(_, let payment), let intent?) = error else {
+            return XCTFail("expected a failed resolution with its record, got \(error)")
+        }
+        XCTAssertEqual(payment, PlatformPaymentClass(delivery: .maybeSent, isRetryable: false))
+        XCTAssertEqual(intent.intentId, Self.id(2))
+        XCTAssertEqual(intent.state, .unresolved)
+        XCTAssertEqual(intent.wallet?.firstContract, Self.id(3))
+        XCTAssertFalse(intent.neverSent)
+        XCTAssertEqual(error.intent, intent)
+        XCTAssertTrue(error.mayStillExecute)
+        XCTAssertTrue(error.localizedDescription.contains("do not sign its items again"))
+
+        // Rust's class decides over a record whose state looks settled.
+        let settled = try failure(Self.firstNonceConsumedState, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT)
+        XCTAssertEqual(settled.intent?.state, .firstNonceConsumed)
+        XCTAssertFalse(settled.intent?.mayStillExecute ?? true)
+        XCTAssertTrue(settled.mayStillExecute, "a failed resolution Rust classes as maybe sent may still execute")
+
+        // An unclassified failure is read as possibly sent too.
+        XCTAssertTrue(try failure(Self.unresolved, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN).mayStillExecute)
     }
 
-    func testShouldNeverReadAResolutionWithoutItsRecordAsNotSent() {
+    func testShouldReadAFailedResolutionByRustsClass() {
         func storeUnavailable(_ e: PlatformWalletError) -> Bool { if case .pendingBatchStoreUnavailable = e { return true }; return false }
         func notFound(_ e: PlatformWalletError) -> Bool { if case .pendingBatchNotFound = e { return true }; return false }
         func lookup(_ e: PlatformWalletError) -> Bool { if case .pendingBatchLookup = e { return true }; return false }
@@ -649,12 +657,12 @@ final class BatchMarshallingTests: XCTestCase {
             (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION, resolution),
             (PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND, walletMissing),
         ]
-        // Whatever class Rust gives the failed resolution, a not-sent one
-        // included: the batch was signed before this call.
-        let deliveries = [
-            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT,
-            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
-            PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN,
+        // Only Rust's own not-sent class rules execution out; it gives every
+        // failed resolution maybe-sent, and no class reads the same way.
+        let deliveries: [(PlatformWalletFFIPaymentDelivery, Bool)] = [
+            (PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT, true),
+            (PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN, true),
+            (PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT, false),
         ]
         let belowFloor = #"{"type": "insufficient_balance", "tag": 0, "required": 24000000, "found": 1}"#
         let envelopes: [String?] = [
@@ -663,22 +671,24 @@ final class BatchMarshallingTests: XCTestCase {
             Self.envelope(error: belowFloor, intent: "null"),
         ]
         for (code, matches) in failures {
-            for (envelope, delivery) in envelopes.flatMap({ e in deliveries.map { (e, $0) } }) {
+            for (envelope, (delivery, mayStillExecute)) in envelopes.flatMap({ e in deliveries.map { (e, $0) } }) {
                 let error = BatchError(resolution: Self.walletResult(code, delivery), envelopeJSON: envelope)
-                guard case .resolutionFailed(let underlying) = error, matches(underlying) else {
+                guard case .resolutionFailed(let underlying, intent: nil) = error, matches(underlying) else {
                     XCTFail("code \(code.rawValue) under \(delivery) with \(envelope ?? "no envelope") read as \(error)")
                     continue
                 }
                 XCTAssertNil(error.intent)
-                XCTAssertTrue(error.mayStillExecute, "a missing record does not prove the batch cannot execute")
-                XCTAssertTrue(error.localizedDescription.contains("do not sign its items again"))
+                XCTAssertEqual(error.mayStillExecute, mayStillExecute, "code \(code.rawValue) under \(delivery)")
+                XCTAssertEqual(
+                    error.localizedDescription.contains("do not sign its items again"), mayStillExecute,
+                    "code \(code.rawValue) under \(delivery)")
             }
         }
 
         // An incomplete or unreadable envelope stays unreadable, as for a
-        // batch call.
+        // batch call, whatever Rust's class.
         for json in ["{}", #"{"error": null}"#, "{"] {
-            for delivery in deliveries {
+            for (delivery, _) in deliveries {
                 let error = BatchError(
                     resolution: Self.walletResult(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION, delivery),
                     envelopeJSON: json)
@@ -691,9 +701,9 @@ final class BatchMarshallingTests: XCTestCase {
         }
     }
 
-    /// The recovery calls reach Rust only with 32-byte ids. A wallet that is
-    /// not loaded answers "not found", which never reads as a batch that was
-    /// not sent.
+    /// The recovery calls reach Rust only with 32-byte ids, and an id
+    /// refused in Swift has no class and reads as possibly sent. A wallet
+    /// that is not loaded answers "not found" with Rust's maybe-sent class.
     func testShouldRejectIdsThatAreNot32BytesBeforeCallingRust() async throws {
         let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: Data())
         let invalid: [(Data, Data)] = [
@@ -707,7 +717,7 @@ final class BatchMarshallingTests: XCTestCase {
                 _ = try await wallet.resolvePendingBatch(identityId: identityId, intentId: intentId)
                 XCTFail("resolved with ids of \(identityId.count) and \(intentId.count) bytes")
             } catch let error as BatchError {
-                guard case .resolutionFailed(.invalidParameter(let message, payment: .none)) = error else {
+                guard case .resolutionFailed(.invalidParameter(let message, payment: .none), intent: .none) = error else {
                     XCTFail("ids of \(identityId.count) and \(intentId.count) bytes read as \(error)")
                     continue
                 }
@@ -720,9 +730,10 @@ final class BatchMarshallingTests: XCTestCase {
             _ = try await wallet.resolvePendingBatch(identityId: Self.id(1), intentId: Self.id(2))
             XCTFail("resolved on a wallet that is not loaded")
         } catch let error as BatchError {
-            guard case .resolutionFailed(.notFound) = error else {
+            guard case .resolutionFailed(.notFound(_, let payment), intent: .none) = error else {
                 return XCTFail("expected a resolution without a record, got \(error)")
             }
+            XCTAssertEqual(payment, PlatformPaymentClass(delivery: .maybeSent, isRetryable: false))
             XCTAssertTrue(error.mayStillExecute)
         }
 

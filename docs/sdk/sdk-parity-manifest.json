@@ -8511,13 +8511,13 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "ManagedPlatformWallet.listPendingBatches(identityId:) and resolvePendingBatch(identityId:intentId:) wrap the two exports. Codes 110 to 113 map to typed PlatformWalletError cases, BatchIntent.WalletRecord reads firstContract, and both ids are checked as 32 bytes before Rust is called. A resolution that returns no record throws BatchError.resolutionFailed, which may still execute, and a failed resolution never reads its record as never sent. BatchTransactionsView lists the chosen identity's records, keeps Sign and Send Batch disabled until the list is read, and resolves one on tap (TEST_PLAN DOC-21). Partial because no simulator or network run has listed a batch signed before a restart: the decoding, the codes and the id checks are unit-tested only."
+          "reason": "ManagedPlatformWallet.listPendingBatches(identityId:) and resolvePendingBatch(identityId:intentId:) wrap the two exports. Codes 110 to 113 map to typed PlatformWalletError cases, BatchIntent.WalletRecord reads firstContract, and both ids are checked as 32 bytes before Rust is called. Every failed resolution throws BatchError.resolutionFailed with the wallet's typed error, which keeps Rust's MaybeSent class, and the stored record when Rust returns one; its mayStillExecute follows that class, also over a record whose state looks settled, and an id refused in Swift has no class and reads as possibly sent. BatchTransactionsView lists the chosen identity's records, keeps Sign and Send Batch disabled until the list is read, and resolves one on tap (TEST_PLAN DOC-21). Partial because no simulator or network run has listed a batch signed before a restart: the decoding, the codes and the id checks are unit-tested only."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.listPendingBatches and resolvePendingBatch bridge the two exports through rs-unified-sdk-jni. Codes 110 to 113 map to DashSdkError.PlatformWallet subtypes, and BatchException.mayStillExecute stays true for a resolution that returns no record. BatchTransactionsScreen lists the records and resolves one on tap. Partial because no emulator or network run has listed a batch signed before a restart: the decoding is unit-tested and the JNI descriptors are covered only by FfiSmokeTest."
+          "reason": "PlatformWalletManager.listPendingBatches and resolvePendingBatch bridge the two exports through rs-unified-sdk-jni. Codes 110 to 113 map to DashSdkError.PlatformWallet subtypes, and BatchException.mayStillExecute reads the native MaybeSent class Rust gives every failed resolution. BatchTransactionsScreen lists the records and resolves one on tap. Partial because no emulator or network run has listed a batch signed before a restart: the decoding is unit-tested and the JNI descriptors are covered only by FfiSmokeTest."
         }
       },
       "verification": [
@@ -8541,7 +8541,7 @@
           "host": "swift",
           "kind": "unit",
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
-          "id": "testShouldNeverReadAResolutionWithoutItsRecordAsNotSent",
+          "id": "testShouldReadAFailedResolutionByRustsClass",
           "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
           "covers_restart": false
         },

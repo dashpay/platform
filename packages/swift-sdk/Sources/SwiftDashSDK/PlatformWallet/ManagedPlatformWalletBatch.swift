@@ -159,20 +159,23 @@ extension ManagedPlatformWallet {
     ///   - identityId: The signing identity's 32-byte id.
     ///   - intentId: The record's 32-byte `intentId`.
     /// - Returns: The updated record, with its `wallet` fields.
-    /// - Throws: `BatchError`. `.resolutionFailed` when no record came back
+    /// - Throws: `BatchError.resolutionFailed` with the wallet's typed error
     ///   (an id that is not 32 bytes, no durable store, no such batch, a
-    ///   store that could not be read, a wallet that is not loaded); when
-    ///   resolving a found record failed, the error carries that record as
-    ///   its `intent`. Read `mayStillExecute` before signing the items again:
-    ///   neither a failure nor a missing record proves the batch cannot
-    ///   execute.
+    ///   store that could not be read, a wallet that is not loaded, a failed
+    ///   proof lookup or reconciliation) and, when Rust returned it, the
+    ///   stored record as its `intent`; `.unreadableOutcome` for output that
+    ///   could not be read. Rust classes every failed resolution
+    ///   `.maybeSent`: read `mayStillExecute`, never the absence of a record,
+    ///   before signing the items again.
     public func resolvePendingBatch(identityId: Identifier, intentId: Data) async throws -> BatchIntent {
-        // The FFI reads exactly 32 bytes of each id.
+        // The FFI reads exactly 32 bytes of each id. Refused here, before
+        // Rust can class the failure, so the error has no class and reads as
+        // possibly sent.
         guard identityId.count == 32 else {
-            throw BatchError.resolutionFailed(.invalidParameter("identityId must be exactly 32 bytes"))
+            throw BatchError.resolutionFailed(.invalidParameter("identityId must be exactly 32 bytes"), intent: nil)
         }
         guard intentId.count == 32 else {
-            throw BatchError.resolutionFailed(.invalidParameter("intentId must be exactly 32 bytes"))
+            throw BatchError.resolutionFailed(.invalidParameter("intentId must be exactly 32 bytes"), intent: nil)
         }
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) { [self] in

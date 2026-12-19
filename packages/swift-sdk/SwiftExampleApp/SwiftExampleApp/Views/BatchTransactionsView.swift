@@ -488,7 +488,7 @@ private struct BatchErrorSections: View {
             case .unreadableOutcome(let message):
                 Text("Outcome unreadable")
                 Text(message).font(.caption).foregroundColor(.secondary)
-            case .resolutionFailed(let underlying):
+            case .resolutionFailed(let underlying, _):
                 Text("Not resolved")
                 Text(underlying.localizedDescription).font(.caption).foregroundColor(.secondary)
             }
