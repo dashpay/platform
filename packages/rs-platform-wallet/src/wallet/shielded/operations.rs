@@ -3979,7 +3979,12 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
 /// permission to spend the account can lapse meanwhile (a tip paid from an
 /// identity's account, [`PlatformWallet::send_shielded_tip`]) checks it
 /// here, with the notes already its own: an `Err` releases them and is
-/// returned, with nothing sent.
+/// returned, with nothing sent. A plan that no longer holds is refused at
+/// the reservation, before any note is claimed; `once_claimed` then runs
+/// all the same, and its refusal is returned instead, so the plan is the
+/// last check either way. A plan refusal raised later (the version or the
+/// fee moved while the spend was built or before its dispatch) is returned
+/// as it is.
 ///
 /// A refusal of the addresses, the note reservation or `once_claimed` is
 /// returned through [`PlatformWalletError::before_dispatch`]: `NotSent`, and
@@ -4024,7 +4029,7 @@ where
             let change_addr = default_orchard_address(&views)?;
             // ShieldedTransfer is carved with the base `compute_minimum_shielded_fee`, so
             // reserve against `ShieldedFeeKind::Base`.
-            let (selected_notes, total_input, exact_fee, reservation) = reserve_unspent_notes(
+            let reserved = reserve_unspent_notes(
                 sdk,
                 store,
                 id,
@@ -4033,7 +4038,18 @@ where
                 expected_plan,
                 platform_version,
             )
-            .await?;
+            .await;
+            let (selected_notes, total_input, exact_fee, reservation) = match reserved {
+                Ok(reserved) => reserved,
+                // The plan is checked last: a spend that would be refused
+                // without one is refused for that, as it would be with the
+                // notes claimed.
+                Err(refusal @ PlatformWalletError::ShieldedPlanChanged { .. }) => {
+                    once_claimed().await?;
+                    return Err(refusal);
+                }
+                Err(refusal) => return Err(refusal),
+            };
             // A refusal only gives the notes back.
             if let Err(refusal) = once_claimed().await {
                 reservation.cancel().await;
