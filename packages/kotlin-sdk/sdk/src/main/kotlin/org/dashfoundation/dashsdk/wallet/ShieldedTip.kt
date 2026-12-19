@@ -52,8 +52,9 @@ class ShieldedTipRecipient(
  * How a tip recipient compares with the one this wallet last confirmed for
  * the same name. Rust makes the comparison; nothing here compares recipients.
  *
- * A recipient is confirmed when a send to it is admitted, before the
- * transfer is built: none of these says a tip was paid.
+ * A recipient is confirmed once a send to it may have left the wallet; a
+ * send that sent nothing leaves the recipient on file as it was. None of
+ * these says a tip was paid.
  */
 sealed interface ShieldedTipRecipientChange {
     /** No recipient was confirmed for the name from this wallet before. */

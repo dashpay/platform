@@ -37,8 +37,9 @@ use crate::types::read_identifier;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ShieldedTipRecipientChangeFFI {
     /// No recipient was confirmed for the name from this wallet before. A
-    /// recipient is confirmed when a send to it is admitted, so none of
-    /// these cases says a tip was paid.
+    /// recipient is confirmed once a send to it may have left the wallet; a
+    /// send whose result says nothing was sent leaves the recipient on file
+    /// as it was. None of these cases says a tip was paid.
     #[default]
     New = 0,
     /// The same identity and address as last confirmed.
@@ -461,8 +462,9 @@ pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip(
 /// when the account's notes would now select other notes or another fee,
 /// when the network moved to another protocol version, or when it was made
 /// for another account, amount or kind of spend: plan again and have the
-/// user confirm the new fee. A plan refusal leaves the recipient on file for
-/// the name as it was before the call.
+/// user confirm the new fee. A result that says nothing was sent, a plan
+/// refusal among them, leaves the recipient on file for the name as it was
+/// before the call.
 ///
 /// Every other result code is the one
 /// [`platform_wallet_manager_send_shielded_tip`] gives for the same call,

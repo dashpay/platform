@@ -22,8 +22,9 @@ public struct ShieldedTipRecipient: Sendable, Equatable {
 /// the same name.
 public enum ShieldedTipRecipientChange: Sendable, Equatable {
     /// No recipient was confirmed for the name from this wallet before. A
-    /// recipient is confirmed when a send to it is admitted, so none of
-    /// these cases says a tip was paid.
+    /// recipient is confirmed once a send to it may have left the wallet; a
+    /// send that throws an error saying nothing was sent leaves the
+    /// recipient on file as it was. None of these cases says a tip was paid.
     case new
     /// The same identity and address as last confirmed.
     case unchanged
@@ -233,8 +234,8 @@ extension PlatformWalletManager {
     /// nothing reserved or sent when the plan no longer holds (the notes, the
     /// fee or the network's protocol version moved, or the plan is for
     /// another account, amount or kind): plan again and have the user confirm
-    /// the new fee. That refusal leaves the recipient on file for the name as
-    /// it was. Every other error is the one `sendShieldedTip` throws for the
+    /// the new fee. That refusal, like every error saying nothing was sent,
+    /// leaves the recipient on file for the name as it was. Every other error is the one `sendShieldedTip` throws for the
     /// same call. A digest that is not 32 bytes throws `invalidParameter`
     /// before any FFI call.
     public func sendShieldedTip(

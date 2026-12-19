@@ -261,6 +261,27 @@ impl super::token_pool::TokenPoolConnection for FileBackedShieldedStore {
     }
 }
 
+/// A tip recipient row read back at its widths, or `corrupted` when it does
+/// not read: an absent row is reported only when there is none.
+fn tip_recipient_from_row(
+    row: Option<(Vec<u8>, Vec<u8>)>,
+    corrupted: &str,
+) -> Result<Option<ConfirmedTipRecipient>, FileShieldedStoreError> {
+    let Some((identity_id, address)) = row else {
+        return Ok(None);
+    };
+    match (
+        <[u8; 32]>::try_from(identity_id.as_slice()),
+        <[u8; 43]>::try_from(address.as_slice()),
+    ) {
+        (Ok(identity_id), Ok(address)) => Ok(Some((identity_id, address))),
+        _ => Err(FileShieldedStoreError::RecoveryCorrupted {
+            account_index: None,
+            reason: corrupted.to_owned(),
+        }),
+    }
+}
+
 impl FileBackedShieldedStore {
     /// Drop the private contact request associations of `id` whose record is
     /// gone, as its redrives are removed. The listing joins with the live
@@ -499,27 +520,39 @@ impl FileBackedShieldedStore {
             .pending_conn
             .lock()
             .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
-        let Some((identity_id, address)) = tip_recipients::confirmed(&conn, wallet_id, label)
-            .map_err(|e| FileShieldedStoreError::Storage(format!("read tip recipient: {e}")))?
-        else {
-            return Ok(None);
-        };
-        match (
-            <[u8; 32]>::try_from(identity_id.as_slice()),
-            <[u8; 43]>::try_from(address.as_slice()),
-        ) {
-            (Ok(identity_id), Ok(address)) => Ok(Some((identity_id, address))),
-            _ => Err(FileShieldedStoreError::RecoveryCorrupted {
-                account_index: None,
-                reason: "a confirmed tip recipient does not read back".to_owned(),
-            }),
-        }
+        let row = tip_recipients::confirmed(&conn, wallet_id, label)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read tip recipient: {e}")))?;
+        tip_recipient_from_row(row, "a confirmed tip recipient does not read back")
     }
 
-    /// Keep `recipient` as the one `wallet_id` confirmed for the normalized
-    /// DPNS `label`, replacing an earlier one
-    /// ([`Self::confirmed_tip_recipient`]). Durable once this returns.
-    pub(crate) fn confirm_tip_recipient(
+    /// The recipient a send to the normalized DPNS `label` from `wallet_id`
+    /// staged and has not settled: it has not reported its outcome, or the
+    /// process stopped before it did. `None` when there is none. Never what
+    /// a review compares against; only an unresolved payment to its address
+    /// counts. A shielded Clear keeps it; [`ShieldedStore::purge_wallet`]
+    /// drops it.
+    ///
+    /// Fails for a row that does not read back, rather than reporting it
+    /// absent: an unresolved payment to it would then not hold back a tip.
+    pub(crate) fn staged_tip_recipient(
+        &self,
+        wallet_id: WalletId,
+        label: &str,
+    ) -> Result<Option<ConfirmedTipRecipient>, FileShieldedStoreError> {
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let row = tip_recipients::staged(&conn, wallet_id, label).map_err(|e| {
+            FileShieldedStoreError::Storage(format!("read staged tip recipient: {e}"))
+        })?;
+        tip_recipient_from_row(row, "a staged tip recipient does not read back")
+    }
+
+    /// Stage `recipient` for the normalized DPNS `label` from `wallet_id`
+    /// ([`Self::staged_tip_recipient`]), replacing an earlier staged one.
+    /// Durable once this returns.
+    pub(crate) fn stage_tip_recipient(
         &mut self,
         wallet_id: WalletId,
         label: &str,
@@ -529,29 +562,41 @@ impl FileBackedShieldedStore {
             .pending_conn
             .lock()
             .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
-        tip_recipients::confirm(&conn, wallet_id, label, recipient)
-            .map_err(|e| FileShieldedStoreError::Storage(format!("save tip recipient: {e}")))
+        tip_recipients::stage(&conn, wallet_id, label, recipient)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("stage tip recipient: {e}")))
     }
 
-    /// Put `previous` back as the recipient `wallet_id` confirmed for the
-    /// normalized DPNS `label`, or forget the name's recipient when `previous`
-    /// is `None`: what a tip refused because its plan no longer holds leaves
-    /// on file. Durable once this returns.
-    pub(crate) fn restore_tip_recipient(
+    /// Drop the recipient staged for the normalized DPNS `label` from
+    /// `wallet_id`, if any: its send sent nothing. Durable once this returns.
+    pub(crate) fn unstage_tip_recipient(
         &mut self,
         wallet_id: WalletId,
         label: &str,
-        previous: Option<&ConfirmedTipRecipient>,
     ) -> Result<(), FileShieldedStoreError> {
         let conn = self
             .pending_conn
             .lock()
             .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
-        match previous {
-            Some(recipient) => tip_recipients::confirm(&conn, wallet_id, label, recipient),
-            None => tip_recipients::forget(&conn, wallet_id, label),
-        }
-        .map_err(|e| FileShieldedStoreError::Storage(format!("restore tip recipient: {e}")))
+        tip_recipients::unstage(&conn, wallet_id, label)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("unstage tip recipient: {e}")))
+    }
+
+    /// Keep `recipient` as the one `wallet_id` confirmed for the normalized
+    /// DPNS `label`, replacing an earlier one
+    /// ([`Self::confirmed_tip_recipient`]), and drop the name's staged
+    /// recipient, in one transaction. Durable once this returns.
+    pub(crate) fn confirm_tip_recipient(
+        &mut self,
+        wallet_id: WalletId,
+        label: &str,
+        recipient: &ConfirmedTipRecipient,
+    ) -> Result<(), FileShieldedStoreError> {
+        let mut conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        tip_recipients::confirm(&mut conn, wallet_id, label, recipient)
+            .map_err(|e| FileShieldedStoreError::Storage(format!("save tip recipient: {e}")))
     }
 
     /// Whether a damaged note-spend recovery row of `wallet_id`, or of a wallet

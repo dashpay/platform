@@ -85,9 +85,12 @@ pub enum ShieldedTipSource {
 /// How a tip recipient compares with the one this wallet last confirmed for
 /// the same name.
 ///
-/// A recipient is confirmed when a send to it is admitted, before the
-/// transfer is built: none of these says a tip was paid. A send that then
-/// found no notes to pay with still leaves its recipient confirmed.
+/// A recipient is confirmed once a send to it may have left the wallet: it
+/// was sent, or its outcome is not known
+/// ([`PaymentDelivery::MaybeSent`]). A send that sent nothing
+/// ([`PaymentDelivery::NotSent`]: refused, no notes to pay with, a plan that
+/// no longer holds) leaves the recipient on file as it was, so the next
+/// review shows the same change again. None of these says a tip was paid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShieldedTipRecipientChange {
     /// No recipient was confirmed for the name from this wallet before.
@@ -117,8 +120,10 @@ pub struct ShieldedTipReview {
     /// a send is also refused while another tip from the wallet is being
     /// sent, whoever that one pays.
     ///
-    /// The transfers counted are those to the recipient's current address
-    /// and to the address this wallet last confirmed for the name. A
+    /// The transfers counted are those to the recipient's current address,
+    /// to the address this wallet last confirmed for the name, and to the
+    /// address a send to the name staged and did not settle (the process
+    /// stopped before that send reported its outcome). A
     /// transfer to an address the profile published earlier, which this
     /// wallet never confirmed for the name (one sent to the raw address,
     /// not as a tip), is not counted: nothing ties that address to the
@@ -226,17 +231,6 @@ pub(super) fn recipient_change(
     }
 }
 
-/// Whether `error` is «the plan no longer holds»
-/// ([`PlatformWalletError::ShieldedPlanChanged`]) with nothing sent: bare
-/// or wrapped as refused before the dispatch, never wrapped with evidence
-/// that the payment may have left the wallet.
-pub(super) fn is_plan_refusal(error: &PlatformWalletError) -> bool {
-    matches!(
-        error.dispatched_source(),
-        PlatformWalletError::ShieldedPlanChanged { .. }
-    ) && error.payment_delivery() == PaymentDelivery::NotSent
-}
-
 /// The recipient `wallet_id` last confirmed for `label`, if any.
 fn confirmed_recipient(
     store: &FileBackedShieldedStore,
@@ -245,10 +239,26 @@ fn confirmed_recipient(
 ) -> Result<Option<ShieldedTipRecipient>, PlatformWalletError> {
     Ok(store
         .confirmed_tip_recipient(wallet_id, label)?
-        .map(|(identity_id, address)| ShieldedTipRecipient {
-            identity_id: Identifier::from(identity_id),
-            address,
-        }))
+        .map(tip_recipient_of))
+}
+
+/// The recipient a send to `label` from `wallet_id` staged and did not
+/// settle, if any.
+fn staged_recipient(
+    store: &FileBackedShieldedStore,
+    wallet_id: WalletId,
+    label: &str,
+) -> Result<Option<ShieldedTipRecipient>, PlatformWalletError> {
+    Ok(store
+        .staged_tip_recipient(wallet_id, label)?
+        .map(tip_recipient_of))
+}
+
+fn tip_recipient_of((identity_id, address): ([u8; 32], [u8; 43])) -> ShieldedTipRecipient {
+    ShieldedTipRecipient {
+        identity_id: Identifier::from(identity_id),
+        address,
+    }
 }
 
 /// The addresses of other wallets that `wallet_id`'s unresolved shielded
@@ -419,15 +429,19 @@ where
 }
 
 /// Whether an unresolved payment may still reach the recipient of a tip:
-/// one to its current address, or one to the address last confirmed for the
-/// name, which the recipient may have replaced since that payment.
+/// one to its current address, or one to the address last confirmed or
+/// staged for the name, which the recipient may have replaced since that
+/// payment.
 pub(super) fn pays_unresolved(
     unresolved: &BTreeSet<[u8; 43]>,
     current: &ShieldedTipRecipient,
     previous: Option<&ShieldedTipRecipient>,
+    staged: Option<&ShieldedTipRecipient>,
 ) -> bool {
-    unresolved.contains(&current.address)
-        || previous.is_some_and(|previous| unresolved.contains(&previous.address))
+    [Some(current), previous, staged]
+        .into_iter()
+        .flatten()
+        .any(|recipient| unresolved.contains(&recipient.address))
 }
 
 impl PlatformWallet {
@@ -482,8 +496,10 @@ impl PlatformWallet {
     /// a send is refused.
     ///
     /// Confirmed recipients are kept per wallet in `coordinator`'s store by
-    /// the name's normalized label. A send records the recipient it pays, a
-    /// shielded Clear keeps the record, and removing the wallet drops it.
+    /// the name's normalized label. A send confirms the recipient it pays
+    /// once the payment may have left the wallet
+    /// ([`ShieldedTipRecipientChange`]), a shielded Clear keeps the record,
+    /// and removing the wallet drops it.
     ///
     /// `expected_identity` is the identity the caller expects the name to
     /// belong to, when the tip starts from one: a saved contact. A name that
@@ -494,7 +510,7 @@ impl PlatformWallet {
     ///
     /// `unresolved` counts shielded transfers paid from the wallet's notes,
     /// to the recipient's current address or to the address last confirmed
-    /// for the name ([`ShieldedTipReview::unresolved`]). A shield funded by
+    /// or staged for the name ([`ShieldedTipReview::unresolved`]). A shield funded by
     /// an identity or by Platform addresses is not counted, whomever it
     /// pays.
     ///
@@ -522,12 +538,14 @@ impl PlatformWallet {
         // at once. They are not waited for under the store guard: a bind
         // holds them while it waits for the store.
         let keys = self.bound_shielded_keys_now().unwrap_or(keys);
-        let previous =
-            confirmed_recipient(&store, self.wallet_id(), &tip_recipient_label(username))?;
+        let label = tip_recipient_label(username);
+        let previous = confirmed_recipient(&store, self.wallet_id(), &label)?;
+        let staged = staged_recipient(&store, self.wallet_id(), &label)?;
         let unresolved = pays_unresolved(
             &unresolved_transfer_recipients(&store, self.wallet_id(), &keys)?,
             &recipient,
             previous.as_ref(),
+            staged.as_ref(),
         );
         // The rows were read under the store guard still held. They are not
         // this wallet's history if a Clear is purging them (it is admitted
@@ -575,7 +593,7 @@ impl PlatformWallet {
     /// Refused with [`PlatformWalletError::ShieldedTipPending`], before
     /// anything is selected, built or sent, while an earlier shielded
     /// transfer to the recipient (its current address, or the address last
-    /// confirmed for the name) may still execute. A tip to an address of
+    /// confirmed or staged for the name) may still execute. A tip to an address of
     /// the account it is paid from is refused too
     /// ([`PlatformWalletError::InvalidParameter`]): its payment could not be
     /// told from its change. That payment's record is saved before its
@@ -647,8 +665,9 @@ impl PlatformWallet {
     ///
     /// Every check of the tip runs as for [`Self::send_shielded_tip`], in the
     /// same order and with the same refusals; the plan is checked last, when
-    /// the notes are claimed. A plan refusal leaves the recipient on file
-    /// for the name as it was before the call.
+    /// the notes are claimed. A result that says nothing was sent, a plan
+    /// refusal among them, leaves the recipient on file for the name as it
+    /// was before the call ([`ShieldedTipRecipientChange`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn send_shielded_tip_with_plan<P: OrchardProver>(
         &self,
@@ -766,9 +785,15 @@ impl PlatformWallet {
 
     /// The part of [`Self::send_shielded_tip`] that follows the resolution
     /// of the recipient, under the locks it holds: refuse the tip while an
-    /// earlier payment to `recipient` is unresolved, record `recipient` as
-    /// the one confirmed for `label`, and send the transfer from `account`,
-    /// the account `source` selected, against `expected_plan` when given.
+    /// earlier payment to `recipient` is unresolved, stage `recipient` for
+    /// `label`, send the transfer from `account`, the account `source`
+    /// selected, against `expected_plan` when given, and settle the staged
+    /// recipient by the result ([`Self::settle_tip_recipient`]).
+    ///
+    /// The staged row is durable before the transfer saves its record, so
+    /// an unresolved payment it makes holds back another tip to the name
+    /// even when the process stops before the settle. Until the settle, a
+    /// review compares against the recipient confirmed before the call.
     ///
     /// `source` is checked again once the transfer has claimed its notes,
     /// before anything is built or sent. Claiming them waits for the store,
@@ -791,12 +816,12 @@ impl PlatformWallet {
         prover: P,
         expected_plan: Option<&[u8; 32]>,
     ) -> Result<(), PlatformWalletError> {
-        // Everything up to the transfer only checks and records what the
+        // Everything up to the transfer only checks and stages what the
         // user confirmed: nothing is built or sent, so each refusal here is
         // proven before the dispatch. The transfer classes its own.
-        let (keyset, previous) = async {
-            // Refused before the recipient is recorded as confirmed: the
-            // transfer would refuse it only afterwards.
+        let (keyset, staged) = async {
+            // Refused before the recipient is staged: the transfer would
+            // refuse it only afterwards.
             if amount == 0 {
                 return Err(PlatformWalletError::InvalidParameter(
                     "A tip amount must be more than zero".to_string(),
@@ -819,24 +844,22 @@ impl PlatformWallet {
                         .to_string(),
                 ));
             }
-            let previous = {
+            let staged = (recipient.identity_id.to_buffer(), recipient.address);
+            {
                 let mut store = coordinator.store().write().await;
                 let previous = confirmed_recipient(&store, self.wallet_id(), label)?;
+                let earlier = staged_recipient(&store, self.wallet_id(), label)?;
                 let unresolved = unresolved_transfer_recipients(&store, self.wallet_id(), &keys)?;
-                if pays_unresolved(&unresolved, recipient, previous.as_ref()) {
+                if pays_unresolved(&unresolved, recipient, previous.as_ref(), earlier.as_ref()) {
                     return Err(PlatformWalletError::ShieldedTipPending);
                 }
-                // What the user confirmed becomes the recipient on file for the
-                // name, whatever happens to the payment, except a refusal of its
-                // plan, which puts `previous` back (`undo_plan_refusal`).
-                store.confirm_tip_recipient(
-                    self.wallet_id(),
-                    label,
-                    &(recipient.identity_id.to_buffer(), recipient.address),
-                )?;
-                previous
-            };
-            Ok((keyset, previous))
+                // Staged, not confirmed: the confirmed recipient changes only
+                // once the payment may have left the wallet
+                // (`settle_tip_recipient`). An earlier staged row is replaced
+                // only here, with no unresolved payment to its address.
+                store.stage_tip_recipient(self.wallet_id(), label, &staged)?;
+            }
+            Ok((keyset, staged))
         }
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
@@ -853,51 +876,50 @@ impl PlatformWallet {
                 || self.ensure_tip_source_selects(seed, source, account),
             )
             .await;
-        match result {
-            Err(refusal) if expected_plan.is_some() && is_plan_refusal(&refusal) => Err(self
-                .undo_plan_refusal(coordinator, seed, source, account, label, previous, refusal)
-                .await),
-            other => other,
-        }
+        self.settle_tip_recipient(coordinator, label, &staged, &result)
+            .await;
+        result
     }
 
-    /// End a plan-bound tip that `refusal`, «the plan no longer holds»,
-    /// refused after its recipient was recorded. The paying account is
-    /// checked first, as the tip checks it once its notes are claimed: when
-    /// `source` no longer selects `account`, that refusal is returned and the
-    /// recipient stays recorded, as for the tip without a plan. Otherwise the
-    /// recipient on file for `label` is put back to `previous`, what it was
-    /// before the call, and `refusal` is returned. A put-back that fails is
-    /// logged and leaves the confirmed recipient on file; `refusal` is still
-    /// the result.
-    #[allow(clippy::too_many_arguments)]
-    async fn undo_plan_refusal(
+    /// Settle the recipient a send staged for `label` by the send's
+    /// `result`. A payment that may have left the wallet (sent, or
+    /// [`PaymentDelivery::MaybeSent`] or [`PaymentDelivery::LockHeld`])
+    /// confirms `staged` and drops the staged row in one write; a result
+    /// that sent nothing ([`PaymentDelivery::NotSent`]) drops the staged row
+    /// and leaves the confirmed recipient as it was.
+    ///
+    /// A write that fails is logged and does not change `result`. Either
+    /// way the confirmed recipient is the one from before the call, so a
+    /// review shows the change again, and the staged row left behind still
+    /// holds back a tip while a payment to its address is unresolved.
+    async fn settle_tip_recipient(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
-        seed: &[u8],
-        source: ShieldedTipSource,
-        account: u32,
         label: &str,
-        previous: Option<ShieldedTipRecipient>,
-        refusal: PlatformWalletError,
-    ) -> PlatformWalletError {
-        if let Err(error) = self.ensure_tip_source_selects(seed, source, account).await {
-            return PlatformWalletError::before_dispatch(error);
-        }
-        let previous = previous.map(|r| (r.identity_id.to_buffer(), r.address));
-        let restored = coordinator.store().write().await.restore_tip_recipient(
-            self.wallet_id(),
-            label,
-            previous.as_ref(),
-        );
-        if let Err(error) = restored {
+        staged: &([u8; 32], [u8; 43]),
+        result: &Result<(), PlatformWalletError>,
+    ) {
+        let may_have_left = match result {
+            Ok(()) => true,
+            Err(error) => match error.payment_delivery() {
+                PaymentDelivery::NotSent => false,
+                PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => true,
+            },
+        };
+        let mut store = coordinator.store().write().await;
+        let settled = if may_have_left {
+            store.confirm_tip_recipient(self.wallet_id(), label, staged)
+        } else {
+            store.unstage_tip_recipient(self.wallet_id(), label)
+        };
+        if let Err(error) = settled {
             warn!(
                 operation = "shielded tip",
+                confirm = may_have_left,
                 error = %error,
-                "could not put back the recipient on file after a plan refusal"
+                "could not settle the staged tip recipient"
             );
         }
-        refusal
     }
 
     /// Refuse unless `source` still selects `account`
