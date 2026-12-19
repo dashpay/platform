@@ -22,7 +22,7 @@ class BatchTest {
     private val receipt = """{"block_height":23,"code":0,"gas_used":100}"""
     private val pending = """
         {"intent_id":"aa","attempts":[{"id":"aa","form":"split"},{"id":"bb","form":"legacy"}],
-         "state":{"type":"unresolved","tag":0},"identity_id":"owner",
+         "state":{"type":"unresolved","tag":0},"identity_id":"owner","first_contract":"contract",
          "nonces":[{"contract_id":"contract","first":4,"last":5}],
          "held_nonces":[{"contract_id":"contract","first":4,"last":5}],
          "consumed_nonces":[],"notes_spent_elsewhere":["cc"]}
@@ -44,6 +44,81 @@ class BatchTest {
                      "time_ms":99,"protocol_version":16,"chain_id":"local"},
          "receipt":$proof}
     """.trimIndent()
+
+    @Test
+    fun should_never_treat_an_incomplete_envelope_as_an_unsigned_sdk_error() {
+        for (text in listOf("{}", """{"error":null}""", """{"intent":null}""", """{"intent":$pending}""")) {
+            val error = BatchJson.failure(text, "native")
+            assertEquals(BatchError.UnreadableOutcome("native"), error)
+            assertEquals(true, error.mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_distinguish_null_fields_from_missing_or_unreadable_fields() = runTest {
+        assertEquals(BatchError.SdkError("native"), BatchJson.failure("""{"error":null,"intent":null}""", "native"))
+        for (text in listOf("{", """{"error":{},"intent":null}""", """{"error":null,"intent":{}}""")) {
+            try {
+                null.submitBatch(emptyList()) { _, slot ->
+                    slot[0] = text
+                    throw DashSDKException(1, "native")
+                }
+                error("Expected an unreadable report")
+            } catch (e: BatchException) {
+                assertEquals(true, e.mayStillExecute)
+                assertEquals(text, e.errorJson)
+            }
+        }
+    }
+
+    @Test
+    fun should_read_pending_records_and_each_recovery_outcome() = runTest {
+        val intent = BatchJson.pending("[$pending]").single()
+        assertEquals("contract", intent.firstContract)
+        assertEquals(BatchJson.outcome("""{"result":${result()},"intent":$pending}""").intent, intent)
+        assertEquals(intent, null.batchCall(BatchJson::resolved) { pending })
+        assertEquals(true, intent.mayStillExecute)
+        val included = """{"type":"included","tag":1,"attempt_id":"aa","receipt":$receipt}"""
+        val consumed = """{"type":"first_nonce_consumed","tag":2}"""
+        for ((state, expected) in listOf(
+            included to BatchIntent.State.Included("aa", VerifiedTransactionReceipt(23u, 0u, 100)),
+            consumed to BatchIntent.State.FirstNonceConsumed,
+        )) {
+            val resolved = pending.replace("""{"type":"unresolved","tag":0}""", state)
+                .replace(""""held_nonces":[{"contract_id":"contract","first":4,"last":5}]""", """"held_nonces":[]""")
+            val outcome = null.batchCall(BatchJson::resolved) { resolved }
+            assertEquals(expected, outcome.state)
+            assertEquals(false, outcome.mayStillExecute)
+            assertEquals(emptyList<BatchIntent.NonceRange>(), outcome.heldNonces)
+        }
+    }
+
+    @Test
+    fun should_not_treat_a_missing_record_as_proof_that_a_batch_was_never_sent() = runTest {
+        try {
+            null.batchCall(BatchJson::resolved, recovering = true) { throw DashSDKException(1109, "unknown intent") }
+            error("Expected a lookup failure")
+        } catch (e: BatchException) {
+            assertNull(e.error.intent)
+            assertEquals(true, e.mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_preserve_the_record_on_a_failed_resolution() = runTest {
+        val envelope = """{"error":null,"intent":$pending}"""
+        try {
+            null.batchCall(BatchJson::resolved) { slot ->
+                slot[0] = envelope
+                throw DashSDKException(1111, "proof unavailable", null, PaymentDelivery.MAYBE_SENT)
+            }
+            error("Expected a recovery failure")
+        } catch (e: BatchException) {
+            assertEquals(true, e.mayStillExecute)
+            assertEquals(envelope, e.errorJson)
+            assertEquals(BatchJson.resolved(pending), e.error.intent)
+        }
+    }
 
     @Test
     fun should_return_the_outcome_in_two_parts() {

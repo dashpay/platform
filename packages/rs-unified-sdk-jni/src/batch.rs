@@ -4,14 +4,19 @@
 use crate::private_documents::read_32;
 use crate::results::throw_sdk_error;
 use crate::support::{
-    guard, paid_jstring, read_jcstring, throw_handback_failure, throw_pwffi_result,
-    throw_sdk_exception,
+    guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
+    throw_pwffi_result, throw_sdk_exception,
 };
 use jni::objects::{JByteArray, JObject, JObjectArray, JString};
 use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
-use platform_wallet_ffi::batch::platform_wallet_batch_execute;
-use platform_wallet_ffi::{platform_wallet_string_free, PlatformWalletFFIResultCode};
+use platform_wallet_ffi::batch::{
+    platform_wallet_batch_execute, platform_wallet_batch_list_pending,
+    platform_wallet_batch_resolve_pending,
+};
+use platform_wallet_ffi::{
+    platform_wallet_string_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use rs_sdk_ffi::{
     dash_sdk_batch_execute, dash_sdk_result_free, dash_sdk_string_free, DashSDKPutSettings,
     DashSDKResult, IdentityPublicKeyHandle, SDKHandle, SignerHandle,
@@ -91,6 +96,15 @@ fn checked_fee(handles: &[jlong], fee: jint) -> Result<u16, &'static str> {
     u16::try_from(fee).map_err(|_| "userFeeIncrease must fit a u16")
 }
 
+fn check_slot(env: &mut JNIEnv, slot: &JObjectArray) -> Option<()> {
+    if slot.is_null() || !matches!(env.get_array_length(slot), Ok(1)) {
+        let _ = env.exception_clear();
+        throw_sdk_exception(env, 1, "Expected one batch error slot");
+        return None;
+    }
+    Some(())
+}
+
 fn inputs(
     env: &mut JNIEnv,
     handles: &[jlong],
@@ -102,11 +116,7 @@ fn inputs(
     let fee = checked_fee(handles, fee)
         .map_err(|e| throw_sdk_exception(env, 1, e))
         .ok()?;
-    if slot.is_null() || !matches!(env.get_array_length(slot), Ok(1)) {
-        let _ = env.exception_clear();
-        throw_sdk_exception(env, 1, "Expected one batch error slot");
-        return None;
-    }
+    check_slot(env, slot)?;
     let id = read_32(env, id, "identityId")?;
     let json = read_jcstring(env, json)
         .map_err(|e| {
@@ -206,16 +216,90 @@ pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_ex
             &mut output.value,
             &mut error.value,
         );
-        if result.code != PlatformWalletFFIResultCode::Success {
-            if error.deliver_error(env, &slot) {
-                throw_pwffi_result(env, &result);
-            }
+        wallet_output(env, result, output, error, &slot)
+    })
+}
+
+fn wallet_output(
+    env: &mut JNIEnv,
+    result: PlatformWalletFFIResult,
+    output: Output,
+    error: Output,
+    slot: &JObjectArray,
+) -> jstring {
+    if result.code != PlatformWalletFFIResultCode::Success {
+        if error.deliver_error(env, slot) {
+            throw_pwffi_result(env, &result);
+        }
+        return ptr::null_mut();
+    }
+    match output.text() {
+        Ok(Some(json)) => paid_jstring(env, json),
+        _ => handback_failed(env),
+    }
+}
+
+/// # Safety
+/// The caller keeps the wallet live until the call returns.
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_listPendingBatches(
+    mut env: JNIEnv,
+    _this: JObject,
+    wallet: jlong,
+    identity: JByteArray,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(id) = read_32(env, &identity, "identityId") else {
+            return ptr::null_mut();
+        };
+        let mut output = Output::new(platform_wallet_string_free);
+        let result =
+            platform_wallet_batch_list_pending(wallet as u64, id.as_ptr(), &mut output.value);
+        if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        match output.text() {
-            Ok(Some(json)) => paid_jstring(env, json),
-            _ => handback_failed(env),
+        // Listing is a read. A conversion failure carries no payment class.
+        let Ok(Some(json)) = output.text() else {
+            throw_sdk_exception(env, 4, "Cannot read the pending batch list");
+            return ptr::null_mut();
+        };
+        env.new_string(json)
+            .map(|string| string.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// # Safety
+/// The caller keeps the wallet live until the call returns.
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_resolvePendingBatch(
+    mut env: JNIEnv,
+    _this: JObject,
+    wallet: jlong,
+    identity: JByteArray,
+    intent: JByteArray,
+    slot: JObjectArray,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        if check_slot(env, &slot).is_none() {
+            return ptr::null_mut();
         }
+        let Some(id) = read_32(env, &identity, "identityId") else {
+            return ptr::null_mut();
+        };
+        let Some(intent) = read_32(env, &intent, "intentId") else {
+            return ptr::null_mut();
+        };
+        let mut output = Output::new(platform_wallet_string_free);
+        let mut error = Output::new(platform_wallet_string_free);
+        let result = platform_wallet_batch_resolve_pending(
+            wallet as u64,
+            id.as_ptr(),
+            intent.as_ptr(),
+            &mut output.value,
+            &mut error.value,
+        );
+        wallet_output(env, result, output, error, &slot)
     })
 }
 
@@ -224,6 +308,28 @@ mod tests {
     use super::*;
     use rs_sdk_ffi::{batch_items_from_json, DashSDKError, DashSDKErrorCode};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn should_leave_recovery_outputs_empty_for_an_unknown_wallet() {
+        let id = [0; 32];
+        let mut output = Output::new(platform_wallet_string_free);
+        let mut error = Output::new(platform_wallet_string_free);
+        unsafe {
+            let list = platform_wallet_batch_list_pending(u64::MAX, id.as_ptr(), &mut output.value);
+            assert_eq!(list.code, PlatformWalletFFIResultCode::NotFound);
+            assert_eq!(output.text(), Ok(None));
+            let resolve = platform_wallet_batch_resolve_pending(
+                u64::MAX,
+                id.as_ptr(),
+                id.as_ptr(),
+                &mut output.value,
+                &mut error.value,
+            );
+            assert_eq!(resolve.code, PlatformWalletFFIResultCode::NotFound);
+            assert_eq!(output.text(), Ok(None));
+            assert_eq!(error.text(), Ok(None));
+        }
+    }
 
     #[test]
     fn should_free_sdk_success_and_failure_on_scope_exit() {

@@ -61,6 +61,22 @@ If `underlying.delivery == PaymentDelivery.MAYBE_SENT`, or if any failure
 other than `BatchException` occurs during or after submission, the batch may
 already have been signed and sent. This also applies when the intent is null.
 
+After loading the wallet and attaching its durable store, call
+`manager.listPendingBatches(walletId, identityId)` to inspect unresolved
+records, oldest first. The example app lists them on **Batch Transactions**.
+Once submission has returned, **Resolve** checks the selected record by proof
+without signing or sending anything.
+
+```kotlin
+val updated = manager.resolvePendingBatch(walletId, identityId, selected.intentId)
+```
+
+Pass the hex `intentId` from the list. `Included` carries a verified receipt.
+`FirstNonceConsumed` means no attempt can still land, but does not establish
+which transition consumed the nonce. `Unresolved` keeps the reservation.
+On failure inspect `BatchException.mayStillExecute` and `underlying`. An
+unreadable report or missing recovery record cannot rule out execution.
+
 ## Prerequisites
 
 - JDK 17+
