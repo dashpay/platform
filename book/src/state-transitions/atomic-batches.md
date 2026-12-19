@@ -21,8 +21,8 @@ above the cap at admission.
 
 PV16's `FEE_VERSION5` uses `FEE_ARCHIVE_VERSION2`. The archive fee is 6,750
 credits per transaction byte plus 844 credits per declared witness byte.
-The witness archive rate covers those bytes in the split form, and the
-separate `batch_witness_byte_fee` rate is zero.
+The witness archive rate covers those bytes in the split form, and no
+separate witness processing rate applies.
 
 On success, a single gas sponsor that pays for every item also pays the
 shared processing charge (`O`) and the archive fee if its remaining balance
