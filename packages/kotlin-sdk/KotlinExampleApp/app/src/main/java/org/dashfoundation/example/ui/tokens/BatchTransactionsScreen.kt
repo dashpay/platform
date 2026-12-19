@@ -21,9 +21,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -44,7 +46,8 @@ import org.dashfoundation.dashsdk.batch.BatchItem
 import org.dashfoundation.dashsdk.batch.BatchResult
 import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.batch.executeBatch
-import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.batch.listPendingBatches
+import org.dashfoundation.dashsdk.batch.resolvePendingBatch
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.BatchTransactions
@@ -64,7 +67,40 @@ class BatchTransactionsViewModel : ViewModel() {
     var unknown by mutableStateOf<String?>(null)
         private set
 
-    val editable get() = !busy && result == null && failure?.error?.intent == null && unknown == null
+    var pendingRevision by mutableStateOf(0)
+        private set
+    var resolving by mutableStateOf(false)
+        private set
+    var recoveryError by mutableStateOf<String?>(null)
+        private set
+    val recovered = mutableStateListOf<BatchIntent>()
+
+    val editable get() = !busy && !resolving && result == null && failure?.error?.intent == null && unknown == null
+
+    fun resolve(manager: PlatformWalletManager, route: BatchTransactions, intentId: String) {
+        if (busy || resolving) return
+        resolving = true
+        recoveryError = null
+        viewModelScope.launch {
+            try {
+                val record = manager.resolvePendingBatch(
+                    route.walletIdHex.hexToBytes(), route.identityIdHex.hexToBytes(), intentId,
+                )
+                if (record.mayStillExecute) {
+                    recoveryError = "No proof has settled this batch yet."
+                } else {
+                    recovered.add(record)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                recoveryError = e.message ?: "Could not resolve the batch."
+            } finally {
+                pendingRevision++
+                resolving = false
+            }
+        }
+    }
 
     fun submit(manager: PlatformWalletManager, route: BatchTransactions) {
         if (!editable) return
@@ -82,7 +118,7 @@ class BatchTransactionsViewModel : ViewModel() {
                 throw e
             } catch (e: BatchException) {
                 failure = e
-                if (e.underlying.delivery == PaymentDelivery.MAYBE_SENT && e.error.intent == null) {
+                if (e.mayStillExecute && e.error.intent == null) {
                     unknown = if (e.error is BatchError.Other) {
                         "The batch may already have been sent."
                     } else {
@@ -92,6 +128,7 @@ class BatchTransactionsViewModel : ViewModel() {
             } catch (e: Exception) {
                 unknown = e.message.orEmpty()
             } finally {
+                pendingRevision++
                 busy = false
             }
         }
@@ -108,11 +145,27 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
     var position by rememberSaveable { mutableStateOf("0") }
     var recipient by rememberSaveable { mutableStateOf("") }
     var amount by rememberSaveable { mutableStateOf("") }
-    val intent = model.result?.intent ?: model.failure?.error?.intent
+    var pending by remember(active, route) { mutableStateOf<List<BatchIntent>?>(null) }
+    var loadError by remember(active, route) { mutableStateOf<String?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+    val working = model.busy || model.resolving
+    LaunchedEffect(active, route, model.pendingRevision, refresh) {
+        if (active == null) return@LaunchedEffect
+        loadError = null
+        pending = null
+        try {
+            pending = active.listPendingBatches(route.walletIdHex.hexToBytes(), route.identityIdHex.hexToBytes())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadError = e.message ?: "Could not read pending batches."
+        }
+    }
+    val original = model.result?.intent ?: model.failure?.error?.intent
+    val intent = model.recovered.find { it.intentId == original?.intentId } ?: original
     val warning = when {
         model.unknown != null -> "Outcome unknown. ${model.unknown}"
-        intent?.state is BatchIntent.State.Unresolved || intent?.state is BatchIntent.State.Other ->
-            "The signed batch may still execute."
+        intent?.mayStillExecute == true -> "The signed batch may still execute."
         else -> null
     }
 
@@ -121,7 +174,7 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
             TopAppBar(
                 title = { Text("Batch Transactions") },
                 navigationIcon = {
-                    BatchBackButton(model.busy, warning) { navController.popBackStack() }
+                    BatchBackButton(working, warning) { navController.popBackStack() }
                 },
             )
         },
@@ -131,6 +184,32 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("From ${Base58.encode(route.identityIdHex.hexToBytes())}")
+            if (active != null) {
+                FormSection("Pending batches") {
+                    if (loadError != null) {
+                        Warning("Pending batches unavailable. $loadError")
+                    } else if (pending == null) {
+                        Text("Reading pending batches…")
+                    } else if (pending?.isEmpty() == true) {
+                        Text("No pending batches for this identity.")
+                    }
+                    pending.orEmpty().forEach { record ->
+                        PendingBatchRow(record, !working) { model.resolve(active, route, it) }
+                    }
+                    model.recoveryError?.let { Warning(it) }
+                    TextButton(enabled = !working, onClick = { refresh++ }) { Text("Refresh") }
+                }
+                model.recovered.forEach { record ->
+                    FormSection("Resolved batch") {
+                        Text("Intent ${record.intentId}")
+                        when (val state = record.state) {
+                            is BatchIntent.State.Included -> Receipt(state.receipt)
+                            BatchIntent.State.FirstNonceConsumed -> Text("First nonce consumed. Inclusion is unproved.")
+                            else -> Unit
+                        }
+                    }
+                }
+            }
             if (model.editable) {
                 FormSection("Token transfer") {
                     Input("Contract ID (base58)", "contract", contract) { contract = it }
@@ -166,7 +245,7 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
                 if (model.editable || model.busy) {
                     if (active == null) Text("Connect the signing wallet on the selected network.")
                     Button(
-                        enabled = model.editable && active != null && model.transfers.isNotEmpty(),
+                        enabled = model.editable && active != null && pending != null && model.transfers.isNotEmpty(),
                         onClick = { active?.let { model.submit(it, route) } },
                         modifier = Modifier.fillMaxWidth().testTag("batch.submit"),
                     ) { Text(if (model.busy) "Submitting…" else "Sign and submit batch") }
@@ -195,6 +274,20 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
             }
         }
     }
+}
+
+@Composable
+internal fun PendingBatchRow(record: BatchIntent, enabled: Boolean, onResolve: (String) -> Unit) {
+    Text("Intent ${record.intentId}")
+    Text("First contract ${record.firstContract}")
+    record.heldNonces.orEmpty().forEach { Text("Held nonces ${it.first}–${it.last} · ${it.contractId}") }
+    record.attempts.forEach { Text("${it.form} · ${it.id}") }
+    Warning("The signed batch may still execute.")
+    Button(
+        enabled = enabled,
+        onClick = { onResolve(record.intentId) },
+        modifier = Modifier.testTag("batch.resolve.${record.intentId}"),
+    ) { Text("Resolve") }
 }
 
 @Composable
@@ -283,6 +376,7 @@ internal fun BatchFailure(error: BatchError, nativeMessage: String?) {
                     Text("No further details.")
                 }
             }
+            is BatchError.UnreadableOutcome -> Text("Unreadable batch outcome. ${error.message}")
             is BatchError.SdkError -> Text(error.message)
         }
     }

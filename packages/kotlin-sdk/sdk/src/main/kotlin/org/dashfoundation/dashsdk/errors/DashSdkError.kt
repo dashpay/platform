@@ -1282,6 +1282,14 @@ sealed class DashSdkError(
             cause,
         )
 
+        class PendingBatchStoreUnavailable(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        class PendingBatchNotFound(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        class PendingBatchLookup(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        class PendingBatchResolution(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
         /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
          * Carries the platform-wallet [nativeCode] (already de-offset) and
@@ -1665,6 +1673,10 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            108 -> PlatformWallet.PendingBatchStoreUnavailable(message, cause)
+            109 -> PlatformWallet.PendingBatchNotFound(message, cause)
+            110 -> PlatformWallet.PendingBatchLookup(message, cause)
+            111 -> PlatformWallet.PendingBatchResolution(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

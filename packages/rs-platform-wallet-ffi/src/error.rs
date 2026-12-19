@@ -1173,6 +1173,15 @@ pub enum PlatformWalletFFIResultCode {
     /// Numbered 107 because 101 to 106 are held by proposed codes
     /// (`ERROR_CODE_REGISTRY.md`).
     ErrorP2pqkhAddressStorageUnsupported = 107,
+
+    /// The wallet has no durable pending-batch store.
+    ErrorPendingBatchStoreUnavailable = 108,
+    /// No stored batch matches this wallet, identity and intent.
+    ErrorPendingBatchNotFound = 109,
+    /// The store could not list the identity's pending batches.
+    ErrorPendingBatchLookup = 110,
+    /// Proof lookup or nonce reconciliation failed, or the result could not be persisted.
+    ErrorPendingBatchResolution = 111,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -1730,10 +1739,7 @@ impl PlatformWalletFFIResult {
             BatchError::Sdk(source) => match *source {
                 dash_sdk::Error::ExecutionNotProved(message) => Self::err(
                     PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                    format!(
-                        "proof authenticates the transition's affected state only, not its \
-                         execution: {message}"
-                    ),
+                    format!("state transition execution was not proved: {message}"),
                 ),
                 source => Self::from_wallet_error_parts(PlatformWalletError::Sdk(source)),
             },
@@ -1942,6 +1948,9 @@ impl PlatformWalletFFIResult {
             // refusal.
             PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. } => {
                 PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+            }
+            PlatformWalletError::PendingBatchStoreUnavailable => {
+                PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
             }
             PlatformWalletError::P2pqkhAddressStorageUnsupported => {
                 PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
@@ -2362,7 +2371,6 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::PendingOperationStore(..)
             | PlatformWalletError::ShieldedKeyDerivation(..)
             | PlatformWalletError::ShieldedNotBound
-            | PlatformWalletError::PendingBatchStoreUnavailable
             | PlatformWalletError::ShieldedTooManyNotes { .. }
             | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
             // Key exchanges: no C entry point writes one yet; the class
