@@ -22,11 +22,16 @@
 //! into a zeroizing buffer and handed to the JVM from zeroizing UTF-16
 //! ([`new_secret_jstring`]), so no copy of it made here outlives the call. A string
 //! holding U+0000 is refused here rather than cut short at the NUL, so the C
-//! side never answers for a prefix of what Kotlin passed.
+//! side never answers for a prefix of what Kotlin passed. The exception is
+//! `mnemonicNormalizePhrase` and `mnemonicCleanupPhrase`, which hand back a
+//! phrase this boundary cannot pass to C (one holding U+0000 or an unpaired
+//! UTF-16 surrogate) unchanged, as Swift does for U+0000 ([`transform_phrase`]).
+//! The rule sits here, beside the reader that defines what cannot pass, so
+//! the two cannot drift apart.
 
 use crate::support::{
     guard, net_from_ord, read_jcstring, read_jcstring_zeroizing, take_pwffi_error,
-    throw_sdk_exception, JCStringError,
+    throw_sdk_exception, JCStringError, JStringError,
 };
 use jni::objects::{JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jint, jsize, jstring, JNI_FALSE, JNI_TRUE};
@@ -422,8 +427,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemo
     })
 }
 
-/// `phrase` NFKD-normalized, lowercased and with its whitespace collapsed.
-/// Throws code 1 for a null, NUL-holding or ill-formed UTF-16 string.
+/// Run the C phrase transform `call` (normalize or cleanup) over `phrase`.
+/// A phrase that cannot be passed to C, because it holds U+0000 (C would read
+/// only the part before it) or an unpaired UTF-16 surrogate (it has no UTF-8
+/// form), comes back unchanged; nothing about it reaches C. A null phrase, or
+/// one the JVM cannot hand over, throws code 1.
+fn transform_phrase(
+    env: &mut JNIEnv,
+    phrase: JString,
+    function: &str,
+    call: unsafe extern "C" fn(*const c_char, *mut *mut c_char) -> PlatformWalletFFIResult,
+) -> jstring {
+    match read_jcstring_zeroizing(env, &phrase) {
+        Ok(c_phrase) => unsafe {
+            owned_jstring(env, function, true, |out| {
+                call(c_phrase.as_ptr().cast(), out)
+            })
+        },
+        Err(JCStringError::InteriorNul | JCStringError::Read(JStringError::MalformedUtf16)) => {
+            phrase.into_raw()
+        }
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("phrase {e}"));
+            ptr::null_mut()
+        }
+    }
+}
+
+/// `phrase` NFKD-normalized, lowercased and with its whitespace collapsed, or
+/// `phrase` unchanged if it holds U+0000 or an unpaired UTF-16 surrogate.
+/// Throws code 1 for a null string.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemonicNormalizePhrase(
     mut env: JNIEnv,
@@ -431,22 +465,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemo
     phrase: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let Some(c_phrase) = read_phrase(env, &phrase, "phrase") else {
-            return ptr::null_mut();
-        };
-        unsafe {
-            owned_jstring(
-                env,
-                "platform_wallet_mnemonic_normalize_phrase",
-                true,
-                |out| platform_wallet_mnemonic_normalize_phrase(c_phrase.as_ptr().cast(), out),
-            )
-        }
+        transform_phrase(
+            env,
+            phrase,
+            "platform_wallet_mnemonic_normalize_phrase",
+            platform_wallet_mnemonic_normalize_phrase,
+        )
     })
 }
 
 /// `phrase` with key-wallet's minimal cleanup and CJK ideographs split into
-/// words. Throws code 1 for a null, NUL-holding or ill-formed UTF-16 string.
+/// words, or `phrase` unchanged if it holds U+0000 or an unpaired UTF-16
+/// surrogate. Throws code 1 for a null string.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemonicCleanupPhrase(
     mut env: JNIEnv,
@@ -454,17 +484,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyWalletNative_mnemo
     phrase: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let Some(c_phrase) = read_phrase(env, &phrase, "phrase") else {
-            return ptr::null_mut();
-        };
-        unsafe {
-            owned_jstring(
-                env,
-                "platform_wallet_mnemonic_cleanup_phrase",
-                true,
-                |out| platform_wallet_mnemonic_cleanup_phrase(c_phrase.as_ptr().cast(), out),
-            )
-        }
+        transform_phrase(
+            env,
+            phrase,
+            "platform_wallet_mnemonic_cleanup_phrase",
+            platform_wallet_mnemonic_cleanup_phrase,
+        )
     })
 }
 

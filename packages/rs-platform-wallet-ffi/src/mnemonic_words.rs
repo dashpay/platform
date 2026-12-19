@@ -186,8 +186,8 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_free(mnemonic: *mut c_char) {
 /// primitive (no platform policy). The phrase is a secret: this function wipes
 /// every copy of it that it makes, except `*out_string`. On success the caller
 /// owns `*out_string` and must free it via
-/// [`crate::xpub_render::platform_wallet_free_string`], or via
-/// [`platform_wallet_mnemonic_free`] to zero the phrase first.
+/// [`crate::xpub_render::platform_wallet_free_string`] or
+/// [`platform_wallet_mnemonic_free`]; both zero the phrase before freeing it.
 ///
 /// # Safety
 /// `phrase` must point to a valid null-terminated UTF-8 C string; `out_string`
@@ -211,8 +211,8 @@ pub unsafe extern "C" fn platform_wallet_mnemonic_normalize_phrase(
 /// primitive. As [`platform_wallet_mnemonic_normalize_phrase`] does, it wipes
 /// every copy of the phrase that it makes, except `*out_string`. On success the
 /// caller owns `*out_string` and must free it via
-/// [`crate::xpub_render::platform_wallet_free_string`], or via
-/// [`platform_wallet_mnemonic_free`] to zero the phrase first.
+/// [`crate::xpub_render::platform_wallet_free_string`] or
+/// [`platform_wallet_mnemonic_free`]; both zero the phrase before freeing it.
 ///
 /// # Safety
 /// `phrase` must point to a valid null-terminated UTF-8 C string; `out_string`

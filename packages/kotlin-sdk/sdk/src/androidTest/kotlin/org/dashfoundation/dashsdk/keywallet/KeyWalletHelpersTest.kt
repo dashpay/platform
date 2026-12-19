@@ -142,10 +142,17 @@ class KeyWalletHelpersTest {
         assertEquals(withNul, Mnemonic.cleanupPhrase(withNul))
         // A whole emoji reaches Rust; half of one is handed back unchanged.
         assertEquals("abandon about \uD83D\uDE00", Mnemonic.normalizePhrase("Abandon About \uD83D\uDE00"))
-        val halfEmoji = "abandon about \uD83D"
-        assertEquals(halfEmoji, Mnemonic.normalizePhrase(halfEmoji))
-        assertEquals(halfEmoji, Mnemonic.cleanupPhrase(halfEmoji))
-        assertFalse(Mnemonic.validate(halfEmoji))
+        // JNI hands it back: at either end, in a word, or with the halves reversed.
+        for (halfEmoji in listOf(
+            "abandon about \uD83D",
+            "\uDE00 abandon about",
+            "abandon \uD83Dx about",
+            "abandon \uDE00\uD83D about",
+        )) {
+            assertEquals(halfEmoji, Mnemonic.normalizePhrase(halfEmoji))
+            assertEquals(halfEmoji, Mnemonic.cleanupPhrase(halfEmoji))
+            assertFalse(Mnemonic.validate(halfEmoji))
+        }
         assertEquals(english, Mnemonic.cleanupPhrase(english))
     }
 

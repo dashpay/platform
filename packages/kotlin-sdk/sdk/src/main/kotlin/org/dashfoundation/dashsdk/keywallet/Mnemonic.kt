@@ -117,7 +117,6 @@ object Mnemonic {
      * or [phrase] unchanged if Rust cannot read it (see [Mnemonic]).
      */
     fun normalizePhrase(phrase: String): String {
-        if (!rustCanRead(phrase)) return phrase
         Sdk.initialize()
         return mapNativeErrors { KeyWalletNative.mnemonicNormalizePhrase(phrase) }
     }
@@ -127,27 +126,7 @@ object Mnemonic {
      * [phrase] unchanged if Rust cannot read it (see [Mnemonic]).
      */
     fun cleanupPhrase(phrase: String): String {
-        if (!rustCanRead(phrase)) return phrase
         Sdk.initialize()
         return mapNativeErrors { KeyWalletNative.mnemonicCleanupPhrase(phrase) }
-    }
-
-    /**
-     * Whether [text] reaches Rust whole: it holds no U+0000 (Rust would read
-     * only the part before it) and no unpaired UTF-16 surrogate (JNI refuses
-     * one, as it has no UTF-8 form).
-     */
-    private fun rustCanRead(text: String): Boolean {
-        var i = 0
-        while (i < text.length) {
-            val c = text[i]
-            when {
-                c == '\u0000' -> return false
-                c.isHighSurrogate() && text.getOrNull(i + 1)?.isLowSurrogate() == true -> i += 2
-                c.isSurrogate() -> return false
-                else -> i++
-            }
-        }
-        return true
     }
 }

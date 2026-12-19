@@ -70,14 +70,16 @@ internal object KeyWalletNative {
 
     /**
      * [phrase] NFKD-normalized, lowercased, whitespace collapsed
-     * (`platform_wallet_mnemonic_normalize_phrase`).
+     * (`platform_wallet_mnemonic_normalize_phrase`), or [phrase] itself if it
+     * holds U+0000 or an unpaired surrogate.
      * @throws DashSDKException with the platform-wallet error.
      */
     external fun mnemonicNormalizePhrase(phrase: String): String
 
     /**
      * [phrase] cleaned up, CJK ideographs split into words
-     * (`platform_wallet_mnemonic_cleanup_phrase`).
+     * (`platform_wallet_mnemonic_cleanup_phrase`), or [phrase] itself if it
+     * holds U+0000 or an unpaired surrogate.
      * @throws DashSDKException with the platform-wallet error.
      */
     external fun mnemonicCleanupPhrase(phrase: String): String
