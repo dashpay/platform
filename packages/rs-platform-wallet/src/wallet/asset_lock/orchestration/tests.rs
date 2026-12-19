@@ -1,5 +1,4 @@
 use super::*;
-
 use crate::test_support::prelude::*;
 use dashcore::Txid;
 
@@ -647,9 +646,9 @@ impl TrackedLockContext {
             .insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     shielded_recipient: None,
-                    identity_recipient: None,
                     minimum_recipient_credits: None,
                     out_point,
                     transaction,
@@ -905,9 +904,9 @@ async fn instant_reconciliation_context_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction: transaction.clone(),

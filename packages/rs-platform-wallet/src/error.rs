@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use dash_sdk::error::ContextProviderError;
 use dash_sdk::platform::dashpay::InvitationError;
 use dash_sdk::platform::private_document_seal::PrivateDocumentSealError;
@@ -1823,6 +1825,32 @@ impl From<PrivateDocumentSealError> for PlatformWalletError {
 }
 
 impl PlatformWalletError {
+    pub(crate) fn identity_failure<Source: Display>(
+        context: &'static str,
+    ) -> impl Fn(Source) -> Self {
+        move |error| Self::InvalidIdentityData(format!("{context}: {error}"))
+    }
+
+    pub(crate) fn signed_write_failure(context: &'static str) -> impl Fn(dash_sdk::Error) -> Self {
+        move |error| preserve_signer_key_unavailable_or(error, Self::identity_failure(context))
+    }
+
+    pub(crate) fn persistence_failure<Source: Display>(
+        context: &'static str,
+    ) -> impl Fn(Source) -> Self {
+        move |error| Self::Persistence(format!("{context}: {error}"))
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_store(error: impl Display) -> Self {
+        Self::ShieldedStoreError(error.to_string())
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_build(error: impl Display) -> Self {
+        Self::ShieldedBuildError(error.to_string())
+    }
+
     /// A persister `load` failed.
     pub fn from_load_failure(source: crate::changeset::PersistenceError) -> Self {
         Self::PersisterLoad(source)
@@ -2743,14 +2771,14 @@ mod token_operation_failed_tests {
             broadcast_rejection(already_claimed()),
         );
 
-        let consensus_error = error.consensus_error().expect("consensus error kept");
+        let consensus_error = error.consensus_error().unwrap();
         assert_eq!(consensus_error.code(), 40722);
-        assert!(matches!(
+        std::assert_matches!(
             consensus_error,
             ConsensusError::StateError(
                 StateError::TokenOncePerIdentityDistributionAlreadyClaimedError(_)
             )
-        ));
+        );
     }
 
     #[test]
@@ -2826,7 +2854,7 @@ mod token_operation_failed_tests {
                 "{SIGNER_KEY_UNAVAILABLE_PREFIX}no private key stored for 02abcd"
             ))),
         );
-        assert!(matches!(error, PlatformWalletError::Sdk(_)));
+        std::assert_matches!(error, PlatformWalletError::Sdk(_));
     }
 }
 
@@ -2870,13 +2898,11 @@ mod signer_key_unavailable_tests {
         let error = dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
             "remote signer reported: {SIGNER_KEY_UNAVAILABLE_PREFIX}oops"
         )));
-        let mapped = preserve_signer_key_unavailable_or(error, |e| {
-            PlatformWalletError::InvalidIdentityData(format!("Failed to replace document: {e}"))
-        });
-        assert!(
-            matches!(mapped, PlatformWalletError::InvalidIdentityData(_)),
-            "a mid-message marker must be wrapped, not preserved"
+        let mapped = preserve_signer_key_unavailable_or(
+            error,
+            PlatformWalletError::identity_failure("Failed to replace document"),
         );
+        std::assert_matches!(mapped, PlatformWalletError::InvalidIdentityData(_));
     }
 }
 
@@ -2921,7 +2947,7 @@ mod identity_insufficient_balance_tests {
         let err = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
             insufficient_balance(),
         )));
-        assert_promoted(promote_identity_insufficient_balance(&err).expect("must promote"));
+        assert_promoted(promote_identity_insufficient_balance(&err).unwrap());
     }
 
     #[test]
@@ -2941,13 +2967,11 @@ mod identity_insufficient_balance_tests {
     fn leaves_other_errors_to_the_fallback() {
         let err = dash_sdk::Error::Generic("boom".to_string());
         assert!(promote_identity_insufficient_balance(&err).is_none());
-        let wrapped = promote_identity_insufficient_balance_or(err, |e| {
-            PlatformWalletError::InvalidIdentityData(format!("Failed to withdraw credits: {e}"))
-        });
-        assert!(matches!(
-            wrapped,
-            PlatformWalletError::InvalidIdentityData(_)
-        ));
+        let wrapped = promote_identity_insufficient_balance_or(
+            err,
+            PlatformWalletError::identity_failure("Failed to withdraw credits"),
+        );
+        std::assert_matches!(wrapped, PlatformWalletError::InvalidIdentityData(_));
     }
 
     #[test]
@@ -2974,11 +2998,10 @@ mod invitation_error_mapping_tests {
 
     #[test]
     fn should_map_each_invitation_error_to_its_wallet_variant() {
-        assert!(matches!(
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::Invalid("bad link".to_string())),
-            PlatformWalletError::InvalidIdentityData(message) if message == "bad link"
-        ));
-        assert!(matches!(
+            PlatformWalletError::InvalidIdentityData(message) if message == "bad link");
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NotChainLocked {
                 message: "later".to_string(),
                 after_broadcast: false,
@@ -2986,9 +3009,8 @@ mod invitation_error_mapping_tests {
             PlatformWalletError::AssetLockNotChainLocked {
                 message,
                 after_broadcast: false,
-            } if message == "later"
-        ));
-        assert!(matches!(
+            } if message == "later");
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NotChainLocked {
                 message: "refused".to_string(),
                 after_broadcast: true,
@@ -2997,8 +3019,8 @@ mod invitation_error_mapping_tests {
                 after_broadcast: true,
                 ..
             }
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NetworkMismatch {
                 invitation: Network::Testnet,
                 wallet: Network::Mainnet,
@@ -3007,13 +3029,12 @@ mod invitation_error_mapping_tests {
                 invitation: Network::Testnet,
                 wallet: Network::Mainnet,
             }
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::Sdk(dash_sdk::Error::Generic(
                 "boom".to_string()
             ))),
-            PlatformWalletError::Sdk(dash_sdk::Error::Generic(message)) if message == "boom"
-        ));
+            PlatformWalletError::Sdk(dash_sdk::Error::Generic(message)) if message == "boom");
     }
 
     #[test]
@@ -3034,36 +3055,33 @@ mod invitation_error_mapping_tests {
             identity_id: id,
             after_broadcast: false,
         });
-        assert!(matches!(
+        std::assert_matches!(
             preflight.dispatched_source(),
-            PlatformWalletError::InvitationAlreadyClaimed { identity_id } if *identity_id == id
-        ));
+            PlatformWalletError::InvitationAlreadyClaimed { identity_id } if *identity_id == id);
         assert_eq!(preflight.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!preflight.is_retryable());
         let after = PlatformWalletError::from(InvitationError::AlreadyClaimed {
             identity_id: id,
             after_broadcast: true,
         });
-        assert!(matches!(
+        std::assert_matches!(
             after,
-            PlatformWalletError::InvitationAlreadyClaimed { identity_id } if identity_id == id
-        ));
+            PlatformWalletError::InvitationAlreadyClaimed { identity_id } if identity_id == id);
         assert_eq!(after.payment_delivery(), PaymentDelivery::MaybeSent);
         for owner in [Some(id), None] {
-            assert!(matches!(
+            std::assert_matches!(
                 PlatformWalletError::from(InvitationError::KeysAlreadyRegistered {
                     identity_id: owner,
                     rejection: None,
                 }),
-                PlatformWalletError::InvitationKeysAlreadyRegistered { identity_id, .. } if identity_id == owner
-            ));
+                PlatformWalletError::InvitationKeysAlreadyRegistered { identity_id, .. } if identity_id == owner);
         }
-        assert!(matches!(
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NotReady(dash_sdk::Error::Generic(
                 "later".to_string()
             ))),
             PlatformWalletError::InvitationNotReady(_)
-        ));
+        );
     }
 }
 

@@ -1,6 +1,7 @@
 //! Decision proposal create and edit on `IdentityWallet` (protocol
 //! version 15).
 
+use crate::WalletResult;
 use dash_sdk::platform::decision_proposals::{
     build_decision_proposal_edit, DecisionProposalDocument, DecisionProposalEdit,
     DecisionProposalInput,
@@ -26,7 +27,7 @@ impl IdentityWallet {
         owner_identity_id: &Identifier,
         input: &DecisionProposalInput,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -34,6 +35,7 @@ impl IdentityWallet {
             .decision_proposals_document_type(PROPOSAL_DOCUMENT_TYPE_NAME)
             .await?;
         let DecisionProposalDocument { document, entropy } = self
+            .core
             .sdk
             .build_decision_proposal(*owner_identity_id, input)
             .await?;
@@ -74,14 +76,14 @@ impl IdentityWallet {
         proposal_id: &Identifier,
         edit: &DecisionProposalEdit,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let document_type = self
             .decision_proposals_document_type(PROPOSAL_DOCUMENT_TYPE_NAME)
             .await?;
-        let read = self.sdk.fetch_decision_proposal(*proposal_id).await?;
+        let read = self.core.sdk.fetch_decision_proposal(*proposal_id).await?;
         let replacement =
             decision_proposal_replacement(owner_identity_id, proposal_id, read, edit)?;
         self.put_document_with_chosen_key(
@@ -99,8 +101,8 @@ impl IdentityWallet {
     pub(super) async fn decision_proposals_document_type(
         &self,
         document_type_name: &str,
-    ) -> Result<DocumentType, PlatformWalletError> {
-        let contract = self.sdk.fetch_decision_proposals_contract().await?;
+    ) -> WalletResult<DocumentType> {
+        let contract = self.core.sdk.fetch_decision_proposals_contract().await?;
         self.register_contract_for_proof_verification(&contract);
         contract
             .document_type_cloned_for_name(document_type_name)
@@ -113,7 +115,7 @@ fn decision_proposal_replacement(
     proposal_id: &Identifier,
     read: Option<Document>,
     edit: &DecisionProposalEdit,
-) -> Result<Document, PlatformWalletError> {
+) -> WalletResult<Document> {
     let proposal = read.ok_or(PlatformWalletError::DecisionProposalNotFound {
         proposal_id: *proposal_id,
     })?;

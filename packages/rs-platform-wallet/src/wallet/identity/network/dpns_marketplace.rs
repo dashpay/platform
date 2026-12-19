@@ -2,7 +2,8 @@
 //! purchase / transfer orchestration, per-name trade history, and the
 //! local name-state bookkeeping behind them.
 
-use super::contact_requests::GatedSigner;
+use super::gated_signer::GatedSigner;
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
@@ -87,14 +88,9 @@ pub struct DpnsDomainState {
 }
 
 impl DpnsDomainState {
-    /// Read the marketplace-relevant fields off a DPNS `domain` document.
-    ///
-    /// Errors (rather than fabricating defaults) when required schema
-    /// fields are missing or mistyped — a malformed `$price` must not
-    /// silently read as "not for sale".
-    fn from_document(doc: &Document) -> Result<Self, PlatformWalletError> {
+    fn from_document(doc: &Document) -> WalletResult<Self> {
         let properties = doc.properties();
-        let text = |key: &str| -> Result<String, PlatformWalletError> {
+        let text = |key: &str| -> WalletResult<String> {
             properties
                 .get(key)
                 .and_then(|v| v.as_text())
@@ -302,25 +298,17 @@ impl IdentityWallet {
         &self,
         contract_id: Identifier,
         document_type_name: &str,
-    ) -> Result<Arc<DataContract>, PlatformWalletError> {
+    ) -> WalletResult<Arc<DataContract>> {
         self.fetch_contract_arc_for_document_op(&contract_id, document_type_name)
             .await
     }
 
-    /// The DPNS data contract for this wallet's active SDK context.
-    pub(crate) async fn dpns_contract(&self) -> Result<Arc<DataContract>, PlatformWalletError> {
+    pub(crate) async fn dpns_contract(&self) -> WalletResult<Arc<DataContract>> {
         self.system_contract(dpns_contract_id(), DPNS_DOCUMENT_TYPE)
             .await
     }
 
-    /// The Document History system contract for this wallet's network —
-    /// the event log DPNS v2's `keeps*History` flags write `transfer` /
-    /// `purchase` / `priceUpdate` documents into. NOT the GroveDB
-    /// `documentsKeepHistory` mechanism (`getDocumentHistory` returns
-    /// empty for DPNS).
-    pub(crate) async fn document_history_contract(
-        &self,
-    ) -> Result<Arc<DataContract>, PlatformWalletError> {
+    pub(crate) async fn document_history_contract(&self) -> WalletResult<Arc<DataContract>> {
         self.system_contract(document_history_contract_id(), HISTORY_TYPE_TRANSFER)
             .await
     }
@@ -502,7 +490,7 @@ impl IdentityWallet {
         prefix: &str,
         limit: Option<u32>,
         start_after: Option<Identifier>,
-    ) -> Result<Vec<DpnsDomainState>, PlatformWalletError> {
+    ) -> WalletResult<Vec<DpnsDomainState>> {
         let contract = self.dpns_contract().await?;
         let normalized_prefix = convert_to_homograph_safe_chars(dpns_label(prefix));
         let mut where_clauses = vec![WhereClause {
@@ -540,10 +528,7 @@ impl IdentityWallet {
 
     /// Fetch the single DPNS domain document for `name` ("alice" or
     /// "alice.dash"), or `None` when no such document is in the tree.
-    pub async fn dpns_name_state(
-        &self,
-        name: &str,
-    ) -> Result<Option<DpnsDomainState>, PlatformWalletError> {
+    pub async fn dpns_name_state(&self, name: &str) -> WalletResult<Option<DpnsDomainState>> {
         let contract = self.dpns_contract().await?;
         self.dpns_name_state_in_contract(contract, name).await
     }
@@ -552,7 +537,7 @@ impl IdentityWallet {
         &self,
         contract: Arc<DataContract>,
         name: &str,
-    ) -> Result<Option<DpnsDomainState>, PlatformWalletError> {
+    ) -> WalletResult<Option<DpnsDomainState>> {
         let normalized = convert_to_homograph_safe_chars(dpns_label(name));
         if normalized.is_empty() {
             return Err(PlatformWalletError::InvalidParameter(
@@ -575,7 +560,7 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
         limit: Option<u32>,
-    ) -> Result<Vec<DpnsDomainState>, PlatformWalletError> {
+    ) -> WalletResult<Vec<DpnsDomainState>> {
         if limit == Some(0) {
             return Ok(Vec::new());
         }
@@ -625,7 +610,7 @@ impl IdentityWallet {
         identity_id: &Identifier,
         start_after: Option<Identifier>,
         page_limit: u32,
-    ) -> Result<(Vec<DpnsDomainState>, Option<Identifier>, bool), PlatformWalletError> {
+    ) -> WalletResult<(Vec<DpnsDomainState>, Option<Identifier>, bool)> {
         let query = DocumentQuery {
             select: SelectProjection::documents(),
             data_contract: contract,
@@ -645,11 +630,9 @@ impl IdentityWallet {
             offset: None,
             start: start_after.map(|id| Start::StartAfter(id.to_vec())),
         };
-        let documents = Document::fetch_many(&self.sdk, query).await.map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to fetch DPNS domain documents: {e}"
-            ))
-        })?;
+        let documents = Document::fetch_many(&self.core.sdk, query).await.map_err(
+            PlatformWalletError::identity_failure("Failed to fetch DPNS domain documents"),
+        )?;
         let page_len = documents.len();
         let next_cursor = documents.keys().last().copied();
         let states = documents
@@ -682,8 +665,8 @@ impl IdentityWallet {
     pub async fn local_dpns_name_states(
         &self,
         identity_id: Option<&Identifier>,
-    ) -> Result<Vec<DpnsNameStateEntry>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+    ) -> WalletResult<Vec<DpnsNameStateEntry>> {
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         Ok(info
             .dpns_name_states
@@ -696,12 +679,10 @@ impl IdentityWallet {
     async fn fetch_domain_states(
         &self,
         query: DocumentQuery,
-    ) -> Result<Vec<DpnsDomainState>, PlatformWalletError> {
-        let documents = Document::fetch_many(&self.sdk, query).await.map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to fetch DPNS domain documents: {e}"
-            ))
-        })?;
+    ) -> WalletResult<Vec<DpnsDomainState>> {
+        let documents = Document::fetch_many(&self.core.sdk, query).await.map_err(
+            PlatformWalletError::identity_failure("Failed to fetch DPNS domain documents"),
+        )?;
         documents
             .into_iter()
             .filter_map(|(_, doc)| doc)
@@ -713,7 +694,7 @@ impl IdentityWallet {
         &self,
         contract: &Arc<DataContract>,
         name: &str,
-    ) -> Result<DpnsDomainState, PlatformWalletError> {
+    ) -> WalletResult<DpnsDomainState> {
         if let Some(state) = self
             .dpns_name_state_in_contract(Arc::clone(contract), name)
             .await?
@@ -724,6 +705,7 @@ impl IdentityWallet {
         if is_contested_username(label) {
             let normalized = convert_to_homograph_safe_chars(label);
             let contests = self
+                .core
                 .sdk
                 .get_current_dpns_contests(None, None, None)
                 .await
@@ -757,7 +739,7 @@ impl IdentityWallet {
             cs.names.insert(entry.document_id, entry);
         }
         cs.removed.extend(removed);
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             return;
         };
@@ -776,13 +758,13 @@ impl IdentityWallet {
         label: &str,
         acquired_at: Option<u64>,
     ) {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             return;
         };
         let Some(managed) = info
             .identity_manager
-            .wallet_identity_mut(&self.wallet_id, identity_id)
+            .wallet_identity_mut(&self.core.wallet_id, identity_id)
         else {
             return;
         };
@@ -799,13 +781,13 @@ impl IdentityWallet {
     }
 
     async fn remove_dpns_label(&self, identity_id: &Identifier, label: &str) {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             return;
         };
         let Some(managed) = info
             .identity_manager
-            .wallet_identity_mut(&self.wallet_id, identity_id)
+            .wallet_identity_mut(&self.core.wallet_id, identity_id)
         else {
             return;
         };
@@ -818,18 +800,18 @@ impl IdentityWallet {
         error: PlatformWalletError,
     ) -> PlatformWalletError {
         if gated.removed() {
-            PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
+            PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
         } else {
             error
         }
     }
 
     async fn is_wallet_identity(&self, identity_id: &Identifier) -> bool {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_info(&wm)
             .map(|info| {
                 info.identity_manager
-                    .wallet_identity(&self.wallet_id, identity_id)
+                    .wallet_identity(&self.core.wallet_id, identity_id)
                     .is_some()
             })
             .unwrap_or(false)
@@ -858,7 +840,7 @@ impl IdentityWallet {
         name: &str,
         price: Credits,
         signer: &S,
-    ) -> Result<DpnsDomainState, PlatformWalletError>
+    ) -> WalletResult<DpnsDomainState>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -869,7 +851,7 @@ impl IdentityWallet {
                  hand it over deliberately, or list at a non-zero price."
             )));
         }
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let contract = self.dpns_contract().await?;
         let state = self
             .fetch_dpns_domain_state_required(&contract, name)
@@ -909,11 +891,11 @@ impl IdentityWallet {
         owner_identity_id: &Identifier,
         name: &str,
         signer: &S,
-    ) -> Result<DpnsDomainState, PlatformWalletError>
+    ) -> WalletResult<DpnsDomainState>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let contract = self.dpns_contract().await?;
         let state = self
             .fetch_dpns_domain_state_required(&contract, name)
@@ -967,11 +949,11 @@ impl IdentityWallet {
         name: &str,
         recipient_id: &Identifier,
         signer: &S,
-    ) -> Result<DpnsDomainState, PlatformWalletError>
+    ) -> WalletResult<DpnsDomainState>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         if recipient_id == owner_identity_id {
             return Err(PlatformWalletError::InvalidParameter(
                 "transfer recipient is the current owner — use delist_dpns_name for a \
@@ -1043,11 +1025,11 @@ impl IdentityWallet {
         name: &str,
         expected_price: Credits,
         signer: &S,
-    ) -> Result<DpnsDomainState, PlatformWalletError>
+    ) -> WalletResult<DpnsDomainState>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let contract = self.dpns_contract().await?;
         let state = self
             .fetch_dpns_domain_state_required(&contract, name)
@@ -1059,10 +1041,10 @@ impl IdentityWallet {
         }
         preflight_purchase_price(&state, name, expected_price)?;
         let available = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             info.identity_manager
-                .wallet_identity(&self.wallet_id, purchaser_identity_id)
+                .wallet_identity(&self.core.wallet_id, purchaser_identity_id)
                 .map(|m| m.balance())
                 .ok_or(PlatformWalletError::IdentityNotFound(
                     *purchaser_identity_id,
@@ -1116,23 +1098,11 @@ impl IdentityWallet {
         Ok(confirmed_state)
     }
 
-    // -----------------------------------------------------------------
-    // History
-    // -----------------------------------------------------------------
-
-    /// The trade timeline of `name`: registration, price changes,
-    /// purchases (with price + counterparties), and transfers — read
-    /// from the Document History system contract's `priceUpdate` /
-    /// `purchase` / `transfer` documents (`byDocument` index), merged
-    /// and ordered by block time ascending.
-    ///
-    /// Works for names that already left the wallet: when the live
-    /// domain document can't be resolved, the document id is taken from
-    /// the local marketplace rows.
-    pub async fn dpns_name_history(
-        &self,
-        name: &str,
-    ) -> Result<Vec<DpnsNameHistoryEvent>, PlatformWalletError> {
+    /// The trade timeline of `name`: registration, price changes, purchases (with price +
+    /// counterparties), and transfers — read from the Document History system contract's
+    /// `priceUpdate` / `purchase` / `transfer` documents (`byDocument` index), merged and ordered
+    /// by block time ascending.
+    pub async fn dpns_name_history(&self, name: &str) -> WalletResult<Vec<DpnsNameHistoryEvent>> {
         let contract = self.dpns_contract().await?;
         let live = self
             .dpns_name_state_in_contract(Arc::clone(&contract), name)
@@ -1148,15 +1118,10 @@ impl IdentityWallet {
                     .find(|entry| entry.normalized_label == normalized);
                 match local {
                     Some(entry) => (entry.document_id, entry.created_at_ms),
-                    None => {
-                        // Reuse the contested-aware classification for the
-                        // typed error. If the name appeared between the two
-                        // reads (registration race), just use it.
-                        match self.fetch_dpns_domain_state_required(&contract, name).await {
-                            Ok(state) => (state.document_id, state.created_at_ms),
-                            Err(e) => return Err(e),
-                        }
-                    }
+                    None => match self.fetch_dpns_domain_state_required(&contract, name).await {
+                        Ok(state) => (state.document_id, state.created_at_ms),
+                        Err(e) => return Err(e),
+                    },
                 }
             }
         };
@@ -1170,7 +1135,7 @@ impl IdentityWallet {
         &self,
         document_id: &Identifier,
         registered_at_ms: Option<u64>,
-    ) -> Result<Vec<DpnsNameHistoryEvent>, PlatformWalletError> {
+    ) -> WalletResult<Vec<DpnsNameHistoryEvent>> {
         let dpns_contract_id = dpns_contract_id();
         let mut events: Vec<DpnsNameHistoryEvent> = Vec::new();
         if let Some(at_ms) = registered_at_ms {
@@ -1201,7 +1166,7 @@ impl IdentityWallet {
         source_contract_id: &Identifier,
         source_document_id: &Identifier,
         history_doc_type: &str,
-    ) -> Result<Vec<Document>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Document>> {
         let contract = self.document_history_contract().await?;
         let mut all_documents = Vec::new();
         let mut cursor: Option<Identifier> = None;
@@ -1214,11 +1179,13 @@ impl IdentityWallet {
                 source_document_id,
                 cursor.map(|id| Start::StartAfter(id.to_vec())),
             );
-            let documents = Document::fetch_many(&self.sdk, query).await.map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch {history_doc_type} history documents: {e}"
-                ))
-            })?;
+            let documents = Document::fetch_many(&self.core.sdk, query)
+                .await
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to fetch {history_doc_type} history documents: {e}"
+                    ))
+                })?;
             let page_len = documents.len();
             let last_id = documents.keys().last().copied();
             all_documents.extend(documents.into_iter().filter_map(|(_, document)| document));
@@ -1240,31 +1207,24 @@ impl IdentityWallet {
         Ok(all_documents)
     }
 
-    // -----------------------------------------------------------------
-    // Sync
-    // -----------------------------------------------------------------
-
-    /// One marketplace sync pass over every identity in this wallet:
-    /// refreshes owned-name rows (price/sale state), adds newly observed
-    /// names to the legacy label list, detects names that LEFT an
-    /// identity (sold or transferred away — classified through the
-    /// history contract), removes their labels, and refreshes the
-    /// balances of identities that sold a name.
+    /// One marketplace sync pass over every identity in this wallet: refreshes owned-name rows
+    /// (price/sale state), adds newly observed names to the legacy label list, detects names that
+    /// LEFT an identity (sold or transferred away — classified through the history contract),
+    /// removes their labels, and refreshes the balances of identities that sold a name.
     ///
-    /// All network reads happen before the wallet-manager write lock is
-    /// taken; per-identity failures are logged and skipped, never
-    /// aborting the pass.
-    pub async fn sync_dpns_marketplace(
-        &self,
-    ) -> Result<DpnsMarketplaceSyncSummary, PlatformWalletError> {
-        let _operation = self.dpns_operation_gate.lock().await;
+    /// All network reads happen before the wallet-manager write lock is taken; per-identity
+    /// failures are logged and skipped, never aborting the pass.
+    pub async fn sync_dpns_marketplace(&self) -> WalletResult<DpnsMarketplaceSyncSummary> {
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let (identity_ids, labels_by_identity, previous_rows) = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
-            let ids = info.identity_manager.wallet_identity_ids(&self.wallet_id);
+            let ids = info
+                .identity_manager
+                .wallet_identity_ids(&self.core.wallet_id);
             let labels: BTreeMap<Identifier, Vec<DpnsNameInfo>> = info
                 .identity_manager
-                .wallet_managed_identities(&self.wallet_id)
+                .wallet_managed_identities(&self.core.wallet_id)
                 .map(|managed| (managed.identity.id(), managed.dpns_names.clone()))
                 .collect();
             (ids, labels, info.dpns_name_states.clone())
@@ -1284,6 +1244,7 @@ impl IdentityWallet {
                 .unwrap_or_default();
 
             let mut progress = self
+                .operations
                 .dpns_sync_progress
                 .lock()
                 .map_err(|_| {
@@ -1415,7 +1376,7 @@ impl IdentityWallet {
                 summary.names_departed.push(resolved.summary);
             }
 
-            let mut sync_progress = self.dpns_sync_progress.lock().map_err(|_| {
+            let mut sync_progress = self.operations.dpns_sync_progress.lock().map_err(|_| {
                 PlatformWalletError::InvalidIdentityData(
                     "DPNS marketplace sync progress lock was poisoned".to_string(),
                 )
@@ -1443,7 +1404,7 @@ impl IdentityWallet {
                 .await;
         }
         {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)?;
         }
         summary.sync_unix_ms = now_ms();
@@ -1668,7 +1629,7 @@ impl IdentityWallet {
         &self,
         document_id: &Identifier,
         departing_identity: &Identifier,
-    ) -> Result<Option<DpnsNameSaleStatus>, PlatformWalletError> {
+    ) -> WalletResult<Option<DpnsNameSaleStatus>> {
         let mut candidates: Vec<(u64, DpnsNameSaleStatus)> = Vec::new();
         for document_type in [HISTORY_TYPE_PURCHASE, HISTORY_TYPE_TRANSFER] {
             let documents = self
@@ -1704,7 +1665,7 @@ impl IdentityWallet {
 fn history_event_from_document(
     doc_type: &str,
     doc: &Document,
-) -> Result<DpnsNameHistoryEvent, PlatformWalletError> {
+) -> WalletResult<DpnsNameHistoryEvent> {
     let properties = doc.properties();
     let at_ms = doc.created_at().ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(format!(
@@ -1712,7 +1673,7 @@ fn history_event_from_document(
             doc.id()
         ))
     })?;
-    let price = || -> Result<Credits, PlatformWalletError> {
+    let price = || -> WalletResult<Credits> {
         properties
             .get_optional_integer::<Credits>("price")
             .ok()
@@ -1724,7 +1685,7 @@ fn history_event_from_document(
                 ))
             })
     };
-    let identifier = |key: &str| -> Result<Identifier, PlatformWalletError> {
+    let identifier = |key: &str| -> WalletResult<Identifier> {
         properties
             .get(key)
             .and_then(|v| v.to_identifier().ok())
@@ -1763,7 +1724,7 @@ fn preflight_purchase_price(
     state: &DpnsDomainState,
     name: &str,
     expected_price: Credits,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let listed_price = state.price.ok_or_else(|| {
         PlatformWalletError::DocumentNotForSale {
             document_id: state.document_id,
@@ -1787,7 +1748,7 @@ fn preflight_purchase_price(
     Ok(())
 }
 
-fn required_purchase_credits(expected_price: Credits) -> Result<Credits, PlatformWalletError> {
+fn required_purchase_credits(expected_price: Credits) -> WalletResult<Credits> {
     expected_price
         .checked_add(DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS)
         .ok_or_else(|| {
