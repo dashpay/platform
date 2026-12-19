@@ -384,6 +384,7 @@ impl PlatformAddressWallet {
         self.store_registered(&state, |persister| {
             persister.store_durably(changeset.into())
         })
+        .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
         .map_err(|not_durable| self.persister.classify_not_durable(not_durable))?;
         drop(state);
 

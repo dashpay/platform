@@ -205,12 +205,22 @@ impl std::fmt::Debug for WalletLedger {
 }
 
 /// Proof that a registration is still the one under its id: a ledger guard, for as long as it
-/// is held.
-pub(crate) trait Registered {}
+/// is held. [`WalletLedger::owns`] tells whose registration its state is.
+pub(crate) trait Registered {
+    fn state(&self) -> &PlatformWalletInfo;
+}
 
-impl Registered for WalletRead<'_> {}
+impl Registered for WalletRead<'_> {
+    fn state(&self) -> &PlatformWalletInfo {
+        self
+    }
+}
 
-impl Registered for WalletWrite<'_> {}
+impl Registered for WalletWrite<'_> {
+    fn state(&self) -> &PlatformWalletInfo {
+        self
+    }
+}
 
 /// Shared access to one registration's state, with its key material.
 pub(crate) struct WalletRead<'a> {

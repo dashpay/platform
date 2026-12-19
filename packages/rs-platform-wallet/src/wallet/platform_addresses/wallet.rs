@@ -146,15 +146,19 @@ impl PlatformAddressWallet {
         Ok(Some(guard))
     }
 
-    /// Write to the store under `_registered`, the ledger guard that proves the wallet is still
-    /// the one registered under its id: a removal waits for the guard, so the write cannot land
-    /// in a replacement's rows.
+    /// Write to the store under `registered`, a guard of this wallet's own ledger: it proves the
+    /// wallet is still the one registered under its id, and a removal waits for it, so the write
+    /// cannot land in a replacement's rows. A guard of another registration is refused and
+    /// nothing is written.
     pub(crate) fn store_registered<T>(
         &self,
-        _registered: &impl Registered,
+        registered: &impl Registered,
         write: impl FnOnce(&WalletPersister) -> T,
-    ) -> T {
-        write(&self.persister)
+    ) -> Result<T, NotRegistered> {
+        if !self.ledger.owns(registered.state()) {
+            return Err(NotRegistered);
+        }
+        Ok(write(&self.persister))
     }
 
     pub(crate) fn p2pqkh_unstored(&self) -> MutexGuard<'_, BTreeSet<P2pqkhAddressHash>> {
@@ -518,7 +522,11 @@ impl PlatformAddressWallet {
             p2pqkh_addresses: p2pqkh_entries,
             ..Default::default()
         };
-        let stored = self.store_registered(&state, |persister| persister.store(cs.clone().into()));
+        let Ok(stored) =
+            self.store_registered(&state, |persister| persister.store(cs.clone().into()))
+        else {
+            return Err(not_registered());
+        };
         let persisted = match stored {
             Ok(()) => {
                 let mut unstored = self.p2pqkh_unstored();
@@ -684,6 +692,9 @@ impl PlatformAddressWallet {
         let mut guard = self.provider.write().await;
         let mut state = self.ledger.write().await?;
         self.store_registered(&state, |persister| persister.reset_platform_address_state())
+            .map_err(|NotRegistered| {
+                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+            })?
             .map_err(PlatformWalletError::from_unstaged_store_failure)?;
         for account in state
             .core_wallet

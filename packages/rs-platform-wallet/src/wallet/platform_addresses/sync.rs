@@ -260,16 +260,17 @@ impl PlatformAddressWallet {
         if !cs.is_empty() {
             let rows: Vec<_> = cs.p2pqkh_addresses.iter().map(|entry| entry.hash).collect();
             match self.store_registered(&state, |persister| persister.store(cs.into())) {
-                Ok(()) => {
+                Ok(Ok(())) => {
                     let mut awaiting = self.p2pqkh_unstored();
                     for hash in &rows {
                         awaiting.remove(hash);
                     }
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::error!("Failed to persist address sync changeset: {}", e);
                     self.await_storage_of(rows);
                 }
+                Err(_) => {}
             }
         }
         drop(state);
