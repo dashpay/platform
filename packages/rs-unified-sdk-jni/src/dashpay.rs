@@ -1129,16 +1129,46 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitat
     platform_wallet_ffi::platform_wallet_invitation_max_duffs() as jlong
 }
 
-/// Rust-enforced floor on the amount an invitation voucher may lock, in
-/// duffs (bridges `platform_wallet_invitation_min_duffs`) — a smaller
-/// voucher can fund neither a claim nor a reclaim. Read through this
-/// getter for the same reason as the cap: no client-side mirror to drift.
+/// Fixed floor under every invitation voucher, in duffs (bridges
+/// `platform_wallet_invitation_min_duffs`). Not the minimum a new voucher
+/// needs, which depends on the network: that is `invitationMinimumDuffs`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitationMinDuffs(
     _env: JNIEnv,
     _class: JClass,
 ) -> jlong {
     platform_wallet_ffi::platform_wallet_invitation_min_duffs() as jlong
+}
+
+/// The smallest amount, in duffs, `createInvitation` funds a voucher with from this wallet, for
+/// a screen to show and check first: thin marshaler over
+/// `platform_wallet_invitation_minimum_duffs`. Blocks on the network. Throws `DashSDKException`
+/// with the platform-wallet code offset by 1000 on a failure.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_invitationMinimumDuffs(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let mut duffs: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_invitation_minimum_duffs(
+                wallet_handle as Handle,
+                &mut duffs,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        match jlong::try_from(duffs) {
+            Ok(duffs) => duffs,
+            Err(_) => {
+                throw_sdk_exception(env, 99, "the invitation minimum does not fit a Long");
+                0
+            }
+        }
+    })
 }
 
 /// Decode a `dashpay://invite` link into a read-only preview (bridges

@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::{prelude::*, RecordingPersister};
+use crate::wallet::core::WalletGeneration;
 use dash_sdk::query_types::AddressInfo;
 use key_wallet::bip32::ExtendedPrivKey;
 
@@ -369,7 +370,6 @@ async fn reconcile_seam_wallet(
     use crate::events::PlatformEventManager;
     use crate::spv::SpvRuntime;
     use crate::wallet::asset_lock::manager::AssetLockManager;
-    use crate::wallet::core::WalletGeneration;
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_addresses::PlatformAddressWallet;
     use tokio::sync::Notify;

@@ -117,7 +117,7 @@ pub(in crate::execution::validation::state_transition) fn platform() -> TempPlat
         .set_genesis_state()
 }
 
-pub(in crate::execution::validation::state_transition) fn state_at(
+pub(in crate::execution) fn state_at(
     platform: &TempPlatform<MockCoreRPCLike>,
     protocol_version: u32,
 ) -> PlatformState {
@@ -326,7 +326,7 @@ pub(in crate::execution::validation::state_transition) fn sender(
 }
 
 /// Signs `transition` with `key`, which names the key in the transition
-pub(in crate::execution::validation::state_transition) async fn signed_with(
+pub(in crate::execution) async fn signed_with(
     mut transition: StateTransition,
     signer: &SimpleSigner,
     key: &IdentityPublicKey,
@@ -524,7 +524,7 @@ async fn should_process_identity_signed_transitions_alike_under_both_generations
 }
 
 /// The note contract, owned by `owner_id`, written to the state
-pub(in crate::execution::validation::state_transition) fn note_contract(
+pub(in crate::execution) fn note_contract(
     platform: &mut TempPlatform<MockCoreRPCLike>,
     owner_id: Identifier,
 ) -> DataContract {
@@ -571,7 +571,7 @@ pub(in crate::execution::validation::state_transition) async fn contract_create(
 }
 
 /// A create of a random note of `owner_id`, signed with `key`
-pub(in crate::execution::validation::state_transition) async fn note_create(
+pub(in crate::execution) async fn note_create(
     note_contract: &DataContract,
     owner_id: Identifier,
     key: &IdentityPublicKey,

@@ -69,7 +69,10 @@ where
             let (code, info) = if let Some(consensus_error) = first_consensus_error {
                 (
                     consensus_error.code(),
-                    consensus_error.response_info_for_version(platform_version)?,
+                    consensus_error.response_info_with_item_index(
+                        check_tx_result.item_index,
+                        platform_version,
+                    )?,
                 )
             } else {
                 // If there are no execution errors the code will be 0

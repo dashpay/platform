@@ -435,7 +435,7 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
     assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let claimant = {
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         wm.get_wallet_info(&wallet.wallet_id())
             .unwrap()
             .identity_manager
@@ -501,7 +501,7 @@ async fn should_keep_the_proved_balance_of_each_wallet_identity_the_claim_paid()
         .persist_claimed_balances(&claimed, &metadata)
         .await;
 
-    let wm = wallet.identity().wallet_manager.read().await;
+    let wm = wallet.identity().core.wallet_manager.read().await;
     let manager = &wm
         .get_wallet_info(&wallet.wallet_id())
         .unwrap()

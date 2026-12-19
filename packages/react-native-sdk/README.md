@@ -1,0 +1,343 @@
+# @dashevo/react-native-sdk
+
+A React Native module over the Dash Platform mobile SDKs: the Swift SDK
+(`SwiftDashSDK`, `packages/swift-sdk`) on iOS and the Kotlin SDK
+(`org.dashj:dash-sdk-android`, `packages/kotlin-sdk`) on Android. It gives a
+React Native wallet the calls of the
+[DashPay integration guide](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/overview.md): names,
+profiles, shielded payments and contacts.
+
+It is a Turbo Module and needs React Native 0.86 or later with the new
+architecture.
+
+The TypeScript layer only forwards. It validates nothing, adds no defaults,
+retries nothing and caches nothing: the SDKs do that, and their errors reach
+JavaScript unchanged.
+
+## Status
+
+This version holds the TypeScript API, the codegen spec and the packaging. The
+iOS and Android modules that implement the spec come in the next pull
+requests; until then the module is not registered and importing the package
+throws.
+
+Each call needs an SDK call on each platform. Where one is missing:
+
+| Call | iOS (Swift SDK) | Android (Kotlin SDK) |
+|---|---|---|
+| `resolveName` | Ready | Waits on the SDK pull request that binds the wallet-scoped resolve |
+| `reserveContactPaymentAddress` | Ready | Waits on the SDK pull request that binds it |
+| `fetchProfile` | Waits on the SDK pull request that adds a typed, proved profile read | Same |
+| Every other call | Ready | Ready |
+
+**The Android library cannot be resolved by a host yet.** It depends on
+`org.dashj:dash-sdk-android`, which no release has published to Maven Central
+so far: the release workflow builds the library and attaches
+`dash-sdk-android-<version>.aar` to each Platform GitHub release, and its
+Maven Central step is skipped until its publishing credentials are set up.
+Until then an Android host builds the Kotlin SDK itself, publishes it to its
+local Maven repository (`packages/kotlin-sdk/PUBLISHING.md`) and adds
+`mavenLocal()` to the repositories its own build resolves dependencies from:
+the app's classpath is resolved with the host's repositories, not with this
+library's.
+
+## Example
+
+```typescript
+import {
+  addListener, bindShielded, configureShielded, createWallet, openManager,
+  parseShieldedTipAmount, reviewShieldedTip, sendShieldedTip, startShieldedSync,
+  isDashSdkError,
+} from '@dashevo/react-native-sdk';
+
+const manager = await openManager({ network: 'testnet', androidKeySecurityPolicy: 'deviceBound' });
+await configureShielded(manager, `${documentsDir}/shielded-testnet.db`);
+const walletId = await createWallet(manager, { mnemonic, birthHeight: 0 });
+await bindShielded(manager, walletId, [0]);
+await startShieldedSync(manager);
+
+const subscription = addListener((event) => {
+  if (event.type === 'shieldedBalance' && event.state.kind === 'ready' && event.state.ordinaryBalanceEstablished) {
+    showBalance(event.walletId, event.state.ordinarySpendableCredits); // credits, as a decimal string
+  }
+});
+
+const amount = await parseShieldedTipAmount(manager, '0.5');
+const review = await reviewShieldedTip(manager, walletId, 'alice');
+// Show review.recipient and review.change to the user, then:
+try {
+  await sendShieldedTip(manager, {
+    walletId, source: { kind: 'account', account: 0 }, username: 'alice',
+    expectedRecipient: review.recipient, amount,
+  });
+} catch (error) {
+  if (isDashSdkError(error) && error.delivery === 'maybeSent') {
+    // May still execute: show it as pending and never send it again.
+  } else if (isDashSdkError(error) && error.domain === 'wallet' && error.code === 85) {
+    // shieldedTipPending: this call sent nothing. Another tip is being sent,
+    // or an earlier payment to this recipient may still execute; either may
+    // be this same tip. Do not offer it again until every earlier attempt of
+    // this app's to pay the recipient is known to have failed (see Errors).
+  }
+}
+```
+
+## Installing in a host app
+
+Requirements, all set by the SDKs underneath:
+
+- **iOS 18.0** or later. The simulator slice is **arm64 only**: an Intel Mac
+  cannot build for the simulator.
+- **Android minSdk 29**, and **64-bit ABIs only** (`arm64-v8a`, `x86_64`). The
+  Orchard prover needs 64 bits, so an `armeabi-v7a` or `x86` split gets no
+  native library.
+- React Native **0.86** or later, new architecture on.
+
+Then install the package and run `pod install`. Autolinking adds the pod
+`react-native-sdk` and the Android library.
+
+### Android: exclude the wallet secrets from backup
+
+The Kotlin SDK stores the mnemonic and identity keys encrypted under Android
+Keystore keys, which never leave the device. A backed-up copy can never be
+decrypted on another device, and a restored one can hide a key that needs
+repair. Exclude the store from backup, as the Kotlin SDK's `WalletStorage`
+documentation asks, with the rules it ships:
+
+```xml
+<application
+    android:fullBackupContent="@xml/dash_sdk_backup_rules"
+    android:dataExtractionRules="@xml/dash_sdk_data_extraction_rules">
+```
+
+If the app has its own rules, add the exclusion of
+`datastore/org.dashfoundation.wallet.secrets.preferences_pb` (domain `file`) to
+them instead. See `packages/kotlin-sdk/sdk/src/main/res/xml/`.
+
+### Android: `androidKeySecurityPolicy`
+
+`openManager` passes this value to the Kotlin SDK's `WalletStorage(context,
+policy)`. Omitted, the Kotlin SDK's default applies, `authGated`. From the
+Kotlin SDK's `KeySecurityPolicy` documentation
+(`packages/kotlin-sdk/sdk/src/main/kotlin/org/dashfoundation/dashsdk/security/KeySecurityPolicy.kt`):
+
+- `authGated` (`AUTH_GATED`): every decrypt of an identity key for signing
+  needs Android user authentication (biometric or device credential) within
+  the last 30 seconds (`KeystoreManager.AUTH_VALIDITY_SECONDS`). Outside that
+  window signing fails unless a `BiometricGate` can show a prompt, which needs
+  an Activity. This module passes the Kotlin SDK no `BiometricGate`, so it
+  never prompts. **A host that signs without an Activity on screen, for example
+  from a background task or a plugin with no UI of its own, cannot sign under
+  this policy.** On a device with no screen lock the SDK writes new keys under
+  the device-bound key instead and reports that.
+- `deviceBound` (`DEVICE_BOUND`): identity keys are wrapped by a
+  non-exportable Android Keystore key with no authentication gate, so signing
+  never prompts. The host gates access to signing itself (its own PIN or
+  biometrics). Hardware-backed where the device provides it, software-backed
+  Keystore otherwise.
+
+**Choose once per install.** The two policies use different Keystore keys:
+identity keys stored under one cannot be decrypted under the other, and have
+to be derived again. Mnemonics are not affected by the choice.
+
+iOS ignores this option. The Swift SDK's Keychain items are readable only
+while the device is unlocked, so calls that sign or read the mnemonic fail
+while it is locked.
+
+### iOS: three `UserDefaults` keys the Swift SDK reads
+
+The Swift SDK reads `useDockerSetup`, `platformDAPIAddresses` and
+`platformQuorumURL` from `UserDefaults.standard` when it is created, to point
+itself at a local network. In a host app those are the app's own defaults: do
+not use these three keys for anything else, or `openManager` connects
+elsewhere than the network it was given.
+
+## Encoding
+
+- **Bytes** (ids, addresses, hashes) are hex strings without `0x`. Results are
+  always lowercase; arguments may use either letter case. A value of the wrong
+  length for its type is refused before any SDK call.
+- **Every 64-bit quantity** is a decimal string: credits, revisions, block
+  heights, note counts, store positions, the sync interval and timestamps. A
+  JavaScript number is exact only up to 2^53 - 1, about 90,072 DASH in
+  credits. 1,000 credits are one duff; 10^11 credits are one DASH.
+- Account numbers, indexes, limits and page counts are numbers.
+- A tagged union carries its tag in `kind` (results) or `type` (events).
+
+## Handles
+
+- A **manager** is an opaque `ManagerId` string from `openManager`. There is one
+  per network per process: a second one would share the first one's stores, so
+  `openManager` rejects for a network that already has an open manager, and
+  waits while one of that network is still shutting down (after `closeManager`
+  or a JavaScript reload). `closeManager` shuts it down. **On iOS that can take tens of seconds**: it
+  waits for every native operation already admitted, such as a sync pass or a
+  payment in flight, and has no upper bound if one never returns. Do not
+  block the UI on it.
+- A **wallet** is its 32-byte wallet id.
+- A **contact request** is the pair of identity ids it is between.
+- The mnemonic crosses the bridge once, from JavaScript to native, in
+  `createWallet`. It never comes back: no call returns it. Both SDKs keep an
+  encrypted copy (Keychain on iOS, Keystore-wrapped storage on Android) and
+  read it for signing, and `deleteWallet` removes it. Signers stay native.
+- When `createWallet` rejects, the wallet is normally gone again. If its
+  removal was refused too, the rejection's `message` says so and a wallet
+  without a stored mnemonic may remain: `loadWallets` lists it and
+  `deleteWallet` removes it.
+- Pass each argument as the type the API declares. React Native does not
+  type-check arguments, so the native modules do, before any SDK call: a
+  missing or `null` required argument or field, a field of the wrong type, and
+  a number that is not a whole number in range are rejected as a `bridge`
+  error that names the argument and never repeats its value. A top-level
+  argument of the wrong JavaScript type is a `bridge` error on iOS; on Android
+  React Native refuses it itself, as a plain JavaScript `Error`.
+
+## Events
+
+`addListener(listener)` receives one stream for every open manager; each event
+names its manager. The events are `shieldedBalance`, `shieldedSyncProgress`,
+`shieldedTreeProgress`, `shieldedSyncCompleted` and `dashPaySyncing` (see
+`DashSdkEvent` in `src/types.ts`). Events emitted while no listener is attached
+are not kept: after attaching, read the current state with `shieldedBalance`.
+`remove()` on the returned subscription stops delivery.
+
+A `shieldedBalance` event carries the latest state, and a revision can be
+skipped. `dashPaySyncing` mirrors a flag both SDKs read about once a second,
+so a pass shorter than that can go unreported.
+
+## Sync loops
+
+Neither SDK starts a sync by itself. `startShieldedSync` starts the shielded
+pool sync, and `startDashPaySync` the DashPay sync, which is what fills and
+refreshes the cached profiles and contact lists: until it runs, or
+`dashPaySyncNow` does, `getOwnProfile` and `getContactProfile` read an empty
+cache and no `dashPaySyncing` event fires.
+
+Neither SDK announces an incoming contact request. Run `syncContactRequests`
+or `dashPaySyncNow` and read `contactLists`.
+
+## Errors
+
+Every function rejects with a `DashSdkError` for an error the SDK reported:
+
+| Field | Meaning |
+|---|---|
+| `domain` | `wallet` (Rust `PlatformWalletFFIResultCode`), `sdk` (Rust `DashSDKErrorCode`), `keystore` (the platform's secret store) or `bridge` (the native module itself, for example an unknown manager id or a value that is not hex) |
+| `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise. For an error an SDK raised itself before calling Rust, `null` on Android and the code of the error's kind on iOS |
+| `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
+| `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
+| `delivery` | For a call that pays: `notSent`, `maybeSent` or `lockHeld`; `null` otherwise |
+| `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
+| `message` | For people, not for branching |
+
+A `maybeSent` payment may still execute: show it as pending and never send it
+again. The codes are the SDKs' own; this package does not map them.
+
+Wallet code 85 (`shieldedTipPending`) is a refusal with `notSent`: this call
+sent nothing. Rust gives it while another tip from this wallet is being sent,
+whoever that one pays, or while an earlier shielded payment to the recipient
+may still execute. It does not say which, and in both cases the earlier
+payment may be this same tip, sent twice.
+
+The refusal says nothing about how an earlier attempt ended, and neither does
+its going away: a sync ends it both when the earlier payment executed and when
+it could not. So the rule is about the host's own earlier attempts to pay this
+recipient:
+
+- An attempt whose call is still running ends with that call's own result.
+- An attempt that rejected with `maybeSent` ends in `shieldedActivity`: its
+  entry moves from pending (status 0) to confirmed (1) or failed (2).
+- Send the tip again only when every earlier attempt is known to have failed.
+  One whose outcome cannot be found is unknown, and the tip is not sent again.
+- With no earlier attempt of its own, the host has nothing to reconcile: the
+  refusal came from a different tip being sent, and this one can be tried when
+  that one has ended.
+
+`reviewShieldedTip`'s `unresolved` is not part of that rule. `true` means a
+saved payment to the recipient may still execute. `false` does not mean an
+earlier payment failed, and it does not cover a tip that is still being sent.
+
+The native contract: every promise rejects with code `DASH_SDK_ERROR`
+(`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection
+is passed on unchanged.
+
+Where the two SDKs differ, the difference is passed on, not hidden:
+
+- For an identity the wallet does not hold, `getOwnProfile`, `contactLists`
+  and `privateContact` reject on iOS and resolve `null` or empty lists on
+  Android. `acceptContactRequest` rejects on both, with the SDK's `wallet`
+  error on iOS and a `bridge` error on Android.
+- An argument an SDK refuses before it calls Rust is a `wallet` error on iOS
+  and a `bridge` error on Android, and the two SDKs do not refuse the same
+  values: a sync interval of `"0"`, an amount of `"0"`, and a page count or
+  account number of 2^31 or more are refused by the Kotlin SDK and passed to
+  Rust by the Swift SDK.
+
+The module itself rejects, as `bridge` errors: an unknown manager id, a second
+`openManager` for a network that already has an open manager, an argument or
+field that is missing, `null` or of the wrong type, a number that is not a
+whole number in range, a value that is not hex of the length its type has or
+not a decimal number, and `acceptContactRequest` when the wallet holds no
+incoming request from that sender.
+
+## Left out of this version
+
+- **Funding the shielded pool from Core funds** (asset locks). Core funds
+  belong to the host wallet; the SDKs' asset-lock calls spend from their own
+  Core wallet.
+- **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
+  DAPI configuration at construction yet.
+- Contacts for identities created at protocol version 16 need the
+  post-quantum contact flow, which is not built in the SDKs yet (see
+  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).
+  `prepareShieldedIdentityAddress` refuses such identities until
+  [#6651](https://github.com/dashpay/platform/issues/6651).
+
+## Packaging
+
+The package version is the platform version: `scripts/release/bump_version.js`
+moves it with the workspaces, and the Android library depends on
+`org.dashj:dash-sdk-android` of the same version (not on Maven Central yet,
+see Status).
+
+The iOS pod compiles the SwiftDashSDK sources with the module glue and links
+`DashSDKFFI.xcframework`. Neither is in git under this folder.
+`scripts/prepare-ios.mjs`, run by `prepack`, places them in `ios/vendor/`:
+
+- the sources are copied from `../swift-sdk/Sources/SwiftDashSDK`;
+- the xcframework is downloaded from the Platform GitHub release of the
+  package version (`DashSDKFFI-<version>.xcframework.zip`).
+
+A download is refused unless its SHA-256 equals the release's published
+checksum file, and unless the Swift sources in the checkout are the ones the
+release's xcframework was built from (its `commit.txt` asset): the Swift code
+and the library must come from the same revision. That comparison covers the
+whole folder, so a file git does not track there, ignored or not, is refused
+too. The sources that go into the package are then exported from that commit
+by git, not copied from the checkout, so they are exactly what the commit
+holds. The packed package is about 107 MB.
+
+For development, `npm run prepare:ios -- --local` takes the xcframework from a
+local build at `../swift-sdk/DashSDKFFI.xcframework` instead. Nothing checks a
+local build against the sources, so `prepack` never uses one.
+
+## Development
+
+This folder is not a Yarn workspace: React Native and its tooling expect
+`node_modules`, and the monorepo's Yarn install uses Plug'n'Play. It installs
+on its own with npm:
+
+```bash
+cd packages/react-native-sdk
+npm ci
+npm run typecheck
+npm run lint
+npm test                # jest with react-native mocked, and the script tests
+npm run codegen:check   # React Native codegen for iOS and Android, no host app
+```
+
+`npm run codegen:check` generates the native interfaces into `.codegen/`; the
+iOS module implements `NativeDashSdkSpec` from `DashSdkSpec/DashSdkSpec.h`, and
+the Android module extends
+`org.dashfoundation.dashsdk.reactnative.NativeDashSdkSpec`, registered by
+`DashSdkPackage` (named in `react-native.config.js`).

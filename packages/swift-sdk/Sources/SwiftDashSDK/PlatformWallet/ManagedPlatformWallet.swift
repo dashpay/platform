@@ -3427,12 +3427,37 @@ extension ManagedPlatformWallet {
         platform_wallet_invitation_max_duffs()
     }
 
-    /// Lower bound, in duffs, on the amount an invitation voucher may lock —
-    /// the Rust-enforced floor `createInvitation` rejects below (a smaller
-    /// voucher can fund neither a claim nor a reclaim). Read it rather than
-    /// restating it, for the same reason as the cap.
+    /// Fixed floor, in duffs, under every invitation voucher. Not the minimum
+    /// a new one needs, which depends on the network: ask
+    /// ``invitationMinimumDuffs()`` for the amount `createInvitation` takes.
     public static var minInvitationDuffs: UInt64 {
         platform_wallet_invitation_min_duffs()
+    }
+
+    /// The smallest amount, in duffs, `createInvitation` funds a voucher with
+    /// from this wallet, for a screen to show and check first. Bridges
+    /// `platform_wallet_invitation_minimum_duffs`: Rust's figure for what a
+    /// claim needs to register a new identity's keys at the protocol version
+    /// the network proves now, or at the latest this build knows when that
+    /// costs more. No seed is read.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor.
+    ///
+    /// - Throws: `PlatformWalletError`, nothing sent: `.notFound` for a wallet
+    ///   handle Rust does not know, `.walletOperation` when called inside the
+    ///   Rust runtime, `.networkProtocolVersionUnsupported` (81), or the SDK's
+    ///   error when the network's version could not be proved.
+    public func invitationMinimumDuffs() async throws -> UInt64 {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] () -> UInt64 in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var duffs: UInt64 = 0
+                try platform_wallet_invitation_minimum_duffs(handle, &duffs).check()
+                return duffs
+            }
+        }.value
     }
 
     /// Read-only preview of a `dashpay://invite` link, decoded via
@@ -6949,6 +6974,289 @@ extension ManagedPlatformWallet {
             try result.check()
             return newBalance
         }.value
+    }
+
+    /// Outcome of `resumeTopUpToRecordedRecipient`: the identity the lock
+    /// paid (32 bytes; in this wallet or not) and its balance as proved by
+    /// this top-up.
+    public struct IdentityTopUpResult: Equatable, Sendable {
+        public let identityId: Data
+        public let newBalance: UInt64
+    }
+
+    /// Top up someone else's identity — `identityId` (32 bytes), one this
+    /// wallet does not manage — from a new Core asset lock funded by the
+    /// wallet's balance. Wraps
+    /// `platform_wallet_top_up_external_identity_with_funding_signer`: Rust
+    /// fetches the identity from Platform, records it on the lock's row
+    /// before the broadcast and adds nothing to the wallet (an identity the
+    /// wallet already holds gets its local balance updated). Returns the
+    /// identity's proved post-transition balance. `accountIndex` has the same
+    /// meaning as in `topUpIdentityWithFunding`.
+    ///
+    /// Refused before anything is built: an amount below Platform's top-up
+    /// minimum (`invalidParameter`), an identity Platform does not know
+    /// (`identityNotFound`), a lookup that failed (`identityLookupFailed`),
+    /// and a store that does not declare
+    /// `PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients`
+    /// with atomic changesets and asset-lock funding indices.
+    ///
+    /// `maxFeeDuffs` is the highest Core miner fee the asset lock may pay, the
+    /// fee the user approved; `nil` for none. A lock that would pay more is
+    /// refused before anything is tracked or sent, with
+    /// `PlatformWalletError.assetLockFeeAboveCeiling` carrying its fee.
+    ///
+    /// `onAssetLockBuilt` receives the outpoint of the lock this call built as
+    /// soon as it is built, before the lock's row is stored or it is
+    /// broadcast, so the app can record a top-up in flight that survives the
+    /// process being killed during the call. It follows
+    /// `AssetLockBuiltHandler`'s contract: it runs on the SDK's runtime
+    /// thread, inside the native call; record the outpoint (durably, if it has
+    /// to survive a restart) and return promptly, and call no wallet or SDK
+    /// function from it. Only if native did not reach it at build time is it
+    /// called once the native call returns, before the balance is returned or
+    /// the error thrown; it is never called twice, and not at all when nothing
+    /// was built. It is a recovery aid, not proof of what was paid.
+    /// A lock reported at build time can still be removed before anything was
+    /// sent, when its row could not be stored: the call then throws
+    /// `assetLockAbandonedBeforeSend` with the lock's inputs released, so drop
+    /// the record and never resume that outpoint; a new call cannot pay twice,
+    /// and the error's `payment?.isRetryable` says whether the store's failure
+    /// was transient or a permanent refusal.
+    /// A failure for which no outpoint was reported is safe to retry, except
+    /// `transactionBroadcastUnconfirmed`: check the tracked locks for one
+    /// before funding another. Once an outpoint was reported, do not retry
+    /// with a new lock, or the identity may be paid twice, except as listed:
+    /// - `transactionBroadcastRejected`: Core rejected the lock and it was
+    ///   removed with its inputs released; a new call is safe.
+    /// - `assetLockAbandonedBeforeSend`: the lock was removed before anything
+    ///   was sent, as above; drop the record, never resume that outpoint, and
+    ///   a new call is safe.
+    /// - `transactionBroadcastUnconfirmed`: the lock may be on the network,
+    ///   or its row may come back after a restart while its inputs stay
+    ///   reserved. Never build a new lock; resume that outpoint with
+    ///   `resumeTopUpToRecordedRecipient`, after the next launch if it is not
+    ///   tracked now, whatever the resume answers.
+    /// - any other error: resume that outpoint the same way. A resume
+    ///   answering `assetLockNotTracked` means only that this wallet does not
+    ///   track the outpoint now: the lock may still be on the network (the
+    ///   wallet may have been removed after Core accepted it, and a reimport
+    ///   finds it only after the rescan), so it is no reason to build a new
+    ///   lock. Only `transactionBroadcastRejected` and
+    ///   `assetLockAbandonedBeforeSend` license a new call.
+    /// In both resume cases a row that is `recoveredFromChain` by then is
+    /// resumed only by the user's explicit recovery, as below.
+    ///
+    /// A process that dies during the call before `onAssetLockBuilt` ran, or before the app recorded its outpoint,
+    /// loses it, although the lock may already be on the network or used. So on every launch, before offering a
+    /// new top-up, reconcile the recorded outpoints and the tracked locks that record an
+    /// `identityRecipient`: resume each one whose status is still pending (`built` through `chainLocked`). A
+    /// `recoveredFromChain` lock may already have been used on Platform, which the wallet cannot tell: do not
+    /// resume it at launch, show it as neither paid nor pending, and let the user start its recovery: the same
+    /// `resumeTopUpToRecordedRecipient`, which Platform refuses with `assetLockAlreadyConsumed` if the outpoint
+    /// was already used, so it cannot pay twice. None of these rows licenses building a replacement lock.
+    /// An outpoint the app recorded whose resume still answers `assetLockNotTracked` once the wallet has synced
+    /// may be a lock whose row was never stored (the process died between the report and the store) or one the
+    /// wallet has not restored yet; the SDK cannot tell which, so never fund a new top-up for it automatically:
+    /// keep the record and leave to the user whether to pay again.
+    ///
+    /// The native call runs to completion even if the calling task is
+    /// cancelled, and its outcome is still delivered.
+    public func topUpExternalIdentityWithFunding(
+        identityId: Data,
+        amountDuffs: UInt64,
+        accountIndex: UInt32,
+        maxFeeDuffs: UInt64? = nil,
+        onAssetLockBuilt: @escaping AssetLockBuiltHandler
+    ) async throws -> UInt64 {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be 32 bytes, got \(identityId.count)"
+            )
+        }
+        let handle = self.handle
+        // Same `MnemonicResolver` rationale as `topUpIdentityWithFunding`.
+        let coreSigner = MnemonicResolver()
+        let report = AssetLockBuiltOnce(onAssetLockBuilt)
+        let (outcome, built) = await Task.detached(priority: .userInitiated) {
+            () -> (Result<UInt64, Error>, AssetLockBuiltOutPoint?) in
+            var idTuple = ManagedPlatformWallet.byteTuple32(identityId)
+            var newBalance: UInt64 = 0
+            var outPoint = OutPointFFI()
+            // `withExtendedLifetime` pins `coreSigner` across the synchronous
+            // FFI call; keep the call inline.
+            let result = withExtendedLifetime(coreSigner) {
+                withAssetLockBuiltCallback(report.deliver) { onBuilt, onBuiltContext in
+                    platform_wallet_top_up_external_identity_with_funding_signer(
+                        handle,
+                        &idTuple,
+                        amountDuffs,
+                        maxFeeDuffs ?? .max,
+                        accountIndex,
+                        coreSigner.handle,
+                        &newBalance,
+                        &outPoint,
+                        onBuilt,
+                        onBuiltContext
+                    )
+                }
+            }
+            let built = AssetLockBuiltOutPoint(reported: outPoint)
+            do {
+                try result.check()
+                return (.success(newBalance), built)
+            } catch {
+                return (.failure(error), built)
+            }
+        }.value
+        return try Self.deliverTopUpOutcome(outcome, built: built, to: report.deliver)
+    }
+
+    /// Report the built outpoint, if any, then return the outcome or throw
+    /// its error: a failed top-up that built a lock must hand its outpoint
+    /// over before the error, since the outpoint is what the caller resumes.
+    static func deliverTopUpOutcome<Value>(
+        _ outcome: Result<Value, Error>,
+        built: AssetLockBuiltOutPoint?,
+        to onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Void
+    ) throws -> Value {
+        if let built {
+            onAssetLockBuilt(built)
+        }
+        return try outcome.get()
+    }
+
+    /// Resume an interrupted identity top-up to the identity its lock pays.
+    /// The caller names no identity, so a recovery cannot pay someone else's
+    /// top-up into one of this wallet's identities. Wraps
+    /// `platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`:
+    /// a bound top-up lock pays the wallet's identity at its registration
+    /// index, an unbound one the identity its row recorded
+    /// (`identityRecipient` on the tracked-lock lists), whether or not this
+    /// wallet holds it. Rust decides which locks it resumes; nothing is
+    /// filtered here.
+    ///
+    /// `outPointTxid` is the 32-byte raw txid (wire order, as in
+    /// `resumeTopUpWithAssetLock`). Errors: `assetLockNotTracked`,
+    /// `assetLockAlreadyConsumed`, `identityNotFound` for a bound lock whose
+    /// identity the wallet has not loaded yet (resume once identities are
+    /// synced), `assetLockRecipientUnknown` for an unbound lock recording no
+    /// identity (assign one with `assignTopUpRecipient` first), and
+    /// `assetLockFundingMismatch` for a lock that is not an identity top-up.
+    /// The native call runs to completion even if the calling task is
+    /// cancelled, and its outcome is still delivered.
+    public func resumeTopUpToRecordedRecipient(
+        outPointTxid: Data,
+        outPointVout: UInt32
+    ) async throws -> IdentityTopUpResult {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        // Same `MnemonicResolver` rationale as `topUpIdentityWithFunding`.
+        let coreSigner = MnemonicResolver()
+        return try await Task.detached(priority: .userInitiated) { () -> IdentityTopUpResult in
+            var outPoint = ManagedPlatformWallet.outPointFFI(txid: outPointTxid, vout: outPointVout)
+            var paidIdentity = ManagedPlatformWallet.byteTuple32(Data(count: 32))
+            var newBalance: UInt64 = 0
+            // `withExtendedLifetime` pins `coreSigner` across the synchronous
+            // FFI call; keep the call inline.
+            let result = withExtendedLifetime(coreSigner) {
+                platform_wallet_resume_identity_top_up_to_recorded_recipient_signer(
+                    handle,
+                    &outPoint,
+                    coreSigner.handle,
+                    &paidIdentity,
+                    &newBalance
+                )
+            }
+            try result.check()
+            return IdentityTopUpResult(
+                identityId: Swift.withUnsafeBytes(of: paidIdentity) { Data($0) },
+                newBalance: newBalance
+            )
+        }.value
+    }
+
+    /// Assign `identityId` (32 bytes) as the identity the unassigned unbound
+    /// top-up lock at the outpoint pays, as the user chose it, then resume it
+    /// with `resumeTopUpToRecordedRecipient`. Wraps
+    /// `platform_wallet_assign_identity_top_up_recipient`. A lock is
+    /// unassigned when it records no identity. The tracked-lock lists flag one
+    /// `identityRecipientUnassigned` only at a live status; a
+    /// `RecoveredFromChain` lock is not flagged but is assigned the same way,
+    /// so test for a missing `identityRecipient`, not the flag.
+    ///
+    /// The assignment is permanent. Rust looks the identity up on Platform
+    /// first: one Platform does not know is `identityNotFound` and nothing is
+    /// assigned. A lock already recording another identity is
+    /// `assetLockRecipientMismatch`; the same identity again is a no-op;
+    /// a lock already used is `assetLockAlreadyConsumed`, one not tracked is
+    /// `assetLockNotTracked`, one that is not an unbound top-up is
+    /// `assetLockFundingMismatch`; a failed Platform lookup is
+    /// `identityLookupFailed`. A store that refused the write stored nothing
+    /// of this call, but its backend may already record another recipient.
+    /// No error establishes that the lock is unassigned (the store may have
+    /// committed before the lock was found swept, consumed or recording another
+    /// identity): after any error, read the tracked lock before offering
+    /// another recipient.
+    ///
+    /// A lock that records no identity was not built with one (it was rebuilt
+    /// from the chain or recovered from a host's record), so Platform may
+    /// already have used it, which the wallet cannot tell. Whatever its
+    /// status, it is assigned only with `acknowledgeUnknownConsumption`, after
+    /// telling the user so, and is `assetLockConsumptionUnknown` otherwise.
+    /// Assigning the recorded identity again needs no acknowledgement. Platform uses an outpoint
+    /// once: if it already used this one, the resume is refused there with
+    /// `assetLockAlreadyConsumed`, and nothing is paid twice.
+    public func assignTopUpRecipient(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        identityId: Data,
+        acknowledgeUnknownConsumption: Bool
+    ) async throws {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be 32 bytes, got \(identityId.count)"
+            )
+        }
+        let handle = self.handle
+        try await Task.detached(priority: .userInitiated) {
+            var outPoint = ManagedPlatformWallet.outPointFFI(txid: outPointTxid, vout: outPointVout)
+            var idTuple = ManagedPlatformWallet.byteTuple32(identityId)
+            try platform_wallet_assign_identity_top_up_recipient(
+                handle,
+                &outPoint,
+                &idTuple,
+                acknowledgeUnknownConsumption
+            ).check()
+        }.value
+    }
+
+    /// `bytes` (exactly 32) as the tuple the FFI takes for a `[u8; 32]`.
+    private static func byteTuple32(_ bytes: Data) -> FFIByteTuple32 {
+        var tuple: FFIByteTuple32 = (
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        )
+        bytes.withUnsafeBytes { src in
+            Swift.withUnsafeMutableBytes(of: &tuple) { dst in
+                dst.copyMemory(from: src)
+            }
+        }
+        return tuple
+    }
+
+    /// The FFI outpoint for a 32-byte wire-order txid and an output index.
+    private static func outPointFFI(txid: Data, vout: UInt32) -> OutPointFFI {
+        OutPointFFI(txid: byteTuple32(txid), vout: vout)
     }
 }
 
