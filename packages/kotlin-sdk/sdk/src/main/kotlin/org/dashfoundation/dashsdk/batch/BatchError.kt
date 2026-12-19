@@ -98,9 +98,7 @@ class BatchException internal constructor(
     val error: BatchError,
     val underlying: DashSdkError,
     val errorJson: String?,
-    private val recovering: Boolean = false,
 ) : Exception(underlying.message, underlying) {
     val mayStillExecute: Boolean
-        get() = error.mayStillExecute ||
-            (error.intent == null && (recovering || underlying.delivery == PaymentDelivery.MAYBE_SENT))
+        get() = error.mayStillExecute || underlying.delivery == PaymentDelivery.MAYBE_SENT
 }
