@@ -449,6 +449,16 @@ impl FileBackedShieldedStore {
         })
     }
 
+    /// Whether the subwallet has completed a scan: a completed pass or a
+    /// restored sync state left scan coverage. A failed Clear forgets the
+    /// coverage but keeps this evidence, even for a scan of an empty pool
+    /// that left the watermark at 0.
+    pub(super) fn has_completed_a_scan(&self, id: SubwalletId) -> bool {
+        self.subwallets
+            .get(&id)
+            .is_some_and(|state| state.completed_a_scan || state.last_synced_index > 0)
+    }
+
     pub(super) fn restore_balance_metadata(
         &mut self,
         id: SubwalletId,
@@ -460,6 +470,7 @@ impl FileBackedShieldedStore {
         state.last_synced_index = state.last_synced_index.max(index);
         if has_sync_state || index > 0 {
             state.last_scanned_index = Some(state.last_scanned_index.unwrap_or(0).max(index));
+            state.completed_a_scan = true;
         }
         if state.balance_source == ShieldedBalanceSource::NoHistory
             && (has_notes || has_sync_state || index > 0)
@@ -1778,6 +1789,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         let state = self.subwallets.entry(id).or_default();
         state.last_synced_index = index;
         state.last_scanned_index = Some(index);
+        state.completed_a_scan = true;
         state.balance_source = ShieldedBalanceSource::ScannedThisSession;
         Ok(())
     }

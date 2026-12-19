@@ -290,9 +290,12 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
         }
     }
     restarted
-        .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
-        .await
-        .unwrap();
+        .derive_activity_into_changeset(
+            &[(id, keys)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
+        .await;
     assert!(restarted
         .identity_debit_recovery_records(id.wallet_id)
         .await
@@ -498,9 +501,8 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     let mut changeset = ShieldedChangeSet::default();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut changeset)
-        .await
-        .unwrap();
+        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
+        .await;
     {
         let mut store = coordinator.store().write().await;
         assert_eq!(store.pending_redrives(id).unwrap(), vec![guard.clone()]);
@@ -513,9 +515,8 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     for _ in 0..2 {
         coordinator
-            .derive_activity_into_changeset(&subwallets, &mut changeset)
-            .await
-            .unwrap();
+            .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
+            .await;
         assert!(coordinator
             .store()
             .read()
@@ -528,6 +529,192 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     drop(coordinator);
     let reopened = fixtures::open_store(&path);
     assert!(reopened.pending_redrives(id).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_save_a_dated_receipt_when_retiring_an_identity_debit_guard_fails() {
+    let dir = temp_dir("guard_clear_fails");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let keys = coordinator.accounts.read().await[&id].clone();
+    let (guard, cmxs) = identity_guard(&keys);
+    let receipt = encrypted_identity_action(&keys).cmx;
+    let subwallets = vec![(id, keys)];
+    // The identity-funded shield's live row, still Pending.
+    let live = ShieldedActivityEntry {
+        id: guard.activity_id,
+        kind: ShieldedActivityKind::ShieldFromIdentity {
+            identity_id: [0x42; 32],
+        },
+        direction: ShieldedDirection::In,
+        amount: 2_000,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Pending,
+        created_at_ms: 1,
+        min_note_position: None,
+        note_cmxs: cmxs.clone(),
+        spent_nullifiers: Vec::new(),
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        store.arm_redrive(id, guard.clone()).unwrap();
+        store.save_activity(id, &live).unwrap();
+        for (position, cmx) in [cmxs[0], cmxs[1], receipt].into_iter().enumerate() {
+            // Nullifiers other than the zero rho of `test_note`'s data,
+            // so no note reads as the change of another.
+            let mut note = test_note([position as u8 + 1; 32], position as u64, false);
+            note.cmx = cmx;
+            store.save_note(id, &note).unwrap();
+        }
+    }
+    let seen: BTreeMap<SubwalletId, Vec<FirstSeen>> = [(
+        id,
+        vec![FirstSeen {
+            from_position: 0,
+            at_ms: 1_234,
+        }],
+    )]
+    .into();
+    let db = rusqlite::Connection::open(&coordinator.db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_guard_clear BEFORE DELETE ON shielded_pending_spends \
+         BEGIN SELECT RAISE(FAIL, 'injected delete failure'); END;",
+    )
+    .unwrap();
+
+    // The guard's outputs are all observed but its clear fails: the
+    // receipt still gets its dated row in this pass's changeset.
+    let mut changeset = ShieldedChangeSet::default();
+    let saved = coordinator
+        .derive_activity_into_changeset(&subwallets, &seen, &mut changeset)
+        .await;
+    // The debit's own row waits, so the subwallet is not done yet.
+    assert!(!saved.contains(&id));
+    let row = coordinator
+        .store()
+        .read()
+        .await
+        .get_activity_by_entry_id(id, &compute_activity_id(&[receipt]))
+        .unwrap()
+        .expect("the receipt's row");
+    assert_eq!(row.created_at_ms, 1_234);
+    assert!(changeset.activity_entries[&id]
+        .iter()
+        .any(|entry| entry.id == row.id));
+    assert_eq!(
+        coordinator
+            .store()
+            .read()
+            .await
+            .pending_redrives(id)
+            .unwrap(),
+        vec![guard.clone()]
+    );
+    // The debit's row waits for its guard to be retired.
+    assert_eq!(
+        row_status(&coordinator, id, &guard.activity_id).await,
+        ShieldedActivityStatus::Pending
+    );
+
+    // The next pass retires the guard, then confirms the row.
+    db.execute_batch("DROP TRIGGER reject_guard_clear").unwrap();
+    coordinator
+        .derive_activity_into_changeset(&subwallets, &seen, &mut changeset)
+        .await;
+    assert!(coordinator
+        .store()
+        .read()
+        .await
+        .pending_redrives(id)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        row_status(&coordinator, id, &guard.activity_id).await,
+        ShieldedActivityStatus::Confirmed
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_hold_back_a_lost_identity_debits_outputs_until_its_guard_is_retired() {
+    let dir = temp_dir("guard_clear_fails_lost_row");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let keys = coordinator.accounts.read().await[&id].clone();
+    let (guard, cmxs) = identity_guard(&keys);
+    let receipt = encrypted_identity_action(&keys).cmx;
+    let subwallets = vec![(id, keys)];
+    {
+        let mut store = coordinator.store().write().await;
+        // The host lost the debit's live row.
+        store.arm_redrive(id, guard.clone()).unwrap();
+        for (position, cmx) in [cmxs[0], cmxs[1], receipt].into_iter().enumerate() {
+            let mut note = test_note([position as u8 + 1; 32], position as u64, false);
+            note.cmx = cmx;
+            store.save_note(id, &note).unwrap();
+        }
+    }
+    let seen: BTreeMap<SubwalletId, Vec<FirstSeen>> = [(
+        id,
+        vec![FirstSeen {
+            from_position: 0,
+            at_ms: 1_234,
+        }],
+    )]
+    .into();
+    let db = rusqlite::Connection::open(&coordinator.db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_guard_clear BEFORE DELETE ON shielded_pending_spends \
+         BEGIN SELECT RAISE(FAIL, 'injected delete failure'); END;",
+    )
+    .unwrap();
+    let rows_holding = |rows: &[ShieldedActivityEntry], cmx: [u8; 32]| {
+        rows.iter()
+            .filter(|row| row.note_cmxs.contains(&cmx))
+            .count()
+    };
+
+    let mut changeset = ShieldedChangeSet::default();
+    coordinator
+        .derive_activity_into_changeset(&subwallets, &seen, &mut changeset)
+        .await;
+    let rows = coordinator
+        .store()
+        .read()
+        .await
+        .get_activity(id, 0, usize::MAX)
+        .unwrap();
+    assert_eq!(rows_holding(&rows, cmxs[0]), 0, "{rows:?}");
+    assert_eq!(rows_holding(&rows, cmxs[1]), 0, "{rows:?}");
+    assert_eq!(rows_holding(&rows, receipt), 1, "{rows:?}");
+
+    db.execute_batch("DROP TRIGGER reject_guard_clear").unwrap();
+    coordinator
+        .derive_activity_into_changeset(&subwallets, &seen, &mut changeset)
+        .await;
+    assert!(coordinator
+        .store()
+        .read()
+        .await
+        .pending_redrives(id)
+        .unwrap()
+        .is_empty());
+    let rows = coordinator
+        .store()
+        .read()
+        .await
+        .get_activity(id, 0, usize::MAX)
+        .unwrap();
+    assert_eq!(rows_holding(&rows, cmxs[0]), 1, "{rows:?}");
+    assert_eq!(rows_holding(&rows, cmxs[1]), 1, "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row.created_at_ms == 1_234),
+        "dated by the sighting kept while they waited: {rows:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -598,12 +785,129 @@ async fn should_confirm_a_pending_spend_whose_own_change_the_scan_found() {
         store.save_note(id, &change).unwrap();
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
-        .await
-        .unwrap();
+        .derive_activity_into_changeset(
+            &[(id, keys)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
+        .await;
     assert_eq!(
         row_status(&coordinator, id, &row.id).await,
         ShieldedActivityStatus::Confirmed
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_hold_back_a_stored_row_holding_an_unretired_debits_output() {
+    let dir = temp_dir("guard_clear_fails_stored_row");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let id = SubwalletId::new([0x11; 32], 0);
+    let keys = coordinator.accounts.read().await[&id].clone();
+    let (guard, cmxs) = identity_guard(&keys);
+    let subwallets = vec![(id, keys)];
+    // A Pending row under another id than the debit's holds one of its
+    // outputs: the scan's cluster confirms it.
+    let other = ShieldedActivityEntry {
+        id: [0x77; 32],
+        kind: ShieldedActivityKind::ShieldFromIdentity {
+            identity_id: [0x42; 32],
+        },
+        direction: ShieldedDirection::In,
+        amount: 1_000,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Pending,
+        created_at_ms: 1,
+        min_note_position: None,
+        note_cmxs: vec![cmxs[0]],
+        spent_nullifiers: Vec::new(),
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        store.arm_redrive(id, guard.clone()).unwrap();
+        store.save_activity(id, &other).unwrap();
+        for (position, cmx) in cmxs.iter().enumerate() {
+            let mut note = test_note([position as u8 + 1; 32], position as u64, false);
+            note.cmx = *cmx;
+            store.save_note(id, &note).unwrap();
+        }
+    }
+    let db = rusqlite::Connection::open(&coordinator.db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_guard_clear BEFORE DELETE ON shielded_pending_spends \
+         BEGIN SELECT RAISE(FAIL, 'injected delete failure'); END;",
+    )
+    .unwrap();
+
+    // The debit's guard is not retired: the row holding its output is
+    // neither confirmed nor sent to the host, and the subwallet waits.
+    let mut changeset = ShieldedChangeSet::default();
+    let saved = coordinator
+        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
+        .await;
+    assert!(!saved.contains(&id));
+    assert_eq!(
+        row_status(&coordinator, id, &other.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    assert!(changeset
+        .activity_entries
+        .get(&id)
+        .is_none_or(|entries| entries.iter().all(|entry| entry.id != other.id)));
+
+    // Once the guard is retired, the next pass confirms it.
+    db.execute_batch("DROP TRIGGER reject_guard_clear").unwrap();
+    coordinator
+        .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
+        .await;
+    assert_eq!(
+        row_status(&coordinator, id, &other.id).await,
+        ShieldedActivityStatus::Confirmed
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_not_report_a_subwallet_saved_when_retiring_a_confirmed_entrys_redrive_fails() {
+    let dir = temp_dir("confirmed_redrive_clear_fails");
+    let (coordinator, id, keys, row) = coordinator_with_pending_purchase(&dir).await;
+    {
+        let mut store = coordinator.store().write().await;
+        store.mark_spent(id, &PURCHASE_INPUT_NF).unwrap();
+        let mut change = test_note([0xC2; 32], 1, false);
+        change.cmx = PURCHASE_CHANGE_CMX;
+        change.value = 0;
+        store.save_note(id, &change).unwrap();
+        store
+            .arm_redrive(
+                id,
+                fixtures::redrive(row.id, [1; 32], vec![[0xB1; 32]], vec![1]),
+            )
+            .unwrap();
+    }
+    let db = rusqlite::Connection::open(&coordinator.db_path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_redrive_clear BEFORE DELETE ON shielded_pending_spends \
+         BEGIN SELECT RAISE(FAIL, 'injected delete failure'); END;",
+    )
+    .unwrap();
+
+    let saved = coordinator
+        .derive_activity_into_changeset(
+            &[(id, keys)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
+        .await;
+    // The confirmation waits for a later pass, so the subwallet is not
+    // done and keeps its sightings.
+    assert!(!saved.contains(&id));
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -714,9 +1018,12 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     .await
     .unwrap();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
-        .await
-        .unwrap();
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
+        .await;
     assert_eq!(
         row_status(&coordinator, id, &row.id).await,
         ShieldedActivityStatus::Pending
@@ -750,9 +1057,12 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     .await
     .unwrap();
     coordinator
-        .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
-        .await
-        .unwrap();
+        .derive_activity_into_changeset(
+            &subwallets,
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
+        .await;
     assert_eq!(
         row_status(&coordinator, id, &row.id).await,
         ShieldedActivityStatus::Confirmed
@@ -925,9 +1235,12 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
             .any(|note| note.nullifier == input_nf && note.is_spent));
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
-        .await
-        .unwrap();
+        .derive_activity_into_changeset(
+            &[(id, views)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
+        .await;
     assert_eq!(
         row_status(&coordinator, id, &row.id).await,
         ShieldedActivityStatus::Confirmed
@@ -1098,9 +1411,12 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         store.mark_spent(id, &input_nf).unwrap();
     }
     coordinator
-        .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
-        .await
-        .unwrap();
+        .derive_activity_into_changeset(
+            &[(id, views)],
+            &BTreeMap::new(),
+            &mut ShieldedChangeSet::default(),
+        )
+        .await;
     let rows = coordinator
         .store()
         .read()
@@ -2310,6 +2626,79 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     queue_pass(epoch, &[0]).await;
     assert!(delivered(&after_clear).is_empty());
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_not_queue_a_pass_to_a_wallet_whose_unregister_purge_failed() {
+    let dir = temp_dir("fan_out_after_failed_unregister");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let account = SubwalletId::new(wallet_id, 0);
+    let epoch = coordinator.store_epoch.watch();
+
+    // The purge fails, so the store state stays; the delivery fence still
+    // holds back the pass taken before the unregister, even from a
+    // re-registration under the same keys.
+    let db = rusqlite::Connection::open(&coordinator.db_path).unwrap();
+    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
+        .unwrap();
+    coordinator.unregister_wallet(wallet_id).await;
+    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
+        .unwrap();
+    let recorder = Arc::new(RecordingPersistence::default());
+    coordinator
+        .register_wallet(
+            wallet_id,
+            BTreeMap::from([(0, fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys())]),
+            WalletPersister::new(wallet_id, recorder.clone()),
+        )
+        .await
+        .unwrap();
+    let mut cs = ShieldedChangeSet::default();
+    cs.record_synced_index(account, 4096);
+    coordinator.queue_pass_changeset(&epoch, cs).await;
+    assert!(recorder.0.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_report_state_removed_only_after_a_removed_bump() {
+    let dir = temp_dir("state_removed_generation");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let ours = SubwalletId::new([0x11; 32], 0);
+    let sibling = SubwalletId::new([0x11; 32], 1);
+    let other_wallet = SubwalletId::new([0x22; 32], 0);
+    let epoch = coordinator.store_epoch.watch();
+    {
+        let mut store = coordinator.store().write().await;
+        coordinator.store_epoch.bump_purged(&mut store, [ours]);
+        coordinator
+            .store_epoch
+            .bump_wallet(&mut store, ours.wallet_id);
+        coordinator.store_epoch.bump_all(&mut store);
+    }
+    // The delivery fence trips, a removal was not recorded.
+    assert!(!epoch.state_kept(&ours));
+    assert!(!epoch.state_removed(&ours));
+
+    {
+        let mut store = coordinator.store().write().await;
+        coordinator.store_epoch.bump_removed(&mut store, [ours]);
+    }
+    assert!(epoch.state_removed(&ours));
+    assert!(!epoch.state_removed(&sibling));
+
+    let epoch = coordinator.store_epoch.watch();
+    {
+        let mut store = coordinator.store().write().await;
+        coordinator
+            .store_epoch
+            .bump_removed_wallet(&mut store, ours.wallet_id);
+    }
+    assert!(epoch.state_removed(&ours));
+    assert!(epoch.state_removed(&sibling));
+    assert!(!epoch.state_removed(&other_wallet));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -211,6 +211,18 @@ fn test_sync_state_per_subwallet() {
 }
 
 #[test]
+fn should_record_completed_scan_evidence_when_a_scan_commits_watermark_zero() {
+    let mut store = InMemoryShieldedStore::new();
+    let id = test_id(0);
+
+    store.set_last_synced_note_index(id, 0).unwrap();
+
+    let state = &store.subwallets[&id];
+    assert_eq!(state.last_scanned_index, Some(0));
+    assert!(state.completed_a_scan);
+}
+
+#[test]
 fn test_commitment_tree_operations() {
     let mut store = InMemoryShieldedStore::new();
     store.append_commitment(&[1u8; 32], true).unwrap();

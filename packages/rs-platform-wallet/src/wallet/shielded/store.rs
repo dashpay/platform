@@ -851,6 +851,10 @@ pub(super) struct SubwalletState {
     pub last_synced_index: u64,
     /// Session-only provenance; durable watermarks are still ordinary u64 rows.
     pub last_scanned_index: Option<u64>,
+    /// Whether a completed scan or a restored sync state set
+    /// `last_scanned_index`. Unlike it, a failed Clear keeps this: only a
+    /// purge of the state removes it.
+    pub completed_a_scan: bool,
     pub balance_source: ShieldedBalanceSource,
     /// Nullifiers of notes currently being spent in an in-flight transition, mapped to the
     /// [`PendingSpend`] bookkeeping the sync reconcile needs. Excluded from `unspent_notes()` so
@@ -1625,6 +1629,7 @@ impl ShieldedStore for InMemoryShieldedStore {
         let state = self.subwallets.entry(id).or_default();
         state.last_synced_index = index;
         state.last_scanned_index = Some(index);
+        state.completed_a_scan = true;
         state.balance_source = ShieldedBalanceSource::ScannedThisSession;
         Ok(())
     }

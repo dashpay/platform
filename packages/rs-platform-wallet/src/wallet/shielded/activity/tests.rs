@@ -523,3 +523,192 @@ fn third_party_receive_stays_received() {
     assert_eq!(d[0].direction, ShieldedDirection::In);
     assert_eq!(d[0].amount, 5_000_000_000);
 }
+
+// ── first seen after a completed scan ──────────────────────────
+
+const SEEN_AT: u64 = 1_765_000_000_000;
+
+fn note_at(cmx: u8, position: u64, height: u64, value: u64) -> ShieldedNote {
+    ShieldedNote {
+        position,
+        ..own_note(cmx, cmx.wrapping_add(0x80), height, value, false)
+    }
+}
+
+fn seen_from(from_position: u64) -> Vec<FirstSeen> {
+    vec![FirstSeen {
+        from_position,
+        at_ms: SEEN_AT,
+    }]
+}
+
+#[test]
+fn should_give_each_receive_seen_after_a_completed_scan_its_own_dated_row() {
+    let input = ScanDeriveInput {
+        notes: vec![note_at(0x10, 5, 900, 200), note_at(0x11, 6, 900, 300)],
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+    };
+    let mut d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
+    d.sort_by_key(|e| e.amount);
+    assert_eq!(d.len(), 2, "one row per payment, not one per batch");
+    for (entry, (cmx, position, value)) in d.iter().zip([(0x10, 5, 200), (0x11, 6, 300)]) {
+        assert_eq!(entry.kind, ShieldedActivityKind::Received);
+        assert_eq!(entry.amount, value);
+        assert_eq!(entry.created_at_ms, SEEN_AT);
+        assert_eq!(entry.block_height, None);
+        assert_eq!(entry.min_note_position, Some(position));
+        assert_eq!(entry.note_cmxs, vec![[cmx; 32]]);
+        assert_eq!(entry.id, compute_activity_id(&[[cmx; 32]]));
+    }
+}
+
+#[test]
+fn should_keep_notes_below_the_watermark_undated_and_batched() {
+    // Notes an earlier completed pass found but no row was derived for
+    // (a derivation that failed then): restored-history treatment.
+    let input = ScanDeriveInput {
+        notes: vec![note_at(0x10, 3, 800, 200), note_at(0x11, 4, 800, 300)],
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+    };
+    let d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].amount, 500);
+    assert_eq!(d[0].created_at_ms, 0);
+}
+
+#[test]
+fn should_date_an_own_send_from_another_device_seen_live_as_one_row() {
+    // The same seed sent from another device: change + OVK-recovered
+    // payment in one batch, seen by this pass. Dated, not split.
+    let input = ScanDeriveInput {
+        notes: vec![note_at(0x40, 7, 900, 9_999)],
+        outgoing: vec![outgoing(0x42, addr(0xEE), 900, 600, vec![])],
+        own_addresses: vec![addr(0x01)],
+    };
+    let d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].kind, ShieldedActivityKind::Sent);
+    assert_eq!(d[0].amount, 600);
+    assert_eq!(d[0].created_at_ms, SEEN_AT);
+    assert_eq!(d[0].note_cmxs.len(), 2);
+}
+
+#[test]
+fn should_keep_an_outgoing_only_cluster_undated() {
+    // No received note, so no position tells when it was found.
+    let input = ScanDeriveInput {
+        notes: vec![],
+        outgoing: vec![outgoing(0x30, addr(0xEE), 900, 750, vec![])],
+        own_addresses: vec![addr(0x01)],
+    };
+    let d = derive_activity_with_sightings(&input, &BTreeMap::new(), &seen_from(5)).new_entries;
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].created_at_ms, 0);
+}
+
+#[test]
+fn should_not_add_rows_for_receives_already_given_their_own() {
+    // The next pass sees the batch again: its cmxs overlap the per-note
+    // rows, so it only reports sightings of them.
+    let notes = vec![note_at(0x10, 5, 900, 200), note_at(0x11, 6, 900, 300)];
+    let existing: BTreeMap<[u8; 32], [u8; 32]> = notes
+        .iter()
+        .map(|n| (n.cmx, compute_activity_id(&[n.cmx])))
+        .collect();
+    let input = ScanDeriveInput {
+        notes,
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+    };
+    let d = derive_activity_with_sightings(&input, &existing, &seen_from(7));
+    assert!(d.new_entries.is_empty());
+    assert_eq!(d.confirmations.len(), 2);
+}
+
+#[test]
+fn should_date_each_note_by_the_pass_that_first_saw_it() {
+    // Pass N committed position 5 but derived no row (a failed
+    // derivation); pass N+1, starting at 7, found position 7. Both keep
+    // their own sighting.
+    let input = ScanDeriveInput {
+        notes: vec![note_at(0x10, 5, 900, 200), note_at(0x11, 7, 900, 300)],
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+    };
+    let mut d = derive_activity_with_sightings(
+        &input,
+        &BTreeMap::new(),
+        &[
+            FirstSeen {
+                from_position: 5,
+                at_ms: SEEN_AT,
+            },
+            FirstSeen {
+                from_position: 7,
+                at_ms: SEEN_AT + 60_000,
+            },
+        ],
+    )
+    .new_entries;
+    d.sort_by_key(|e| e.amount);
+    assert_eq!(d.len(), 2);
+    assert_eq!(d[0].created_at_ms, SEEN_AT);
+    assert_eq!(d[1].created_at_ms, SEEN_AT + 60_000);
+}
+
+#[test]
+fn should_give_a_receive_in_the_batch_of_an_own_send_its_own_dated_row() {
+    // The send this device recorded owns its change and its payment;
+    // a third party's payment landed in the same batch.
+    let change = note_at(0x40, 7, 900, 9_999);
+    let paid = outgoing(0x42, addr(0xEE), 900, 600, vec![]);
+    let send_id = compute_activity_id(&[change.cmx, paid.cmx]);
+    let existing: BTreeMap<[u8; 32], [u8; 32]> =
+        [(change.cmx, send_id), (paid.cmx, send_id)].into();
+    let input = ScanDeriveInput {
+        notes: vec![change, note_at(0x41, 8, 900, 250)],
+        outgoing: vec![paid],
+        own_addresses: vec![addr(0x01)],
+    };
+    let d = derive_activity_with_sightings(&input, &existing, &seen_from(5));
+    assert_eq!(d.confirmations, vec![(send_id, 900)]);
+    assert_eq!(d.new_entries.len(), 1);
+    let row = &d.new_entries[0];
+    assert_eq!(row.kind, ShieldedActivityKind::Received);
+    assert_eq!(row.amount, 250);
+    assert_eq!(row.created_at_ms, SEEN_AT);
+    assert_eq!(row.note_cmxs, vec![[0x41; 32]]);
+}
+
+#[test]
+fn should_not_split_an_owned_batch_whose_rest_could_be_change() {
+    // The unowned note sits next to an outgoing note no row owns: it
+    // may be that send's change, so it gets no row of its own.
+    let owned = note_at(0x40, 7, 900, 9_999);
+    let existing: BTreeMap<[u8; 32], [u8; 32]> =
+        [(owned.cmx, compute_activity_id(&[owned.cmx]))].into();
+    let input = ScanDeriveInput {
+        notes: vec![owned, note_at(0x41, 8, 900, 250)],
+        outgoing: vec![outgoing(0x42, addr(0xEE), 900, 600, vec![])],
+        own_addresses: vec![addr(0x01)],
+    };
+    let d = derive_activity_with_sightings(&input, &existing, &seen_from(5));
+    assert!(d.new_entries.is_empty());
+    assert_eq!(d.confirmations.len(), 1);
+}
+
+#[test]
+fn should_not_split_an_owned_batch_before_the_first_completed_scan() {
+    let owned = note_at(0x40, 7, 900, 9_999);
+    let existing: BTreeMap<[u8; 32], [u8; 32]> =
+        [(owned.cmx, compute_activity_id(&[owned.cmx]))].into();
+    let input = ScanDeriveInput {
+        notes: vec![owned, note_at(0x41, 8, 900, 250)],
+        outgoing: vec![],
+        own_addresses: vec![addr(0x01)],
+    };
+    let d = derive_activity_from_scan_data(&input, &existing);
+    assert!(d.new_entries.is_empty());
+}

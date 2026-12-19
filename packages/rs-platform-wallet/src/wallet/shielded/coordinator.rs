@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use tokio::sync::{watch, RwLock};
 
-use super::activity::ShieldedActivityStatus;
+use super::activity::{FirstSeen, ShieldedActivityStatus};
 use super::activity_recorder::{
     changeset_for_entry, identity_redrive_output_cmxs, with_status, IdentityRecoveryError,
 };
@@ -88,6 +88,24 @@ pub struct NetworkShieldedCoordinator {
     last_caught_up_at: std::sync::Mutex<Option<Instant>>,
 
     landed_private_payments: std::sync::Mutex<BTreeSet<(WalletId, [u8; 32])>>,
+
+    /// Per subwallet, the sightings of the passes that resumed a completed
+    /// scan ([`FirstSeen`]) whose notes have no derived activity rows yet,
+    /// ascending by watermark. A pass adds its own after the scan commits
+    /// and the subwallet's entry is cleared once its derivation saves every
+    /// entry; a pass that ends before derivation or whose derivation leaves
+    /// an entry unsaved keeps them, so a later pass in this process still
+    /// dates the notes by when a sync first saw them. A first scan (no
+    /// scan evidence, e.g. after a Clear) drops the entry. In memory only,
+    /// which is enough because the pass that sights a receipt saves its
+    /// dated row with its watermark: derivation retries a raced write,
+    /// skips only an entry whose redrive it cannot retire (the one durable
+    /// write it makes; every other store call of the file store it runs on
+    /// is in memory and cannot fail), and a pass that ends before
+    /// derivation flushes nothing, so after a relaunch a pass sees those
+    /// notes again. What a relaunch loses is the date of a receipt whose
+    /// row such a skipped entry held: it is derived undated.
+    undated_sightings: std::sync::Mutex<BTreeMap<SubwalletId, Vec<FirstSeen>>>,
 
     progress_handler: std::sync::Mutex<Option<ShieldedProgressCallback>>,
 
@@ -243,6 +261,20 @@ impl ShieldedClearAdmission<'_> {
     }
 }
 
+/// The most sightings [`NetworkShieldedCoordinator::record_sightings`]
+/// keeps per subwallet while its derivation keeps leaving entries unsaved.
+pub(super) const MAX_UNDATED_SIGHTINGS: usize = 64;
+
+/// How one subwallet's activity derivation ended.
+enum SubwalletDerivation {
+    /// Every derived entry was saved.
+    Saved,
+    /// A live recorder's row made the write pass skip a derived entry.
+    Raced,
+    /// An entry waits for a redrive a later pass must retire.
+    Unsaved,
+}
+
 const MAX_SUPERSEDED_SYNC_RETRIES: usize = 2;
 
 /// Exclusive handle on one wallet's shielded install transaction, returned by
@@ -354,6 +386,7 @@ impl NetworkShieldedCoordinator {
             persisters: Arc::new(RwLock::new(BTreeMap::new())),
             last_caught_up_at: std::sync::Mutex::new(None),
             landed_private_payments: std::sync::Mutex::new(BTreeSet::new()),
+            undated_sightings: std::sync::Mutex::new(BTreeMap::new()),
             progress_handler: std::sync::Mutex::new(None),
             tree_progress_handler: std::sync::Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
@@ -803,7 +836,11 @@ impl NetworkShieldedCoordinator {
                     );
                 }
             }
-            self.store_epoch.bump_purged(&mut store, purged);
+            self.store_epoch
+                .bump_purged(&mut store, purged.iter().copied());
+            self.store_epoch
+                .bump_removed(&mut store, purged.iter().copied());
+            self.forget_sightings(|id| purged.contains(id));
             self.store_epoch.bump_wallet(&mut store, wallet_id);
         }
         Ok(())
@@ -908,12 +945,19 @@ impl NetworkShieldedCoordinator {
         let mut store = self.store.write().await;
         self.store_epoch.bump_wallet(&mut store, wallet_id);
         self.store_epoch.bump_purged(&mut store, removed);
-        if let Err(e) = store.purge_wallet(wallet_id) {
-            tracing::warn!(
+        // The sightings go with the store state they date: a failed purge
+        // keeps both, for a re-register in this session. Wallet-wide, since
+        // the purge also removed accounts dropped earlier with a failed purge.
+        match store.purge_wallet(wallet_id) {
+            Ok(()) => {
+                self.store_epoch.bump_removed_wallet(&mut store, wallet_id);
+                self.forget_sightings(|id| id.wallet_id == wallet_id);
+            }
+            Err(e) => tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
                 "Failed to purge per-subwallet store state on unregister"
-            );
+            ),
         }
     }
 
@@ -1475,6 +1519,9 @@ impl NetworkShieldedCoordinator {
             return Err(e);
         }
 
+        // No removed-bump: Clear holds `sync_pass`, so no pass in flight
+        // can record sightings across it.
+        self.forget_sightings(|_| true);
         self.accounts.write().await.clear();
         self.persisters.write().await.clear();
         self.store_epoch.bump_all(&mut self.store.write().await);
@@ -1581,6 +1628,10 @@ impl NetworkShieldedCoordinator {
         let on_progress = self.progress_handler();
         let on_tree_progress = self.tree_progress_handler();
         let mut superseded_retries = 0;
+        // Read before the scan snapshots the watermarks, and again for each
+        // retry: no other pass can complete a scan in between (`sync_pass`),
+        // and a restore that adds evidence supersedes the scan.
+        let mut scanned_before = self.subwallets_with_a_completed_scan(&subwallets).await;
         let notes = loop {
             match super::sync::sync_notes_across(
                 &self.sdk,
@@ -1609,6 +1660,7 @@ impl NetworkShieldedCoordinator {
                     superseded_retries += 1;
                     epoch = self.store_epoch.watch();
                     subwallets = self.subwallet_snapshot().await;
+                    scanned_before = self.subwallets_with_a_completed_scan(&subwallets).await;
                     if subwallets.is_empty() {
                         summary.sync_unix_seconds = Self::now_unix();
                         return summary;
@@ -1625,6 +1677,9 @@ impl NetworkShieldedCoordinator {
                 Err(e) => return self.fail_all_wallets(&subwallets, &e),
             }
         };
+        // The scan committed: record this pass's sightings before any step
+        // that can end the pass ahead of activity derivation.
+        let first_seen = self.record_sightings(&notes, &scanned_before, &epoch);
         let cancelled = cancel.is_cancelled();
         let newly_spent_per_sub = notes.per_subwallet_newly_spent.clone();
 
@@ -1708,12 +1763,10 @@ impl NetworkShieldedCoordinator {
         // cluster that a later note at the same height could only
         // confirm, never extend.
         let mut notes = notes;
-        if let Err(e) = self
-            .derive_activity_into_changeset(&subwallets, &mut notes.changeset)
-            .await
-        {
-            tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
-        }
+        let saved = self
+            .derive_activity_into_changeset(&subwallets, &first_seen, &mut notes.changeset)
+            .await;
+        self.forget_sightings(|id| saved.contains(id));
 
         let wallet_ids: HashSet<WalletId> = subwallets.iter().map(|(id, _)| id.wallet_id).collect();
         for wallet_id in wallet_ids {
@@ -2265,189 +2318,374 @@ impl NetworkShieldedCoordinator {
         Ok(held)
     }
 
+    /// The subwallets whose store holds evidence of a completed scan (see
+    /// `FileBackedShieldedStore::has_completed_a_scan`). A watermark of 0
+    /// alone does not tell, since a completed scan of an empty pool leaves
+    /// it there.
+    async fn subwallets_with_a_completed_scan(
+        &self,
+        subwallets: &[(SubwalletId, AccountViewingKeys)],
+    ) -> BTreeSet<SubwalletId> {
+        let store = self.store.read().await;
+        subwallets
+            .iter()
+            .filter(|(id, _)| store.has_completed_a_scan(*id))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The store generations as of now, as a pass takes them.
+    #[cfg(test)]
+    pub(super) fn watch_store_epoch(&self) -> EpochWatch<'_> {
+        self.store_epoch.watch()
+    }
+
+    /// Drop the sightings of the subwallets `purged` selects. Every caller
+    /// drops only sightings that can no longer date a payment:
+    /// - an unregister whose `purge_wallet` succeeded, and an account dropped
+    ///   at re-register whose purge succeeded: their state is gone (called
+    ///   after [`StoreEpoch::bump_removed`](super::sync::StoreEpoch::bump_removed)
+    ///   or `bump_removed_wallet`, under the store write guard). A failed
+    ///   purge keeps both the state and its sightings;
+    /// - a re-keyed account, even when its purge failed: what is left belongs
+    ///   to keys no longer registered (same bump, same guard);
+    /// - a Clear that removed every subwallet's state: no removed-bump and no
+    ///   store guard, since Clear holds `sync_pass` and no pass can record
+    ///   sightings across it. A failed Clear returns before this and keeps them;
+    /// - a derivation that saved every row of the subwallets it names.
+    pub(super) fn forget_sightings(&self, purged: impl Fn(&SubwalletId) -> bool) {
+        self.undated_sightings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| !purged(id));
+    }
+
+    /// Record a completed scan's sightings in [`Self::undated_sightings`]
+    /// and return every still-undated one, per subwallet. A subwallet in
+    /// `scanned_before` had completed a scan when this pass started (its
+    /// store holds scan evidence: a completed pass, or a restored sync
+    /// state), so the notes it found at or past its start watermark are
+    /// seen now. One without is on its first scan, which stays undated
+    /// (even an interrupted and resumed one: a cut-short pass records no
+    /// evidence), so its earlier sightings go. So do those of a subwallet
+    /// whose store state a purge removed since `epoch` was taken
+    /// ([`EpochWatch::state_removed`]; a failed purge keeps them): checked
+    /// under the sightings lock, so a purge that forgets them after its
+    /// removed-bump cannot have them put back.
+    pub(super) fn record_sightings(
+        &self,
+        notes: &super::sync::MultiSyncNotesResult,
+        scanned_before: &BTreeSet<SubwalletId>,
+        epoch: &EpochWatch<'_>,
+    ) -> BTreeMap<SubwalletId, Vec<FirstSeen>> {
+        let mut sightings = self
+            .undated_sightings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, &from) in &notes.start_watermarks {
+            if !scanned_before.contains(id) || epoch.state_removed(id) {
+                sightings.remove(id);
+                continue;
+            }
+            let list = sightings.entry(*id).or_default();
+            // An earlier sighting at or past this watermark saw nothing
+            // there: this pass is the first to see those positions.
+            list.retain(|seen| seen.from_position < from);
+            // A pass that found no note of the subwallet has nothing to
+            // date, so the list grows only with payments still undated.
+            if notes.per_subwallet_new_notes.get(id).copied().unwrap_or(0) > 0 {
+                if list.len() < MAX_UNDATED_SIGHTINGS {
+                    list.push(FirstSeen {
+                        from_position: from,
+                        at_ms: notes.committed_at_ms,
+                    });
+                } else if let Some(last) = list.last_mut() {
+                    // A derivation that keeps leaving entries unsaved: the
+                    // newest notes share the last sighting, at this pass.
+                    last.at_ms = notes.committed_at_ms;
+                }
+            }
+            if list.is_empty() {
+                sightings.remove(id);
+            }
+        }
+        sightings.clone()
+    }
+
+    /// Derive activity entries from each subwallet's persisted scan data
+    /// and add the new ones to `changeset`.
+    ///
+    /// `first_seen` holds, per subwallet, the sightings of the passes that
+    /// found notes after a completed scan; their entries are dated by them
+    /// (see [`FirstSeen`]). A subwallet missing from it is derived
+    /// undated. A subwallet whose derivation fails is logged and skipped;
+    /// it runs again next pass. Returns the subwallets whose derived
+    /// entries were all saved.
     async fn derive_activity_into_changeset(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
+        first_seen: &BTreeMap<SubwalletId, Vec<FirstSeen>>,
         changeset: &mut crate::changeset::ShieldedChangeSet,
-    ) -> Result<(), crate::error::PlatformWalletError> {
-        use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
-
+    ) -> BTreeSet<SubwalletId> {
+        let mut saved = BTreeSet::new();
         for (id, views) in subwallets {
-            {
-                let mut store = self.store.write().await;
-                for record in store
-                    .pending_redrives(*id)
-                    .map_err(PlatformWalletError::from)?
-                {
-                    if !record.identity_user_abandoned {
-                        continue;
-                    }
-                    if let Some(mut entry) = store
-                        .get_activity_by_entry_id(*id, &record.activity_id)
-                        .map_err(PlatformWalletError::from)?
-                    {
-                        if entry.status != ShieldedActivityStatus::Confirmed {
-                            entry.status = ShieldedActivityStatus::Unknown;
-                            store
-                                .save_activity(*id, &entry)
-                                .map_err(PlatformWalletError::from)?;
-                            changeset.record_activity_entry(*id, entry);
-                        }
-                    }
+            let sightings = first_seen.get(id).cloned().unwrap_or_default();
+            let mut outcome = self
+                .derive_subwallet_activity(id, views, sightings.clone(), changeset)
+                .await;
+            if matches!(outcome, Ok(SubwalletDerivation::Raced)) {
+                // A live recorder's row raced the write: derive once more,
+                // so the receipts it left unowned get their rows in this
+                // pass's changeset, together with its watermark.
+                outcome = self
+                    .derive_subwallet_activity(id, views, sightings, changeset)
+                    .await;
+            }
+            match outcome {
+                Ok(SubwalletDerivation::Saved) => {
+                    saved.insert(*id);
+                }
+                Ok(SubwalletDerivation::Raced | SubwalletDerivation::Unsaved) => {}
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "Shielded activity derivation failed for a subwallet; it runs again next pass"
+                    );
                 }
             }
-            let (input, existing_cmxs, redrives) = {
-                let store = self.store.read().await;
-                let notes = store.get_all_notes(*id).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                let outgoing = store.get_outgoing_notes(*id).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                if notes.is_empty() && outgoing.is_empty() {
+        }
+        saved
+    }
+
+    /// [`Self::derive_activity_into_changeset`] for one subwallet.
+    async fn derive_subwallet_activity(
+        &self,
+        id: &SubwalletId,
+        views: &AccountViewingKeys,
+        first_seen: Vec<FirstSeen>,
+        changeset: &mut crate::changeset::ShieldedChangeSet,
+    ) -> Result<SubwalletDerivation, crate::error::PlatformWalletError> {
+        use super::activity::{derive_activity_with_sightings, ScanDeriveInput};
+
+        let mut raced = false;
+        let mut unsaved = false;
+
+        {
+            let mut store = self.store.write().await;
+            for record in store
+                .pending_redrives(*id)
+                .map_err(PlatformWalletError::from)?
+            {
+                if !record.identity_user_abandoned {
                     continue;
                 }
-
-                let own_addresses: Vec<Vec<u8>> = outgoing
-                    .iter()
-                    .filter(|o| views.is_own_recipient(&o.recipient))
-                    .map(|o| o.recipient.clone())
-                    .collect();
-
-                let existing_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
-                    .get_activity(*id, 0, usize::MAX)
-                    .map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?
-                    .into_iter()
-                    .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
-                    .collect();
-
-                (
-                    ScanDeriveInput {
-                        notes,
-                        outgoing,
-                        own_addresses,
-                    },
-                    existing_cmxs,
-                    store.pending_redrives(*id).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?,
-                )
-            };
-
-            let derived = derive_activity_from_scan_data(&input, &existing_cmxs);
-            let observed_cmxs: HashSet<[u8; 32]> = input
-                .notes
-                .iter()
-                .map(|note| note.cmx)
-                .chain(input.outgoing.iter().map(|note| note.cmx))
-                .collect();
-            let confirmed_identity_debits: Vec<[u8; 32]> = redrives
-                .iter()
-                .filter_map(|redrive| {
-                    let cmxs = identity_redrive_output_cmxs(redrive, views).ok()?;
-                    cmxs.iter()
-                        .all(|cmx| observed_cmxs.contains(cmx))
-                        .then_some(redrive.activity_id)
-                })
-                .collect();
-            if derived.new_entries.is_empty()
-                && derived.confirmations.is_empty()
-                && confirmed_identity_debits.is_empty()
-            {
-                continue;
+                if let Some(mut entry) = store
+                    .get_activity_by_entry_id(*id, &record.activity_id)
+                    .map_err(PlatformWalletError::from)?
+                {
+                    if entry.status != ShieldedActivityStatus::Confirmed {
+                        entry.status = ShieldedActivityStatus::Unknown;
+                        store
+                            .save_activity(*id, &entry)
+                            .map_err(PlatformWalletError::from)?;
+                        changeset.record_activity_entry(*id, entry);
+                    }
+                }
+            }
+        }
+        let (input, existing_cmxs, redrives) = {
+            let store = self.store.read().await;
+            let notes = store.get_all_notes(*id).map_err(|e| {
+                crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
+            })?;
+            let outgoing = store.get_outgoing_notes(*id).map_err(|e| {
+                crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
+            })?;
+            if notes.is_empty() && outgoing.is_empty() {
+                return Ok(SubwalletDerivation::Saved);
             }
 
-            let mut store = self.store.write().await;
-            for activity_id in confirmed_identity_debits {
-                store.clear_redrive(*id, &activity_id).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-            }
-            let current_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
+            let own_addresses: Vec<Vec<u8>> = outgoing
+                .iter()
+                .filter(|o| views.is_own_recipient(&o.recipient))
+                .map(|o| o.recipient.clone())
+                .collect();
+
+            let existing_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
                 .get_activity(*id, 0, usize::MAX)
                 .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
                 .into_iter()
                 .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
                 .collect();
-            let confirmations = derived.confirmations;
-            for entry in derived.new_entries {
-                let overlapped: std::collections::BTreeSet<[u8; 32]> = entry
-                    .note_cmxs
-                    .iter()
-                    .filter_map(|c| current_cmxs.get(c))
-                    .copied()
-                    .collect();
-                if !overlapped.is_empty() {
-                    continue;
-                }
-                let owners: Vec<SubwalletId> = store
-                    .pending_redrives_for_wallet(id.wallet_id)
-                    .map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?
-                    .into_iter()
-                    .filter_map(|(owner, redrive)| {
-                        (!redrive.nullifiers.is_empty() && redrive.activity_id == entry.id)
-                            .then_some(owner)
-                    })
-                    .collect();
-                for owner in owners {
-                    store.clear_redrive(owner, &entry.id).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
-                }
-                store.save_activity(*id, &entry).map_err(|e| {
+
+            (
+                ScanDeriveInput {
+                    notes,
+                    outgoing,
+                    own_addresses,
+                },
+                existing_cmxs,
+                store.pending_redrives(*id).map_err(|e| {
                     crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                changeset.record_activity_entry(*id, entry);
-            }
-            for (entry_id, height) in confirmations {
-                let stored = store
-                    .get_activity_by_entry_id(*id, &entry_id)
-                    .map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
-                let Some(stored) = stored else { continue };
-                // Chain evidence can upgrade a failed live row and supply its missing height.
-                // Never stamp a scan-derived row (`created_at_ms == 0`) with the scan tip: its
-                // actual inclusion height is unknown.
-                let is_scan_derived = stored.created_at_ms == 0;
-                let needs_upgrade = stored.status
-                    == super::activity::ShieldedActivityStatus::Pending
-                    || (stored.block_height.is_none() && !is_scan_derived);
-                if !needs_upgrade {
-                    continue;
-                }
-                let upgraded = super::activity_recorder::with_status(
-                    &stored,
-                    super::activity::ShieldedActivityStatus::Confirmed,
-                    Some(height),
-                );
-                let owners: Vec<SubwalletId> = store
-                    .pending_redrives_for_wallet(id.wallet_id)
-                    .map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?
-                    .into_iter()
-                    .filter_map(|(owner, redrive)| {
-                        (!redrive.nullifiers.is_empty() && redrive.activity_id == entry_id)
-                            .then_some(owner)
-                    })
-                    .collect();
-                for owner in owners {
-                    store.clear_redrive(owner, &entry_id).map_err(|e| {
-                        crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                    })?;
-                }
-                store.save_activity(*id, &upgraded).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
-                changeset.record_activity_entry(*id, upgraded);
+                })?,
+            )
+        };
+
+        let derived = derive_activity_with_sightings(&input, &existing_cmxs, &first_seen);
+        let observed_cmxs: HashSet<[u8; 32]> = input
+            .notes
+            .iter()
+            .map(|note| note.cmx)
+            .chain(input.outgoing.iter().map(|note| note.cmx))
+            .collect();
+        let confirmed_identity_debits: Vec<([u8; 32], Vec<[u8; 32]>)> = redrives
+            .iter()
+            .filter_map(|redrive| {
+                let cmxs = identity_redrive_output_cmxs(redrive, views).ok()?;
+                cmxs.iter()
+                    .all(|cmx| observed_cmxs.contains(cmx))
+                    .then_some((redrive.activity_id, cmxs))
+            })
+            .collect();
+        if derived.new_entries.is_empty()
+            && derived.confirmations.is_empty()
+            && confirmed_identity_debits.is_empty()
+        {
+            return Ok(SubwalletDerivation::Saved);
+        }
+
+        let mut store = self.store.write().await;
+        // A failed clear holds back only that debit's own row, for the next
+        // pass to retry from the observed outputs; the pass's other rows
+        // still reach the host.
+        // Held back are the debit's row and any row holding one of its
+        // outputs (a lost live row's outputs derive under other ids).
+        let mut unretired_debits: BTreeSet<[u8; 32]> = BTreeSet::new();
+        let mut unretired_outputs: BTreeSet<[u8; 32]> = BTreeSet::new();
+        for (activity_id, cmxs) in confirmed_identity_debits {
+            if let Err(e) = store.clear_redrive(*id, &activity_id) {
+                tracing::warn!(error = %e, "Clearing a confirmed identity debit's guard failed; retried next pass");
+                unretired_debits.insert(activity_id);
+                unretired_outputs.extend(cmxs);
             }
         }
-        Ok(())
+        let current_cmxs: BTreeMap<[u8; 32], [u8; 32]> = store
+            .get_activity(*id, 0, usize::MAX)
+            .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+            .into_iter()
+            .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
+            .collect();
+        let confirmations = derived.confirmations;
+        for entry in derived.new_entries {
+            let overlapped: std::collections::BTreeSet<[u8; 32]> = entry
+                .note_cmxs
+                .iter()
+                .filter_map(|c| current_cmxs.get(c))
+                .copied()
+                .collect();
+            if unretired_debits.contains(&entry.id)
+                || entry
+                    .note_cmxs
+                    .iter()
+                    .any(|cmx| unretired_outputs.contains(cmx))
+            {
+                unsaved = true;
+                continue;
+            }
+            if !overlapped.is_empty() {
+                raced = true;
+                continue;
+            }
+            let owners: Vec<SubwalletId> = store
+                .pending_redrives_for_wallet(id.wallet_id)
+                .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .into_iter()
+                .filter_map(|(owner, redrive)| {
+                    (!redrive.nullifiers.is_empty() && redrive.activity_id == entry.id)
+                        .then_some(owner)
+                })
+                .collect();
+            // The clear comes before the save, or the redrive is never
+            // retired: a failed clear skips only this entry, for the next
+            // pass to retry.
+            if let Err(e) = owners
+                .into_iter()
+                .try_for_each(|owner| store.clear_redrive(owner, &entry.id))
+            {
+                tracing::warn!(error = %e, "Retiring a derived entry's redrive failed; retried next pass");
+                unsaved = true;
+                continue;
+            }
+            store.save_activity(*id, &entry).map_err(|e| {
+                crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
+            })?;
+            changeset.record_activity_entry(*id, entry);
+        }
+        for (entry_id, height) in confirmations {
+            let stored = store
+                .get_activity_by_entry_id(*id, &entry_id)
+                .map_err(|e| {
+                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
+                })?;
+            if unretired_debits.contains(&entry_id)
+                || stored.as_ref().is_some_and(|stored| {
+                    stored
+                        .note_cmxs
+                        .iter()
+                        .any(|cmx| unretired_outputs.contains(cmx))
+                })
+            {
+                unsaved = true;
+                continue;
+            }
+            let Some(stored) = stored else { continue };
+            // Chain evidence can upgrade a failed live row and supply its missing height.
+            // A scan-derived row a pass dated by its sighting
+            // (`FirstSeen`) takes the height of that sighting here, as
+            // a live row does: its date is the sighting too, and the
+            // height keeps it in order among confirmed rows.
+            // Never stamp an undated scan-derived row (`created_at_ms == 0`) with the scan tip: its
+            // actual inclusion height is unknown.
+            let is_scan_derived = stored.created_at_ms == 0;
+            let needs_upgrade = stored.status == super::activity::ShieldedActivityStatus::Pending
+                || (stored.block_height.is_none() && !is_scan_derived);
+            if !needs_upgrade {
+                continue;
+            }
+            let upgraded = super::activity_recorder::with_status(
+                &stored,
+                super::activity::ShieldedActivityStatus::Confirmed,
+                Some(height),
+            );
+            let owners: Vec<SubwalletId> = store
+                .pending_redrives_for_wallet(id.wallet_id)
+                .map_err(|e| crate::error::PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .into_iter()
+                .filter_map(|(owner, redrive)| {
+                    (!redrive.nullifiers.is_empty() && redrive.activity_id == entry_id)
+                        .then_some(owner)
+                })
+                .collect();
+            if let Err(e) = owners
+                .into_iter()
+                .try_for_each(|owner| store.clear_redrive(owner, &entry_id))
+            {
+                tracing::warn!(error = %e, "Retiring a confirmed entry's redrive failed; retried next pass");
+                unsaved = true;
+                continue;
+            }
+            store.save_activity(*id, &upgraded).map_err(|e| {
+                crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
+            })?;
+            changeset.record_activity_entry(*id, upgraded);
+        }
+        Ok(if raced {
+            SubwalletDerivation::Raced
+        } else if unsaved {
+            SubwalletDerivation::Unsaved
+        } else {
+            SubwalletDerivation::Saved
+        })
     }
 
     async fn cooldown_skip_summary(&self) -> ShieldedSyncPassSummary {

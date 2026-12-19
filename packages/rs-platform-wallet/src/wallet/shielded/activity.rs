@@ -203,7 +203,8 @@ pub struct ShieldedActivityEntry {
     /// per-note block time — so they carry the honest sentinel instead of the scan moment (which
     /// dated weeks-old restored history "today" and differed between devices). Display-only and a
     /// sort tiebreak; never the primary sort key. Hosts must render `0` as an unknown date, never
-    /// as the epoch.
+    /// as the epoch. A scan-derived entry a pass found after a completed scan carries the time
+    /// that pass first saw it instead (see [`FirstSeen`]).
     pub created_at_ms: u64,
     /// Chain-order key for scan-derived (restored) entries whose date and height are unknowable:
     /// the smallest commitment-tree position among the entry's own received notes.
@@ -262,6 +263,31 @@ pub struct ScanDeriveInput {
     pub own_addresses: Vec<Vec<u8>>,
 }
 
+/// The notes a sync pass found that an earlier completed pass had not:
+/// every note at a tree position at or after `from_position`, the
+/// subwallet's watermark when the pass started. The coordinator records one
+/// only for a subwallet that had completed a scan when the pass started, so
+/// these notes landed on chain after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FirstSeen {
+    /// The subwallet's watermark when the pass started.
+    pub from_position: u64,
+    /// When the pass committed the notes it found (ms since the Unix
+    /// epoch).
+    pub at_ms: u64,
+}
+
+/// When a note at `position` was first seen: the latest of `sightings`
+/// (ascending by `from_position`) that starts at or below it. `None` for
+/// a note below every sighting: restored history.
+fn seen_at(sightings: &[FirstSeen], position: u64) -> Option<u64> {
+    sightings
+        .iter()
+        .rev()
+        .find(|seen| seen.from_position <= position)
+        .map(|seen| seen.at_ms)
+}
+
 /// Output of [`derive_activity_from_scan_data`].
 #[derive(Debug, Clone, Default)]
 pub struct DerivedActivity {
@@ -296,6 +322,44 @@ fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     let mut rho = [0u8; 32];
     rho.copy_from_slice(&note_data[51..83]);
     Some(rho)
+}
+
+/// The rho linkage of one received note: `(rho, spent value)` when its
+/// rho is the nullifier of another note of ours, which proves the note is
+/// the change of our own spend (a note can't be linked to itself).
+fn own_spend_of_change(
+    note: &ShieldedNote,
+    own_nullifiers: &BTreeMap<[u8; 32], (u64, [u8; 32])>,
+) -> Option<([u8; 32], u64)> {
+    let rho = note_rho(&note.note_data)?;
+    let (spent_value, spent_cmx) = own_nullifiers.get(&rho)?;
+    (*spent_cmx != note.cmx).then_some((rho, *spent_value))
+}
+
+fn is_change_of_own_spend(
+    note: &ShieldedNote,
+    own_nullifiers: &BTreeMap<[u8; 32], (u64, [u8; 32])>,
+) -> bool {
+    own_spend_of_change(note, own_nullifiers).is_some()
+}
+
+/// The row of one payment received after a completed scan.
+fn received_note_entry(note: &ShieldedNote, at_ms: u64) -> ShieldedActivityEntry {
+    ShieldedActivityEntry {
+        id: compute_activity_id(&[note.cmx]),
+        kind: ShieldedActivityKind::Received,
+        direction: ShieldedDirection::In,
+        amount: note.value,
+        fee: None,
+        counterparty: None,
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: at_ms,
+        min_note_position: Some(note.position),
+        note_cmxs: vec![note.cmx],
+        spent_nullifiers: Vec::new(),
+    }
 }
 
 fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
@@ -363,6 +427,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 /// a same-block mix of an owned-op and an unrelated receive forgoes the receive's own row (it folds
 /// into the confirmation for the owned op) — acceptable to avoid both clobber and aggregates.
 ///
+/// Every entry it derives is undated; [`derive_activity_with_sightings`] is the coordinator's
+/// variant that dates what a sync found after a completed scan.
+///
 /// [`Sent`]: ShieldedActivityKind::Sent
 /// [`Received`]: ShieldedActivityKind::Received
 /// [`ShieldedSpend`]: ShieldedActivityKind::ShieldedSpend
@@ -370,8 +437,27 @@ pub fn derive_activity_from_scan_data(
     input: &ScanDeriveInput,
     existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
 ) -> DerivedActivity {
+    derive_activity_with_sightings(input, existing_cmxs, &[])
+}
+
+/// [`derive_activity_from_scan_data`] that dates a cluster found after a completed scan by
+/// `first_seen`: the sightings of the passes that resumed a completed scan and whose notes have no
+/// derived rows yet, ascending by `from_position` (empty on a first scan, whose history stays
+/// undated). Such a plain receive gets one row per note. In a cluster that overlaps a stored row,
+/// the notes no row owns get their own dated rows, as long as nothing else in the cluster is unowned
+/// (an outgoing note, the change of our own spend) that would make them indistinguishable from
+/// change.
+pub(crate) fn derive_activity_with_sightings(
+    input: &ScanDeriveInput,
+    existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
+    first_seen: &[FirstSeen],
+) -> DerivedActivity {
     let clusters = cluster_events(input);
     let mut out = DerivedActivity::default();
+    // Scan-derived entries carry no height and no timestamp, except a cluster a pass found after a
+    // completed scan (`first_seen`): it landed since that scan, so it is dated by when the
+    // pass saw it ("always when seen"), and a plain receive gets one row per note, since the batch
+    // key would otherwise merge every payment that arrived between two passes.
 
     let own_nullifiers: BTreeMap<[u8; 32], (u64, [u8; 32])> = input
         .notes
@@ -394,6 +480,18 @@ pub fn derive_activity_from_scan_data(
         }
         let id = compute_activity_id(&visible_cmxs);
         let min_note_position = cluster.received.iter().map(|n| n.position).min();
+        // Found after a completed scan: dated by the sighting of its
+        // earliest note. A cluster of received notes only; an
+        // outgoing-only cluster carries no position to tell.
+        let seen_at_ms = min_note_position
+            .filter(|_| {
+                cluster
+                    .received
+                    .iter()
+                    .all(|n| seen_at(first_seen, n.position).is_some())
+            })
+            .and_then(|position| seen_at(first_seen, position));
+        let created_at_ms = seen_at_ms.unwrap_or(0);
         let overlapping: std::collections::BTreeSet<[u8; 32]> = visible_cmxs
             .iter()
             .filter_map(|c| existing_cmxs.get(c))
@@ -402,6 +500,33 @@ pub fn derive_activity_from_scan_data(
         if !overlapping.is_empty() {
             for entry_id in overlapping {
                 out.confirmations.push((entry_id, height));
+            }
+            // A cluster seen after a completed scan: its notes no row owns
+            // are payments received in the same batch as the owned
+            // operation, when nothing else of the batch is unowned (no
+            // outgoing note, no change of our own spend). Each gets its
+            // own dated row.
+            if seen_at_ms.is_some() {
+                let unowned_outgoing = cluster
+                    .outgoing
+                    .iter()
+                    .any(|o| !existing_cmxs.contains_key(&o.cmx));
+                let unowned: Vec<&ShieldedNote> = cluster
+                    .received
+                    .iter()
+                    .filter(|n| !existing_cmxs.contains_key(&n.cmx))
+                    .collect();
+                if !unowned_outgoing
+                    && unowned
+                        .iter()
+                        .all(|n| !is_change_of_own_spend(n, &own_nullifiers))
+                {
+                    for n in unowned {
+                        if let Some(at_ms) = seen_at(first_seen, n.position) {
+                            out.new_entries.push(received_note_entry(n, at_ms));
+                        }
+                    }
+                }
             }
             continue;
         }
@@ -416,16 +541,23 @@ pub fn derive_activity_from_scan_data(
         let mut linked_spent_total: u64 = 0;
         let mut linked_nullifiers: Vec<[u8; 32]> = Vec::new();
         for n in &cluster.received {
-            if let Some(rho) = note_rho(&n.note_data) {
-                if let Some((spent_value, spent_cmx)) = own_nullifiers.get(&rho) {
-                    if *spent_cmx != n.cmx {
-                        linked_spent_total = linked_spent_total.saturating_add(*spent_value);
-                        linked_nullifiers.push(rho);
-                    }
-                }
+            if let Some((rho, spent_value)) = own_spend_of_change(n, &own_nullifiers) {
+                linked_spent_total = linked_spent_total.saturating_add(spent_value);
+                linked_nullifiers.push(rho);
             }
         }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
+
+        // A plain receive seen live: one row per note, each its own payment,
+        // dated by its own sighting.
+        if seen_at_ms.is_some() && cluster.outgoing.is_empty() && linked_nullifiers.is_empty() {
+            for n in &cluster.received {
+                if let Some(at_ms) = seen_at(first_seen, n.position) {
+                    out.new_entries.push(received_note_entry(n, at_ms));
+                }
+            }
+            continue;
+        }
 
         let entry = if let Some(send) = external.first() {
             // SENT: at least one outgoing note to an address we don't own.
@@ -451,7 +583,7 @@ pub fn derive_activity_from_scan_data(
                 memo: non_zero_memo(&send.memo),
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: linked_nullifiers,
@@ -474,7 +606,7 @@ pub fn derive_activity_from_scan_data(
                 memo: None,
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: linked_nullifiers,
@@ -493,7 +625,7 @@ pub fn derive_activity_from_scan_data(
                 memo: None,
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: Vec::new(),
@@ -512,7 +644,7 @@ pub fn derive_activity_from_scan_data(
                 memo: None,
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: Vec::new(),
@@ -536,7 +668,7 @@ pub fn derive_activity_from_scan_data(
                 memo: None,
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: Vec::new(),
