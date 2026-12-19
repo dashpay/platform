@@ -2,13 +2,15 @@ package org.dashfoundation.dashsdk.reactnative
 
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,14 +39,31 @@ class CallsTest {
     private val reports: MutableList<String> = Collections.synchronizedList(mutableListOf())
     private val report: (String, Throwable) -> Unit = { message, _ -> reports += message }
 
-    private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** The one thread every call of a test runs on. */
+    private val worker = Executors.newSingleThreadExecutor()
+
+    private fun scope() = CoroutineScope(SupervisorJob() + worker.asCoroutineDispatcher())
+
+    /**
+     * Waits until no call can settle or report any more. A call settles,
+     * reports and runs its completion handler inside one task of [worker], so
+     * a task queued once the call has settled runs after all of that.
+     */
+    private fun awaitCallsFinished() {
+        worker.submit {}.get(5, TimeUnit.SECONDS)
+    }
+
+    @After
+    fun stopWorker() {
+        worker.shutdownNow()
+    }
 
     @Test
     fun shouldResolveOnceWithTheResult() {
         val target = RecordingTarget()
         scope().launchSettlingOnce(target, report) { "id-1" }
         target.awaitSettled()
-        Thread.sleep(50)
+        awaitCallsFinished()
         assertEquals(listOf("resolve:id-1"), target.calls)
     }
 
@@ -53,7 +72,7 @@ class CallsTest {
         val target = RecordingTarget()
         scope().launchSettlingOnce(target, report) { throw BridgeException("Unknown manager id 'x'") }
         target.awaitSettled()
-        Thread.sleep(50)
+        awaitCallsFinished()
         assertEquals(listOf("reject:BridgeException:Unknown manager id 'x'"), target.calls)
     }
 
@@ -70,7 +89,7 @@ class CallsTest {
         started.await()
         scope.cancel()
         target.awaitSettled()
-        Thread.sleep(50)
+        awaitCallsFinished()
         assertEquals(1, target.calls.size)
         assertTrue(target.calls.single(), target.calls.single().startsWith("reject:"))
     }
@@ -84,7 +103,7 @@ class CallsTest {
         var ran = false
         scope.launchSettlingOnce(target, report) { ran = true }
         target.awaitSettled()
-        Thread.sleep(50)
+        awaitCallsFinished()
         assertEquals(false, ran)
         assertEquals(1, target.calls.size)
         assertTrue(target.calls.single(), target.calls.single().startsWith("reject:"))
@@ -96,7 +115,7 @@ class CallsTest {
         val target = RecordingTarget(throwOnResolve = true)
         scope().launchSettlingOnce(target, report) { 7 }
         target.awaitSettled()
-        Thread.sleep(50)
+        awaitCallsFinished()
         assertEquals(listOf("resolve:7"), target.calls)
         assertEquals(listOf("Could not settle a promise"), reports)
     }
