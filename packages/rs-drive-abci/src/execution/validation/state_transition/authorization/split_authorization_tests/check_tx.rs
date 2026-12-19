@@ -8,19 +8,29 @@ use crate::execution::check_tx::CheckTxLevel::{self, FirstTimeCheck, Recheck};
 use crate::execution::validation::state_transition::processor::v1::address_witness_and_proof_tests::{
     transfer as address_transfer, with_tampered_witness, Addresses,
 };
-use crate::execution::validation::state_transition::processor::v1::tests::address_funding;
+use crate::execution::validation::state_transition::processor::v1::tests::{
+    address_funding,
+    archive_settlement::{padded_lock, record_lock},
+};
 use crate::execution::validation::state_transition::test_helpers::{
-    insert_nullifier_into_state, test_orchard_recipient, TestOrchardProver,
+    create_p2pqkh_address, insert_nullifier_into_state, test_orchard_recipient, TestOrchardProver,
 };
 use crate::execution::validation::state_transition::shielded_common::SignedBundles;
 use crate::platform_types::check_tx_proof_verifier::IdentityProofVerification;
+use dpp::address_funds::AddressFundsFeeStrategyStep::{DeductFromInput, ReduceOutput};
 use dpp::address_funds::P2pqkhWitnessForm;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::builder::build_split_shield_from_identity_transition;
+use dpp::state_transition::address_funding_from_asset_lock_transition::{
+    methods::AddressFundingFromAssetLockTransitionMethodsV0,
+    v0::AddressFundingFromAssetLockTransitionV0,
+};
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::mocks::v7_test::TEST_PLATFORM_V7;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use tenderdash_abci::proto::abci::{RequestCheckTx, ResponseCheckTx};
 use tenderdash_abci::proto::types::{BlockParams, ConsensusParams};
@@ -504,4 +514,53 @@ async fn should_exclude_contract_registration_fee_from_split_gas_wanted() {
         "split gas_wanted={} should exclude registration={registration} and stay within max_gas={max_gas}",
         split_res.gas_wanted
     );
+}
+
+#[tokio::test]
+async fn should_recheck_funding_penalty_against_the_lock_alone() {
+    let mut p = platform();
+    let addresses = Addresses::funded(&mut p);
+    // Make the archive fee exceed the lock floor so a one-credit deficit tests the fee.
+    let (proof, private) = padded_lock(927, 100_000_000, 10_000);
+    let st =
+        AddressFundingFromAssetLockTransitionV0::try_from_asset_lock_with_signer_and_private_key(
+            proof,
+            &private,
+            BTreeMap::from([(addresses.p2pkh, (1, dash_to_credits!(0.1)))]),
+            BTreeMap::from([
+                (create_p2pqkh_address(201), Some(dash_to_credits!(3.0))),
+                (create_p2pqkh_address(202), None),
+            ]),
+            vec![ReduceOutput(0), DeductFromInput(0)],
+            &addresses.signer,
+            0,
+            VERSION,
+        )
+        .await
+        .unwrap();
+    let st = sign_lock(sign_inputs(st, &addresses).await, 927);
+    let raw = RawStateTransition::split(&st, None, VERSION).unwrap();
+    let archive = archive_fee(
+        ArchiveBytes {
+            tx_bytes: raw.transaction.len() as u64,
+            declared_witness_bytes: raw.witness.as_ref().unwrap().len() as u64,
+        },
+        VERSION,
+    )
+    .unwrap();
+    assert!(
+        archive
+            > st.required_asset_lock_balance_for_processing_start(VERSION)
+                .unwrap()
+    );
+    let first = check(&p, &raw, FirstTimeCheck, VERSION);
+    assert_eq!(first.code, 0, "{first:?}");
+    let recheck = check(&p, &raw, Recheck, VERSION);
+    assert_eq!(recheck.code, 0, "{recheck:?}");
+    record_lock(&p, &st, archive, 1);
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 0);
+    record_lock(&p, &st, archive - 1, 2);
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 10530);
+    record_lock(&p, &st, 0, 3);
+    assert_eq!(check(&p, &raw, Recheck, VERSION).code, 10504);
 }
