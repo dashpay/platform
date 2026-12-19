@@ -776,8 +776,9 @@ async fn should_not_restore_a_snapshot_for_a_bind_admitted_behind_a_clear() {
     persister.serve_subwallets(snapshot);
 
     let install = coordinator.begin_install(wallet.wallet_id()).await;
+    let host = crate::test_support::persisters::RecordingPersister::new();
     let (cleared, bound, ()) = tokio::join!(
-        coordinator.clear(),
+        coordinator.clear(&host),
         wallet.bind_shielded(&[0x42u8; 64], &[0], &coordinator),
         async move { drop(install) },
     );
@@ -805,7 +806,9 @@ where
     let operation = tokio::spawn(operation);
     persister.gated_load_entered().await;
 
-    let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
+    let refused = match futures::poll!(std::pin::pin!(
+        coordinator.clear(&crate::test_support::persisters::RecordingPersister::new())
+    )) {
         std::task::Poll::Ready(refused) => refused,
         std::task::Poll::Pending => {
             release.send(()).unwrap();
@@ -822,7 +825,7 @@ where
     release.send(()).unwrap();
     let outcome = operation.await.unwrap();
     coordinator
-        .clear()
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
         .await
         .expect("clear succeeds once the operation has returned");
     outcome
@@ -912,7 +915,10 @@ async fn should_refuse_an_account_add_after_a_clear_until_the_wallet_is_bound_ag
         .unwrap();
     let stored = persister.stored_count();
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     let refused = wallet.shielded_add_account(&seed, 1).await;
     assert_matches!(refused, Err(crate::PlatformWalletError::ShieldedNotBound));
     assert_eq!(persister.stored_count(), stored);
@@ -944,7 +950,10 @@ async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound
         .bind_shielded(&seed, &[0], &coordinator)
         .await
         .unwrap();
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 
     let contract = identifier(0x66);
     let recipient = dpp::address_funds::OrchardAddress::from(
@@ -993,8 +1002,9 @@ async fn should_refuse_an_account_add_admitted_behind_a_clear() {
     let stored = persister.stored_count();
 
     let install = coordinator.begin_install(wallet.wallet_id()).await;
+    let host = crate::test_support::persisters::RecordingPersister::new();
     let (cleared, added, ()) = tokio::join!(
-        coordinator.clear(),
+        coordinator.clear(&host),
         wallet.shielded_add_account(&seed, 1),
         async move { drop(install) },
     );
@@ -1926,8 +1936,9 @@ async fn should_refuse_tip_preparation_when_the_derived_key_is_not_the_master_ke
 async fn should_refuse_a_tip_preparation_admitted_behind_a_clear() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_behind_clear").await;
     let install = coordinator.begin_install(wallet.wallet_id()).await;
+    let host = crate::test_support::persisters::RecordingPersister::new();
     let (cleared, prepared, ()) = tokio::join!(
-        coordinator.clear(),
+        coordinator.clear(&host),
         wallet.prepare_shielded_identity_address(&seed, &id, &coordinator),
         async move { drop(install) },
     );
@@ -1954,7 +1965,10 @@ async fn should_require_fresh_tip_preparation_after_clear_even_after_rebind() {
         Some(address)
     );
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
@@ -2097,7 +2111,10 @@ async fn should_refuse_a_prepared_address_once_its_preparation_no_longer_stands(
         .await
         .unwrap();
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     let message = publication_refusal(
         wallet
             .check_shielded_address_publication(&id, &address)
@@ -2146,7 +2163,9 @@ async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_addres
     };
     reached.await.unwrap();
 
-    let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
+    let refused = match futures::poll!(std::pin::pin!(
+        coordinator.clear(&crate::test_support::persisters::RecordingPersister::new())
+    )) {
         std::task::Poll::Ready(refused) => refused,
         std::task::Poll::Pending => {
             resume.send(()).unwrap();
@@ -2171,7 +2190,10 @@ async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_addres
         ),
         "the publication check passed with no Clear before it: {written:?}"
     );
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
@@ -2221,7 +2243,9 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
     let (reached, resume) = super::tips::test_hooks::pause_after_publication_check(&wallet);
     let writing = tokio::spawn(write(wallet.clone()));
     reached.await.unwrap();
-    let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
+    let refused = match futures::poll!(std::pin::pin!(
+        coordinator.clear(&crate::test_support::persisters::RecordingPersister::new())
+    )) {
         std::task::Poll::Ready(refused) => refused,
         std::task::Poll::Pending => {
             resume.send(()).unwrap();
@@ -2234,7 +2258,10 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
     );
     resume.send(()).unwrap();
     writing.await.unwrap().unwrap_err();
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -2375,7 +2402,10 @@ async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
 #[tokio::test]
 async fn should_refuse_a_tip_preparation_after_a_clear_until_the_wallet_is_bound_again() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_after_clear").await;
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 
     let refused = wallet
         .prepare_shielded_identity_address(&seed, &id, &coordinator)
@@ -2478,7 +2508,10 @@ async fn should_keep_the_ordinary_accounts_after_a_clear_and_register_them_again
         .await
         .unwrap();
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     assert!(coordinator.registered_subwallets().await.is_empty());
     let accounts = wallet.shielded_ordinary_account_indices().await;
     assert_eq!(accounts, vec![1, 2]);

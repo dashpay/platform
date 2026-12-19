@@ -201,6 +201,12 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "a recorder that attests capabilities and commits inline",
     ),
     (
+        "src/wallet/shielded/host_wipe_tests.rs",
+        1,
+        "a host that reloads the viewing keys it stored, deletes them in its wipe and \
+         reaches the coordinator from inside it",
+    ),
+    (
         "src/wallet/shielded/viewing_key_bind_tests.rs",
         1,
         "a recorder that attests the viewing key capabilities",

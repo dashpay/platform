@@ -1857,7 +1857,10 @@ async fn clear_success_empties_tree_and_registries() {
     assert!(!coordinator.accounts.read().await.is_empty());
     assert!(!coordinator.persisters.read().await.is_empty());
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
     assert!(coordinator.accounts.read().await.is_empty());
@@ -1880,8 +1883,10 @@ async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_
     }
     let generation = coordinator.clear_generation();
 
-    let operation = coordinator.operation_guard().await;
-    let refused = futures::poll!(std::pin::pin!(coordinator.clear()));
+    let operation = coordinator.admit_operation().await.unwrap();
+    let refused = futures::poll!(std::pin::pin!(
+        coordinator.clear(&crate::test_support::persisters::RecordingPersister::new())
+    ));
     assert_matches!(
         refused,
         std::task::Poll::Ready(Err(PlatformWalletError::ShieldedOperationInProgress))
@@ -1896,7 +1901,10 @@ async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_
     assert_eq!(coordinator.clear_generation(), generation);
 
     drop(operation);
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
     assert!(coordinator.registered_subwallets().await.is_empty());
 
@@ -1909,15 +1917,18 @@ async fn should_make_an_operation_wait_for_an_admitted_clear() {
     let coordinator = coordinator_with_one_wallet(&dir).await;
 
     let admission = coordinator.try_admit_clear().unwrap();
-    let mut operation = std::pin::pin!(coordinator.operation_guard());
+    let mut operation = std::pin::pin!(coordinator.admit_operation());
     assert!(futures::poll!(operation.as_mut()).is_pending());
     assert!(matches!(
         coordinator.try_admit_clear(),
         Err(PlatformWalletError::ShieldedOperationInProgress)
     ));
 
-    admission.clear().await.unwrap();
-    let _operation = operation.await;
+    admission
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
+    let _operation = operation.await.unwrap();
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1941,7 +1952,10 @@ async fn clear_resets_the_persisted_on_disk_store_not_just_memory() {
         assert_eq!(store.last_synced_note_index(id).unwrap(), 8);
     }
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 
     let reopened = FileBackedShieldedStore::open_file_view(&db_path, 100).unwrap();
     assert_eq!(reopened.tree_size().unwrap(), 0);
@@ -1969,7 +1983,9 @@ async fn clear_failure_preserves_registries() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 
-    let result = coordinator.clear().await;
+    let result = coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await;
     assert!(result.is_err());
     assert!(!coordinator.accounts.read().await.is_empty());
     assert!(!coordinator.persisters.read().await.is_empty());
@@ -2004,11 +2020,13 @@ async fn clear_failure_still_invalidates_hydration_and_snapshots() {
     // after this failure.
     std::fs::remove_dir_all(&dir).unwrap();
 
-    let result = coordinator.clear().await;
+    let result = coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await;
     assert!(result.is_err());
-    assert_eq!(
-        coordinator.local_balance_snapshot(wallet_id).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete
+    assert_matches!(
+        coordinator.local_balance_snapshot(wallet_id).await,
+        Err(PlatformWalletError::ShieldedClearIncomplete)
     );
     assert!(!coordinator.is_hydrated(wallet_id).await);
     assert_ne!(coordinator.clear_generation(), generation_before);
@@ -2186,7 +2204,10 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
     assert!(!watch.still_current(&pass));
 
     let watch = coordinator.store_epoch.watch();
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     assert!(!watch.still_current(&[]));
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -2305,7 +2326,10 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     assert!(delivered(&same_keys).is_empty());
 
     let epoch = coordinator.store_epoch.watch();
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     let after_clear = rebind(&[0]).await;
     queue_pass(epoch, &[0]).await;
     assert!(delivered(&after_clear).is_empty());
@@ -2793,7 +2817,8 @@ async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
         .expect("timed out waiting for the spend's host round")
         .unwrap();
 
-    let clear = coordinator.clear();
+    let host = crate::test_support::persisters::RecordingPersister::new();
+    let clear = coordinator.clear(&host);
     tokio::pin!(clear);
     let wiped_at = match tokio::time::timeout(Duration::from_millis(200), clear.as_mut()).await {
         Ok(cleared) => {
@@ -3171,7 +3196,11 @@ async fn clear_waits_for_an_in_flight_install_transaction() {
     let install = coordinator.begin_install(wallet_id).await;
     let clearer = {
         let coordinator = Arc::clone(&coordinator);
-        tokio::spawn(async move { coordinator.clear().await })
+        tokio::spawn(async move {
+            coordinator
+                .clear(&crate::test_support::persisters::RecordingPersister::new())
+                .await
+        })
     };
 
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -3209,7 +3238,11 @@ async fn should_wait_for_an_in_flight_sync_pass_on_clear() {
     let pass = coordinator.sync_pass.lock().await;
     let clearer = {
         let coordinator = Arc::clone(&coordinator);
-        tokio::spawn(async move { coordinator.clear().await })
+        tokio::spawn(async move {
+            coordinator
+                .clear(&crate::test_support::persisters::RecordingPersister::new())
+                .await
+        })
     };
 
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -3977,7 +4010,10 @@ async fn should_invalidate_the_recorded_anchor_cache_on_clear() {
         100,
     );
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 
     assert!(coordinator.anchor_cache().get(0).is_none());
     let _ = std::fs::remove_dir_all(&dir);

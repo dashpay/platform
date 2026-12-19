@@ -21,6 +21,8 @@ pub mod file_store;
 #[cfg(test)]
 mod fresh_address_scan_tests;
 pub mod fund_from_asset_lock;
+#[cfg(test)]
+mod host_wipe_tests;
 pub mod keys;
 pub mod note_selection;
 pub mod operations;

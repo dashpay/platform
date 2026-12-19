@@ -10,6 +10,60 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("shielded_tree_test_{tag}_{nanos}.sqlite"))
 }
 
+/// The pending host wipe mark survives a reopen, and so does clearing it.
+#[test]
+fn should_keep_the_host_wipe_mark_across_a_reopen() {
+    let path = temp_tree_path("host_wipe_mark");
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(!store.host_wipe_pending(), "a new store has none");
+    store.set_host_wipe_pending(true).unwrap();
+    drop(store);
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(store.host_wipe_pending());
+    store.reset_commitment_tree().unwrap();
+    store.purge_all_subwallets().unwrap();
+    assert!(store.host_wipe_pending(), "a reset keeps the mark");
+    store.set_host_wipe_pending(false).unwrap();
+    drop(store);
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(!store.host_wipe_pending());
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// Kept identity accounts survive a reopen and a Clear's reset, and go with
+/// their wallet.
+#[test]
+fn should_keep_identity_accounts_until_their_wallet_is_purged() {
+    let path = temp_tree_path("kept_identity_accounts");
+    let (kept, other) = ([0x11; 32], [0x22; 32]);
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    store
+        .keep_identity_accounts(kept, &BTreeSet::from([1 << 31, (1 << 31) + 1]))
+        .unwrap();
+    store
+        .keep_identity_accounts(other, &BTreeSet::from([1 << 31]))
+        .unwrap();
+    drop(store);
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    store.reset_commitment_tree().unwrap();
+    store.purge_all_subwallets().unwrap();
+    assert_eq!(
+        store.kept_identity_accounts().get(&kept),
+        Some(&BTreeSet::from([1 << 31, (1 << 31) + 1]))
+    );
+    store.purge_wallet(kept).unwrap();
+    drop(store);
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(!store.kept_identity_accounts().contains_key(&kept));
+    assert_eq!(
+        store.kept_identity_accounts().get(&other),
+        Some(&BTreeSet::from([1 << 31]))
+    );
+    drop(store);
+    let _ = std::fs::remove_file(&path);
+}
+
 #[test]
 fn redrive_roundtrip_rehydration_and_resolution() {
     let path = temp_tree_path("redrive_roundtrip");

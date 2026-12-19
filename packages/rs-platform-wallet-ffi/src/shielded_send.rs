@@ -1098,7 +1098,8 @@ fn spend_result_code(
         // registration): refused before anything was armed, code 58, retry.
         | Err(e @ PlatformWalletError::IdentityBalanceUnavailable(..))
         | Err(e @ PlatformWalletError::ShieldedRecoveryCorrupted { .. })
-        | Err(e @ PlatformWalletError::ShieldedRecoveryKeysRequired { .. }) => e.into(),
+        | Err(e @ PlatformWalletError::ShieldedRecoveryKeysRequired { .. })
+        | Err(e @ PlatformWalletError::ShieldedClearIncomplete) => e.into(),
         // A private contact request in flight, or paid and not yet read back
         // from the store: nothing new was paid, and a later private sync
         // settles it, so it keeps its own pending code; unrestored private
@@ -1374,6 +1375,9 @@ fn map_asset_lock_funding_result(
         // A lock whose recipient row could not be made durable was removed
         // before anything was sent: code 93, as the CoinJoin drain reports.
         PlatformWalletError::AssetLockAbandonedBeforeSend { .. } => e.into(),
+        // The host runs Clear again first; a resume refused there names its
+        // lock as held.
+        PlatformWalletError::ShieldedClearIncomplete => e.into(),
         // The fold keeps the error's own payment-delivery class: a
         // `FinalityTimeout` here holds its asset lock (`LockHeld`), a
         // pre-dispatch failure never sent anything (`NotSent`).
@@ -3721,6 +3725,14 @@ unsafe fn platform_wallet_manager_shielded_seed_pool_notes_inner(
 
     match result {
         Ok(_outcome) => PlatformWalletFFIResult::ok(),
+        Err(e)
+            if matches!(
+                e.dispatched_source(),
+                PlatformWalletError::ShieldedClearIncomplete
+            ) =>
+        {
+            e.into()
+        }
         Err(e) => PlatformWalletFFIResult::err_from_wallet_error(
             PlatformWalletFFIResultCode::ErrorWalletOperation,
             outcome_message("shielded seed-pool-notes", &e),
@@ -6696,6 +6708,34 @@ mod tests {
             PlatformWalletFFIResultCode::ErrorAssetLockAlreadyConsumed
         );
         assert!(message_of(&result).contains("Platform completion is unconfirmed"));
+
+        // A funding refused while a Clear's host wipe is pending tells the
+        // host to run Clear again, not a store fault.
+        let clear_incomplete = map_asset_lock_funding_result(
+            Err(PlatformWalletError::ShieldedClearIncomplete),
+            "shielded fund-from-asset-lock",
+        );
+        assert_eq!(
+            clear_incomplete.code,
+            PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
+        );
+        // A resume refused there keeps the code and names its held lock.
+        let held_clear_incomplete = map_asset_lock_funding_result(
+            Err(PlatformWalletError::PaymentAlreadyDispatched {
+                held_lock: Some(out_point),
+                source: Box::new(PlatformWalletError::ShieldedClearIncomplete),
+            }),
+            "shielded resume fund-from-asset-lock",
+        );
+        assert_eq!(
+            held_clear_incomplete.code,
+            PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
+        );
+        assert_eq!(
+            held_clear_incomplete.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::LockHeld
+        );
+        assert_eq!(held_clear_incomplete.held_asset_lock.vout, 7);
 
         // The two lookup failures `asset_lock_manager_resume` reports
         // typed must not arrive flattened just because the caller came in

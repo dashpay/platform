@@ -43,7 +43,7 @@ impl PlatformWallet {
         coordinator.ensure_network(self.sdk().network)?;
         let snapshot_generation = coordinator.clear_generation();
         let _binding = self.begin_shielded_bind().await?;
-        let _operation = coordinator.operation_guard().await;
+        let _operation = coordinator.admit_operation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
         self.bind_shielded_locked_unfenced(seed, accounts, coordinator, snapshot_generation)
@@ -93,6 +93,8 @@ impl PlatformWallet {
                 })
                 .map(|id| id.account_index),
         );
+        // A Clear wipes those rows; the coordinator's store keeps their account numbers through it.
+        accounts.extend(coordinator.kept_identity_accounts(self.wallet_id()).await);
         let mut account_views: std::collections::BTreeMap<u32, AccountViewingKeys> =
             std::collections::BTreeMap::new();
         for &account in &accounts {
@@ -157,7 +159,7 @@ impl PlatformWallet {
         coordinator.ensure_network(self.sdk().network)?;
         let snapshot_generation = coordinator.clear_generation();
         let _binding = self.begin_shielded_bind().await?;
-        let _operation = coordinator.operation_guard().await;
+        let _operation = coordinator.admit_operation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
         let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
@@ -193,6 +195,8 @@ impl PlatformWallet {
                 })
                 .map(|id| id.account_index),
         );
+        // A Clear wipes those rows; the coordinator's store keeps their account numbers through it.
+        accounts.extend(coordinator.kept_identity_accounts(self.wallet_id()).await);
         let mut account_views: std::collections::BTreeMap<u32, AccountViewingKeys> =
             std::collections::BTreeMap::new();
         for &account in &accounts {
@@ -388,7 +392,7 @@ impl PlatformWallet {
             .shielded_binding()
             .and_then(|binding| binding.coordinator.upgrade());
         let _operation = match coordinator.as_ref() {
-            Some(coordinator) => Some(coordinator.operation_guard().await),
+            Some(coordinator) => Some(coordinator.admit_operation().await?),
             None => None,
         };
         let _config = self.shielded().config.lock().await;
@@ -625,6 +629,7 @@ impl PlatformWallet {
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
     ) -> WalletResult<std::collections::BTreeMap<u32, u64>> {
         use super::super::shielded::{AccountViewingKeys, SubwalletId};
+        coordinator.ensure_host_wiped()?;
         let guard = self.shielded().keys.read().await;
         let Some(keys) = guard.as_ref() else {
             return Ok(std::collections::BTreeMap::new());

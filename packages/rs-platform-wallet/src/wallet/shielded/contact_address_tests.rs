@@ -559,7 +559,10 @@ async fn should_still_give_the_address_after_a_clear_from_the_keys_held_in_memor
         .await
         .unwrap();
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     assert!(coordinator.registered_subwallets().await.is_empty());
     assert!(wallet.is_shielded_bound().await);
     assert_eq!(

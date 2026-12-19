@@ -1164,7 +1164,7 @@ impl PlatformWallet {
                 self.wallet_id(),
             )));
         }
-        let operation = coordinator.operation_guard().await;
+        let operation = coordinator.admit_operation().await?;
         Ok(ShieldedSpendAdmission {
             _lifecycle: lifecycle,
             _operation: operation,
@@ -1374,7 +1374,7 @@ impl PlatformWallet {
         };
         #[cfg(feature = "shielded")]
         let _coordinator_operation = match prepared_coordinator.as_ref() {
-            Some(coordinator) => Some(coordinator.operation_guard().await),
+            Some(coordinator) => Some(coordinator.admit_operation().await?),
             None => None,
         };
         #[cfg(all(test, feature = "shielded"))]

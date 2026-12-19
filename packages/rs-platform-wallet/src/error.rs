@@ -1517,17 +1517,33 @@ pub enum PlatformWalletError {
     )]
     TokenShieldedPoolSpendPending { token_id: Identifier },
 
-    /// A shielded Clear was refused because a shielded operation is admitted on the coordinator: a
-    /// bind, an account being added, a payment from a shielded pool (a credit pool spend, a token
-    /// pool transfer, unshield or purchase, the payment for a private contact request or a private
-    /// document), a DashPay profile write or a tip address preparation, from its first step to its
-    /// result, or another Clear. Clear does not wait for it. It returned at once and changed
-    /// nothing: the sync loop keeps running, and no registration, note, watermark or tree leaf was
-    /// touched, so the host must not wipe its own rows. Retryable: Clear goes through once the
-    /// operation has finished. FFI mirror:
-    /// `PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress`.
+    /// A shielded Clear was refused because a shielded operation a caller
+    /// started is admitted on the coordinator: a bind, an account being
+    /// added, a payment from a shielded pool (a credit pool spend, a token
+    /// pool transfer, unshield or purchase, the payment for a private
+    /// contact request or a private document), a shield, a DashPay profile
+    /// write or a tip address preparation, for as long as it holds its
+    /// admission, or another Clear.
+    /// Clear does not wait for it. It returned at once and changed nothing:
+    /// the sync loop keeps running, and no registration, note, watermark or
+    /// tree leaf was touched, and the host was not asked to wipe its rows.
+    /// Retryable: Clear goes through once the operation has finished.
+    /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress`.
     #[error("A shielded operation is in progress; clear the shielded state once it has finished")]
     ShieldedOperationInProgress,
+
+    /// The last shielded Clear reset native state, or failed part way through
+    /// resetting it, and the host wipe has not succeeded since, so the host
+    /// may still hold the rows the reset dropped. Durable across restarts:
+    /// every shielded operation on the network but a wallet's removal is
+    /// refused with this, before anything is read, built or sent, until a
+    /// Clear completes. Not retryable: the host runs Clear again first.
+    /// FFI mirror: `PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete`.
+    #[error(
+        "the last shielded Clear reset native state, or part of it, but did not wipe host \
+         storage; retry Clear before any shielded operation"
+    )]
+    ShieldedClearIncomplete,
 
     /// A masternode vote was refused because none of this wallet's `ProviderVotingKeys` has the
     /// hash the masternode registered as its voting key. Raised before anything is signed or sent,
@@ -2085,7 +2101,8 @@ impl PlatformWalletError {
             | Self::TokenBurnFromPoolNotPermitted { .. }
             | Self::TokenShieldedInsufficientBalance { .. }
             | Self::TokenShieldedPoolSpendPending { .. }
-            | Self::ShieldedOperationInProgress => NotSent,
+            | Self::ShieldedOperationInProgress
+            | Self::ShieldedClearIncomplete => NotSent,
             Self::ShieldedTipPending => NotSent,
             Self::ShieldedSpendNotExecuted { .. } => NotSent,
             Self::TransactionBroadcast(_) | Self::ShieldedBroadcastFailed(_) => NotSent,
@@ -2285,6 +2302,8 @@ impl PlatformWalletError {
                 | Self::ShieldedTipPending
                 | Self::KeyExchangePending { .. }
                 | Self::TokenShieldedPoolSpendPending { .. } => false,
+                // The operation only gets past once a Clear completes.
+                Self::ShieldedClearIncomplete => false,
                 Self::DocumentEraseBusy
                 | Self::WalletCreation(_)
                 | Self::PersisterRestore(_)

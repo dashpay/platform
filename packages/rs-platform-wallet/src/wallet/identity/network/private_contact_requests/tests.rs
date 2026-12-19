@@ -5148,9 +5148,12 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     )
     .await
     .is_err());
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .unwrap();
+    let refused = tokio::time::timeout(
+        REACHED,
+        coordinator.clear(&crate::test_support::persisters::RecordingPersister::new()),
+    )
+    .await
+    .unwrap();
     assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -5186,7 +5189,10 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     removed.unwrap();
     assert!(!coordinator.registered_wallets().await.contains(&wallet_id));
     assert!(!coordinator.has_admitted_operation());
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "shielded")]

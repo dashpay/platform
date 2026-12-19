@@ -163,6 +163,14 @@ pub struct FileBackedShieldedStore {
     private_payment_journals: BTreeSet<WalletId>,
     unreadable_private_payment_journal: BTreeSet<Option<WalletId>>,
     legacy_anchor_tree_bound: Option<u64>,
+    /// Whether a Clear reset this store but has not yet seen the host wipe
+    /// its rows, as `shielded_store_meta` keeps it
+    /// ([`Self::set_host_wipe_pending`]).
+    host_wipe_pending: bool,
+    /// The identity accounts each wallet has had registered, as
+    /// `shielded_identity_accounts` keeps them
+    /// ([`Self::keep_identity_accounts`]).
+    kept_identity_accounts: BTreeMap<WalletId, BTreeSet<u32>>,
     _owner_lock: Option<File>,
 }
 
@@ -620,6 +628,22 @@ impl FileBackedShieldedStore {
         super::token_pool::create_tables(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create token pool tables: {e}"))
         })?;
+        // The identity accounts each wallet has had registered: the account
+        // numbers alone, so the account of an identity removed from the
+        // device is still scanned after a Clear wiped the host's viewing key
+        // rows. Dropped with its wallet, kept by a Clear.
+        pending_conn
+            .execute(
+                "CREATE TABLE IF NOT EXISTS shielded_identity_accounts (
+                    wallet_id     BLOB    NOT NULL,
+                    account_index INTEGER NOT NULL,
+                    PRIMARY KEY (wallet_id, account_index)
+                )",
+                [],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("create identity accounts table: {e}"))
+            })?;
         tip_recipients::create_table(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create tip recipients table: {e}"))
         })?;
@@ -636,11 +660,15 @@ impl FileBackedShieldedStore {
             private_payment_journals: BTreeSet::new(),
             unreadable_private_payment_journal: BTreeSet::new(),
             legacy_anchor_tree_bound: None,
+            host_wipe_pending: false,
+            kept_identity_accounts: BTreeMap::new(),
             _owner_lock: owner_lock,
         };
         let size = store.tree_size()?;
         let largest = store.raise_largest_tree_size(size)?;
         store.legacy_anchor_tree_bound = (largest > 0).then_some(largest);
+        store.host_wipe_pending = store.read_host_wipe_pending()?;
+        store.kept_identity_accounts = store.read_kept_identity_accounts()?;
         store.rehydrate_pending_spends()?;
         store.load_private_payment_journal()?;
         Ok(store)
@@ -729,6 +757,121 @@ impl FileBackedShieldedStore {
             account_index: None,
             reason: format!("a negative largest tree size {largest}"),
         })
+    }
+
+    /// Whether a Clear reset this store and the host wipe that completes it
+    /// has not succeeded since, in this process or an earlier one.
+    pub fn host_wipe_pending(&self) -> bool {
+        self.host_wipe_pending
+    }
+
+    /// Durably record whether a Clear is waiting on its host wipe. Set before
+    /// a Clear resets anything and cleared only once the host has wiped, so a
+    /// process that dies in between reopens with it still set.
+    pub fn set_host_wipe_pending(&mut self, pending: bool) -> Result<(), FileShieldedStoreError> {
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        conn.execute(
+            "INSERT INTO shielded_store_meta (key, value) VALUES ('host_wipe_pending', ?1) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![i64::from(pending)],
+        )
+        .map_err(|e| FileShieldedStoreError::Storage(format!("write host wipe marker: {e}")))?;
+        drop(conn);
+        self.host_wipe_pending = pending;
+        Ok(())
+    }
+
+    /// The identity accounts each wallet has had registered on this store
+    /// ([`Self::keep_identity_accounts`]), as read when it was opened and
+    /// kept since.
+    pub(crate) fn kept_identity_accounts(&self) -> &BTreeMap<WalletId, BTreeSet<u32>> {
+        &self.kept_identity_accounts
+    }
+
+    /// Durably record that `wallet_id` has `accounts` among its identity
+    /// accounts. A Clear keeps the record and a removal of the wallet drops
+    /// it ([`ShieldedStore::purge_wallet`]). Recording an account again
+    /// changes nothing.
+    pub(crate) fn keep_identity_accounts(
+        &mut self,
+        wallet_id: WalletId,
+        accounts: &BTreeSet<u32>,
+    ) -> Result<(), FileShieldedStoreError> {
+        {
+            let mut conn = self
+                .pending_conn
+                .lock()
+                .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+            let tx = conn.transaction().map_err(|e| {
+                FileShieldedStoreError::Storage(format!("begin identity accounts write: {e}"))
+            })?;
+            for account in accounts {
+                tx.execute(
+                    "INSERT OR IGNORE INTO shielded_identity_accounts \
+                     (wallet_id, account_index) VALUES (?1, ?2)",
+                    rusqlite::params![wallet_id.as_slice(), account],
+                )
+                .map_err(|e| {
+                    FileShieldedStoreError::Storage(format!("write identity account: {e}"))
+                })?;
+            }
+            tx.commit().map_err(|e| {
+                FileShieldedStoreError::Storage(format!("commit identity accounts write: {e}"))
+            })?;
+        }
+        self.kept_identity_accounts
+            .entry(wallet_id)
+            .or_default()
+            .extend(accounts);
+        Ok(())
+    }
+
+    fn read_kept_identity_accounts(
+        &self,
+    ) -> Result<BTreeMap<WalletId, BTreeSet<u32>>, FileShieldedStoreError> {
+        let read = |e: rusqlite::Error| {
+            FileShieldedStoreError::Storage(format!("read identity accounts: {e}"))
+        };
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let mut statement = conn
+            .prepare("SELECT wallet_id, account_index FROM shielded_identity_accounts")
+            .map_err(read)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, u32>(1)?))
+            })
+            .map_err(read)?;
+        let mut kept: BTreeMap<WalletId, BTreeSet<u32>> = BTreeMap::new();
+        for row in rows {
+            let (wallet_id, account) = row.map_err(read)?;
+            // A row whose wallet id is not 32 bytes names no wallet.
+            if let Ok(wallet_id) = WalletId::try_from(wallet_id.as_slice()) {
+                kept.entry(wallet_id).or_default().insert(account);
+            }
+        }
+        Ok(kept)
+    }
+
+    fn read_host_wipe_pending(&self) -> Result<bool, FileShieldedStoreError> {
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        let value: Option<i64> = conn
+            .query_row(
+                "SELECT value FROM shielded_store_meta WHERE key = 'host_wipe_pending'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("read host wipe marker: {e}")))?;
+        Ok(value.is_some_and(|value| value != 0))
     }
 
     fn rehydrate_pending_spends(&mut self) -> Result<(), FileShieldedStoreError> {
@@ -1767,6 +1910,13 @@ impl ShieldedStore for FileBackedShieldedStore {
             tip_recipients::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge tip recipients for wallet: {e}"))
             })?;
+            tx.execute(
+                "DELETE FROM shielded_identity_accounts WHERE wallet_id = ?1",
+                rusqlite::params![wallet_id.as_slice()],
+            )
+            .map_err(|e| {
+                FileShieldedStoreError::Storage(format!("purge identity accounts for wallet: {e}"))
+            })?;
             super::pending_batches::purge_wallet(&tx, wallet_id).map_err(|e| {
                 FileShieldedStoreError::Storage(format!("purge pending batches for wallet: {e}"))
             })?;
@@ -1786,6 +1936,7 @@ impl ShieldedStore for FileBackedShieldedStore {
         self.unloaded_private_contact_payments
             .remove(&Some(wallet_id));
         self.unloaded_note_spends.remove(&Some(wallet_id));
+        self.kept_identity_accounts.remove(&wallet_id);
         Ok(())
     }
 

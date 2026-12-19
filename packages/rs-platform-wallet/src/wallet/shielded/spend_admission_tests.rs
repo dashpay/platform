@@ -225,7 +225,10 @@ async fn should_refuse_a_credit_pool_spend_after_a_clear_until_the_wallet_is_bou
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     assert!(wallet.is_shielded_bound().await);
     for spend in CREDIT_POOL_SPENDS {
         let refused = spend_from_credit_pool(spend, &wallet, &coordinator).await;
@@ -551,9 +554,12 @@ async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
         })
     };
     admitted(&coordinator, "transfer").await;
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .unwrap();
+    let refused = tokio::time::timeout(
+        REACHED,
+        coordinator.clear(&crate::test_support::persisters::RecordingPersister::new()),
+    )
+    .await
+    .unwrap();
     assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -569,7 +575,10 @@ async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
         !matches!(returned, Err(PlatformWalletError::ShieldedNotBound)),
         "the refused Clear changed nothing: {returned:?}"
     );
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -586,7 +595,10 @@ async fn should_tell_a_spend_queued_after_a_clear_that_the_wallet_is_not_bound()
         &coordinator,
     ));
     assert!(futures::poll!(waiting.as_mut()).is_pending());
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 
     let late = tokio::time::timeout(
         REACHED,

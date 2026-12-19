@@ -154,7 +154,7 @@ impl PlatformWallet {
         let clear_generation = coordinator.clear_generation();
         self.ensure_seed_of_this_wallet(seed)?;
         let _binding = self.begin_shielded_bind().await?;
-        let _operation = coordinator.operation_guard().await;
+        let _operation = coordinator.admit_operation().await?;
         if coordinator.clear_generation() != clear_generation {
             return Err(PlatformWalletError::ShieldedNotBound);
         }

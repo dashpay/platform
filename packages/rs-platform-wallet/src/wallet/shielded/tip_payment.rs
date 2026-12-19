@@ -427,7 +427,7 @@ impl PlatformWallet {
                 )));
             }
             coordinator.ensure_network(self.sdk().network)?;
-            let operation = coordinator.operation_guard().await;
+            let operation = coordinator.admit_operation().await?;
             let config = self.shielded().config.lock().await;
             self.ensure_shielded_bound_on(coordinator)?;
             let account = self.tip_source_account(seed, source).await?;

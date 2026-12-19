@@ -543,7 +543,17 @@ const REFUSAL_WAIT: Duration = Duration::from_secs(10);
 #[cfg(feature = "shielded")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operation_is_admitted() {
-    let manager = make_manager();
+    use crate::test_support::persisters::RecordingPersister;
+
+    let host = Arc::new(
+        RecordingPersister::new()
+            .attesting(crate::changeset::PersistenceCapabilities::SHIELDED_STATE_WIPE),
+    );
+    let manager = Arc::new(PlatformWalletManager::new(
+        fixtures::mock_sdk(),
+        Arc::clone(&host),
+        Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+    ));
     let dir = tempfile::tempdir().unwrap();
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
@@ -559,7 +569,7 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
     manager.shielded_sync_arc().start();
     assert!(manager.shielded_sync().is_running());
 
-    let operation = coordinator.operation_guard().await;
+    let operation = coordinator.admit_operation().await.unwrap();
     let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
         .await
         .expect("a refused Clear returns without waiting for the operation");
@@ -569,9 +579,11 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
     );
     assert!(manager.shielded_sync().is_running());
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
+    assert_eq!(host.wipe_count(), 0, "a refused Clear wipes nothing");
 
     drop(operation);
     manager.clear_shielded().await.unwrap();
+    assert_eq!(host.wipe_count(), 1);
     assert!(!manager.shielded_sync().is_running());
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
 }

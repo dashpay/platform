@@ -523,7 +523,10 @@ async fn should_emit_unbound_after_a_successful_clear() {
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 0);
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     let update = emitter.next().await;
     assert_eq!(update.state, ShieldedLocalBalanceState::Unbound);
     emitter.assert_quiet().await;

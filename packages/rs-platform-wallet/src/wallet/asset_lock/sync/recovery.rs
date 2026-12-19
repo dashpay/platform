@@ -255,7 +255,8 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
             | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
             | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
-            | PlatformWalletError::KeyExchangeNotKept { .. } => Self::NotReported,
+            | PlatformWalletError::KeyExchangeNotKept { .. }
+            | PlatformWalletError::ShieldedClearIncomplete => Self::NotReported,
         }
     }
 }

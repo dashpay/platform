@@ -424,9 +424,12 @@ async fn holds_removal_and_refuses_a_clear_until_it_returns(payment: PoolPayment
         removal_waits(&wallet).await,
         "{payment:?}: a removal waits for the payment in flight"
     );
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .expect("a Clear does not wait for the payment");
+    let refused = tokio::time::timeout(
+        REACHED,
+        coordinator.clear(&crate::test_support::persisters::RecordingPersister::new()),
+    )
+    .await
+    .expect("a Clear does not wait for the payment");
     assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress),
@@ -461,7 +464,7 @@ async fn holds_removal_and_refuses_a_clear_until_it_returns(payment: PoolPayment
         "{payment:?}: the removal goes on once the payment returned"
     );
     coordinator
-        .clear()
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
         .await
         .expect("a Clear goes through once the payment has returned");
 }
@@ -506,9 +509,12 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
     }
 
     assert!(coordinator.has_admitted_operation());
-    let refused = tokio::time::timeout(REACHED, coordinator.clear())
-        .await
-        .unwrap();
+    let refused = tokio::time::timeout(
+        REACHED,
+        coordinator.clear(&crate::test_support::persisters::RecordingPersister::new()),
+    )
+    .await
+    .unwrap();
     assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -532,14 +538,20 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
         vec![note.nullifier]
     );
     assert!(!coordinator.has_admitted_operation());
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
 }
 
 async fn is_refused_after_a_clear_until_the_wallet_is_bound_again(payment: PoolPayment) {
     let dir = tempfile::tempdir().unwrap();
     let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
 
-    coordinator.clear().await.unwrap();
+    coordinator
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
+        .await
+        .unwrap();
     assert!(wallet.is_shielded_bound().await);
     let refused = pay_from_pool(payment, &wallet, &coordinator).await;
     assert_matches!(

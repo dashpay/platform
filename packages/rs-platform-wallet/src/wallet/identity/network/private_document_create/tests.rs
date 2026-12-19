@@ -501,9 +501,12 @@ mod create {
             .is_err()
         };
         assert!(removal_waits().await);
-        let refused = tokio::time::timeout(REACHED, coordinator.clear())
-            .await
-            .unwrap();
+        let refused = tokio::time::timeout(
+            REACHED,
+            coordinator.clear(&crate::test_support::persisters::RecordingPersister::new()),
+        )
+        .await
+        .unwrap();
         assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -527,7 +530,10 @@ mod create {
         );
         assert!(!coordinator.has_admitted_operation());
         assert!(!removal_waits().await);
-        coordinator.clear().await.unwrap();
+        coordinator
+            .clear(&crate::test_support::persisters::RecordingPersister::new())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -564,9 +570,12 @@ mod create {
         }
 
         assert!(coordinator.has_admitted_operation());
-        let refused = tokio::time::timeout(REACHED, coordinator.clear())
-            .await
-            .unwrap();
+        let refused = tokio::time::timeout(
+            REACHED,
+            coordinator.clear(&crate::test_support::persisters::RecordingPersister::new()),
+        )
+        .await
+        .unwrap();
         assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -592,7 +601,10 @@ mod create {
             vec![note.nullifier]
         );
         assert!(!coordinator.has_admitted_operation());
-        coordinator.clear().await.unwrap();
+        coordinator
+            .clear(&crate::test_support::persisters::RecordingPersister::new())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -639,7 +651,10 @@ mod create {
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
         let new = new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob");
 
-        coordinator.clear().await.unwrap();
+        coordinator
+            .clear(&crate::test_support::persisters::RecordingPersister::new())
+            .await
+            .unwrap();
         assert!(wallet.is_shielded_bound().await);
         let refused = create(&wallet, &coordinator, &alice_crypto(), &new).await;
         assert_matches!(refused, Err(PlatformWalletError::ShieldedNotBound));

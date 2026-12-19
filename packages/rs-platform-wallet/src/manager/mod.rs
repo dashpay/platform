@@ -788,13 +788,22 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(Arc::clone)
     }
 
-    /// Drain shielded sync, clear the coordinator's registries and verify the on-disk commitment
-    /// tree is empty. The SQLite file remains; the next bind starts scanning at index zero.
+    /// Drain shielded sync, clear the coordinator's registries, verify the on-disk commitment
+    /// tree is empty, and have the persister delete the network's shielded host rows
+    /// ([`PlatformWalletPersistence::wipe_shielded_state`](crate::changeset::PlatformWalletPersistence::wipe_shielded_state))
+    /// before returning, under the Clear's exclusive admission, so no bind, account add, spend or
+    /// sync pass writes to the host in between. The host deletes nothing itself around this call.
+    /// The SQLite file remains; the next bind starts scanning at index zero.
     ///
-    /// **Only wipe host rows after success.** A missing coordinator, drain timeout or store reset
-    /// failure is an error. An admitted operation returns
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] before stopping sync or resetting
-    /// anything; retry after the operation finishes.
+    /// Refused, with nothing stopped or reset, when the persister does not attest
+    /// [`PersistenceCapabilities::SHIELDED_STATE_WIPE`](crate::changeset::PersistenceCapabilities::SHIELDED_STATE_WIPE).
+    /// A missing coordinator, drain timeout or store reset failure is an error. An admitted
+    /// operation returns [`PlatformWalletError::ShieldedOperationInProgress`] before stopping sync
+    /// or resetting anything; retry after the operation finishes.
+    ///
+    /// A reset that fails part way, or a host wipe that fails after it, leaves the wipe pending,
+    /// durably: every shielded operation but a wallet's removal is then refused with
+    /// [`PlatformWalletError::ShieldedClearIncomplete`] until a Clear completes.
     ///
     /// New operations wait while clear drains the active sync pass, including its persistence
     /// callbacks. A completion handler must not wait for its own shielded operation: that would
@@ -802,6 +811,17 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// `ShutdownIncomplete`.
     #[cfg(feature = "shielded")]
     pub async fn clear_shielded(&self) -> WalletResult<()> {
+        let required = crate::changeset::PersistenceCapabilities::SHIELDED_STATE_WIPE;
+        let capabilities = self.persister.persistence_capabilities();
+        if !capabilities.contains(required) {
+            let missing = capabilities.missing(required);
+            return Err(PlatformWalletError::Persistence(format!(
+                "shielded clear requires persistence capabilities {:?} (missing mask 0x{:x}); \
+                 nothing was reset",
+                missing.names(),
+                missing.bits(),
+            )));
+        }
         let coordinator = self.shielded_coordinator().await;
         let admission = coordinator
             .as_deref()
@@ -830,7 +850,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .to_string(),
             ));
         };
-        admission.clear().await
+        admission.clear(self.persister.as_ref()).await
     }
 
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync watermark and drop every cached

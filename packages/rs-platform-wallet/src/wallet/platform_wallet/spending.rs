@@ -453,7 +453,7 @@ impl PlatformWallet {
                 self.wallet_id(),
             )));
         }
-        let _operation = coordinator.operation_guard().await;
+        let _operation = coordinator.admit_operation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
@@ -513,7 +513,7 @@ impl PlatformWallet {
                 self.wallet_id(),
             )));
         }
-        let _operation = coordinator.operation_guard().await;
+        let _operation = coordinator.admit_operation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -583,7 +583,7 @@ impl PlatformWallet {
                 self.wallet_id(),
             )));
         }
-        let _operation = coordinator.operation_guard().await;
+        let _operation = coordinator.admit_operation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -669,7 +669,7 @@ impl PlatformWallet {
                 self.wallet_id(),
             )));
         }
-        let _operation = coordinator.operation_guard().await;
+        let _operation = coordinator.admit_operation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -728,7 +728,7 @@ impl PlatformWallet {
                 self.wallet_id(),
             )));
         }
-        let _operation = coordinator.operation_guard().await;
+        let _operation = coordinator.admit_operation().await?;
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
         let keyset = self.derive_spend_keyset(seed, account).await?;

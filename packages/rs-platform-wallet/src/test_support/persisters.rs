@@ -49,11 +49,18 @@ impl RecordingStore {
 
 type Buffer = BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>;
 type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
+type WipeHook = Box<dyn Fn() + Send + Sync>;
 
-/// A persister that records every changeset and keeps the contract of a buffering backend: a store
-/// is buffered, a flush commits the wallet's buffer in order, a write that fails transiently keeps
-/// the buffer and one that fails for good drops it and counts the drop. Told to take a store again
-/// after a transient failure, it keeps nothing of that store instead.
+/// A persister that records every changeset and keeps the contract of a
+/// buffering backend: a store is buffered, a flush commits the wallet's
+/// buffer in order, a write that fails transiently keeps the buffer and one
+/// that fails for good drops it and counts the drop. Told to take a store
+/// again after a transient failure, it keeps nothing of that store instead.
+///
+/// It attests no capability unless told to, and its `load` hands back an
+/// empty start state unless given one: it records changesets, it does not
+/// rebuild a wallet from them. It counts the shielded wipes it is asked for
+/// and keeps no shielded rows to delete.
 pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     commits_inline: bool,
@@ -69,6 +76,9 @@ pub struct RecordingPersister {
     store_refusal: Mutex<Option<PersistenceErrorKind>>,
     next_write_failure: Mutex<Option<PersistenceErrorKind>>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
+    wipes: AtomicUsize,
+    wipe_refusal: Mutex<Option<PersistenceErrorKind>>,
+    on_wipe: Option<WipeHook>,
 }
 
 impl Default for RecordingPersister {
@@ -100,6 +110,9 @@ impl RecordingPersister {
             store_refusal: Mutex::default(),
             next_write_failure: Mutex::default(),
             next_load_failure: Mutex::default(),
+            wipes: AtomicUsize::new(0),
+            wipe_refusal: Mutex::default(),
+            on_wipe: None,
         }
     }
 
@@ -137,6 +150,13 @@ impl RecordingPersister {
         start_state: impl Fn() -> ClientStartState + Send + Sync + 'static,
     ) -> Self {
         self.start_state = Some(Box::new(start_state));
+        self
+    }
+
+    /// Run `hook` in every shielded wipe that is not refused, before the
+    /// wipe returns.
+    pub fn on_wipe(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_wipe = Some(Box::new(hook));
         self
     }
 
@@ -205,6 +225,17 @@ impl RecordingPersister {
     /// Fail the next `load` with `kind`.
     pub fn fail_next_load(&self, kind: PersistenceErrorKind) {
         *locked(&self.next_load_failure) = Some(kind);
+    }
+
+    /// How many shielded wipes were asked for, refused ones included.
+    pub fn wipe_count(&self) -> usize {
+        self.wipes.load(Ordering::SeqCst)
+    }
+
+    /// Refuse every shielded wipe from now on with the kind given, or take
+    /// them again when given `None`.
+    pub fn refuse_wipes(&self, refusal: Option<PersistenceErrorKind>) {
+        *locked(&self.wipe_refusal) = refusal;
     }
 
     fn stage(
@@ -343,6 +374,18 @@ impl PlatformWalletPersistence for RecordingPersister {
             .map(|build| build())
             .unwrap_or_default())
     }
+
+    #[cfg(feature = "shielded")]
+    fn wipe_shielded_state(&self, _network: Network) -> Result<(), PersistenceError> {
+        self.wipes.fetch_add(1, Ordering::SeqCst);
+        if let Some(kind) = *locked(&self.wipe_refusal) {
+            return Err(refused(kind, "the shielded wipe was refused"));
+        }
+        if let Some(hook) = &self.on_wipe {
+            hook();
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -467,6 +510,11 @@ impl<P: PlatformWalletPersistence> PlatformWalletPersistence for GatedPersister<
         self.inner.reset_platform_address_state(wallet_id)
     }
 
+    #[cfg(feature = "shielded")]
+    fn wipe_shielded_state(&self, network: Network) -> Result<(), PersistenceError> {
+        self.inner.wipe_shielded_state(network)
+    }
+
     fn offers_store_and_commit(&self) -> bool {
         self.inner.offers_store_and_commit()
     }
@@ -554,6 +602,17 @@ mod tests {
         gate.open();
         writer.join().unwrap();
         assert_eq!(persister.inner().stored().len(), 1);
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_hand_a_shielded_wipe_to_the_inner_persister_past_a_closed_gate() {
+        let persister = GatedPersister::new(RecordingPersister::new());
+        persister.gate().close();
+
+        persister.wipe_shielded_state(Network::Testnet).unwrap();
+
+        assert_eq!(persister.inner().wipe_count(), 1);
     }
 
     #[test]

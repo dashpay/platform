@@ -841,7 +841,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     coordinator
         .try_admit_clear()
         .unwrap()
-        .clear()
+        .clear(&crate::test_support::persisters::RecordingPersister::new())
         .await
         .unwrap();
     assert!(!coordinator.clear_in_progress());

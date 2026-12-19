@@ -229,6 +229,16 @@ impl ShieldedSyncManager {
         summary
     }
 
+    /// Refuse with [`PlatformWalletError::ShieldedClearIncomplete`](crate::error::PlatformWalletError::ShieldedClearIncomplete)
+    /// while the last Clear's host wipe is pending: a sync pass then scans nothing, and a host
+    /// that asked for one runs Clear again instead.
+    pub async fn ensure_host_wiped(&self) -> Result<(), crate::error::PlatformWalletError> {
+        match self.coordinator_slot.read().await.as_ref() {
+            Some(coordinator) => coordinator.ensure_host_wiped(),
+            None => Ok(()),
+        }
+    }
+
     /// Sync a single wallet on demand.
     ///
     /// Returns `Ok(None)` if `wallet_id` isn't registered on the coordinator (e.g. shielded support
@@ -248,6 +258,7 @@ impl ShieldedSyncManager {
         let Some(coordinator) = coordinator_snapshot else {
             return Ok(None);
         };
+        coordinator.ensure_host_wiped()?;
         let Admission::Admitted(_permit) = self.sync.admit() else {
             return Ok(None);
         };

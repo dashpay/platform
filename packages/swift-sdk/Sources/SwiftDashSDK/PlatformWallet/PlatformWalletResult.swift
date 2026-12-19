@@ -383,11 +383,12 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// (stale-node rejection, transport or proof failures) are not this code.
     case errorBalanceHistoryInconsistentHeights = 83
     /// A shielded Clear was refused because a shielded operation (a bind, an
-    /// account being added, a token pool transfer or unshield, a DashPay
-    /// profile write, a tip address preparation or a shielded tip being
-    /// sent, or another Clear) is in flight. Clear does not wait for it:
-    /// nothing was changed and sync keeps
-    /// running, so the host keeps its rows. Retry once it has finished.
+    /// account being added, a spend from the pool, a shield, a token pool
+    /// transfer or unshield, a DashPay profile write, a tip address
+    /// preparation or a shielded tip being sent, or another Clear) is in
+    /// flight. Clear does not wait for it: nothing was changed, sync keeps
+    /// running and the host's rows were not wiped. Retry once it has
+    /// finished.
     case errorShieldedOperationInProgress = 84
     /// A shielded tip was refused before anything was selected, built or
     /// sent: another tip from this wallet is being sent, or an earlier
@@ -511,6 +512,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was read: nothing was derived or sent. Not retryable: only a manager
     /// configured to store them lifts it.
     case errorP2pqkhAddressStorageUnsupported = 107
+    /// The last shielded Clear reset native state, or part of it, but did not
+    /// wipe the host's shielded rows. Every shielded operation on the network is
+    /// refused before anything is read, built or sent until a Clear
+    /// completes: call `clearShielded()` again, then retry the operation.
+    case errorShieldedClearIncomplete = 108
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -682,6 +688,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorWithdrawalAmountOutOfRange
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_ABANDONED_BEFORE_SEND:
             self = .errorAssetLockAbandonedBeforeSend
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_CLEAR_INCOMPLETE:
+            self = .errorShieldedClearIncomplete
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING:
             self = .errorAssetLockFeeAboveCeiling
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
@@ -1246,12 +1254,13 @@ public enum PlatformWalletError: LocalizedError {
     /// history again later.
     case balanceHistoryInconsistentHeights(String, payment: PlatformPaymentClass? = nil)
     /// `PlatformWalletManager.clearShielded()` was refused at once because a
-    /// shielded operation (a bind, an account being added, a token pool
-    /// transfer or unshield, a DashPay profile write or a tip address
-    /// preparation, or another Clear) is in flight. Clear does not wait for
-    /// it. Nothing was changed: sync keeps running and no shielded state was
-    /// reset, so the host must not wipe its own rows. Clear again once the
-    /// operation has finished.
+    /// shielded operation (a bind, an account being added, a spend from the
+    /// pool, a shield, a token pool transfer or unshield, a DashPay profile
+    /// write, a tip address preparation or a shielded tip being sent, or
+    /// another Clear) is in flight. Clear does not wait for it. Nothing was
+    /// changed: sync keeps running, no shielded state was reset and the
+    /// host's rows were not wiped. Clear again once the operation has
+    /// finished.
     case shieldedOperationInProgress(String, payment: PlatformPaymentClass? = nil)
     /// `sendShieldedTip` refused the tip with nothing sent: another tip from
     /// this wallet is being sent, or an earlier shielded payment to the
@@ -1336,6 +1345,18 @@ public enum PlatformWalletError: LocalizedError {
     /// `ManagedPlatformAddressWallet.preflightWithdrawal(accountIndex:
     /// amountCredits:coreFeePerByte:)` reports it as numbers.
     case withdrawalAmountOutOfRange(String, payment: PlatformPaymentClass? = nil)
+    /// The last `PlatformWalletManager.clearShielded()` reset native state,
+    /// or part of it, but did not wipe the host's shielded rows (code 108),
+    /// so this shielded operation was refused before anything was read,
+    /// built or sent. The refusal holds across restarts until a Clear
+    /// completes: call
+    /// `clearShielded()` again. Clear restores shielded operations only; it
+    /// does not settle an earlier payment, so read `payment` before running
+    /// the operation again. Usually `.notSent`, but a refused resume of a
+    /// tracked asset lock is `.lockHeld` (keep the lock and resume it after
+    /// Clear) or `.maybeSent` (reconcile the earlier payment before funding
+    /// again).
+    case shieldedClearIncomplete(String, payment: PlatformPaymentClass? = nil)
     /// The cached Platform Payment-account input set cannot cover a shield's
     /// requested amount plus the fee reserve retained on input 0. Despite the
     /// retained public Swift/FFI name, this is not a shielded-pool balance
@@ -1618,6 +1639,7 @@ public enum PlatformWalletError: LocalizedError {
              .withdrawalAmountOutOfRange(_, let payment),
              .assetLockRecipientUnknown(_, let payment), .assetLockConsumptionUnknown(_, let payment),
              .assetLockAbandonedBeforeSend(_, let payment),
+             .shieldedClearIncomplete(_, let payment),
              .shieldedInsufficientBalance(_, let payment),
              .transactionBroadcastUnconfirmed(_, let payment),
              .masternodeWithdrawalUnconfirmed(_, let payment),
@@ -1705,6 +1727,7 @@ public enum PlatformWalletError: LocalizedError {
              .withdrawalAmountOutOfRange(let m, _),
              .assetLockRecipientUnknown(let m, _), .assetLockConsumptionUnknown(let m, _),
              .assetLockAbandonedBeforeSend(let m, _),
+             .shieldedClearIncomplete(let m, _),
              .shieldedInsufficientBalance(let m, _),
              .shieldedIdentityDebitPending(let m, _),
              .shieldedRecoveryCorrupted(let m, _), .shieldedRecoveryKeysRequired(let m, _),
@@ -1974,6 +1997,8 @@ public enum PlatformWalletError: LocalizedError {
         case .errorAssetLockRecipientUnknown: self = .assetLockRecipientUnknown(detail, payment: payment)
         case .errorAssetLockConsumptionUnknown: self = .assetLockConsumptionUnknown(detail, payment: payment)
         case .errorAssetLockAbandonedBeforeSend: self = .assetLockAbandonedBeforeSend(detail, payment: payment)
+        case .errorShieldedClearIncomplete:
+            self = .shieldedClearIncomplete(detail, payment: payment)
         case .errorShieldedInsufficientBalance: self = .shieldedInsufficientBalance(detail, payment: payment)
         case .errorTransactionBroadcastUnconfirmed:
             self = .transactionBroadcastUnconfirmed(detail, payment: payment)
