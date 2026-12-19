@@ -17,9 +17,9 @@ pub(crate) use batch::is_pool_deposit;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
-    PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,
-    WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES, MAX_BATCH_ATTEMPTS,
-    MIN_BATCH_ITEMS,
+    PendingBatchRecoveryError, PendingBatchState, PendingBatchStore, ReservedNonces,
+    SplitBatchRelay, WalletBatch, WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES,
+    MAX_BATCH_ATTEMPTS, MIN_BATCH_ITEMS,
 };
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};

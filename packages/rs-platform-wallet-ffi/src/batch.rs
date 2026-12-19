@@ -18,7 +18,9 @@ use platform_wallet::wallet::identity::network::{
     BatchSubmitOptions, PendingBatch, PendingBatchState, WalletBatchError, WalletBatchOutcome,
     MIN_BATCH_ITEMS,
 };
-use platform_wallet::{PaymentDelivery, PlatformWalletError};
+use platform_wallet::{
+    pending_batch_recovery_failure_payment_class, PendingBatchRecoveryError, PlatformWalletError,
+};
 use rs_sdk_ffi::{
     batch_failure_to_json, batch_items_from_json, batch_result_to_json, signed_batch_to_json,
     BatchIntentAttempt, BatchIntentState, FFIError, SignedBatch, SignerHandle, VTableSigner,
@@ -278,15 +280,9 @@ pub(crate) fn batch_failure(error: WalletBatchError) -> (Option<Value>, Platform
     match error {
         WalletBatchError::Wallet(e) => (None, e.into()),
         WalletBatchError::NotStored { error, intent } => {
-            // Signed, never sent: its newest attempt stayed in the wallet. Only a split-form
-            // attempt refused before its fallback may have left it.
-            let sent = intent.attempts.len() > 1;
             let json = json!({"error": null, "intent": pending_batch_to_json(&intent)});
-            let result = PlatformWalletFFIResult::from(error).with_payment_class(if sent {
-                (PaymentDelivery::MaybeSent, false)
-            } else {
-                (PaymentDelivery::NotSent, true)
-            });
+            let result = PlatformWalletFFIResult::from(error)
+                .with_payment_class(intent.store_failure_payment_class());
             (Some(json), result)
         }
         WalletBatchError::Batch { error, intent } => {
@@ -325,10 +321,7 @@ pub unsafe extern "C" fn platform_wallet_batch_list_pending(
             let identity_id = unwrap_result_or_return!(read_identifier(identity_id));
             let wallet = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, Clone::clone);
             let wallet = unwrap_option_or_return!(wallet);
-            let store = unwrap_result_or_return!(wallet.pending_batch_store());
-            let batches = block_on_worker(async move {
-                store.pending_batches(wallet.wallet_id(), identity_id).await
-            });
+            let batches = block_on_worker(async move { wallet.pending_batches(identity_id).await });
             let batches = unwrap_result_or_return!(batches.map_err(lookup_error));
             let json = Value::Array(batches.iter().map(pending_batch_to_json).collect());
             unwrap_result_or_return!(write_json(out_result_json, &json));
@@ -338,20 +331,13 @@ pub unsafe extern "C" fn platform_wallet_batch_list_pending(
 }
 
 fn lookup_error(error: PlatformWalletError) -> PlatformWalletFFIResult {
+    if matches!(error, PlatformWalletError::PendingBatchStoreUnavailable) {
+        return error.into();
+    }
     PlatformWalletFFIResult::err(
         PlatformWalletFFIResultCode::ErrorPendingBatchLookup,
         error.to_string(),
     )
-}
-
-// The class describes the original submission. Even an invalid recovery request
-// cannot prove that the signed batch never left the wallet.
-fn resolve_err(result: PlatformWalletFFIResult) -> PlatformWalletFFIResult {
-    if result.code == PlatformWalletFFIResultCode::Success {
-        result
-    } else {
-        result.with_payment_class((PaymentDelivery::MaybeSent, false))
-    }
 }
 
 /// Reconcile a stored batch by proof, without signing or broadcasting. Call only after
@@ -372,10 +358,12 @@ pub unsafe extern "C" fn platform_wallet_batch_resolve_pending(
     out_result_json: *mut *mut c_char,
     out_error_json: *mut *mut c_char,
 ) -> PlatformWalletFFIResult {
+    // Guards and output failures have no wallet error to carry the recovery class.
+    let mut class = pending_batch_recovery_failure_payment_class();
     let result = catch_panic_to_code(
         "resolve pending batch",
         PlatformWalletFFIResultCode::ErrorPendingBatchResolution,
-        None,
+        Some(class),
         "Do not sign again until resolved.",
         || {
             check_ptr!(out_result_json);
@@ -389,46 +377,46 @@ pub unsafe extern "C" fn platform_wallet_batch_resolve_pending(
             let intent_id = *intent_id.cast::<[u8; 32]>();
             let wallet = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, Clone::clone);
             let wallet = unwrap_option_or_return!(wallet);
-            let store = unwrap_result_or_return!(wallet.pending_batch_store());
-            let lookup = block_on_worker(async move {
-                let batches = store
-                    .pending_batches(wallet.wallet_id(), identity_id)
-                    .await?;
-                let Some(batch) = batches.into_iter().find(|b| b.intent_id == intent_id) else {
-                    return Ok(None);
-                };
-                // Keep only the public record for the failure envelope, never the signed bytes.
-                let record = pending_batch_to_json(&batch);
-                let outcome = wallet
-                    .identity()
-                    .resolve_pending_batch(batch, &*store)
-                    .await;
-                Ok(Some(outcome.map_err(|error| (error, record))))
+            let outcome = block_on_worker(async move {
+                wallet.resolve_pending_batch(identity_id, intent_id).await
             });
-            match unwrap_result_or_return!(lookup.map_err(lookup_error)) {
-                None => PlatformWalletFFIResult::err(
-                    PlatformWalletFFIResultCode::ErrorPendingBatchNotFound,
-                    "No pending batch for this wallet, identity and intent",
-                ),
-                Some(Ok(batch)) => {
+            match outcome {
+                Ok(batch) => {
                     unwrap_result_or_return!(write_json(
                         out_result_json,
                         &pending_batch_to_json(&batch)
                     ));
                     PlatformWalletFFIResult::ok()
                 }
-                Some(Err((error, record))) => {
-                    let envelope = json!({"error": null, "intent": record});
-                    unwrap_result_or_return!(write_json(out_error_json, &envelope));
-                    PlatformWalletFFIResult::err(
-                        PlatformWalletFFIResultCode::ErrorPendingBatchResolution,
-                        error.to_string(),
-                    )
+                Err(error) => {
+                    let code = match &error {
+                        PendingBatchRecoveryError::StoreUnavailable => {
+                            PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
+                        }
+                        PendingBatchRecoveryError::Lookup(_) => {
+                            PlatformWalletFFIResultCode::ErrorPendingBatchLookup
+                        }
+                        PendingBatchRecoveryError::NotFound => {
+                            PlatformWalletFFIResultCode::ErrorPendingBatchNotFound
+                        }
+                        PendingBatchRecoveryError::Resolution { record, .. } => {
+                            let envelope =
+                                json!({"error": null, "intent": pending_batch_to_json(record)});
+                            unwrap_result_or_return!(write_json(out_error_json, &envelope));
+                            PlatformWalletFFIResultCode::ErrorPendingBatchResolution
+                        }
+                    };
+                    class = error.payment_class();
+                    PlatformWalletFFIResult::err(code, error.to_string())
                 }
             }
         },
     );
-    resolve_err(result)
+    if result.code == PlatformWalletFFIResultCode::Success {
+        result
+    } else {
+        result.with_payment_class(class)
+    }
 }
 
 #[cfg(test)]

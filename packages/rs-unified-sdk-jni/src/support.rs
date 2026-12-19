@@ -175,7 +175,7 @@ fn build_pwffi_exception<'local>(
 /// A malformed recovery request still concerns an earlier signed payment.
 /// Keep the JNI InvalidParameter code and the same fallback as a failed handback.
 pub(crate) fn throw_recovery_input_error(env: &mut JNIEnv, message: &str) {
-    let result = PlatformWalletFFIResult::handback_failure(
+    let mut result = PlatformWalletFFIResult::pending_batch_recovery_failure(
         PlatformWalletFFIResultCode::ErrorInvalidParameter,
         message,
     );
@@ -187,6 +187,9 @@ pub(crate) fn throw_recovery_input_error(env: &mut JNIEnv, message: &str) {
             message,
         )
     });
+    // SAFETY: the exception has copied the message. Freeing it clears the owned pointer.
+    unsafe { platform_wallet_ffi_result_free(&mut result) };
+    debug_assert!(result.message.is_null());
 }
 
 fn build_classified_exception<'local>(
@@ -801,8 +804,28 @@ mod tests {
         decode_utf16_strict, encode_c_string_strict, fallback_for, net_from_ord, Fallback,
         JCStringError, JStringError, HANDBACK_PREPARED, UNCLASSIFIED_PREPARED,
     };
-    use platform_wallet_ffi::PlatformWalletFFIPaymentDelivery;
+    use platform_wallet_ffi::{
+        platform_wallet_ffi_result_free, PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult,
+        PlatformWalletFFIResultCode,
+    };
     use rs_sdk_ffi::FFINetwork;
+
+    #[test]
+    fn should_keep_recovery_input_errors_classified_and_clear_the_owned_message() {
+        let mut result = PlatformWalletFFIResult::pending_batch_recovery_failure(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "invalid intent",
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+        assert!(!result.message.is_null());
+        // SAFETY: the result owns this message and has not been freed.
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        assert!(result.message.is_null());
+    }
 
     /// Under heap pressure only a possibly sent payment falls back to the
     /// prepared handback failure; an unclassified failure keeps its own
