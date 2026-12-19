@@ -308,25 +308,18 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
-    /// Not available in this version. Once the Swift SDK has the typed,
-    /// proved profile read (dashpay/platform#7149), this forwards to
-    /// `PlatformWalletManager.fetchDashPayProfile(identityId:)`:
-    ///
-    ///     let profile = try await registry.entry(input.manager).manager.fetchDashPayProfile(
-    ///         identityId: input.identity)
-    ///     return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
     @objc(fetchProfile:identityId:resolve:reject:)
     public func fetchProfile(
         _ managerId: Any?, identityId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard read(reject, {
+        guard let input = read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
              identity: try Self.id(identityId, "identityId"))
-        }) != nil else { return }
-        run(resolve, reject) { _ in
-            throw DashSdkBridgeError(
-                "fetchProfile is not available in this version: the Swift SDK has no "
-                    + "PlatformWalletManager.fetchDashPayProfile(identityId:) yet")
+        }) else { return }
+        run(resolve, reject) { registry in
+            let profile = try await registry.entry(input.manager).manager.fetchDashPayProfile(
+                identityId: input.identity)
+            return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
         }
     }
 

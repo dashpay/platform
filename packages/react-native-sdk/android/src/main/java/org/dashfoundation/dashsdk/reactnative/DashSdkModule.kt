@@ -167,6 +167,13 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         array(Results.searchResults(json))
     }
 
+    /** `dashpay.resolveDpnsName(name)`, the identity id as hex; `null` for an unregistered name. */
+    override fun resolveName(managerId: String?, walletId: String?, name: String?, promise: Promise) =
+        call(promise) {
+            wallet(managerId, walletId).dashpay.resolveDpnsName(Marshal.present(name, "name"))
+                ?.let(Marshal::hex)
+        }
+
     // ── Profiles ───────────────────────────────────────────────────────
 
     /** `dashpay.getProfile(identityId)`; `null` when it returns none, also for an identity the wallet does not hold. */
@@ -188,6 +195,12 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
             identityIdBytes(ownerIdentityId, "ownerIdentityId"),
             identityIdBytes(contactIdentityId, "contactIdentityId"),
         )?.let { map(Results.profile(it)) }
+    }
+
+    /** `PlatformWalletManager.fetchDashPayProfile(identityId)`, the same JSON as `getProfile`; `null` when it publishes none. */
+    override fun fetchProfile(managerId: String?, identityId: String?, promise: Promise) = call(promise) {
+        manager(managerId).fetchDashPayProfile(identityIdBytes(identityId, "identityId"))
+            ?.let { map(Results.profile(it)) }
     }
 
     /** `DashPayPaymentAddresses.string(kind, bytes, network)`. */
@@ -502,6 +515,22 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         null
     }
 
+    /** `dashpay.reservePaymentAddress(fromIdentityId, toContactIdentityId, mnemonicResolverHandle)`. */
+    override fun reserveContactPaymentAddress(
+        managerId: String?,
+        walletId: String?,
+        fromIdentityId: String?,
+        toContactIdentityId: String?,
+        promise: Promise,
+    ) = call(promise) {
+        val entry = entry(managerId)
+        entry.wallet(walletIdBytes(walletId)).dashpay.reservePaymentAddress(
+            fromIdentityId = identityIdBytes(fromIdentityId, "fromIdentityId"),
+            toContactIdentityId = identityIdBytes(toContactIdentityId, "toContactIdentityId"),
+            coreSignerHandle = entry.manager.mnemonicResolverHandle,
+        )
+    }
+
     /** `dashpay.privateContact(ourIdentityId, contactId)`. */
     override fun privateContact(
         managerId: String?,
@@ -514,38 +543,6 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
             identityIdBytes(ourIdentityId, "ourIdentityId"),
             identityIdBytes(contactIdentityId, "contactIdentityId"),
         )?.let { map(Results.privateContact(it)) }
-    }
-
-    // ── Calls whose Kotlin SDK side this version does not have ─────────
-    //
-    // The Kotlin SDK this module builds against has none of these three
-    // calls; dashpay/platform#7149 adds them. Until a Kotlin SDK with them
-    // is released, each rejects with a `bridge` error. Once it is, forward:
-    //
-    // - resolveName: `wallet(walletId).dashpay.resolveDpnsName(name): ByteArray?`,
-    //   resolving its hex, or null for an unregistered name.
-    // - fetchProfile: `manager.fetchDashPayProfile(identityId): String?`, the
-    //   same JSON as `getProfile`, through `Results.profile`; null when the
-    //   identity has no profile.
-    // - reserveContactPaymentAddress:
-    //   `wallet(walletId).dashpay.reservePaymentAddress(fromIdentityId, toContactIdentityId, manager.mnemonicResolverHandle): String`.
-
-    override fun resolveName(managerId: String?, walletId: String?, name: String?, promise: Promise) =
-        notInThisKotlinSdk(promise, "resolveName", "Dashpay.resolveDpnsName")
-
-    override fun fetchProfile(managerId: String?, identityId: String?, promise: Promise) =
-        notInThisKotlinSdk(promise, "fetchProfile", "PlatformWalletManager.fetchDashPayProfile")
-
-    override fun reserveContactPaymentAddress(
-        managerId: String?,
-        walletId: String?,
-        fromIdentityId: String?,
-        toContactIdentityId: String?,
-        promise: Promise,
-    ) = notInThisKotlinSdk(promise, "reserveContactPaymentAddress", "Dashpay.reservePaymentAddress")
-
-    private fun notInThisKotlinSdk(promise: Promise, method: String, sdkCall: String) = call(promise) {
-        throw BridgeException("$method is not available: the Kotlin SDK of this version has no $sdkCall")
     }
 
     // ── Plumbing ───────────────────────────────────────────────────────
