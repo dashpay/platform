@@ -11,7 +11,13 @@ import SwiftUI
 /// shows, and the receipt that proves execution, or its absence), or the
 /// typed error with the signed batch. Once a batch was signed and may still
 /// execute, or executed, its items are not offered for sending again.
-/// Everything here is transient view state.
+///
+/// For the chosen identity it lists the batches the wallet's store still
+/// holds unresolved (`ManagedPlatformWallet.listPendingBatches`), so a
+/// restarted app shows what an earlier run signed, and **Resolve** checks one
+/// by proof (`resolvePendingBatch`) without signing or sending anything.
+/// Nothing new is signed until that list has been read. Everything here is
+/// transient view state: the records live in the wallet's store.
 struct BatchTransactionsView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var walletManager: PlatformWalletManager
@@ -23,6 +29,20 @@ struct BatchTransactionsView: View {
         case failed(BatchError)
     }
 
+    /// The wallet's unresolved batches for the chosen identity.
+    private enum PendingBatches {
+        case loading
+        case loaded([BatchIntent])
+        case failed(String)
+    }
+
+    /// What reloads the pending list: another identity, or a new read after
+    /// a submit, a resolve or **Refresh**.
+    private struct PendingKey: Hashable {
+        let identityId: Data?
+        let revision: Int
+    }
+
     @State private var signerIdentityId: Data?
     @State private var builder = BatchBuilder()
     @State private var userFeeIncreaseText = ""
@@ -32,6 +52,16 @@ struct BatchTransactionsView: View {
     /// The items went out: they executed, or were signed and may still
     /// execute. Sending them again would sign them again.
     @State private var itemsSent = false
+    @State private var pending: PendingBatches = .loading
+    @State private var pendingRevision = 0
+    /// The intent being resolved, while its resolution runs.
+    @State private var resolvingIntentId: Data?
+    /// What the last resolution left to say: nothing proved yet, or why it
+    /// failed.
+    @State private var recoveryMessage: String?
+    /// Records a resolution settled. They leave the wallet's store, so the
+    /// pending list no longer shows them.
+    @State private var settledBatches: [BatchIntent] = []
 
     /// Identities a loaded wallet holds on the current network.
     private var identities: [PersistentIdentity] {
@@ -50,16 +80,33 @@ struct BatchTransactionsView: View {
         return text.isEmpty ? 0 : UInt16(text)
     }
 
+    /// A submit or a resolution is running.
+    private var isWorking: Bool {
+        isSubmitting || resolvingIntentId != nil
+    }
+
+    private var pendingRead: Bool {
+        if case .loaded = pending { return true }
+        return false
+    }
+
+    /// The record a resolution settled for `intent`, if any.
+    private func settled(_ intent: BatchIntent?) -> BatchIntent? {
+        guard let intent else { return nil }
+        return settledBatches.first { $0.intentId == intent.intentId }
+    }
+
     var body: some View {
         Form {
             signerSection
+            pendingSections
             itemsSection
             submitSection
             switch outcome {
             case .executed(let result):
-                BatchResultSections(result: result)
+                BatchResultSections(result: result, settled: settled(result.intent))
             case .failed(let error):
-                BatchErrorSections(error: error)
+                BatchErrorSections(error: error, settled: settled(error.intent))
             case nil:
                 EmptyView()
             }
@@ -68,6 +115,12 @@ struct BatchTransactionsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingComposer) {
             BatchItemComposerView { builder.add($0) }
+        }
+        .task(id: PendingKey(identityId: signerIdentityId, revision: pendingRevision)) {
+            await loadPendingBatches()
+        }
+        .onChange(of: signerIdentityId) { _, _ in
+            recoveryMessage = nil
         }
     }
 
@@ -90,7 +143,57 @@ struct BatchTransactionsView: View {
         } footer: {
             Text("The wallet chooses the signing key: an authentication key at the highest level any item demands. The fee increase applies to the whole batch.")
         }
-        .disabled(isSubmitting)
+        .disabled(isWorking)
+    }
+
+    @ViewBuilder
+    private var pendingSections: some View {
+        if signerIdentity != nil {
+            Section {
+                if case .failed(let message) = pending {
+                    Text("Pending batches unavailable, so nothing new is signed. \(message)")
+                        .foregroundColor(.red)
+                        .accessibilityIdentifier("batch.pending.error")
+                } else if case .loaded(let records) = pending {
+                    if records.isEmpty {
+                        Text("No pending batches for this identity.")
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("batch.pending.empty")
+                    }
+                } else {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Reading pending batches…")
+                    }
+                }
+                if let recoveryMessage {
+                    Text(recoveryMessage)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("batch.pending.recoveryMessage")
+                }
+                Button("Refresh") { pendingRevision += 1 }
+                    .disabled(isWorking)
+                    .accessibilityIdentifier("batch.pending.refresh")
+            } header: {
+                Text("Pending batches")
+            } footer: {
+                Text("Batches this identity signed that no proof has resolved yet, read from the wallet's store, also after a restart. Resolve checks proofs only: it signs and sends nothing.")
+            }
+            if case .loaded(let records) = pending {
+                ForEach(records, id: \.intentId) { record in
+                    PendingBatchSection(
+                        record: record,
+                        isResolving: resolvingIntentId == record.intentId,
+                        canResolve: !isWorking
+                    ) {
+                        Task { await resolve(record) }
+                    }
+                }
+            }
+            ForEach(settledBatches.filter { $0.wallet?.identityId == signerIdentityId }, id: \.intentId) { record in
+                BatchIntentSection(intent: record, title: "Resolved batch", idPrefix: "batch.resolved")
+            }
+        }
     }
 
     private var itemsSection: some View {
@@ -150,7 +253,10 @@ struct BatchTransactionsView: View {
                         }
                     }
                 }
-                .disabled(signerIdentity == nil || builder.items.isEmpty || userFeeIncrease == nil || isSubmitting)
+                .disabled(
+                    signerIdentity == nil || builder.items.isEmpty || userFeeIncrease == nil || isWorking
+                        || !pendingRead
+                )
                 .accessibilityIdentifier("batch.submit")
             }
         } footer: {
@@ -161,20 +267,73 @@ struct BatchTransactionsView: View {
         }
     }
 
+    // MARK: Pending batches
+
+    private func loadPendingBatches() async {
+        pending = .loading
+        guard let identity = signerIdentity,
+              let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else { return }
+        do {
+            let records = try await wallet.listPendingBatches(identityId: identity.identityId)
+            // Another identity or a newer read replaced this one.
+            guard !Task.isCancelled else { return }
+            pending = .loaded(records)
+        } catch {
+            guard !Task.isCancelled else { return }
+            pending = .failed(error.localizedDescription)
+        }
+    }
+
+    private func resolve(_ record: BatchIntent) async {
+        // The check and the flag run before the first suspension, so a second
+        // tap never starts a second resolution or a submit beside it.
+        guard !isWorking,
+              let identity = signerIdentity,
+              let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else { return }
+        resolvingIntentId = record.intentId
+        recoveryMessage = nil
+        defer {
+            resolvingIntentId = nil
+            pendingRevision += 1
+        }
+        do {
+            let updated = try await wallet.resolvePendingBatch(
+                identityId: identity.identityId, intentId: record.intentId)
+            if updated.mayStillExecute {
+                recoveryMessage = "No proof has settled this batch yet. Its nonces stay held; resolve it again later."
+            } else {
+                settledBatches.removeAll { $0.intentId == updated.intentId }
+                settledBatches.append(updated)
+            }
+        } catch let error as BatchError {
+            recoveryMessage = error.localizedDescription
+        } catch {
+            // The wrapper throws only `BatchError`; anything else is read as
+            // a batch that may still execute.
+            recoveryMessage = "The batch could not be resolved and may still execute: \(error.localizedDescription)"
+        }
+    }
+
     // MARK: Submit
 
     private func submit() async {
         // A second tap can queue another submit before the button disables;
         // the check and the flag below run before the first suspension, so
         // it never signs the same items while the first is in flight.
-        guard !isSubmitting, !itemsSent else { return }
+        guard !isWorking, !itemsSent, pendingRead else { return }
         guard let identity = signerIdentity,
               let walletId = identity.wallet?.walletId,
               let wallet = walletManager.wallet(for: walletId),
               let feeIncrease = userFeeIncrease else { return }
         isSubmitting = true
         outcome = nil
-        defer { isSubmitting = false }
+        defer {
+            isSubmitting = false
+            // A signed batch the call kept is listed with the others.
+            pendingRevision += 1
+        }
         let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         do {
             let result = try await wallet.executeBatch(
@@ -208,6 +367,8 @@ struct BatchTransactionsView: View {
 
 private struct BatchResultSections: View {
     let result: BatchResult
+    /// The record a later resolution settled for this batch.
+    let settled: BatchIntent?
 
     var body: some View {
         Section("Execution") {
@@ -245,7 +406,7 @@ private struct BatchResultSections: View {
                 }
             }
         }
-        if let intent = result.intent {
+        if let intent = settled ?? result.intent {
             BatchIntentSection(intent: intent)
         }
     }
@@ -267,9 +428,12 @@ private struct BatchEntryRow: View {
 
 private struct BatchErrorSections: View {
     let error: BatchError
+    /// The record a later resolution settled for this batch: a proof that it
+    /// can no longer execute lifts the warning below.
+    let settled: BatchIntent?
 
     var body: some View {
-        if error.mayStillExecute {
+        if error.mayStillExecute && settled?.mayStillExecute != false {
             Section {
                 Label(
                     "This batch was signed and may still execute. Do not sign these items again, together or one by one, until a proof resolves it.",
@@ -324,10 +488,13 @@ private struct BatchErrorSections: View {
             case .unreadableOutcome(let message):
                 Text("Outcome unreadable")
                 Text(message).font(.caption).foregroundColor(.secondary)
+            case .resolutionFailed(let underlying):
+                Text("Not resolved")
+                Text(underlying.localizedDescription).font(.caption).foregroundColor(.secondary)
             }
         }
         .accessibilityIdentifier("batch.error")
-        if let intent = error.intent {
+        if let intent = settled ?? error.intent {
             BatchIntentSection(intent: intent)
         }
     }
@@ -335,20 +502,74 @@ private struct BatchErrorSections: View {
 
 private struct BatchIntentSection: View {
     let intent: BatchIntent
+    var title = "Signed batch"
+    var idPrefix = "batch.intent"
 
     var body: some View {
-        Section("Signed batch") {
-            LabeledContent("Intent", value: intent.intentId.toHexString().prefix(16) + "…")
-            LabeledContent("State", value: intent.state.displayText)
-                .accessibilityIdentifier("batch.intent.state")
-            ForEach(Array(intent.attempts.enumerated()), id: \.offset) { index, attempt in
-                LabeledContent("Attempt \(index + 1) (\(attempt.form.displayText))",
-                               value: attempt.id.toHexString().prefix(16) + "…")
+        Section(title) {
+            BatchIntentRows(intent: intent, idPrefix: idPrefix)
+        }
+    }
+}
+
+/// One batch the wallet's store holds unresolved, with what it reserved and
+/// a **Resolve** that checks it by proof.
+private struct PendingBatchSection: View {
+    let record: BatchIntent
+    let isResolving: Bool
+    let canResolve: Bool
+    let onResolve: () -> Void
+
+    private var tag: String { String(record.intentId.toHexString().prefix(16)) }
+
+    var body: some View {
+        Section("Pending batch") {
+            BatchIntentRows(intent: record, idPrefix: "batch.pending.\(tag)")
+            if record.mayStillExecute {
+                Label(
+                    "This batch may still execute. Do not sign its items again until a proof resolves it.",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.caption)
+                .foregroundColor(.red)
             }
-            if let wallet = intent.wallet {
-                ForEach(Array(wallet.heldNonces.enumerated()), id: \.offset) { _, range in
-                    LabeledContent("Held nonces", value: "\(range.first)…\(range.last)")
+            Button(action: onResolve) {
+                HStack {
+                    Text("Resolve")
+                    if isResolving {
+                        Spacer()
+                        ProgressView().controlSize(.small)
+                    }
                 }
+            }
+            .disabled(!canResolve)
+            .accessibilityIdentifier("batch.pending.resolve.\(tag)")
+        }
+    }
+}
+
+/// What a signed batch's record says: its intent, state and attempts, and
+/// the wallet's nonces for it.
+private struct BatchIntentRows: View {
+    let intent: BatchIntent
+    let idPrefix: String
+
+    var body: some View {
+        LabeledContent("Intent", value: intent.intentId.toHexString().prefix(16) + "…")
+        LabeledContent("State", value: intent.state.displayText)
+            .accessibilityIdentifier("\(idPrefix).state")
+        ForEach(Array(intent.attempts.enumerated()), id: \.offset) { index, attempt in
+            LabeledContent("Attempt \(index + 1) (\(attempt.form.displayText))",
+                           value: attempt.id.toHexString().prefix(16) + "…")
+        }
+        if let wallet = intent.wallet {
+            LabeledContent("First contract", value: wallet.firstContract.toBase58().prefix(12) + "…")
+                .accessibilityIdentifier("\(idPrefix).firstContract")
+            ForEach(Array(wallet.nonces.enumerated()), id: \.offset) { _, range in
+                LabeledContent("Reserved nonces", value: range.displayText)
+            }
+            ForEach(Array(wallet.heldNonces.enumerated()), id: \.offset) { _, range in
+                LabeledContent("Held nonces", value: range.displayText)
             }
         }
     }
@@ -503,6 +724,12 @@ private extension BatchIntent.State {
         case .firstNonceConsumed: return "first nonce consumed elsewhere"
         case .other(let other): return other.displayText
         }
+    }
+}
+
+private extension BatchIntent.NonceRange {
+    var displayText: String {
+        "\(first)…\(last) on \(contractId.toBase58().prefix(8))…"
     }
 }
 
