@@ -62,6 +62,8 @@ use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm}
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tokens::calculate_token_id;
+use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::CHAIN_ID;
@@ -434,27 +436,62 @@ async fn should_price_the_chosen_form() {
         };
         minimum.push(required);
     }
-    let split = two(u64::MAX)
-        .with_settings(PutSettings {
-            user_fee_increase: Some(100),
-            ..Default::default()
-        })
+    for (index, limit) in [0, u64::MAX].into_iter().enumerate() {
+        let sdk = self::sdk(0).await;
+        let intent = two(u64::MAX)
+            .with_settings(PutSettings {
+                user_fee_increase: Some(100),
+                ..Default::default()
+            })
+            .with_verified_max_witness_bytes(limit)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let raw = intent.attempts()[0].raw();
+        let bytes = ArchiveBytes {
+            tx_bytes: raw.transaction.len() as u64,
+            declared_witness_bytes: raw.witness.as_ref().map_or(0, |w| w.len() as u64),
+        };
+        assert_eq!(
+            minimum[index],
+            4 * version
+                .fee_version
+                .state_transition_min_fees
+                .document_batch_sub_transition
+                + archive_fee(bytes, &version).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_exempt_a_sponsored_split_singleton_from_the_signer_fee_floor() {
+    let sdk = sdk(5).await;
+    let version = version();
+    let (key, signer) = signer();
+    let mut contract = load_system_data_contract(SystemDataContract::Dashpay, &version).unwrap();
+    contract.set_id(CONTRACT);
+    let intent = BatchBuilder::new(OWNER, 0)
         .with_verified_max_witness_bytes(u64::MAX)
+        .with_item(BatchItem::Document {
+            action: DocumentAction::Create { entropy: [17; 32] },
+            document: Box::new(
+                DocumentV0 {
+                    owner_id: OWNER,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            document_type: contract.document_type_for_name("profile").unwrap(),
+            payment: Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+                ..Default::default()
+            })),
+            options: Default::default(),
+        })
         .build_at(&sdk, &key, &signer, None, &version)
         .await
         .unwrap();
-    let tx_bytes = split.attempts()[0].raw().transaction.len() as u64;
-    assert_eq!(
-        minimum[1] - minimum[0],
-        archive_fee(
-            ArchiveBytes {
-                tx_bytes,
-                declared_witness_bytes: 66
-            },
-            &version
-        )
-        .unwrap()
-    );
+    assert!(intent.attempts()[0].raw().witness.is_some());
 }
 
 fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {
@@ -1562,25 +1599,24 @@ async fn should_price_a_bundle_before_proving_and_return_the_unsigned_range() {
         minimum.push(required);
     }
     assert_eq!(reserve_singleton(&sdk).await, 1);
-    let split = BatchBuilder::new(OWNER, u64::MAX)
-        .with_item(pool(1))
-        .with_item(mint(0, Some(OTHER)))
-        .with_verified_max_witness_bytes(u64::MAX)
-        .build_at(&sdk, &key, &signer, Some(&Wallet::default()), &version)
-        .await
-        .unwrap();
-    let tx_bytes = split.attempts()[0].raw().transaction.len() as u64;
-    assert_eq!(
-        minimum[1] - minimum[0],
-        archive_fee(
-            ArchiveBytes {
-                tx_bytes,
-                declared_witness_bytes: 5191
-            },
-            &version
-        )
-        .unwrap()
-    );
+    let mut processing = Vec::new();
+    for (index, limit) in [0, u64::MAX].into_iter().enumerate() {
+        let sdk = self::sdk(0).await;
+        let intent = BatchBuilder::new(OWNER, u64::MAX)
+            .with_item(pool(1))
+            .with_item(mint(0, Some(OTHER)))
+            .with_verified_max_witness_bytes(limit)
+            .build_at(&sdk, &key, &signer, Some(&Wallet::default()), &version)
+            .await
+            .unwrap();
+        let raw = intent.attempts()[0].raw();
+        let bytes = ArchiveBytes {
+            tx_bytes: raw.transaction.len() as u64,
+            declared_witness_bytes: raw.witness.as_ref().map_or(0, |w| w.len() as u64),
+        };
+        processing.push(minimum[index] - archive_fee(bytes, &version).unwrap());
+    }
+    assert_eq!(processing[0], processing[1]);
 }
 
 fn status_request(attempt: &BatchAttempt) -> GetRecentStateTransitionStatusRequest {

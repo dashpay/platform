@@ -7,6 +7,8 @@ use crate::decision_proposal::{
 };
 use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
 use crate::fee::Credits;
+use crate::identity::KeyType;
+use crate::shielded::archive_fee::legacy_bytes;
 use crate::shielded::compute_shielded_verification_fee;
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -15,13 +17,16 @@ use crate::state_transition::batch_transition::document_base_transition::v1::v1_
 use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
 use crate::state_transition::batch_transition::BatchTransition;
+use crate::state_transition::split_form::fill_proof_lengths;
 use crate::state_transition::StateTransitionHasUserFeeIncrease;
+use crate::state_transition::{StateTransition, StateTransitionSingleSigned};
 use crate::state_transition::{
     StateTransitionEstimatedFeeValidation, StateTransitionIdentityEstimatedFeeValidation,
     StateTransitionOwned,
 };
 use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use crate::tokens::token_payment_info::v0::v0_accessors::TokenPaymentInfoAccessorsV0;
+use crate::util::witness_signature::identity_entry_len;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -55,6 +60,18 @@ impl StateTransitionIdentityEstimatedFeeValidation for BatchTransition {
 }
 
 impl BatchTransition {
+    /// Measure the legacy envelope before signing. The key scheme and action counts
+    /// determine the final signature and proof lengths, including their wire prefixes.
+    pub fn legacy_archive_bytes(&self, key_type: KeyType) -> Result<ArchiveBytes, ProtocolError> {
+        let size = identity_entry_len(key_type)
+            .ok_or_else(|| ProtocolError::InvalidSigningKeyTypeError(format!("{key_type:?}")))?;
+        let mut batch = self.clone();
+        batch.set_signature(vec![0; size].into());
+        let mut transition = StateTransition::Batch(batch);
+        fill_proof_lengths(&mut transition);
+        legacy_bytes(&transition)
+    }
+
     /// Generation 2 of the signer floor. A single item keeps its sponsorship exemption.
     /// For a longer batch the signer alone must fund a refusal, even if every item
     /// requests sponsorship. The envelope lengths belong to the entire signed batch.
