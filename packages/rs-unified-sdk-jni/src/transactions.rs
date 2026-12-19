@@ -89,6 +89,19 @@ fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]
     Some(id)
 }
 
+/// [`read_id32`] for an optional array: a null `byte[]` is `Some(None)`;
+/// any other length throws and returns `None`.
+fn read_optional_bytes32(
+    env: &mut JNIEnv,
+    arr: &JByteArray,
+    field: &str,
+) -> Option<Option<[u8; 32]>> {
+    if arr.is_null() {
+        return Some(None);
+    }
+    read_id32(env, arr, field).map(Some)
+}
+
 /// Secret-key sibling of [`read_id32`]: same contract, but the returned
 /// 32-byte buffer is wrapped in [`zeroize::Zeroizing`] (scrubbed on drop)
 /// and the intermediate JNI copy is zeroized before it is dropped. Use for
@@ -507,7 +520,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 
 /// Create + broadcast a new document on `contractId`'s `documentType`,
 /// owned by `ownerId`, signed via `signerHandle` — the JNI bridge over
-/// `platform_wallet_create_document_with_signer` (Swift
+/// `platform_wallet_create_document_with_signer_and_entropy` (Swift
 /// `ManagedPlatformWallet.createDocument`, behind `CreateDocumentView`).
 ///
 /// Like every document write here, the create FFI takes no key id:
@@ -519,6 +532,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// with no required properties. `maxContestFund` is the most, in
 /// credits, a contested document pays into the contest it joins; `0`
 /// states the fund to join read just before the document is submitted.
+/// `entropy` is the 32 bytes the document id is derived from, or null to
+/// have the SDK generate them; any other length throws code 1.
 ///
 /// Returns the confirmed document's canonical query-side JSON — the same
 /// shape a DOC-01 query returns, with the 32-byte id rendered as the
@@ -535,6 +550,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
     document_type: JString,
     properties_json: JString,
     max_contest_fund: jlong,
+    entropy: JByteArray,
     signer_handle: jlong,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -542,6 +558,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
             throw_sdk_exception(env, 1, "maxContestFund must be non-negative");
             return ptr::null_mut();
         }
+        let Some(entropy) = read_optional_bytes32(env, &entropy, "entropy") else {
+            return ptr::null_mut();
+        };
         let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
             return ptr::null_mut();
         };
@@ -558,13 +577,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
         let mut out_id = [0u8; 32];
         let mut out_json: *mut c_char = ptr::null_mut();
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_create_document_with_signer(
+            platform_wallet_ffi::platform_wallet_create_document_with_signer_and_entropy(
                 wallet_handle as Handle,
                 owner.as_ptr(),
                 contract.as_ptr(),
                 doc_type.as_ptr(),
                 props.as_ptr(),
                 max_contest_fund as u64,
+                entropy.as_ref().map_or(ptr::null(), |bytes| bytes.as_ptr()),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
                 &mut out_json as *mut *mut c_char,

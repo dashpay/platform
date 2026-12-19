@@ -101,6 +101,7 @@
     "platform_wallet_contract_team_action_approve": "packages/rs-platform-wallet-ffi/src/contract_user_moderation.rs",
     "platform_wallet_contract_user_moderate": "packages/rs-platform-wallet-ffi/src/contract_user_moderation.rs",
     "platform_wallet_create_document_with_signer": "packages/rs-platform-wallet-ffi/src/document.rs",
+    "platform_wallet_create_document_with_signer_and_entropy": "packages/rs-platform-wallet-ffi/src/document.rs",
     "platform_wallet_create_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_dpns_give_up_name": "packages/rs-platform-wallet-ffi/src/dpns_marketplace.rs",
     "platform_wallet_dpns_give_up_clears_main_name": "packages/rs-platform-wallet-ffi/src/dpns_marketplace.rs",
@@ -2263,6 +2264,62 @@
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/transitions/StateTransitionDefinitionsTest.kt",
           "id": "document create routes to its dedicated bridged screen",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "documents.create_caller_entropy",
+      "title": "Wallet-managed document create takes the entropy the document id is derived from",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_create_document_with_signer_and_entropy"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "unsupported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.createDocument calls platform_wallet_create_document_with_signer, which has the SDK generate the entropy. Swift supplies its own entropy only on the lower-level path, dash_sdk_document_put_to_platform_and_wait in StateTransitionExtensions.documentPut, without the wallet's signing-key selection."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/document/tests.rs",
+          "id": "should_sign_a_create_with_the_entropy_the_caller_supplies",
+          "command": "cargo test -p platform-wallet should_sign_a_create_with_the_entropy_the_caller_supplies",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/documents/DocumentCreateEntropyTest.kt",
+          "id": "shouldRejectEntropyThatIsNot32BytesBeforeTheNativeCall",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/DocumentCreateEntropyFfiTest.kt",
+          "id": "shouldPassNullOr32ByteEntropyToTheFfi",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/androidTest/java/org/dashfoundation/example/LiveDocumentCreateEntropyTest.kt",
+          "id": "shouldCreateTxMetadataWithCallerSuppliedEntropyOnTestnet",
           "covers_restart": false
         }
       ]

@@ -126,22 +126,64 @@ class DocumentTransactions internal constructor(
         propertiesJson: String,
         signerHandle: Long,
         maxContestFund: Long? = null,
-    ): String = gate.op {
-        require(ownerId.size == 32) { "ownerId must be 32 bytes" }
-        require(contractId.size == 32) { "contractId must be 32 bytes" }
-        require(maxContestFund == null || maxContestFund >= 0) {
-            "maxContestFund must be non-negative, got $maxContestFund"
-        }
-        mapNativeErrors {
-            TransactionsNative.documentCreate(
-                walletHandle,
-                ownerId,
-                contractId,
-                documentType,
-                propertiesJson,
-                maxContestFund ?: 0L,
-                signerHandle,
-            )
+    ): String = create(
+        walletHandle,
+        ownerId,
+        contractId,
+        documentType,
+        propertiesJson,
+        signerHandle,
+        maxContestFund,
+        entropy = null,
+    )
+
+    /**
+     * [create] with the [entropy] the document id is derived from supplied
+     * by the caller — the Kotlin counterpart of the entropy Swift passes to
+     * `dash_sdk_document_put_to_platform_and_wait`
+     * (`StateTransitionExtensions.documentPut`).
+     *
+     * The id is also derived from the identity-contract nonce the create
+     * is signed with, and every call signs with a new nonce, so calling
+     * again with the same [entropy] creates a second document with a
+     * different id instead of being refused as a duplicate. Supplied entropy
+     * does not make calling again after an unknown outcome safe.
+     *
+     * @param entropy exactly 32 bytes, copied before the call suspends;
+     *   `null` has the SDK generate them, as [create] without it does.
+     */
+    suspend fun create(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        propertiesJson: String,
+        signerHandle: Long,
+        maxContestFund: Long? = null,
+        entropy: ByteArray?,
+    ): String {
+        val entropyCopy = entropy?.copyOf()
+        return gate.op {
+            require(ownerId.size == 32) { "ownerId must be 32 bytes" }
+            require(contractId.size == 32) { "contractId must be 32 bytes" }
+            require(maxContestFund == null || maxContestFund >= 0) {
+                "maxContestFund must be non-negative, got $maxContestFund"
+            }
+            require(entropyCopy == null || entropyCopy.size == 32) {
+                "entropy must be 32 bytes, got ${entropyCopy?.size}"
+            }
+            mapNativeErrors {
+                TransactionsNative.documentCreate(
+                    walletHandle,
+                    ownerId,
+                    contractId,
+                    documentType,
+                    propertiesJson,
+                    maxContestFund ?: 0L,
+                    entropyCopy,
+                    signerHandle,
+                )
+            }
         }
     }
 
