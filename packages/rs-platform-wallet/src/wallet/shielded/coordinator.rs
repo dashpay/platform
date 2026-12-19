@@ -2566,13 +2566,15 @@ impl NetworkShieldedCoordinator {
         }
 
         let mut store = self.store.write().await;
+        // Taken first, so the hook does not run under its own mutex.
         #[cfg(test)]
-        if let Some(hook) = self
+        let before_write = self
             .before_derivation_write
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        #[cfg(test)]
+        if let Some(hook) = before_write {
             hook(&mut store);
         }
         // A failed clear holds back only that debit's own row, for the next
