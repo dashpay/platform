@@ -106,8 +106,8 @@ pub struct StateTransitionResultAroundBlock {
 /// document or token item, and the kinds read as cells (contracts, moderation and fee
 /// claims, key limits updates, address and shielded transitions, and masternode votes). For
 /// the kinds that prove every key of an identity (creating one, an identity update, a top-up
-/// from the shielded pool), for a contract that keeps history, and for any kind when the
-/// caller or that node is at an earlier protocol version, the answer is
+/// from the shielded pool), and for any kind when the caller or that node is at an earlier
+/// protocol version, the answer is
 /// [`StateBeforeBlockVerification::NotReadable`], and the response's own proof is still
 /// verified and returned.
 ///

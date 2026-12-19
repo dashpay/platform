@@ -19,10 +19,7 @@ use crate::verify::state_transition::verify_state_transition_was_executed_with_p
 };
 use crate::verify::RootHash;
 use dpp::address_funds::PlatformAddress;
-use dpp::data_contract::config::v0::DataContractConfigGettersV0;
 use dpp::prelude::Identifier;
-use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
-use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::proof_result::{
     CellState, StateCell, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     StateValue,
@@ -41,12 +38,13 @@ mod tests;
 
 impl Drive {
     /// The kinds read as cells: the ones whose proof names keys that follow from the
-    /// transition, and for some from a contract it names, whatever the state holds.
+    /// transition, and for some from a contract it names, whatever the state holds. A
+    /// contract that keeps history is among them: its proof names the pointer to its latest
+    /// revision, not the revisions.
     ///
     /// The kinds left out prove a range. Creating an identity, by any of its three ways, and
     /// an identity update or a top-up from the shielded pool prove every key of the identity,
-    /// which cannot be listed and has no bound. A contract that keeps history is proved as a
-    /// range of its revisions.
+    /// which cannot be listed and has no bound.
     ///
     /// The answer is of the kind, not of the transition at hand, where a contract the
     /// transition only names decides its keys: should those turn out not to be listable, the
@@ -56,34 +54,30 @@ impl Drive {
     pub(crate) fn state_transition_prior_state_is_read_as_cells_v0(
         state_transition: &StateTransition,
     ) -> bool {
-        match state_transition {
-            StateTransition::DataContractCreate(create) => {
-                !create.data_contract().config().keeps_history()
-            }
-            StateTransition::DataContractUpdate(update) => {
-                !update.data_contract().config().keeps_history()
-            }
-            StateTransition::ContractUserModeration(_)
-            | StateTransition::ContractFeeClaim(_)
-            | StateTransition::IdentityKeyLimitsUpdate(_)
-            | StateTransition::IdentityCreditTransferToAddresses(_)
-            | StateTransition::IdentityTopUpFromAddresses(_)
-            | StateTransition::AddressFundsTransfer(_)
-            | StateTransition::AddressFundingFromAssetLock(_)
-            | StateTransition::AddressCreditWithdrawal(_)
-            | StateTransition::MasternodeVote(_)
-            | StateTransition::Shield(_)
-            | StateTransition::ShieldFromIdentity(_)
-            | StateTransition::ShieldFromAssetLock(_)
-            | StateTransition::ShieldedTransfer(_)
-            | StateTransition::Unshield(_)
-            | StateTransition::ShieldedWithdrawal(_)
-            | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
-            | StateTransition::TokenShieldedTransferWithShieldedFee(_)
-            | StateTransition::TokenUnshieldWithShieldedFee(_)
-            | StateTransition::TokenPurchaseFromShieldedPool(_) => true,
-            _ => false,
-        }
+        matches!(
+            state_transition,
+            StateTransition::DataContractCreate(_)
+                | StateTransition::DataContractUpdate(_)
+                | StateTransition::ContractUserModeration(_)
+                | StateTransition::ContractFeeClaim(_)
+                | StateTransition::IdentityKeyLimitsUpdate(_)
+                | StateTransition::IdentityCreditTransferToAddresses(_)
+                | StateTransition::IdentityTopUpFromAddresses(_)
+                | StateTransition::AddressFundsTransfer(_)
+                | StateTransition::AddressFundingFromAssetLock(_)
+                | StateTransition::AddressCreditWithdrawal(_)
+                | StateTransition::MasternodeVote(_)
+                | StateTransition::Shield(_)
+                | StateTransition::ShieldFromIdentity(_)
+                | StateTransition::ShieldFromAssetLock(_)
+                | StateTransition::ShieldedTransfer(_)
+                | StateTransition::Unshield(_)
+                | StateTransition::ShieldedWithdrawal(_)
+                | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
+                | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+                | StateTransition::TokenUnshieldWithShieldedFee(_)
+                | StateTransition::TokenPurchaseFromShieldedPool(_)
+        )
     }
 
     /// Reads the state of every key the proof of `state_transition` names, from a proof made

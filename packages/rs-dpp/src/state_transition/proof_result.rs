@@ -331,8 +331,10 @@ impl StateTransitionProofOutcome {
         self.result
     }
 
-    /// The credit balance of the transition's owner after it executed, when
-    /// the proof carried it: a snapshot at the proof's block.
+    /// The credit balance of the transition's owner at the proof's block,
+    /// when the proof carried it: after the transition executed for the proof
+    /// of its execution, and before it for the proof of the state before its
+    /// block.
     pub fn owner_balance(&self) -> Option<Credits> {
         self.owner_balance
     }

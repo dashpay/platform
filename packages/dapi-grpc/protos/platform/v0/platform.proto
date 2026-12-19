@@ -2903,7 +2903,7 @@ message WaitForStateTransitionResultRequest {
     // response). The node can only make it when it is asked before that block
     // is finalized, from protocol version 16 on, and only for the kinds whose
     // proof names keys that can be listed: not for the ones that create or
-    // update an identity, nor for a contract that keeps history. When the node
+    // update an identity, or top it up from the shielded pool. When the node
     // has it, the response's `proof` and `metadata` are of the block that
     // executed the transition, which can be behind the node's latest block;
     // without this flag they stay of the node's latest block. While the node

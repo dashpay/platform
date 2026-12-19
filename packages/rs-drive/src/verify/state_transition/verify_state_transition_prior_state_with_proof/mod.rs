@@ -23,8 +23,7 @@ impl Drive {
     /// the address and shielded transitions that create no identity, and masternode votes.
     ///
     /// It does not read the kinds that prove every key of an identity (creating one by any of
-    /// its ways, an identity update, a top-up from the shielded pool), nor a create or an
-    /// update of a contract that keeps history: those prove a range.
+    /// its ways, an identity update, a top-up from the shielded pool): those prove a range.
     ///
     /// For a kind whose keys follow from a contract the transition only names, the answer is
     /// of the kind, not of the transition at hand: a batch or a moderation whose keys turn

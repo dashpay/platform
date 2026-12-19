@@ -787,29 +787,42 @@ fn should_read_the_nullifiers_a_shielded_transfer_spends_as_absent_before_it() {
 }
 
 #[test]
-fn should_not_read_a_contract_that_keeps_history() {
-    let fixture = Fixture::new();
-    let mut contract = (*fixture.contract).clone();
+fn should_read_a_contract_that_keeps_history_as_its_latest_revision() {
+    let version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(version));
+    let mut contract =
+        get_data_contract_fixture(None, 0, version.protocol_version).data_contract_owned();
     contract.config_mut().set_keeps_history(true);
-    let create: StateTransition =
-        DataContractCreateTransition::V0(DataContractCreateTransitionV0 {
-            data_contract: contract
-                .try_into_platform_versioned(fixture.version)
-                .expect("expected to serialize the contract"),
-            identity_nonce: 1,
+    drive
+        .apply_contract(&contract, BlockInfo::default(), true, None, None, version)
+        .expect("expected to store the contract");
+    let fixture = Fixture {
+        drive,
+        contract: Arc::new(contract),
+        version,
+    };
+    let update: StateTransition =
+        DataContractUpdateTransition::V0(DataContractUpdateTransitionV0 {
+            identity_contract_nonce: 1,
+            data_contract: fixture.contract_in_transition_format(),
             user_fee_increase: 0,
             signature_public_key_id: 0,
             signature: BinaryData::default(),
         })
         .into();
 
-    // Its proof is a range of the contract's revisions, whose keys cannot be listed
-    assert!(!Drive::state_transition_prior_state_is_readable(&create, fixture.version).unwrap());
-    assert!(!Drive::state_transition_proof_has_fixed_keys(&create, fixture.version).unwrap());
-    assert!(fixture
-        .read(&create, &[])
-        .expect("expected no error")
-        .is_none());
+    // Its proof names one key, the pointer to the latest revision, not the revisions
+    let (cells, _) = fixture.cells(&update);
+
+    let [StateCell {
+        key: StateKey::Other { key, .. },
+        state: CellState::Value(StateValue::RawBytes(bytes)),
+    }] = cells.as_slice()
+    else {
+        panic!("expected the latest revision of the contract, got {cells:?}");
+    };
+    assert_eq!(key, &vec![0]);
+    assert!(!bytes.is_empty());
 }
 
 #[test]

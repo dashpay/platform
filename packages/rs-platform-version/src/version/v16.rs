@@ -1014,10 +1014,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     updates, contract moderation and fee claims, key limits updates, the address and
 ///     shielded transitions that create no identity, and masternode votes. The credit balance
 ///     of the transition's owner is reported beside them when the proof carries it. Not read:
-///     the kinds that prove every key of an identity, and a contract that keeps history. A
-///     node proves the state before a block for the kinds the generation of the block's
-///     protocol version reads, so a node at protocol version 15 or earlier proves none, and a
-///     client reads none from it.
+///     the kinds that prove every key of an identity. A node proves the state before a block
+///     for the kinds the generation of the block's protocol version reads, so a node at
+///     protocol version 15 or earlier proves none, and a client reads none from it.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
