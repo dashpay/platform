@@ -19,6 +19,7 @@ use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 
+use super::admission_reserve::{transfer_admission_reserve, transfer_storage_estimate};
 use super::archive_reserve::{archive_fee_of_size, ArchiveReserve};
 pub use super::InputSelection;
 use super::{
@@ -389,6 +390,19 @@ impl PlatformAddressWallet {
                     version,
                 )
                 .saturating_add(archive_reserve);
+                // Alone, this output pays all of it, and the network asks at least its
+                // estimate of the storage (platform#3040).
+                let estimated_fee = if indexed_fee_strategy.len() == 1 {
+                    estimated_fee.max(
+                        transfer_storage_estimate(
+                            inputs_for_resolve.keys().chain(final_outputs.keys()),
+                            version,
+                        )
+                        .saturating_add(archive_reserve),
+                    )
+                } else {
+                    estimated_fee
+                };
                 if target < estimated_fee {
                     return Err(PlatformWalletError::AddressOperation(format!(
                         "ReduceOutput target at index {} ({} credits) cannot absorb \
@@ -572,45 +586,6 @@ impl PlatformAddressWallet {
         }
 
         Ok((candidates, p2pqkh_key_types, platform_version))
-    }
-
-    /// Simulate the fee strategy to determine how much additional balance
-    /// the inputs need beyond the output amounts. Walks the strategy steps
-    /// in order and returns the residual fee inputs must cover.
-    fn estimate_fee_for_inputs(
-        input_count: usize,
-        output_count: usize,
-        fee_strategy: &[AddressFundsFeeStrategyStep],
-        outputs: &BTreeMap<PlatformAddress, Credits>,
-        platform_version: &PlatformVersion,
-    ) -> Credits {
-        let total_fee = AddressFundsTransferTransition::estimate_min_fee(
-            input_count,
-            output_count,
-            platform_version,
-        );
-
-        let mut remaining_fee = total_fee;
-        let output_amounts: Vec<Credits> = outputs.values().copied().collect();
-
-        for step in fee_strategy {
-            if remaining_fee == 0 {
-                break;
-            }
-            match step {
-                AddressFundsFeeStrategyStep::ReduceOutput(index) => {
-                    if let Some(&amount) = output_amounts.get(*index as usize) {
-                        let reduction = remaining_fee.min(amount);
-                        remaining_fee -= reduction;
-                    }
-                }
-                AddressFundsFeeStrategyStep::DeductFromInput(_) => {
-                    break;
-                }
-            }
-        }
-
-        remaining_fee
     }
 }
 
@@ -1116,16 +1091,13 @@ fn select_inputs_deduct_from_input(
                 .to_string(),
         ));
     }
-    let output_count = outputs.len();
     select_inputs_paying_the_fee_from_the_first_input(
         candidates,
         total_output,
         |inputs| {
-            PlatformAddressWallet::estimate_fee_for_inputs(
-                inputs.len(),
-                output_count,
-                fee_strategy,
-                outputs,
+            transfer_admission_reserve(
+                inputs.iter().map(|(address, _)| address),
+                outputs.keys(),
                 platform_version,
             )
             .saturating_add(archive_reserve.for_inputs(inputs))
@@ -1421,7 +1393,6 @@ fn select_inputs_reduce_output(
         ));
     }
 
-    let output_count = outputs.len();
     let min_input_amount = platform_version
         .dpp
         .state_transitions
@@ -1509,25 +1480,11 @@ fn select_inputs_reduce_output(
         selected.insert(last_addr, last_consumed.saturating_add(shift));
     }
 
-    // TODO(platform#3040): replace with chain-time fee API. Static estimate
-    // can be ~2.3x below chain-time, leaving small `output[0]` at risk.
-    let estimated_fee = if archive_reserve.is_charged() {
-        let inputs = selected.iter().map(|(a, credits)| (*a, *credits)).collect();
-        AddressFundsTransferTransition::estimate_min_fee(
-            selected.len(),
-            output_count,
-            platform_version,
-        )
-        .saturating_add(archive_reserve.for_inputs(&inputs))
-    } else {
-        PlatformAddressWallet::estimate_fee_for_inputs(
-            selected.len(),
-            output_count,
-            fee_strategy,
-            outputs,
-            platform_version,
-        )
-    };
+    // Output 0 pays the whole fee, so it is held to all the network asks for (platform#3040).
+    let inputs = selected.iter().map(|(a, credits)| (*a, *credits)).collect();
+    let estimated_fee =
+        transfer_admission_reserve(selected.keys(), outputs.keys(), platform_version)
+            .saturating_add(archive_reserve.for_inputs(&inputs));
     let output_0 = outputs.values().next().copied().unwrap_or(0);
     if output_0 < estimated_fee {
         return Err(PlatformWalletError::AddressOperation(format!(
@@ -1535,26 +1492,6 @@ fn select_inputs_reduce_output(
              under [ReduceOutput(0)]; raise output 0 or use a different fee strategy",
             output_0, estimated_fee,
         )));
-    }
-
-    // TODO(platform#3040): drop the heuristic 3x safety band once chain-time
-    // fee API lands; current ~2.3x observed gap is not a proven boundary.
-    const REDUCE_OUTPUT_FEE_SAFETY_MULTIPLE: Credits = 3;
-    let safe_threshold = estimated_fee.saturating_mul(REDUCE_OUTPUT_FEE_SAFETY_MULTIPLE);
-    if output_0 < safe_threshold {
-        tracing::warn!(
-            output_0,
-            estimated_fee,
-            safety_multiple = REDUCE_OUTPUT_FEE_SAFETY_MULTIPLE,
-            tracking_issue = "platform#3040",
-            "[ReduceOutput(0)] output 0 ({} credits) is within {}x of the static estimated \
-             fee ({} credits); chain-time fee may exceed the static estimate (platform#3040), \
-             risking on-chain rejection. Consider raising output 0 or switching to \
-             [DeductFromInput(0)].",
-            output_0,
-            REDUCE_OUTPUT_FEE_SAFETY_MULTIPLE,
-            estimated_fee,
-        );
     }
 
     let inputs_sum: Credits = selected.values().copied().sum();

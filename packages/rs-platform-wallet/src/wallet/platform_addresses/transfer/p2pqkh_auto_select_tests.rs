@@ -538,11 +538,11 @@ fn should_find_a_selection_whose_first_input_can_pay_the_fee() {
         .map(|address| (*address, DASH))
         .collect();
     candidates.extend([
-        (pays, 90 * MILLION),
-        (cannot_pay, 10 * MILLION),
-        (small, 9 * MILLION),
+        (pays, 900 * MILLION),
+        (cannot_pay, 100 * MILLION),
+        (small, 90 * MILLION),
     ]);
-    let amount = 12 * DASH + 85 * MILLION;
+    let amount = 12 * DASH + 850 * MILLION;
     let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), amount)].into();
     let fee_strategy = [AddressFundsFeeStrategyStep::DeductFromInput(0)];
     let key_types = ml_dsa_65(&post_quantum);
