@@ -180,9 +180,9 @@ internal object ShieldedTipMessages {
 
     /**
      * The review line for how the recipient compares with the one this
-     * wallet last confirmed for the name. A recipient is confirmed when a
-     * send to it is admitted, before anything is built, so none of these
-     * says a tip was paid.
+     * wallet last confirmed for the name. A recipient is confirmed once a
+     * send to it may have left the wallet; a send that sent nothing leaves
+     * the recipient on file as it was, so none of these says a tip was paid.
      */
     fun changeText(change: ShieldedTipRecipientChange): String = when (change) {
         ShieldedTipRecipientChange.New ->

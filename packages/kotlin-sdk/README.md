@@ -66,8 +66,9 @@ publishes. Rust decides everything; a screen shows what it returns.
 2. Call `manager.reviewShieldedTip(walletId, username)`. Show the recipient and
    the change: `New` when no recipient was confirmed for the name from this
    wallet before, `Unchanged`, or `Changed(previous)` when the name now pays
-   another identity or address. A recipient is confirmed when a send to it is
-   admitted, so none of these says a tip was paid.
+   another identity or address. A recipient is confirmed once a send to it may
+   have left the wallet; a send that sent nothing leaves the recipient on file
+   as it was, so none of these says a tip was paid.
    `unresolved` means an earlier payment to the recipient may still execute, so
    a send would be refused.
 3. Send with `manager.sendShieldedTip(walletId, source, username,
