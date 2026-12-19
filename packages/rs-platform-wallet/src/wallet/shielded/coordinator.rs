@@ -838,6 +838,8 @@ impl NetworkShieldedCoordinator {
             }
             self.store_epoch
                 .bump_purged(&mut store, purged.iter().copied());
+            self.store_epoch
+                .bump_removed(&mut store, purged.iter().copied());
             self.forget_sightings(|id| purged.contains(id));
             self.store_epoch.bump_wallet(&mut store, wallet_id);
         }
@@ -944,9 +946,13 @@ impl NetworkShieldedCoordinator {
         self.store_epoch.bump_wallet(&mut store, wallet_id);
         self.store_epoch.bump_purged(&mut store, removed);
         // The sightings go with the store state they date: a failed purge
-        // keeps both, for a re-register in this session.
+        // keeps both, for a re-register in this session. Wallet-wide, since
+        // the purge also removed accounts dropped earlier with a failed purge.
         match store.purge_wallet(wallet_id) {
-            Ok(()) => self.forget_sightings(|id| id.wallet_id == wallet_id),
+            Ok(()) => {
+                self.store_epoch.bump_removed_wallet(&mut store, wallet_id);
+                self.forget_sightings(|id| id.wallet_id == wallet_id);
+            }
             Err(e) => tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
@@ -1513,6 +1519,8 @@ impl NetworkShieldedCoordinator {
             return Err(e);
         }
 
+        // No removed-bump: Clear holds `sync_pass`, so no pass in flight
+        // can record sightings across it.
         self.forget_sightings(|_| true);
         self.accounts.write().await.clear();
         self.persisters.write().await.clear();
@@ -2334,8 +2342,9 @@ impl NetworkShieldedCoordinator {
 
     /// Drop the sightings of the subwallets `purged` selects: they belong to
     /// the store state a Clear, an unregister or a dropped or re-keyed
-    /// account just removed (called after the purge's epoch bump), or a
-    /// derivation saved in full.
+    /// account just removed (called after the purge's
+    /// [`StoreEpoch::bump_removed`](super::sync::StoreEpoch::bump_removed),
+    /// under the store write guard), or a derivation saved in full.
     pub(super) fn forget_sightings(&self, purged: impl Fn(&SubwalletId) -> bool) {
         self.undated_sightings
             .lock()
@@ -2351,8 +2360,10 @@ impl NetworkShieldedCoordinator {
     /// seen now. One without is on its first scan, which stays undated
     /// (even an interrupted and resumed one: a cut-short pass records no
     /// evidence), so its earlier sightings go. So do those of a subwallet
-    /// whose store state a purge removed since `epoch` was taken: checked under the sightings lock, so a purge
-    /// that forgets them after its epoch bump cannot have them put back.
+    /// whose store state a purge removed since `epoch` was taken
+    /// ([`EpochWatch::state_removed`]; a failed purge keeps them): checked
+    /// under the sightings lock, so a purge that forgets them after its
+    /// removed-bump cannot have them put back.
     pub(super) fn record_sightings(
         &self,
         notes: &super::sync::MultiSyncNotesResult,
@@ -2364,7 +2375,7 @@ impl NetworkShieldedCoordinator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (id, &from) in &notes.start_watermarks {
-            if !scanned_before.contains(id) || !epoch.state_kept(id) {
+            if !scanned_before.contains(id) || epoch.state_removed(id) {
                 sightings.remove(id);
                 continue;
             }

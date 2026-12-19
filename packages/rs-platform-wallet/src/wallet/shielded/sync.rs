@@ -163,6 +163,10 @@ struct Generations {
     tree: u64,
     wallets: BTreeMap<WalletId, u64>,
     purges: BTreeMap<SubwalletId, u64>,
+    /// Bumped only once a purge removed the store state, unlike `purges`,
+    /// which fences delivery before the purge's outcome is known.
+    removed: BTreeMap<SubwalletId, u64>,
+    removed_wallets: BTreeMap<WalletId, u64>,
 }
 
 impl Generations {
@@ -172,6 +176,16 @@ impl Generations {
 
     fn purges(&self, id: &SubwalletId) -> u64 {
         self.purges.get(id).copied().unwrap_or(0)
+    }
+
+    fn removed(&self, id: &SubwalletId) -> (u64, u64) {
+        (
+            self.removed.get(id).copied().unwrap_or(0),
+            self.removed_wallets
+                .get(&id.wallet_id)
+                .copied()
+                .unwrap_or(0),
+        )
     }
 }
 
@@ -208,6 +222,29 @@ impl StoreEpoch {
         }
     }
 
+    /// Record that a purge removed the store state of `ids`. Call it only
+    /// after the purge returned Ok.
+    pub(crate) fn bump_removed<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        ids: impl IntoIterator<Item = SubwalletId>,
+    ) {
+        let mut generations = self.lock();
+        for id in ids {
+            *generations.removed.entry(id).or_default() += 1;
+        }
+    }
+
+    /// [`Self::bump_removed`] for every subwallet of `wallet_id`, registered
+    /// or not: a wallet purge removes them all.
+    pub(crate) fn bump_removed_wallet<S: ShieldedStore>(
+        &self,
+        _store_write_guard: &mut RwLockWriteGuard<'_, S>,
+        wallet_id: WalletId,
+    ) {
+        *self.lock().removed_wallets.entry(wallet_id).or_default() += 1;
+    }
+
     pub(crate) fn bump_all<S: ShieldedStore>(
         &self,
         _store_write_guard: &mut RwLockWriteGuard<'_, S>,
@@ -238,6 +275,13 @@ impl EpochWatch<'_> {
     pub(super) fn state_kept(&self, id: &SubwalletId) -> bool {
         let now = self.epoch.lock();
         now.tree == self.observed.tree && now.purges(id) == self.observed.purges(id)
+    }
+
+    /// Whether a purge removed `id`'s store state since this watch was
+    /// taken ([`StoreEpoch::bump_removed`]). Not the delivery fence
+    /// [`Self::state_kept`], which also trips on a purge that failed.
+    pub(super) fn state_removed(&self, id: &SubwalletId) -> bool {
+        self.epoch.lock().removed(id) != self.observed.removed(id)
     }
 }
 

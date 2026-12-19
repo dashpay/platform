@@ -20,6 +20,7 @@ use super::cancelled_scan_tests::{
     RecordingPersistence, WALLET,
 };
 use super::coordinator::MAX_UNDATED_SIGHTINGS;
+use super::keys::AccountViewingKeys;
 use super::sync::MultiSyncNotesResult;
 use super::SubwalletId;
 
@@ -294,6 +295,134 @@ async fn should_keep_the_sightings_of_a_wallet_whose_unregister_purge_fails() {
             &coordinator.watch_store_epoch()
         )
         .contains_key(&sub));
+}
+
+fn sighting_pass(subs: &[SubwalletId], at_ms: u64) -> MultiSyncNotesResult {
+    MultiSyncNotesResult {
+        start_watermarks: subs.iter().map(|sub| (*sub, at_ms)).collect(),
+        per_subwallet_new_notes: subs.iter().map(|sub| (*sub, 1)).collect(),
+        committed_at_ms: at_ms,
+        ..Default::default()
+    }
+}
+
+fn break_the_purge(path: &std::path::Path) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(path).expect("open the store file");
+    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
+        .expect("break the purge");
+    db
+}
+
+fn repair_the_purge(db: &rusqlite::Connection) {
+    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
+        .expect("repair");
+}
+
+#[tokio::test]
+async fn should_record_the_sightings_of_a_pass_in_flight_when_the_unregister_purge_fails() {
+    let keys = viewing_keys();
+    let path = tree_path();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let coordinator =
+        coordinator_at(sdk, &path, &keys, Arc::new(RecordingPersistence::default())).await;
+    let sub = SubwalletId::new(WALLET, 0);
+    coordinator.record_sightings(
+        &sighting_pass(&[sub], 5),
+        &[sub].into(),
+        &coordinator.watch_store_epoch(),
+    );
+
+    // A pass took its epoch, then an unregister whose purge fails: the
+    // store state stays, so the pass records its sighting and keeps the
+    // earlier one.
+    let epoch = coordinator.watch_store_epoch();
+    let db = break_the_purge(&path);
+    coordinator.unregister_wallet(WALLET).await;
+    repair_the_purge(&db);
+    let held = coordinator.record_sightings(&sighting_pass(&[sub], 9), &[sub].into(), &epoch);
+    assert_eq!(
+        held.get(&sub)
+            .map(|seen| seen.iter().map(|s| s.at_ms).collect::<Vec<_>>()),
+        Some(vec![5, 9])
+    );
+}
+
+#[tokio::test]
+async fn should_forget_the_sightings_of_an_account_dropped_during_the_pass_only_when_purged() {
+    let keys = viewing_keys();
+    let path = tree_path();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let host = Arc::new(RecordingPersistence::default());
+    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+    let second = SubwalletId::new(WALLET, 1);
+    let second_keys = fixtures::orchard_keys(&[7; 64], 1).viewing_keys();
+    let register = |accounts: Vec<(u32, AccountViewingKeys)>| {
+        let coordinator = &coordinator;
+        let host = Arc::clone(&host);
+        async move {
+            coordinator
+                .register_wallet(
+                    WALLET,
+                    accounts.into_iter().collect(),
+                    WalletPersister::new(WALLET, host),
+                )
+                .await
+                .expect("register")
+        }
+    };
+    let held = |pass_epoch: &_| {
+        coordinator.record_sightings(&sighting_pass(&[second], 5), &[second].into(), pass_epoch)
+    };
+
+    // Dropped with a failed purge: its state stays, and so do its sightings.
+    register(vec![(0, keys.clone()), (1, second_keys.clone())]).await;
+    let epoch = coordinator.watch_store_epoch();
+    let db = break_the_purge(&path);
+    register(vec![(0, keys.clone())]).await;
+    repair_the_purge(&db);
+    assert!(held(&epoch).contains_key(&second));
+
+    // Dropped with a working purge: gone, and not put back by the pass.
+    register(vec![(0, keys.clone()), (1, second_keys)]).await;
+    let epoch = coordinator.watch_store_epoch();
+    register(vec![(0, keys.clone())]).await;
+    assert!(!held(&epoch).contains_key(&second));
+}
+
+#[tokio::test]
+async fn should_not_put_back_the_sightings_of_a_dropped_account_its_wallet_s_unregister_purged() {
+    let keys = viewing_keys();
+    let path = tree_path();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let host = Arc::new(RecordingPersistence::default());
+    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+    let second = SubwalletId::new(WALLET, 1);
+    let second_keys = fixtures::orchard_keys(&[7; 64], 1).viewing_keys();
+    coordinator
+        .register_wallet(
+            WALLET,
+            [(0, keys.clone()), (1, second_keys)].into_iter().collect(),
+            WalletPersister::new(WALLET, host.clone()),
+        )
+        .await
+        .expect("register");
+    let epoch = coordinator.watch_store_epoch();
+    // Account 1 dropped with a failed purge: its state stays, unregistered.
+    let db = break_the_purge(&path);
+    coordinator
+        .register_wallet(
+            WALLET,
+            [(0, keys)].into_iter().collect(),
+            WalletPersister::new(WALLET, host),
+        )
+        .await
+        .expect("drop account 1");
+    repair_the_purge(&db);
+    // The wallet's unregister purges every account, account 1 included.
+    coordinator.unregister_wallet(WALLET).await;
+    assert!(!coordinator
+        .record_sightings(&sighting_pass(&[second], 5), &[second].into(), &epoch)
+        .contains_key(&second));
 }
 
 #[tokio::test]

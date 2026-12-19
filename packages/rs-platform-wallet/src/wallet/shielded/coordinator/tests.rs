@@ -2630,6 +2630,79 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
 }
 
 #[tokio::test]
+async fn should_not_queue_a_pass_to_a_wallet_whose_unregister_purge_failed() {
+    let dir = temp_dir("fan_out_after_failed_unregister");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let wallet_id: WalletId = [0x11; 32];
+    let account = SubwalletId::new(wallet_id, 0);
+    let epoch = coordinator.store_epoch.watch();
+
+    // The purge fails, so the store state stays; the delivery fence still
+    // holds back the pass taken before the unregister, even from a
+    // re-registration under the same keys.
+    let db = rusqlite::Connection::open(&coordinator.db_path).unwrap();
+    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
+        .unwrap();
+    coordinator.unregister_wallet(wallet_id).await;
+    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
+        .unwrap();
+    let recorder = Arc::new(RecordingPersistence::default());
+    coordinator
+        .register_wallet(
+            wallet_id,
+            BTreeMap::from([(0, fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys())]),
+            WalletPersister::new(wallet_id, recorder.clone()),
+        )
+        .await
+        .unwrap();
+    let mut cs = ShieldedChangeSet::default();
+    cs.record_synced_index(account, 4096);
+    coordinator.queue_pass_changeset(&epoch, cs).await;
+    assert!(recorder.0.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_report_state_removed_only_after_a_removed_bump() {
+    let dir = temp_dir("state_removed_generation");
+    let coordinator = coordinator_with_one_wallet(&dir).await;
+    let ours = SubwalletId::new([0x11; 32], 0);
+    let sibling = SubwalletId::new([0x11; 32], 1);
+    let other_wallet = SubwalletId::new([0x22; 32], 0);
+    let epoch = coordinator.store_epoch.watch();
+    {
+        let mut store = coordinator.store().write().await;
+        coordinator.store_epoch.bump_purged(&mut store, [ours]);
+        coordinator
+            .store_epoch
+            .bump_wallet(&mut store, ours.wallet_id);
+        coordinator.store_epoch.bump_all(&mut store);
+    }
+    // The delivery fence trips, a removal was not recorded.
+    assert!(!epoch.state_kept(&ours));
+    assert!(!epoch.state_removed(&ours));
+
+    {
+        let mut store = coordinator.store().write().await;
+        coordinator.store_epoch.bump_removed(&mut store, [ours]);
+    }
+    assert!(epoch.state_removed(&ours));
+    assert!(!epoch.state_removed(&sibling));
+
+    let epoch = coordinator.store_epoch.watch();
+    {
+        let mut store = coordinator.store().write().await;
+        coordinator
+            .store_epoch
+            .bump_removed_wallet(&mut store, ours.wallet_id);
+    }
+    assert!(epoch.state_removed(&ours));
+    assert!(epoch.state_removed(&sibling));
+    assert!(!epoch.state_removed(&other_wallet));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
     use crate::wallet::shielded::store::PendingRedrive;
 
