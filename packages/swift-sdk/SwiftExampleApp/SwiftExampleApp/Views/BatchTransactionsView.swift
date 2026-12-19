@@ -29,20 +29,6 @@ struct BatchTransactionsView: View {
         case failed(BatchError)
     }
 
-    /// The wallet's unresolved batches for the chosen identity.
-    private enum PendingBatches {
-        case loading
-        case loaded([BatchIntent])
-        case failed(String)
-    }
-
-    /// What reloads the pending list: another identity, or a new read after
-    /// a submit, a resolve or **Refresh**.
-    private struct PendingKey: Hashable {
-        let identityId: Data?
-        let revision: Int
-    }
-
     @State private var signerIdentityId: Data?
     @State private var builder = BatchBuilder()
     @State private var userFeeIncreaseText = ""
@@ -52,7 +38,7 @@ struct BatchTransactionsView: View {
     /// The items went out: they executed, or were signed and may still
     /// execute. Sending them again would sign them again.
     @State private var itemsSent = false
-    @State private var pending: PendingBatches = .loading
+    @State private var pending: BatchTransactionsUI.PendingBatches = .loading
     @State private var pendingRevision = 0
     /// The intent being resolved, while its resolution runs.
     @State private var resolvingIntentId: Data?
@@ -75,6 +61,21 @@ struct BatchTransactionsView: View {
         identities.first { $0.identityId == signerIdentityId }
     }
 
+    /// The loaded wallet that holds the chosen identity.
+    private var signerWallet: ManagedPlatformWallet? {
+        signerIdentity?.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
+    }
+
+    /// The read of the pending list the screen needs now: a change of
+    /// identity, of the loaded wallet or of `pendingRevision` asks for
+    /// another one.
+    private var pendingRead: BatchTransactionsUI.PendingRead {
+        BatchTransactionsUI.PendingRead(
+            identityId: signerIdentityId,
+            wallet: signerWallet.map(ObjectIdentifier.init),
+            revision: pendingRevision)
+    }
+
     private var userFeeIncrease: UInt16? {
         let text = userFeeIncreaseText.trimmingCharacters(in: .whitespaces)
         return text.isEmpty ? 0 : UInt16(text)
@@ -85,9 +86,10 @@ struct BatchTransactionsView: View {
         isSubmitting || resolvingIntentId != nil
     }
 
-    private var pendingRead: Bool {
-        if case .loaded = pending { return true }
-        return false
+    /// A new batch may be signed only once the pending list was read for
+    /// the identity, wallet and read shown now.
+    private var canSign: Bool {
+        pending.allowsSigning(for: pendingRead)
     }
 
     /// The record a resolution settled for `intent`, if any.
@@ -97,6 +99,7 @@ struct BatchTransactionsView: View {
     }
 
     var body: some View {
+        let read = pendingRead
         Form {
             signerSection
             pendingSections
@@ -116,8 +119,8 @@ struct BatchTransactionsView: View {
         .sheet(isPresented: $showingComposer) {
             BatchItemComposerView { builder.add($0) }
         }
-        .task(id: PendingKey(identityId: signerIdentityId, revision: pendingRevision)) {
-            await loadPendingBatches()
+        .task(id: read) {
+            await loadPendingBatches(for: read)
         }
         .onChange(of: signerIdentityId) { _, _ in
             recoveryMessage = nil
@@ -149,12 +152,13 @@ struct BatchTransactionsView: View {
     @ViewBuilder
     private var pendingSections: some View {
         if signerIdentity != nil {
+            let shown = pending.shown(for: pendingRead)
             Section {
-                if case .failed(let message) = pending {
+                if case .failed(let message, _) = shown {
                     Text("Pending batches unavailable, so nothing new is signed. \(message)")
                         .foregroundColor(.red)
                         .accessibilityIdentifier("batch.pending.error")
-                } else if case .loaded(let records) = pending {
+                } else if case .loaded(let records, _) = shown {
                     if records.isEmpty {
                         Text("No pending batches for this identity.")
                             .foregroundColor(.secondary)
@@ -179,7 +183,7 @@ struct BatchTransactionsView: View {
             } footer: {
                 Text("Batches this identity signed that no proof has resolved yet, read from the wallet's store, also after a restart. Resolve checks proofs only: it signs and sends nothing.")
             }
-            if case .loaded(let records) = pending {
+            if case .loaded(let records, _) = shown {
                 ForEach(records, id: \.intentId) { record in
                     PendingBatchSection(
                         record: record,
@@ -191,7 +195,11 @@ struct BatchTransactionsView: View {
                 }
             }
             ForEach(settledBatches.filter { $0.wallet?.identityId == signerIdentityId }, id: \.intentId) { record in
-                BatchIntentSection(intent: record, title: "Resolved batch", idPrefix: "batch.resolved")
+                BatchIntentSection(
+                    intent: record,
+                    title: "Resolved batch",
+                    idPrefix: "batch.resolved.\(BatchTransactionsUI.tag(record))"
+                )
             }
         }
     }
@@ -255,7 +263,7 @@ struct BatchTransactionsView: View {
                 }
                 .disabled(
                     signerIdentity == nil || builder.items.isEmpty || userFeeIncrease == nil || isWorking
-                        || !pendingRead
+                        || !canSign
                 )
                 .accessibilityIdentifier("batch.submit")
             }
@@ -269,29 +277,27 @@ struct BatchTransactionsView: View {
 
     // MARK: Pending batches
 
-    private func loadPendingBatches() async {
-        pending = .loading
-        guard let identity = signerIdentity,
-              let walletId = identity.wallet?.walletId,
-              let wallet = walletManager.wallet(for: walletId) else { return }
+    private func loadPendingBatches(for read: BatchTransactionsUI.PendingRead) async {
+        guard read.identityId != nil else { return }
+        guard let identity = signerIdentity, let wallet = signerWallet else {
+            pending = .failed("The wallet that holds this identity is not loaded.", for: read)
+            return
+        }
         do {
             let records = try await wallet.listPendingBatches(identityId: identity.identityId)
-            // Another identity or a newer read replaced this one.
+            // Another identity, wallet or read replaced this one.
             guard !Task.isCancelled else { return }
-            pending = .loaded(records)
+            pending = .loaded(records, for: read)
         } catch {
             guard !Task.isCancelled else { return }
-            pending = .failed(error.localizedDescription)
+            pending = .failed(error.localizedDescription, for: read)
         }
     }
 
     private func resolve(_ record: BatchIntent) async {
         // The check and the flag run before the first suspension, so a second
         // tap never starts a second resolution or a submit beside it.
-        guard !isWorking,
-              let identity = signerIdentity,
-              let walletId = identity.wallet?.walletId,
-              let wallet = walletManager.wallet(for: walletId) else { return }
+        guard !isWorking, let identity = signerIdentity, let wallet = signerWallet else { return }
         resolvingIntentId = record.intentId
         recoveryMessage = nil
         defer {
@@ -322,7 +328,7 @@ struct BatchTransactionsView: View {
         // A second tap can queue another submit before the button disables;
         // the check and the flag below run before the first suspension, so
         // it never signs the same items while the first is in flight.
-        guard !isWorking, !itemsSent, pendingRead else { return }
+        guard !isWorking, !itemsSent, canSign else { return }
         guard let identity = signerIdentity,
               let walletId = identity.wallet?.walletId,
               let wallet = walletManager.wallet(for: walletId),
@@ -360,6 +366,59 @@ struct BatchTransactionsView: View {
             itemsSent = true
         }
         _ = signer  // keepalive: see KeychainSigner lifetime contract.
+    }
+}
+
+// MARK: - Decisions
+
+/// What the batch screen decides from its state, kept out of the views so
+/// that tests pin it.
+enum BatchTransactionsUI {
+    /// One read of the pending list: the identity, the loaded wallet
+    /// instance that holds it, and the read's number. Another identity, a
+    /// wallet unloaded or loaded again, or a new read is another key.
+    struct PendingRead: Hashable {
+        let identityId: Data?
+        let wallet: ObjectIdentifier?
+        let revision: Int
+    }
+
+    /// The pending list as the screen last read it, with the read it
+    /// belongs to.
+    enum PendingBatches: Equatable {
+        case loading
+        case loaded([BatchIntent], for: PendingRead)
+        case failed(String, for: PendingRead)
+
+        /// What to show for `read`: the result of an earlier read (another
+        /// identity, wallet or read) is shown as still loading.
+        func shown(for read: PendingRead) -> PendingBatches {
+            switch self {
+            case .loaded(_, let readFor), .failed(_, let readFor):
+                return readFor == read ? self : .loading
+            case .loading:
+                return .loading
+            }
+        }
+
+        /// Whether a new batch may be signed under `read`: only once the
+        /// pending list was read for that same identity, wallet and read.
+        func allowsSigning(for read: PendingRead) -> Bool {
+            guard read.identityId != nil, case .loaded(_, let readFor) = self else { return false }
+            return readFor == read
+        }
+    }
+
+    /// Whether an outcome warns not to sign its items again: its error says
+    /// the batch may still execute, and no later resolution settled it.
+    static func warnsNotToSignAgain(_ error: BatchError, settled: BatchIntent?) -> Bool {
+        error.mayStillExecute && settled?.mayStillExecute != false
+    }
+
+    /// The first 16 hex characters of a record's intent, which tell its rows
+    /// apart in accessibility identifiers.
+    static func tag(_ record: BatchIntent) -> String {
+        String(record.intentId.toHexString().prefix(16))
     }
 }
 
@@ -433,7 +492,7 @@ private struct BatchErrorSections: View {
     let settled: BatchIntent?
 
     var body: some View {
-        if error.mayStillExecute && settled?.mayStillExecute != false {
+        if BatchTransactionsUI.warnsNotToSignAgain(error, settled: settled) {
             Section {
                 Label(
                     "This batch was signed and may still execute. Do not sign these items again, together or one by one, until a proof resolves it.",
@@ -520,7 +579,7 @@ private struct PendingBatchSection: View {
     let canResolve: Bool
     let onResolve: () -> Void
 
-    private var tag: String { String(record.intentId.toHexString().prefix(16)) }
+    private var tag: String { BatchTransactionsUI.tag(record) }
 
     var body: some View {
         Section("Pending batch") {
