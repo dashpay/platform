@@ -7,15 +7,13 @@ use super::block_source::{
 use crate::DapiError;
 use crate::error::DAPIResult;
 use crate::services::platform_service::shielded_proof_failure_budget::SourceKey;
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::{
+use bytes::Bytes;
+use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::{
     Checkpoint, Responses, StateTransitionMatch,
 };
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::{
-    SubscribeToStateTransitionsResponseV0, Version,
-};
-use bytes::Bytes;
+use dapi_grpc::platform::v0::subscribe_to_events_response::{SubscribeToEventsResponseV0, Version};
 use dapi_grpc::platform::v0::tenderdash_block_proof::Header;
-use dapi_grpc::platform::v0::{SubscribeToStateTransitionsResponse, TenderdashBlockProof};
+use dapi_grpc::platform::v0::{SubscribeToEventsResponse, TenderdashBlockProof};
 use dapi_grpc::tonic::Status;
 use dash_platform_queries::subscriptions::{FilterMatch, MAX_START_ABOVE_TIP, ResolvedFilters};
 use dpp::version::PlatformVersion;
@@ -33,7 +31,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{debug, warn};
 
-type Item = Result<SubscribeToStateTransitionsResponse, Status>;
+type Item = Result<SubscribeToEventsResponse, Status>;
 
 /// What a subscription's stream reads: the buffered messages, then the status the scan ended
 /// with, if any. The scan frees the messages of a client that stopped reading.
@@ -598,8 +596,8 @@ impl Scan {
     }
 
     async fn send(&mut self, message: Responses) -> Result<(), Stop> {
-        let response = SubscribeToStateTransitionsResponse {
-            version: Some(Version::V0(SubscribeToStateTransitionsResponseV0 {
+        let response = SubscribeToEventsResponse {
+            version: Some(Version::V0(SubscribeToEventsResponseV0 {
                 responses: Some(message),
             })),
         };

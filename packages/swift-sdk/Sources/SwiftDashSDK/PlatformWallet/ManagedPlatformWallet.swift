@@ -4287,6 +4287,9 @@ extension ManagedPlatformWallet {
     /// pending senders. For a contact that is itself one of the wallet's own
     /// identities, use `getDashPayProfile(identityId:)` (its own profile is
     /// authoritative) — the contact cache intentionally skips such ids.
+    /// For an identity that is not (yet) a cached contact,
+    /// `PlatformWalletManager.fetchDashPayProfile(identityId:)` reads its
+    /// profile from Platform.
     ///
     /// Sync, lock-free read of the in-memory cache.
     public func getContactProfile(

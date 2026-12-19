@@ -214,7 +214,7 @@
               # Platform streaming endpoint: as long-lived as the Core streams. The stream sends
               # a checkpoint at least every 10s, well within the idle timeout.
               - match:
-                  path: "/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions"
+                  path: "/org.dash.platform.dapi.v0.Platform/subscribeToEvents"
                 route:
                   cluster: rs_dapi
                   idle_timeout: 300s

@@ -1,9 +1,10 @@
-# subscribeToStateTransitions
+# subscribeToEvents
 
 ## Client API
 
 Streams committed, successfully executed state transitions that match any of the request's
-filters, block by block, from a chosen height onward.
+filters, block by block, from a chosen height onward. State transitions are the only events
+it streams so far.
 
 **Request Parameters**:
 - `filters`: 1 to 16 filters; a transition is delivered when it matches **any** of them, and
@@ -74,7 +75,7 @@ let filter = StateTransitionFilter::Documents(
             WhereClause { field: "toUserId".into(), operator: WhereOperator::Equal, value: my_id.into() },
         )),
 );
-let mut subscription = sdk.subscribe_to_state_transitions(vec![filter], None, None).await?;
+let mut subscription = sdk.subscribe_to_events(vec![filter], None, None).await?;
 loop {
     match subscription.next().await? {
         SubscriptionEvent::StateTransition(event) => handle(event),
@@ -175,7 +176,7 @@ gate's probe does.
 
 ## Internal Implementation
 
-DAPI (`rs-dapi`, `services/platform_service/subscribe_to_state_transitions`) serves the stream
+DAPI (`rs-dapi`, `services/platform_service/subscribe_to_events`) serves the stream
 from the Tenderdash block store, not Drive. Every subscription walks committed heights in order
 with its own cursor, up to the highest height whose execution results are saved; history and new
 blocks are read the same way, and new-block events only wake the scan, so a missed event cannot

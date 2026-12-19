@@ -16,19 +16,10 @@ JavaScript unchanged.
 
 ## Status
 
-This version holds the TypeScript API, the codegen spec and the packaging. The
-iOS and Android modules that implement the spec come in the next pull
-requests; until then the module is not registered and importing the package
-throws.
+This version holds the TypeScript API, the codegen spec, the packaging and
+the two native modules: iOS (`ios/`) and Android (`android/`).
 
-Each call needs an SDK call on each platform. Where one is missing:
-
-| Call | iOS (Swift SDK) | Android (Kotlin SDK) |
-|---|---|---|
-| `resolveName` | Ready | Waits on the SDK pull request that binds the wallet-scoped resolve |
-| `reserveContactPaymentAddress` | Ready | Waits on the SDK pull request that binds it |
-| `fetchProfile` | Waits on the SDK pull request that adds a typed, proved profile read | Same |
-| Every other call | Ready | Ready |
+Every call is wired to its SDK call on both platforms.
 
 **The Android library cannot be resolved by a host yet.** It depends on
 `org.dashj:dash-sdk-android`, which no release has published to Maven Central
@@ -36,10 +27,9 @@ so far: the release workflow builds the library and attaches
 `dash-sdk-android-<version>.aar` to each Platform GitHub release, and its
 Maven Central step is skipped until its publishing credentials are set up.
 Until then an Android host builds the Kotlin SDK itself, publishes it to its
-local Maven repository (`packages/kotlin-sdk/PUBLISHING.md`) and adds
-`mavenLocal()` to the repositories its own build resolves dependencies from:
-the app's classpath is resolved with the host's repositories, not with this
-library's.
+local Maven repository and adds `mavenLocal()` to the repositories its own
+build resolves dependencies from: see
+[Android: building against a local Kotlin SDK](#android-building-against-a-local-kotlin-sdk).
 
 ## Example
 
@@ -143,6 +133,74 @@ to be derived again. Mnemonics are not affected by the choice.
 iOS ignores this option. The Swift SDK's Keychain items are readable only
 while the device is unlocked, so calls that sign or read the mnemonic fail
 while it is locked.
+
+### Android: what the module holds
+
+- One Room database (`DashDatabase`, a fixed name in the app's database
+  folder) and one `WalletStorage`, built on the first `openManager` and
+  shared by every manager of the process, as the Kotlin SDK's example app
+  shares them. They live as long as the process.
+- The `WalletStorage`'s key security policy is the first `openManager`'s.
+  A later `openManager` whose `androidKeySecurityPolicy` differs is rejected
+  with a `bridge` error; an omitted one stands for the Kotlin SDK's default,
+  `authGated`.
+- Per manager, its own Kotlin `Sdk` and `PlatformWalletManager`, closed by
+  `closeManager` and when React Native tears the module down (a JavaScript
+  reload, for example). An `openManager` for a network whose manager is still
+  closing waits for that close to end; for a network whose manager is open,
+  it is rejected.
+- `iosStorePath` is not used on Android.
+
+### Android: building against a local Kotlin SDK
+
+Until `org.dashj:dash-sdk-android` is published (see Status), this is the only
+way to build the Android module. The module needs the Kotlin SDK of this
+branch, not the last release: the Kotlin SDK at tag `v5.1.1` has neither
+three of the calls it makes (`Dashpay.resolveDpnsName`,
+`Dashpay.reservePaymentAddress` and `PlatformWalletManager.fetchDashPayProfile`)
+nor the error fields it reads (`DashSdkError.delivery` and Rust's own retry
+flag, and `DashSdkError.nativeResultCode`, added for this module).
+
+Build the native library and publish the Kotlin SDK to the local Maven
+repository (`~/.m2`) under a version of your own:
+
+```bash
+cd packages/kotlin-sdk
+./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64, see BUILD_GUIDE_FOR_AI.md
+./gradlew :sdk:publishToMavenLocal -PsdkVersion=5.2.0-local
+```
+
+Then, in the host app:
+
+1. Add the local Maven repository to the host's own repositories, for the
+   `org.dashj` group only. The app's classpath is resolved with the host's
+   repositories, so a repository this library declared would not be used. In
+   the root `android/build.gradle` of an app made from the React Native
+   template:
+
+   ```groovy
+   allprojects {
+       repositories {
+           mavenLocal {
+               content { includeGroup "org.dashj" }
+           }
+       }
+   }
+   ```
+
+   A host whose `settings.gradle` declares its repositories in
+   `dependencyResolutionManagement` adds it there instead.
+
+2. Tell the module which version to depend on, in the host's
+   `android/gradle.properties` (or with `-P` on the Gradle command line, or as
+   an extra property of the host's root project):
+
+   ```properties
+   dashSdkAndroidVersion=5.2.0-local
+   ```
+
+Without `dashSdkAndroidVersion`, the module depends on
+`org.dashj:dash-sdk-android` at this package's version, as a release will.
 
 ### iOS: three `UserDefaults` keys the Swift SDK reads
 
@@ -280,6 +338,28 @@ whole number in range, a value that is not hex of the length its type has or
 not a decimal number, and `acceptContactRequest` when the wallet holds no
 incoming request from that sender.
 
+On iOS:
+
+- The module also rejects with `bridge` for a wallet id its manager has not
+  loaded (`loadWallets` or `createWallet`), in a call made on the wallet, and
+  for a number that is not an unsigned 32-bit integer. It reads and checks
+  every argument, and every field of an object argument, before any lookup or
+  SDK call, so a bad value always gives the same error, and its message names
+  the argument and field, never the value. Wallet and identity ids are 32
+  bytes, a shielded address 43.
+- `code` is the code of the Swift error's case, which is not always the
+  number Rust sent: an error the Swift SDK raised itself, or a case it chose
+  after a Rust failure, carries the code of its case; a wallet `unknown`
+  carries 99 also for a Rust code newer than the Swift SDK; and an `sdk` error
+  carrying Platform's verdict, or a Rust code the Swift SDK has no case for,
+  carries `null`.
+- `consensusKind` is never `unknown`: the Swift SDK drops a consensus verdict
+  of a family it does not name, code and all, so both fields are `null`.
+- If `createWallet` cannot store the mnemonic and the wallet cannot be
+  removed again either (the Swift SDK refuses the removal while another of
+  the manager's calls is running), the rejection is the storage error and its
+  `message` says the wallet may remain.
+
 ## Left out of this version
 
 - **Funding the shielded pool from Core funds** (asset locks). Core funds
@@ -341,3 +421,8 @@ iOS module implements `NativeDashSdkSpec` from `DashSdkSpec/DashSdkSpec.h`, and
 the Android module extends
 `org.dashfoundation.dashsdk.reactnative.NativeDashSdkSpec`, registered by
 `DashSdkPackage` (named in `react-native.config.js`).
+
+The Android module's conversions (hex, decimal strings, errors, results,
+events) have JVM tests in `android/src/test`. They need no device and no
+native library; run them with the library's `testDebugUnitTest` task in a
+host app's Gradle build that resolves the Kotlin SDK (see above).

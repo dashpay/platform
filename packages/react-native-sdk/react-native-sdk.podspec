@@ -26,6 +26,10 @@ Pod::Spec.new do |s|
     "ios/*.{h,m,mm,swift}",
     "ios/vendor/SwiftDashSDK/**/*.swift",
   ]
+  # The module's Objective-C++ header imports the codegen spec, which is C++
+  # only. Kept out of the umbrella header, so the Swift half of the module
+  # does not import it.
+  s.private_header_files = "ios/*.h"
   s.resource_bundles = {
     "SwiftDashSDKPrivacy" => ["ios/vendor/SwiftDashSDK/PrivacyInfo.xcprivacy"],
   }

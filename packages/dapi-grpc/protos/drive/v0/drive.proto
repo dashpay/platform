@@ -10,7 +10,8 @@ service DriveInternal {
   // block that executes it. The proof of the state before a block can only be
   // made before that block is committed, so this has to arrive before the
   // transition's block is finalized. Only credit transfers, top-ups and credit
-  // withdrawals of an identity are proved. Each registration holds a lease the
+  // withdrawals of an identity are proved and, from protocol version 16, a
+  // batch of one document or token item. Each registration holds a lease the
   // caller releases with unregisterStateTransitionExecutionProof when it stops
   // waiting. A lease is sent in one registration only: a caller that does not
   // learn whether its registration arrived releases the lease and, to register

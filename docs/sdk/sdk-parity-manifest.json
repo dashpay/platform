@@ -225,7 +225,10 @@
     "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
     "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs",
     "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs",
-    "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs"
+    "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs",
+    "platform_wallet_manager_fetch_dashpay_profile": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
+    "platform_wallet_reserve_dashpay_payment_address": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
+    "platform_wallet_resolve_dpns_name": "packages/rs-platform-wallet-ffi/src/dpns.rs"
   },
   "capabilities": [
     {
@@ -8422,6 +8425,72 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/CurrentEpochFfiTest.kt",
           "id": "shouldRefuseANullSdkHandleWithAnError",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.CurrentEpochFfiTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.host_wallet_calls",
+      "title": "Resolve a name and reserve a contact's payment address through the wallet, and read any identity's DashPay profile from the network",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_resolve_dpns_name",
+        "platform_wallet_reserve_dashpay_payment_address",
+        "platform_wallet_manager_fetch_dashpay_profile"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.resolveDpnsName and reserveDashPayPaymentAddress were already bridged (DP-13 drives the resolve). PlatformWalletManager.fetchDashPayProfile(identityId:) (PlatformWalletManagerDashPaySync.swift) is new: it returns the DashPayProfile the cached reads return, or nil when the identity has no profile, and needs no wallet. It has no Swift test and has not been run against a network. The three are SDK calls for host wallets; SwiftExampleApp does not call the profile read. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "Dashpay.resolveDpnsName (the 32-byte id, or null for an unregistered name), Dashpay.reservePaymentAddress (keyed through the manager's mnemonicResolverHandle) and PlatformWalletManager.fetchDashPayProfile (the JSON shape of Dashpay.getProfile, or null) bridge the three exports through DashpayNative, one JNI export each. The SDK compiles with them; FfiSmokeTest.dashPayHostWalletSymbolsBindAndRejectInvalidInput checks the symbols and descriptors but has not been run on a device, and no call has been run against a network. The three are SDK calls for host wallets; KotlinExampleApp does not call them. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/tests.rs",
+          "id": "should_fetch_a_profile_without_a_wallet_in_its_cached_form",
+          "command": "cargo test -p platform-wallet --lib should_fetch_a_profile_without_a_wallet_in_its_cached_form",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/tests.rs",
+          "id": "should_fetch_no_profile_for_an_identity_without_one",
+          "command": "cargo test -p platform-wallet --lib should_fetch_no_profile_for_an_identity_without_one",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
+          "id": "should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use",
+          "command": "cargo test -p platform-wallet-ffi --lib should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-13",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "dashPayHostWalletSymbolsBindAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
       ]
