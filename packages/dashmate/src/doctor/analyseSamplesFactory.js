@@ -1,3 +1,4 @@
+import { NPM_MIGRATION } from '../update/autoUpdateScheduler.js';
 import { Prescription, SEVERITY } from './Prescription.js';
 import Problem from './Problem.js';
 import { ACTIVATION_REASON } from '../update/probeActivationState.js';
@@ -105,6 +106,10 @@ export default function analyseSamplesFactory(
    */
   function analyseSamples(samples) {
     const problems = [];
+
+    if (samples.getSystemInfo()?.dashmateInstallMethod === 'npm') {
+      problems.push(new Problem('npm installs cannot receive verified automatic updates.', NPM_MIGRATION, SEVERITY.LOW));
+    }
 
     // System resources
     problems.push(...analyseSystemResources(samples));

@@ -14,6 +14,7 @@ import {
   getNodeTypeNameByType,
   isNodeTypeNameHighPerformance,
 } from './nodeTypes.js';
+import promptOrThrow from '../../../util/promptOrThrow.js';
 import generateRandomString from '../../../util/generateRandomString.js';
 
 const { cloneDeep: lodashCloneDeep } = lodash;
@@ -46,8 +47,29 @@ export default function setupRegularPresetTaskFactory(
    * @typedef {setupRegularPresetTask}
    * @return {Listr}
    */
-  function setupRegularPresetTask() {
+  function setupRegularPresetTask({ autoUpdateMode, activation } = {}) {
+    let mode = autoUpdateMode ?? 'off';
     return new Listr([
+      {
+        title: 'Automatic updates',
+        enabled: () => Boolean(activation) && autoUpdateMode === undefined,
+        task: async (ctx, task) => {
+          mode = await promptOrThrow(task, {
+            type: 'select',
+            message: 'Which Dashmate updates should be installed automatically?',
+            choices: [
+              { name: 'off', message: 'Off (default)' },
+              { name: 'patch', message: 'Patch releases (recommended for bug and security fixes)' },
+              { name: 'minor', message: 'Minor and patch releases (can change the protocol and upgrade Core)' },
+              { name: 'major', message: 'All releases (may introduce breaking changes)' },
+            ],
+            initial: 'off',
+          }, ctx);
+          // eslint-disable-next-line no-param-reassign
+          task.output = mode;
+        },
+        options: { persistentOutput: true },
+      },
       {
         title: 'Node type',
         task: async (ctx, task) => {
@@ -82,6 +104,7 @@ export default function setupRegularPresetTaskFactory(
           }
 
           ctx.config = defaultConfigs.get(ctx.preset);
+          ctx.config.set('dashmate.autoUpdate.mode', mode);
 
           ctx.config.set('platform.enable', ctx.isHP);
           ctx.config.set('core.masternode.enable', ctx.nodeType === NODE_TYPE_MASTERNODE);
@@ -203,7 +226,7 @@ export default function setupRegularPresetTaskFactory(
           task.output = chalk`Node configuration completed successfully!
 
             ${startInstructions}
-
+            ${mode === 'off' ? '' : `\n            Activate automatic updates with the following command or crontab entry.\n\n            ${activation}\n`}
             Run {bold.cyanBright dashmate --help} or {bold.cyanBright dashmate <command> --help} for quick help on how
             to use dashmate to manage your node.\n`;
         },

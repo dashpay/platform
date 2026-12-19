@@ -844,6 +844,7 @@ FROM build-js AS build-dashmate-helper
 
 # Copy dashmate package
 COPY packages/dashmate packages/dashmate
+RUN node -e 'const fs = require("node:fs"); const file = "packages/dashmate/image-lock.json"; const lock = JSON.parse(fs.readFileSync(file)); lock.flavor = "helper"; fs.writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");'
 
 # Install Test Suite specific dependencies using previous
 # node_modules directory to reuse built binaries

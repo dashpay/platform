@@ -1,7 +1,14 @@
 import { Args } from '@oclif/core';
+import { servicePaths } from '../../update/images/services.js';
+import { appliesOverride, isLockDefault, splitReference } from '../../update/images/resolve.js';
+import { loadImageLock } from '../../update/images/lock.js';
+import { SCOPED_REPOSITORIES } from '../../update/images/scopes.js';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import Config from '../../config/Config.js';
 import InvalidOptionPathError from '../../config/errors/InvalidOptionPathError.js';
+import { NETWORK_LOCAL } from '../../constants.js';
+import detectInstallMethod, { INSTALL_METHODS } from '../../update/detectInstallMethod.js';
+import { getAutoUpdateActivation, NPM_MIGRATION } from '../../update/autoUpdateScheduler.js';
 import ensureTenderdashNodeKey from '../../tenderdash/ensureTenderdashNodeKey.js';
 
 export default class ConfigSetCommand extends ConfigBaseCommand {
@@ -27,6 +34,12 @@ Sets a configuration option in the default config
     }),
   };
 
+  detectInstall = detectInstallMethod;
+
+  async autoUpdateActivation(homeDir) {
+    return getAutoUpdateActivation(homeDir);
+  }
+
   /**
    * @param args
    * @param flags
@@ -42,6 +55,7 @@ Sets a configuration option in the default config
     config,
     configFileRepository,
     writeConfigTemplates,
+    homeDir,
   ) {
     // Validate the path against the schema, not against the currently-set
     // value. `config.get(...)` would throw `InvalidOptionPathError` for any
@@ -58,7 +72,7 @@ Sets a configuration option in the default config
 
     try {
       value = JSON.parse(optionValue);
-    } catch (e) {
+    } catch {
       value = optionValue;
     }
 
@@ -68,15 +82,54 @@ Sets a configuration option in the default config
     // on exit would write a snapshot that is already out of date, reverting
     // anything saved in between.
     const configName = config.getName();
+    const requestedMode = {
+      dashmate: value?.autoUpdate?.mode,
+      'dashmate.autoUpdate': value?.mode,
+      'dashmate.autoUpdate.mode': value,
+    }[optionPath];
+    if (requestedMode && requestedMode !== 'off' && (await this.detectInstall()).method === INSTALL_METHODS.NPM) {
+      throw new Error(NPM_MIGRATION);
+    }
+    let network;
 
     configFileRepository.update((freshConfigFile) => {
       const freshConfig = freshConfigFile.getConfig(configName);
 
       freshConfig.set(optionPath, value);
+      network = freshConfig.get('network');
 
       // Enabling platform on a fullnode, or leaving masternode mode, needs a
       // node identity saved before the service files are rendered.
       ensureTenderdashNodeKey(freshConfig);
+      const affected = Object.entries(servicePaths).filter(([, base]) => {
+        const imagePath = `${base}.docker.image`;
+        return imagePath === optionPath || imagePath.startsWith(`${optionPath}.`);
+      });
+      const lock = affected.length ? loadImageLock().lock : null;
+      for (const [key, base] of affected) {
+        const imagePath = `${base}.docker.image`;
+        const image = freshConfig.get(imagePath);
+        const stored = freshConfig.getStored(imagePath);
+        const track = splitReference(image);
+        if (!track.digest) { track.tag ??= 'latest'; }
+        let requirement;
+        if (freshConfig.get(`${base}.docker`).build?.enabled) {
+          requirement = 'the service uses its local build';
+        } else if (isLockDefault(key, stored, image, lock.images[key])) {
+          requirement = 'the package image lock supplies the digest';
+        } else if (track.repository === 'dashpay/dashd' && appliesOverride(track, lock.images.core.override)) {
+          requirement = 'the package Core override supplies the digest';
+        } else if (SCOPED_REPOSITORIES.has(track.repository)) {
+          requirement = 'a verified image matching this reference is required';
+          if (freshConfig.get(`${base}.docker.allowUnverified`)) {
+            requirement += '; an unsigned image is allowed only if no verified pin exists';
+          }
+        } else {
+          requirement = freshConfig.get(`${base}.docker.allowUnverified`) ? 'the custom image will run unverified'
+            : 'allowUnverified must be enabled for this custom image';
+        }
+        process.stderr.write(`Next update for ${key}: ${requirement}.\n`);
+      }
     }, {
       // Rendered after saving and inside the lock, so two commands changing the
       // same config cannot save in one order and render in the other.
@@ -85,5 +138,28 @@ Sets a configuration option in the default config
 
     // eslint-disable-next-line no-console
     console.log(`${optionPath} set to ${optionValue}`);
+
+    if (!['dashmate.autoUpdate', 'dashmate.autoUpdate.mode'].includes(optionPath)) {
+      return;
+    }
+    const mode = optionPath === 'dashmate.autoUpdate.mode' ? value : value?.mode;
+    if (mode && mode !== 'off') {
+      if (network === NETWORK_LOCAL) {
+        process.stderr.write('Automatic updates ignore local network configs.\n');
+      } else {
+        try {
+          const activation = await this.autoUpdateActivation(homeDir);
+          process.stderr.write(`Activate automatic updates with this command.\n${activation}\n`);
+        } catch (error) {
+          process.stderr.write(`${error.message}\n`);
+        }
+        if (mode === 'minor' || mode === 'major') {
+          process.stderr.write('This policy allows unattended protocol upgrades and may upgrade Dash Core.\n');
+        }
+        if (mode === 'major') {
+          process.stderr.write('Major releases may include breaking changes.\n');
+        }
+      }
+    }
   }
 }

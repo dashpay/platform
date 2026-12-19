@@ -47,8 +47,10 @@ describe('Tenderdash image migration', () => {
         expect(migrated.configs[name].platform.drive.tenderdash.docker.image)
           .to.equal('dashpay/tenderdash:2.0');
       }
-      expect(migrated.configs.withoutPlatform).to.deep.equal({});
+      const dashmate = { autoUpdate: { mode: 'off' } };
+      expect(migrated.configs.withoutPlatform).to.deep.equal({ dashmate });
       expect(migrated.configs.withoutDocker).to.deep.equal({
+        dashmate,
         platform: { drive: { tenderdash: {} } },
       });
       // Stamped with the format this build produces: the newest migration while it is ahead

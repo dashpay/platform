@@ -3,14 +3,14 @@ import { promisify } from 'util';
 import path from 'path';
 import child_process from 'child_process';
 
-const exec = promisify(child_process.exec);
+const execFile = promisify(child_process.execFile);
 
 /**
  * Returns docker socket path
  * @returns {Promise<string>}
  */
-export default async function resolveDockerSocketPath() {
-  const { stdout } = await exec('docker context inspect');
+export default async function resolveDockerSocketPath({ signal } = {}) {
+  const { stdout } = await execFile('docker', ['context', 'inspect'], { signal });
 
   const output = JSON.parse(stdout);
 

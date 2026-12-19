@@ -44,28 +44,28 @@ jobs:
           path: packages
 
       - name: Replace with pre-built images
+        env:
+          REGISTRY: ${{ steps.registry.outputs.image_org }}
         run: |
-          set -e
-
-          # Images built for this commit by the build-images job
-          IMAGE_ORG="${{ steps.registry.outputs.image_org }}"
-
-          SHA_TAG=sha-${{ github.sha }}
-
-          # Drive
-          DRIVE_IMAGE_AND_VERSION=$(yarn dashmate config get --config=local platform.drive.abci.docker.image)
-          docker pull $IMAGE_ORG/drive:$SHA_TAG
-          docker tag $IMAGE_ORG/drive:$SHA_TAG $DRIVE_IMAGE_AND_VERSION
-
-          # RS-DAPI
-          RS_DAPI_IMAGE_AND_VERSION=$(yarn dashmate config get --config=local platform.dapi.rsDapi.docker.image)
-          docker pull $IMAGE_ORG/rs-dapi:$SHA_TAG
-          docker tag $IMAGE_ORG/rs-dapi:$SHA_TAG $RS_DAPI_IMAGE_AND_VERSION
-
-          # Dashmate helper image is hardcoded so we replace it with the built one
-          VERSION=$(cat package.json | jq -r '.version')
-          docker pull $IMAGE_ORG/dashmate-helper:$SHA_TAG
-          docker tag $IMAGE_ORG/dashmate-helper:$SHA_TAG dashpay/dashmate-helper:${VERSION}
+          set -euo pipefail
+          # Pin the GHCR digests built for this commit in the runner-local lock.
+          lock=packages/dashmate/image-lock.json
+          version="$(jq -er '.version' packages/dashmate/package.json)"
+          for pair in drive_abci:drive rs_dapi:rs-dapi dashmate_helper:dashmate-helper; do
+            service="${pair%:*}"
+            name="${pair#*:}"
+            repo="$REGISTRY/$name"
+            ref="$repo:sha-$GITHUB_SHA"
+            docker pull "$ref"
+            digest="$(docker image inspect --format '{{json .RepoDigests}}' "$ref" | jq -er --arg repo "$repo@" \
+              '[.[] | select(startswith($repo)) | ltrimstr($repo)] | unique | select(length==1) | .[0] | select(test("^sha256:[0-9a-f]{64}$"))')"
+            jq --arg service "$service" --arg ref "$ref" --arg digest "$digest" --arg stock "dashpay/$name:$version" \
+              '.images[$service] = {ref: $ref, digest: $digest, stock: [$stock]}' "$lock" > "$lock.tmp"
+            mv "$lock.tmp" "$lock"
+          done
+          jq '.images.core.override = {version:"24.0.6",digest:"sha256:89d7f16dc4f8b17ddf6b25b695d28adc15d51a8c95f30c670f1e0ffefd412e65"}' \
+            "$lock" > "$lock.tmp"
+          mv "$lock.tmp" "$lock"
         shell: bash
 
       - name: Get dashmate fingerprint

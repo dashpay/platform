@@ -25,6 +25,17 @@ export default function createRpcClient(config = {}) {
 
   const rpcClient = new RpcClient(config);
 
+  rpcClient.withSignal = (signal) => {
+    const bounded = new RpcClient({ ...config, timeout: rpcClient.timeout });
+    // The RPC error already reaches the caller. Keep the dependency's raw response off stdout.
+    bounded.log = { ...bounded.log, err() {} };
+    bounded.httpOptions = {
+      ...rpcClient.httpOptions,
+      signal: rpcClient.httpOptions?.signal ? AbortSignal.any([rpcClient.httpOptions.signal, signal]) : signal,
+    };
+    return bounded;
+  };
+
   /**
    * Call a Core RPC method with its params sent exactly as given
    *
@@ -35,12 +46,14 @@ export default function createRpcClient(config = {}) {
    * @param {Array} params
    * @param {Object} [options]
    * @param {string} [options.wallet]
+   * @param {AbortSignal} [options.signal]
    * @return {Promise<{ result: * }>}
    */
-  rpcClient.callWithParams = async (method, params, { wallet } = {}) => {
+  rpcClient.callWithParams = async (method, params, { wallet, signal } = {}) => {
     const path = wallet ? `/wallet/${encodeURIComponent(wallet)}` : '/';
     const auth = Buffer.from(`${config.user}:${config.pass}`).toString('base64');
 
+    const signals = [signal, rpcClient.timeout ? AbortSignal.timeout(rpcClient.timeout) : undefined].filter(Boolean);
     const response = await fetch(`${config.protocol}://${config.host}:${config.port}${path}`, {
       method: 'POST',
       headers: {
@@ -48,7 +61,7 @@ export default function createRpcClient(config = {}) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ id: 1, method, params }),
-      signal: rpcClient.timeout ? AbortSignal.timeout(rpcClient.timeout) : undefined,
+      signal: signals.length ? AbortSignal.any(signals) : undefined,
     });
 
     const text = await response.text();

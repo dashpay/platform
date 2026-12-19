@@ -1,0 +1,18 @@
+#!/bin/sh
+if [ -n "${DPKG_ROOT:-}" ]; then
+  exit 0
+fi
+
+disable_timers() {
+  directory=$1
+  shift
+  for enabled in "$directory"/timers.target.wants/dashmate-auto-update@*.timer; do
+    [ -L "$enabled" ] || continue
+    systemctl disable --now --no-reload "$@" "${enabled##*/}" || true
+  done
+}
+
+if [ "$1" = remove ]; then
+  disable_timers /etc/systemd/system
+  disable_timers /run/systemd/system --runtime
+fi

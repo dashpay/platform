@@ -108,6 +108,11 @@ jobs:
       - name: Verify self-hosted Swift runner policy
         run: python3 .github/scripts/check-swift-self-hosted-runner.py
 
+      - name: Set up Node for release signature tests
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+
       - name: Verify candidate-image routing and manifest inputs
         run: |
           python3 .github/scripts/runner-image.py env

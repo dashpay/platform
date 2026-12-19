@@ -1,0 +1,11 @@
+[Unit]
+Description=Dashmate automatic update for %i
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/
+ExecStart=/usr/bin/dashmate auto-update --user %i
+# Leave time for a restart that starts near the tick's pre-stop deadline.
+TimeoutStartSec=5h45m

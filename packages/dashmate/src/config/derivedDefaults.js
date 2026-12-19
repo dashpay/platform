@@ -3,6 +3,7 @@ import path from 'path';
 import semver from 'semver';
 import lodash from 'lodash';
 
+import { servicePaths } from '../update/images/services.js';
 import { PACKAGE_ROOT_DIR } from '../constants.js';
 
 const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
@@ -44,5 +45,9 @@ export function resolveDerivedDefaults(options) {
     }
   }
 
+  for (const base of Object.values(servicePaths)) {
+    const docker = lodash.get(resolved, `${base}.docker`);
+    if (docker) { docker.allowUnverified ??= ['local', 'devnet'].includes(resolved.network); }
+  }
   return resolved;
 }

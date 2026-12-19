@@ -39,6 +39,7 @@ import writeServiceConfigsFactory from './templates/writeServiceConfigsFactory.j
 import DockerCompose from './docker/DockerCompose.js';
 import StartedContainers from './docker/StartedContainers.js';
 import stopAllContainersFactory from './docker/stopAllContainersFactory.js';
+import { prepareDockerImageFactory } from './docker/inspectDockerImage.js';
 import dockerPullFactory from './docker/dockerPullFactory.js';
 import resolveDockerHostIpFactory from './docker/resolveDockerHostIpFactory.js';
 
@@ -92,7 +93,8 @@ import reindexNodeTaskFactory from './listr/tasks/reindexNodeTaskFactory.js';
 import updateNodeFactory from './update/updateNodeFactory.js';
 import detectInstallMethod from './update/detectInstallMethod.js';
 import resolveUpdateCandidate from './update/resolveUpdateCandidate.js';
-import upgradePackage, { ensureRootAccess, refreshAptLists } from './update/upgradePackage.js';
+import manualPackageUpgrade from './update/manualPackageUpgrade.js';
+import upgradePackage from './update/upgradePackage.js';
 
 import generateHDPrivateKeys from './util/generateHDPrivateKeys.js';
 import getOperatingSystemInfoFactory from './util/getOperatingSystemInfoFactory.js';
@@ -155,7 +157,7 @@ import readPlatformRegistration from './core/readPlatformRegistration.js';
  * @param {Object} [options]
  * @returns {Promise<AwilixContainer<any>>}
  */
-export default async function createDIContainer(options = {}) {
+export default async function createDIContainer(options = {}, { signal } = {}) {
   const container = createAwilixContainer({
     injectionMode: InjectionMode.CLASSIC,
   });
@@ -214,7 +216,7 @@ export default async function createDIContainer(options = {}) {
   container.register({
     updateNode: asFunction(updateNodeFactory).singleton(),
     packageUpdater: asValue({
-      detectInstallMethod, resolveUpdateCandidate, upgradePackage, ensureRootAccess, refreshAptLists,
+      detectInstallMethod, resolveUpdateCandidate, upgradePackage, manualPackageUpgrade,
     }),
   });
 
@@ -259,8 +261,9 @@ export default async function createDIContainer(options = {}) {
 
   const dockerOptions = {};
   try {
-    dockerOptions.socketPath = await resolveDockerSocketPath();
-  } catch (e) {
+    dockerOptions.socketPath = await resolveDockerSocketPath({ signal });
+  } catch {
+    signal?.throwIfAborted();
     // Here we skip possible error which is happening if docker is not installed or not running
     // It will be handled in the logic below
   }
@@ -274,6 +277,7 @@ export default async function createDIContainer(options = {}) {
       new StartedContainers()
     )).singleton(),
     stopAllContainers: asFunction(stopAllContainersFactory).singleton(),
+    prepareDockerImage: asFunction(prepareDockerImageFactory).singleton(),
     dockerPull: asFunction(dockerPullFactory).singleton(),
     resolveDockerHostIp: asFunction(resolveDockerHostIpFactory).singleton(),
   });

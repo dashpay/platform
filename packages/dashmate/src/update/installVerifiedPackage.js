@@ -1,0 +1,425 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import semver from 'semver';
+import { DASHMATE_VERSION } from '../constants.js';
+import { isUpdateWithinPolicy } from './autoUpdatePolicy.js';
+import { readState, writeState } from './autoUpdateState.js';
+import { DEB_STATE_DIR, SUPERVISOR_ENV } from './packageEnvironment.js';
+import { debVersionToApplicationVersion } from './debVersion.js';
+import resolveUpdateCandidate, { defaultRunCommand } from './resolveUpdateCandidate.js';
+import verifyRelease from './release/verifyRelease.js';
+import { AUTO_UPDATE_DEADLINE_EXCEEDED } from './autoUpdateDeadline.js';
+import { defaultRunTransaction, PACKAGE_LAUNCH_REFUSED, PACKAGE_STATE, sanitizeOutput } from './upgradePackage.js';
+import { dashSources, assertFallbackAllowed } from './release/aptPolicy.js';
+import { prepareLocalInstall } from './release/localDeb.js';
+import { RELEASE_SIGNERS } from './release/policy.js';
+import {
+  APT_POOL, clampRetryAt, fetchRelease, FEED_LIMIT, GITHUB, PACKAGE_LIMIT, releaseVersions,
+} from './release/fetchRelease.js';
+
+export { assertFallbackAllowed };
+
+const HOUR = 3600000;
+const APT_FRESHNESS = 48 * HOUR;
+const aptEnvironment = { ...SUPERVISOR_ENV, DEBIAN_FRONTEND: 'noninteractive' };
+const soakHours = (policy) => (policy === 'patch' ? 6 : 72);
+const defaultReceipt = path.join(DEB_STATE_DIR, 'package-install.json');
+// eslint-disable-next-line no-template-curly-in-string -- dpkg-query field syntax
+const format = '-f=${Status}\t${Version}\t${Architecture}\n';
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+export function exactPrerelease(version) {
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+-(?:beta|rc)\.(?:0|[1-9]\d*)$/.test(version)
+    || semver.valid(version) !== version) { throw new Error('Pass an exact beta or rc version, such as 5.3.0-rc.2.'); }
+  return version;
+}
+
+export async function installedPackage(run = defaultRunCommand) {
+  const arch = (await run('/usr/bin/dpkg', ['--print-architecture'])).trim();
+  const line = await run('/usr/bin/dpkg-query', ['-W', format, 'dashmate']);
+  const [status, version, architecture] = line.trimEnd().split('\t');
+  if (!['amd64', 'arm64'].includes(arch) || architecture !== arch || !debVersionToApplicationVersion(version)
+    || !['install ok installed', 'hold ok installed'].includes(status)) {
+    throw new Error('dpkg did not report a fully configured dashmate for this host architecture.');
+  }
+  return { version, arch, held: status.startsWith('hold') };
+}
+
+export async function configuredPackage(run = defaultRunCommand, receipt = defaultReceipt) {
+  const current = await installedPackage(run);
+  const pending = readState(receipt);
+  if (pending.version && (current.arch !== pending.arch
+    || ![pending.version, pending.previous].includes(current.version))) {
+    throw new Error('dpkg state differs from the verified transaction. Inspect the interrupted installation before applying.');
+  }
+  if (pending.version) { fs.unlinkSync(receipt); }
+  return current;
+}
+
+function recentObservations(state, now) {
+  return Object.entries(state.seen ?? {}).filter(([, seen]) => now - seen.lastSeenAt < 7 * 24 * HOUR);
+}
+
+export function previewPackage(candidate, policy, stateFile = path.join(DEB_STATE_DIR, 'releases.json')) {
+  const result = {
+    outcome: candidate.state,
+    message: candidate.message,
+    newerOutsidePolicy: candidate.details?.newerOutsidePolicy,
+    packageState: PACKAGE_STATE.UNCHANGED,
+  };
+  const aptAvailable = candidate.state === 'update-available';
+  const aptUnavailable = candidate.reason === 'apt-failed';
+  if (!aptAvailable && !aptUnavailable && candidate.state !== 'up-to-date') { return result; }
+  const now = Date.now();
+  const observations = recentObservations(readState(stateFile), now).map(([, seen]) => seen)
+    .sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  // A manifest can change for the same version. Use its most recent observation for the preview.
+  const latest = new Map();
+  for (const seen of observations) {
+    if (!latest.has(seen.version)) { latest.set(seen.version, seen); }
+  }
+  const fallbacks = [...latest.values()]
+    .filter(({ version }) => isUpdateWithinPolicy(DASHMATE_VERSION, version, policy)
+      && (!aptAvailable || semver.gt(version, candidate.installableVersion)))
+    .sort((a, b) => semver.rcompare(a.version, b.version)).slice(0, 5)
+    .filter(({ firstSeenAt }) => aptUnavailable || now - firstSeenAt > APT_FRESHNESS);
+  const soaked = (seen) => seen && now - seen.firstSeenAt >= soakHours(policy) * HOUR;
+  const ready = fallbacks.find(soaked);
+  if (ready) {
+    return { ...result, outcome: 'update-available', message: `Verified Dashmate ${ready.version} is available from GitHub.` };
+  }
+  if (aptAvailable) {
+    const apt = observations.find((seen) => seen.version === candidate.installableVersion
+      && seen.packageVersion === candidate.packageVersion);
+    if (soaked(apt)) { return result; }
+  }
+  const version = aptAvailable ? candidate.installableVersion : fallbacks[0]?.version;
+  if (version) { return { ...result, outcome: 'soaking', message: `Soaking Dashmate ${version} for ${soakHours(policy)} hours.` }; }
+  return result;
+}
+
+export function packageFailure(error) {
+  const packageState = error.packageState ?? PACKAGE_STATE.UNCHANGED;
+  let outcome = error.outcome ?? (packageState === PACKAGE_STATE.UNCHANGED ? 'unknown' : 'failed');
+  if (error.code === AUTO_UPDATE_DEADLINE_EXCEEDED) { outcome = 'deferred'; }
+  if (error.code === PACKAGE_LAUNCH_REFUSED) { outcome = 'outside-policy'; }
+  return {
+    outcome,
+    stage: error.stage ?? 'pre-install',
+    packageState,
+    message: sanitizeOutput(error.message),
+    newerOutsidePolicy: error.newerOutsidePolicy,
+  };
+}
+
+function privateDirectory(directory) {
+  // eslint-disable-next-line no-bitwise
+  const fd = fs.openSync(directory, fs.constants.O_NOFOLLOW | fs.constants.O_DIRECTORY);
+  try {
+    const stat = fs.fstatSync(fd);
+    // eslint-disable-next-line no-bitwise
+    if (stat.uid !== 0 || (stat.mode & 0o777) !== 0o700) { throw new Error('Unsafe package transaction directory'); }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function permitted(version, { mode, policy, approvedMajor, prerelease }, rebuild = false) {
+  if (prerelease) { return mode === 'manual' && version === prerelease; }
+  if (mode === 'unattended') { return isUpdateWithinPolicy(DASHMATE_VERSION, version, policy, rebuild); }
+  return semver.valid(version) === version && !semver.prerelease(version)
+    && semver.major(version) === approvedMajor
+    && (semver.gt(version, DASHMATE_VERSION) || (rebuild && version === DASHMATE_VERSION));
+}
+
+async function verifiedCandidate(version, packageVersion, arch, directory, stateFile, { fetch, verify, signers }) {
+  if (!semver.valid(version) || semver.valid(version) !== version) { throw new Error('Invalid release version'); }
+  const root = `${GITHUB}/releases/download/v${version}`;
+  const manifest = await fetch(`${root}/SHA256SUMS`);
+  const signatures = new Map();
+  for (const signer of signers) {
+    const pair = {};
+    for (const ext of ['asc', 'slhdsa']) {
+      try {
+        pair[ext] = await fetch(`${root}/SHA256SUMS.${signer.id}.${ext}`);
+      } catch (error) {
+        if (error.status !== 404) { throw error; }
+      }
+    }
+    signatures.set(signer.id, pair);
+  }
+  const staging = fs.mkdtempSync(path.join(directory, 'release-'));
+  const { files } = verify(manifest, signatures, { directory: staging, signers });
+  let name;
+  if (packageVersion) {
+    name = `dashmate_${packageVersion.replace(/^\d+:/, '').replace(/~+/g, '.')}_${arch}.deb`;
+  } else {
+    const prefix = `dashmate_${version}-`;
+    const suffix = `_${arch}.deb`;
+    const names = [...files.keys()].filter((file) => file.startsWith(prefix) && file.endsWith(suffix)
+      && /^[1-9]\d*$/.test(file.slice(prefix.length, -suffix.length)));
+    if (names.length === 1) { [name] = names; }
+  }
+  if (!files.has(name)) { throw new Error('Signed manifest does not name the requested version and architecture.'); }
+  const now = Date.now();
+  const state = readState(stateFile);
+  const seen = Object.fromEntries(recentObservations(state, now));
+  const hash = sha256(manifest);
+  const first = seen[hash]?.firstSeenAt ?? now;
+  const observedPackage = packageVersion ?? name.slice('dashmate_'.length, name.lastIndexOf('_'));
+  seen[hash] = { firstSeenAt: first, lastSeenAt: now, version, packageVersion: observedPackage };
+  writeState(stateFile, { ...state, seen });
+  return { version, packageVersion, name, hash: files.get(name), age: now - first, root };
+}
+
+function aptFailure(result) {
+  const detail = sanitizeOutput(
+    result.stdout,
+    result.stderr,
+    result.spawnError?.message,
+    result.ioError?.message,
+    result.signal,
+  ) || sanitizeOutput(result.message);
+  let recovery = 'Inspect sudo dpkg --audit and sudo apt-get check before retrying.';
+  if (/\block(?!::)/i.test(detail)) { recovery = 'Wait for the other apt or dpkg process to finish and retry.'; }
+  else if (/interrupt|configure -a/i.test(detail)) { recovery = 'Run sudo dpkg --configure -a before retrying.'; }
+  else if (/dependenc|unmet|broken/i.test(detail)) { recovery = 'Inspect sudo apt-get --simulate --fix-broken install before repairing dependencies.'; }
+  return new Error(`apt-get failed. ${detail}\n${recovery}`);
+}
+
+async function prepareCandidate(candidate, options, directory, installed, { run, fetch, transaction }) {
+  const { version, packageVersion, hash, name } = candidate;
+  if (!permitted(version, options, candidate.rebuild)) { throw new Error('Release is outside approved version policy.'); }
+  if (options.mode === 'unattended' && candidate.age < soakHours(options.policy) * HOUR) {
+    return { outcome: 'soaking', message: `Soaking verified Dashmate ${version}.` };
+  }
+  const disk = fs.statfsSync(directory);
+  if (disk.bavail * disk.bsize < PACKAGE_LIMIT) { throw new Error('Insufficient space for verified package'); }
+  const file = path.join(directory, name);
+  const url = candidate.fromApt
+    ? `${APT_POOL}/dashmate_${packageVersion.replace(/^\d+:/, '')}_${installed.arch}.deb`
+    : `${candidate.root}/${name}`;
+  const actual = await fetch(url, {
+    cap: PACKAGE_LIMIT, destination: file,
+  });
+  if (actual !== hash) { throw new Error('Package SHA-256 differs from the signed manifest'); }
+  const fields = await run('/usr/bin/dpkg-deb', ['--field', file, 'Package', 'Architecture', 'Version']);
+  const debVersion = packageVersion ?? /^Version: (.+)$/m.exec(fields)?.[1];
+  const expected = [`Architecture: ${installed.arch}`, 'Package: dashmate', `Version: ${debVersion}`];
+  const filenameVersion = debVersion?.replace(/^\d+:/, '').replace(/~+/g, '.');
+  if (fields.trimEnd().split('\n').sort().join('\n') !== expected.join('\n')
+    || debVersionToApplicationVersion(debVersion) !== version || name !== `dashmate_${filenameVersion}_${installed.arch}.deb`) {
+    throw new Error('Package control fields do not match verified identity');
+  }
+  const audit = await transaction('/usr/bin/dpkg', ['--audit'], { env: aptEnvironment, cwd: '/', timeout: 30000 });
+  if (audit.exitCode !== 0 || audit.ioError || audit.spawnError || audit.stderr.trim() || audit.stdout.trim()) {
+    const report = sanitizeOutput(audit.stdout, audit.stderr, audit.spawnError?.message, audit.ioError?.message);
+    throw Object.assign(new Error(`dpkg --audit failed. ${report}\nInspect sudo dpkg --audit and run sudo dpkg --configure -a before retrying.`), {
+      stage: 'dpkg-audit',
+    });
+  }
+  let aptArgs;
+  try {
+    aptArgs = await prepareLocalInstall(file, run);
+  } catch (error) {
+    throw Object.assign(aptFailure(error), { stage: 'apt-prepare' });
+  }
+  return {
+    aptArgs,
+    version,
+    packageVersion: debVersion,
+    age: candidate.age,
+    rebuild: candidate.rebuild,
+    fallback: !candidate.fromApt,
+  };
+}
+
+async function installCandidate(prepared, options, installed, receipt, { run, transaction, fallbackGuard }) {
+  const { aptArgs, version, packageVersion } = prepared;
+  await run('/usr/bin/dpkg', ['--compare-versions', packageVersion, 'gt', installed.version]);
+  options.assertLock();
+  const unattended = options.mode === 'unattended';
+  const lease = unattended ? await options.authorize({
+    installableVersion: version, reason: prepared.rebuild ? 'package-rebuild-available' : undefined,
+  }) : null;
+  if (unattended && !lease) {
+    throw Object.assign(new Error('Automatic update authorization expired.'), { outcome: 'outside-policy' });
+  }
+  let release;
+  let spawned = false;
+  let stage = 'apt-install';
+  const releaseLeases = () => {
+    release ??= Promise.resolve().then(() => lease?.release());
+    // Observe rejections until the child closes and the caller can report the failure.
+    release.catch(() => {});
+    return release;
+  };
+  try {
+    if (lease?.mode && prepared.age < soakHours(lease.mode) * HOUR) {
+      return { outcome: 'soaking', message: `Soaking verified Dashmate ${version} under the current policy.` };
+    }
+    if (prepared.fallback) { await fallbackGuard(run); }
+    const current = await installedPackage(run);
+    if (current.held || current.version !== installed.version) { throw new Error('Installed package changed or is held'); }
+    const remaining = unattended && options.deadline !== undefined ? options.deadline - Date.now() : 1800000;
+    const timeout = Math.min(1800000, remaining);
+    if (timeout <= 0) { return { outcome: 'deferred', message: 'The tick ran out of time before package installation.' }; }
+    lease?.assertHeld();
+    options.assertLock();
+    writeState(receipt, { version: packageVersion, arch: current.arch, previous: current.version });
+    const result = await transaction('/usr/bin/apt-get', aptArgs, {
+      cwd: '/', env: aptEnvironment, timeout, onSpawn() { spawned = true; releaseLeases(); },
+    });
+    if (result.exitCode !== 0 || result.ioError || result.spawnError) {
+      throw aptFailure(result);
+    }
+    await releaseLeases();
+    stage = 'verify-installed';
+    const readback = await installedPackage(run);
+    if (readback.version !== packageVersion || readback.arch !== installed.arch || readback.held) {
+      throw new Error('Installed package did not match the verified package');
+    }
+    fs.unlinkSync(receipt);
+    return { outcome: 'upgraded', version };
+  } catch (error) {
+    if (spawned) {
+      error.stage = stage;
+      const after = await installedPackage(run).catch(() => null);
+      if (after?.version !== installed.version || after.arch !== installed.arch) {
+        error.packageState = PACKAGE_STATE.UNCERTAIN;
+      } else {
+        fs.rmSync(receipt, { force: true });
+      }
+    }
+    throw error;
+  } finally {
+    if (release) { await release.catch(() => {}); }
+    else { await releaseLeases(); }
+  }
+}
+
+// The caller holds the tick lock and supplies a freshly opened private transaction directory.
+export async function runVerifiedTransaction(options, directory, {
+  run = defaultRunCommand, resolve = resolveUpdateCandidate, fetch = fetchRelease,
+  verify = verifyRelease, signers = RELEASE_SIGNERS, transaction = defaultRunTransaction,
+  stateDir = DEB_STATE_DIR, fallbackGuard = assertFallbackAllowed,
+} = {}) {
+  const receipt = path.join(stateDir, 'package-install.json');
+  const stateFile = path.join(stateDir, 'releases.json');
+  const verifier = { fetch, verify, signers };
+  const preparation = { run, fetch, transaction };
+  const installed = await configuredPackage(run, receipt);
+  if (installed.held) { throw new Error('Dashmate is held'); }
+  if (debVersionToApplicationVersion(installed.version) !== DASHMATE_VERSION) {
+    if (options.mode === 'manual') { return { outcome: 'retry-installed', version: debVersionToApplicationVersion(installed.version) }; }
+    throw new Error('Installed dashmate changed; retry');
+  }
+  let newerOutsidePolicy;
+  try {
+    const state = readState(stateFile);
+    const now = Date.now();
+    if (options.mode === 'unattended' && state.nextAttempt > now) {
+      const nextAttempt = Math.min(now + 86400000, state.nextAttempt);
+      if (nextAttempt !== state.nextAttempt) { writeState(stateFile, { ...state, nextAttempt }); }
+      throw new Error(`Release source unavailable until ${new Date(nextAttempt).toISOString()}`);
+    }
+    const { parts, suites } = await dashSources(run, directory, installed.arch);
+    if (options.prerelease && suites.every((suite) => suite === 'stable')) { throw new Error('Configure the testing suite for prereleases.'); }
+    if (options.prerelease === DASHMATE_VERSION) { return { outcome: 'up-to-date' }; }
+    let refreshed = true;
+    try {
+      await run('/usr/bin/apt-get', ['update', '-o', 'Dir::Etc::sourcelist=/dev/null', '-o', `Dir::Etc::sourceparts=${parts}`,
+        '-o', 'APT::Get::List-Cleanup=0', '-o', 'APT::Update::Error-Mode=any'], { timeout: 120000 });
+    } catch {
+      refreshed = false;
+    }
+    const manualPolicy = options.approvedMajor === semver.major(DASHMATE_VERSION) ? 'minor' : 'major';
+    const candidate = await resolve({
+      installMethod: { method: 'deb' },
+      policy: options.policy ?? manualPolicy,
+      prerelease: options.prerelease,
+      suites,
+    });
+    newerOutsidePolicy = candidate.details?.newerOutsidePolicy;
+    const rebuild = candidate.reason === 'package-rebuild-available';
+    const eligibleApt = candidate.installableVersion && permitted(candidate.installableVersion, options, rebuild);
+    const fromApt = refreshed && eligibleApt;
+    let prepared;
+    let soaking;
+    let lastError;
+    let lastPreparationError;
+    if (options.prerelease && !fromApt) { throw new Error('Requested prerelease is unavailable in the configured apt suite.'); }
+    if (!options.prerelease && (!refreshed || options.mode === 'unattended')) {
+      const feed = await fetch(`${GITHUB}/releases.atom`, { cap: FEED_LIMIT });
+      const versions = releaseVersions(feed, DASHMATE_VERSION, (v) => permitted(v, options));
+      for (const version of versions) {
+        if (fromApt && !semver.gt(version, candidate.installableVersion)) { break; }
+        let preparing = false;
+        try {
+          const verified = await verifiedCandidate(version, null, installed.arch, directory, stateFile, verifier);
+          if (!refreshed || verified.age > APT_FRESHNESS) {
+            await fallbackGuard(run);
+            preparing = true;
+            prepared = await prepareCandidate(verified, options, directory, installed, preparation);
+            if (prepared.outcome !== 'soaking') { break; }
+            soaking ??= prepared;
+            prepared = undefined;
+          }
+        } catch (error) {
+          if (error.nextAttempt || error.verifierUnavailable || error.outcome === 'deferred') { throw error; }
+          if (preparing) { lastPreparationError = error; }
+          lastError = error;
+        }
+      }
+    }
+    if (!prepared && fromApt) {
+      const { installableVersion: version, packageVersion } = candidate;
+      const verified = await verifiedCandidate(version, packageVersion, installed.arch, directory, stateFile, verifier);
+      const aptRelease = { ...verified, fromApt: true, rebuild };
+      prepared = await prepareCandidate(aptRelease, options, directory, installed, preparation);
+    }
+    if (lastPreparationError && (!prepared || prepared.outcome === 'soaking')) { throw lastPreparationError; }
+    prepared ??= soaking;
+    if (!prepared) {
+      if (!refreshed && lastError) { throw lastError; }
+      if (candidate.installableVersion && !eligibleApt) {
+        throw Object.assign(new Error('The available release is outside the approved version policy.'), { outcome: 'outside-policy' });
+      }
+      if (!refreshed || candidate.state === 'unknown') { throw new Error(candidate.message || 'Dash apt source unavailable'); }
+      return { outcome: 'up-to-date', newerOutsidePolicy, message: lastError?.message };
+    }
+    const result = prepared.outcome ? prepared
+      : await installCandidate(prepared, options, installed, receipt, { run, transaction, fallbackGuard });
+    return { ...result, newerOutsidePolicy };
+  } catch (error) {
+    error.newerOutsidePolicy = newerOutsidePolicy;
+    if (error.nextAttempt && options.mode === 'unattended') {
+      const now = Date.now();
+      const nextAttempt = clampRetryAt(error.nextAttempt, now);
+      writeState(stateFile, { ...readState(stateFile), nextAttempt });
+    }
+    throw error;
+  }
+}
+
+export default async function installVerifiedPackage(options) {
+  if (process.getuid?.() !== 0 || !['unattended', 'manual'].includes(options.mode)) { throw new Error('Expected root package installer'); }
+  if (options.prerelease) {
+    if (options.mode !== 'manual') { throw new Error('Prereleases require manual approval.'); }
+    exactPrerelease(options.prerelease);
+  }
+  options.assertLock();
+  privateDirectory(DEB_STATE_DIR);
+  const parent = path.join(DEB_STATE_DIR, 'transaction');
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  privateDirectory(parent);
+  for (const dead of fs.readdirSync(parent)) { fs.rmSync(path.join(parent, dead), { recursive: true, force: true }); }
+  const directory = fs.mkdtempSync(path.join(parent, 'package-'));
+  try {
+    privateDirectory(directory);
+    return await runVerifiedTransaction(options, directory);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}

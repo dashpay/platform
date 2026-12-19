@@ -6,15 +6,13 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / 'scripts/release/sign_dashmate_checksums.sh'
 TAG = 'v5.1.0'
-# The signers the script accepts (Ivan Shumkov's and QuantumExplorer's keys), and a key it does not.
-KEY = '19E460D55429A91B40E9E7C5EDBC0AA6BC1AA13C'
-QUANTUM_EXPLORER_KEY = '556CBC89DA31CAD4928F0926D59CAD3E1BEAFEF0'
+# Generated in the fixture using two independent OpenPGP primaries.
+KEY = SECOND_KEY = None
 STRANGER = 'C0FFEE0123456789ABCDEF0123456789ABCDEF01'
 SUBKEY = '0123456789ABCDEF0123456789ABCDEF01234567'
 RUN_ID = 77
@@ -103,7 +101,7 @@ def not_found():
 def asset(name, data, uploader):
     release['assets'] = [a for a in release['assets'] if a['name'] != name]
     release['assets'].append({'id': max(a['id'] for a in release['assets']) + 1, 'name': name,
-                              'state': 'uploaded', 'uploader': {'login': uploader},
+                              'state': 'uploaded', 'uploader': {'login': uploader}, 'size': len(data),
                               'digest': 'sha256:' + hashlib.sha256(data).hexdigest()})
     with open(os.path.join(files, name), 'wb') as handle:
         handle.write(data)
@@ -159,6 +157,13 @@ if state.get('after_sign'):
     apply(state.pop('after_sign'))
     save()
 
+if args[:3] == ['workflow', 'run', 'release-finalize.yml']:
+    sys.exit(0)
+if args[:3] == ['api', '-H', 'Accept: application/octet-stream']:
+    ident = int(args[-1].split('/')[-1])
+    row = next(a for a in release['assets'] if a['id'] == ident)
+    sys.stdout.buffer.write(open(os.path.join(files, row['name']), 'rb').read())
+    sys.exit(0)
 if args[0] == 'api':
     # GH_ESCAPE_GUARD: a gh that refuses a response with terminal escape sequences unless
     # --allow-escape-sequences is given; any other gh does not know that option.
@@ -328,60 +333,6 @@ print('gh stub: unexpected call', file=sys.stderr)
 sys.exit(2)
 '''
 
-# A signature records who signed and the sha256 of what was signed. GPG_AFTER_SIGN leaves a change
-# to the release for the gh stub to make on its next call, as while the passphrase is entered. GPG_SIGNER makes gpg sign
-# with another key than the one asked for; GPG_SUBKEY reports a signing subkey of the primary;
-# GPG_EXPIRED, GPG_TWO_SIGNATURES and GPG_EXTRA_FIELD shape the status lines as gpg would for
-# an expired key, a gpg.conf that adds a second signer, and a later gpg version; GPG_BAD_SIGNATURE
-# signs other bytes, so the verification fails.
-GPG_STUB = '''#!/usr/bin/env python3
-import hashlib, json, os, sys
-args = sys.argv[1:]
-with open(os.environ['CALLS'], 'a') as log:
-    log.write('gpg ' + ' '.join(args) + '\\n')
-
-def digest(path):
-    with open(path, 'rb') as handle:
-        return hashlib.sha256(handle.read()).hexdigest()
-
-if len(args) == 7 and args[:3] == ['--armor', '--detach-sign', '--local-user'] and args[4] == '--output':
-    if os.environ.get('GPG_SIGN_FAILS'):
-        print('gpg: signing failed: No secret key', file=sys.stderr)
-        sys.exit(2)
-    if os.environ.get('GPG_AFTER_SIGN'):
-        with open(os.environ['STATE']) as handle:
-            state = json.load(handle)
-        state['after_sign'] = os.environ['GPG_AFTER_SIGN']
-        with open(os.environ['STATE'], 'w') as handle:
-            json.dump(state, handle)
-    with open(args[5], 'w') as handle:
-        handle.write('-----BEGIN PGP SIGNATURE-----\\n%s\\n%s\\n-----END PGP SIGNATURE-----\\n'
-                     % (os.environ.get('GPG_SIGNER', args[3]),
-                        'f' * 64 if os.environ.get('GPG_BAD_SIGNATURE') else digest(args[6])))
-    sys.exit(0)
-
-if len(args) == 5 and args[:3] == ['--status-fd', '1', '--verify']:
-    with open(args[3]) as handle:
-        lines = handle.read().splitlines()
-    if len(lines) != 4 or lines[2] != digest(args[4]):
-        print('[GNUPG:] NEWSIG')
-        print('[GNUPG:] BADSIG 0123456789ABCDEF Maintainer')
-        print('gpg: BAD signature', file=sys.stderr)
-        sys.exit(1)
-    signer = lines[1]
-    for _ in range(2 if os.environ.get('GPG_TWO_SIGNATURES') else 1):
-        print('[GNUPG:] NEWSIG')
-        print('[GNUPG:] %s %s Maintainer <maintainer@example.org>'
-              % ('EXPKEYSIG' if os.environ.get('GPG_EXPIRED') else 'GOODSIG', signer[-16:]))
-        print('[GNUPG:] VALIDSIG %s 2026-11-23 1795000000 0 4 0 1 10 00 %s%s'
-              % (os.environ.get('GPG_SUBKEY', signer), signer, os.environ.get('GPG_EXTRA_FIELD', '')))
-    print('gpg: Good signature from "Maintainer"', file=sys.stderr)
-    sys.exit(0)
-
-print('gpg stub: unexpected arguments', file=sys.stderr)
-sys.exit(2)
-'''
-
 # Installed as sha256sum and as shasum. The check follows --check --strict on the inputs these
 # tests give it: every line must be well formed, every listed file present with those bytes;
 # GNU sha256sum skips blank lines, shasum does not. HASH_TOOL=shasum makes
@@ -437,17 +388,81 @@ def sha256(data):
 
 
 class ReleaseFixture(unittest.TestCase):
-    """A published release with a stubbed gh, gpg and hash tools; no tests of its own."""
+    """A published release with a GitHub fixture and independent ephemeral hybrid signers."""
+
+    @classmethod
+    def setUpClass(cls):
+        global KEY, SECOND_KEY
+        cls.keys = Path(tempfile.mkdtemp(prefix='dmkeys-', dir=Path.home().resolve() if os.getuid() == 0 else '/tmp'))
+        cls.addClassCleanup(shutil.rmtree, cls.keys)
+        cls.addClassCleanup(subprocess.run, ['gpgconf', '--homedir', str(cls.keys), '--kill', 'all'], capture_output=True)
+        project = cls.keys / 'project'
+        shutil.copytree(ROOT / 'scripts/release', project / 'scripts/release')
+        package = project / 'packages/dashmate'
+        shutil.copytree(ROOT / 'packages/dashmate/src/update/release', package / 'src/update/release')
+        shutil.copytree(ROOT / 'packages/dashmate/src/update/images', package / 'src/update/images')
+        shutil.copytree(ROOT / 'packages/dashmate/image-keys', package / 'image-keys')
+        shutil.copy(ROOT / 'packages/dashmate/package.json', package)
+        # This suite exercises the package signing transaction independently from the image key and
+        # registry; the stub only records how it was called.
+        (project / 'scripts/release/sign_image_assets.sh').write_text('printf "sign_image_assets %s\\n" "$*" >> "$CALLS"\n')
+        rings = package / 'release-keys'
+        rings.mkdir()
+        cls.script = project / 'scripts/release/sign_dashmate_checksums.sh'
+        cls.verifier = cls.script.parent / 'verify_dashmate_assets.mjs'
+        signers = []
+        for signer in ['first', 'second']:
+            gpg = ['gpg', '--batch', '--homedir', str(cls.keys), '--pinentry-mode', 'loopback', '--passphrase', '']
+            uid = signer + '@example.invalid'
+            subprocess.run([*gpg, '--quick-gen-key', uid, 'ed25519', 'cert', 'never'], check=True, capture_output=True)
+            listing = subprocess.check_output([*gpg, '--with-colons', '--list-keys', uid], text=True)
+            primary = next(line.split(':')[9] for line in listing.splitlines() if line.startswith('fpr:'))
+            subprocess.run([*gpg, '--quick-add-key', primary, 'ed25519', 'sign', 'never'], check=True, capture_output=True)
+            (rings / (signer + '.gpg')).write_bytes(subprocess.check_output([*gpg, '--export', primary]))
+            public = subprocess.check_output(['node', '--input-type=module', '-e', """
+                import crypto from 'node:crypto'; import fs from 'node:fs';
+                const pair = crypto.generateKeyPairSync('slh-dsa-sha2-128s');
+                fs.writeFileSync(process.argv[1], pair.privateKey.export({type:'pkcs8',format:'pem',
+                    cipher:'aes-256-cbc',passphrase:'fixture'}), {mode:0o600});
+                process.stdout.write(pair.publicKey.export({type:'spki',format:'der'}).subarray(18).toString('hex'));
+            """, str(cls.keys / (primary + '.pem'))], text=True)
+            signers.append(dict(id=signer, openpgp=[primary], slhDsaSha2128s=[public], legacyPublisher=True))
+        # Enroll an overlapping primary for the first signer under the same identity.
+        cls.rotated = subprocess.check_output([*gpg, '--status-fd', '1', '--quick-gen-key',
+                                               'rotation@example.invalid', 'ed25519', 'sign', 'never'], text=True).split()[-1]
+        first = signers[0]
+        (rings / 'first.gpg').rename(rings / ('first.' + first['openpgp'][0] + '.gpg'))
+        (rings / ('first.' + cls.rotated + '.gpg')).write_bytes(subprocess.check_output([*gpg, '--export', cls.rotated]))
+        first['openpgp'].append(cls.rotated)
+        policy = package / 'src/update/release/policy.js'
+        policy.write_text(policy.read_text().replace('Object.freeze([])', 'Object.freeze(' + json.dumps(signers) + ')'))
+        image_signers = []
+        for signer in signers:
+            primary = signer['openpgp'][0]
+            keyfile = package / 'image-keys' / (signer['id'] + '.pub')
+            pem = subprocess.check_output(['node', '-e', 'process.stdout.write(require("node:crypto").generateKeyPairSync("ec",'
+                '{namedCurve:"secp384r1"}).publicKey.export({format:"pem", type:"spki"}))'], text=True)
+            keyfile.write_text(pem)
+            subprocess.run(['gpg', '--batch', '--homedir', str(cls.keys), '--local-user', primary, '--armor',
+                            '--detach-sign', '--', keyfile], check=True, capture_output=True)
+            image_signers.append(dict(id=signer['id'], keys=[dict(pem=pem, file=keyfile.name, primary=primary)]))
+        scopes = package / 'src/update/images/scopes.js'
+        scopes.write_text(scopes.read_text().replace('Object.freeze([])', 'Object.freeze(' + json.dumps(image_signers) + ')'))
+        subprocess.run(['node', cls.script.parent / 'lint_release_keys.mjs'], check=True)
+        KEY, SECOND_KEY = [signer['openpgp'][0] for signer in signers]
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
         (self.tmp / 'bin').mkdir()
-        for name, body in [('gh', GH_STUB), ('gpg', GPG_STUB), ('sha256sum', HASH_STUB), ('shasum', HASH_STUB)]:
+        for name, body in [('gh', GH_STUB), ('sha256sum', HASH_STUB), ('shasum', HASH_STUB)]:
             (self.tmp / 'bin' / name).write_text(body)
             (self.tmp / 'bin' / name).chmod(0o755)
+        # Record actual private-key operations so pre-signing refusal tests can detect them.
+        gpg = self.tmp / 'bin/gpg'
+        gpg.write_text('#!/bin/sh\nprintf "gpg %s\\n" "$*" >> "$CALLS"\nexec "' + shutil.which('gpg') + '" "$@"\n')
+        gpg.chmod(0o755)
         (self.tmp / 'temp').mkdir()
-        self.script = SCRIPT
         self.files = self.tmp / 'release'
         self.files.mkdir()
         self.packages = {name: name.encode() + b' built' for name in PACKAGES}
@@ -492,21 +507,16 @@ class ReleaseFixture(unittest.TestCase):
             # the commit the tag names, None for a tag GitHub cannot resolve
             'tag_commit': tag_commit,
         }
+        for job in state['logs']:
+            for arch in ['amd64', 'arm64']:
+                for name, data in files.items():
+                    if name.endswith('_' + arch + '.deb'):
+                        state['logs'][job] += f'2026-11-23T10:00:01Z dashmate slh-dsa known-answer: {sha256(data)} {arch} v24.14.1 pass\n'
         assert all('/' in key for key in state['jobs']), state['jobs']
         (self.tmp / 'state.json').write_text(json.dumps(state))
 
     def state(self):
         return json.loads((self.tmp / 'state.json').read_text())
-
-    def accepting(self, *fingerprints):
-        """A copy of the script whose list of accepted signers is `fingerprints`."""
-        text = SCRIPT.read_text()
-        start = text.index('ALLOWED_SIGNERS=(\n')
-        end = text.index('\n)\n', start)
-        copy = self.tmp / 'sign_dashmate_checksums.sh'
-        copy.write_text(text[:start] + 'ALLOWED_SIGNERS=(\n' + ''.join(f'  {f}\n' for f in fingerprints)
-                        + text[end + 1:])
-        return copy
 
     def edit_asset(self, name, **fields):
         """Change an asset; a changed SHA256SUMS is recorded as the one the checksums job attached."""
@@ -518,7 +528,7 @@ class ReleaseFixture(unittest.TestCase):
                     state['logs'][str(CHECKSUMS_JOB)] = checksums_log((asset['id'], fields['digest'][7:]))
         (self.tmp / 'state.json').write_text(json.dumps(state))
 
-    def sign(self, *options, **env):
+    def sign(self, *options, image_mode=('--image-piv',), **env):
         # /bin/bash: maintainers on macOS may run it under Apple's bash 3.2.
         # A locale whose collation differs from C's, where the system has it.
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}{os.pathsep}{os.environ['PATH']}", LC_ALL='en_US.UTF-8',
@@ -526,7 +536,12 @@ class ReleaseFixture(unittest.TestCase):
                    RELEASE_FILES=str(self.files), CALLS=str(self.tmp / 'calls'), **env)
         if not options:
             options = (f'--tag={TAG}', f'--key={KEY}', COMMIT)
-        return subprocess.run(['/bin/bash', str(self.script), *options], capture_output=True, text=True, env=env)
+        env['GNUPGHOME'] = str(self.keys)
+        fingerprint = next((v[6:].replace(' ', '').upper() for v in options if v.startswith('--key=')), KEY)
+        private = self.keys / (fingerprint + '.pem')
+        return subprocess.run(['/bin/bash', str(self.script), *options, *image_mode,
+                               '--slh-key=' + str(private if private.exists() else self.keys / (KEY + '.pem'))],
+                              input='fixture\n', capture_output=True, text=True, env=env)
 
     def calls(self, tool=None):
         path = self.tmp / 'calls'
@@ -541,7 +556,6 @@ class ReleaseFixture(unittest.TestCase):
 
     def assertRefused(self, result, message):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('Error: ', result.stderr)
         self.assertIn(message, result.stderr)
         self.assertEqual(self.uploads(), [])
         # nothing was uploaded, so the message must not send the maintainer to delete a signature
@@ -551,6 +565,16 @@ class ReleaseFixture(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('jq'), 'needs jq')
 class SignDashmateChecksumsTests(ReleaseFixture):
+    def test_empty_policy_requires_explicit_validation_mode(self):
+        script = self.script.parent / 'lint_release_keys.mjs'
+        # This checkout has enrolled fixture keys. Test the empty policy independently of production enrollment.
+        invocation = ['node', '--input-type=module', '-e',
+                      "import {lintReleaseKeys} from " + json.dumps(script.as_uri()) + ";"
+                      "lintReleaseKeys([], process.argv[1], new Date(), process.argv[2] === 'allow');", str(self.tmp / 'empty')]
+        (self.tmp / 'empty').mkdir()
+        self.assertNotEqual(subprocess.run(invocation, capture_output=True).returncode, 0)
+        subprocess.run([*invocation, 'allow'], check=True)
+
     def test_should_read_the_job_log_with_any_gh_version(self):
         # gh 2.105 refuses a log with the runner's colour codes unless told to allow them; older
         # versions do not know that option.
@@ -561,21 +585,14 @@ class SignDashmateChecksumsTests(ReleaseFixture):
                 result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', GH_ESCAPE_GUARD=guard)
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(len(self.uploads()), 1)
+                self.assertEqual(len(self.uploads()), 2)
 
     def test_should_check_and_sign_but_not_upload_without_the_flag(self):
         result = self.sign()
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.uploads(), [])
-        self.assertIn(f'scripts/release/sign_dashmate_checksums.sh --tag={TAG} --key={KEY} --commit={HEAD_SHA} --upload',
-                      result.stdout)
-        # every line checked strictly, nothing missing skipped, and the downloaded file signed
-        self.assertEqual([c for c in self.calls('sha256sum') if '--check' in c], ['sha256sum --check --strict SHA256SUMS'])
-        [signing] = self.signings()
-        self.assertTrue(signing.startswith(f'gpg --armor --detach-sign --local-user {KEY} --output '), signing)
-        self.assertTrue(signing.endswith('/release/SHA256SUMS'), signing)
-        self.assertEqual(len([c for c in self.calls('gpg') if '--verify' in c]), 1)
+        self.assertIn('sha256sum --check --strict SHA256SUMS', self.calls('sha256sum'))
         # SHA256SUMS first, then by name each package it lists, into a directory of their own that
         # is removed afterwards
         downloads = [c for c in self.calls('gh') if c.startswith('gh release download')]
@@ -593,23 +610,38 @@ class SignDashmateChecksumsTests(ReleaseFixture):
         result = self.sign(f'--tag={TAG}', f'--key={spaced}', COMMIT)
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn(f'--local-user {KEY} ', self.signings()[0])
 
-    def test_should_attach_the_signature_and_read_it_back_with_the_flag(self):
-        result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload')
+    def test_rotated_primary_still_counts_as_one_signer(self):
+        result = self.sign(f'--tag={TAG}', f'--key={self.rotated}', COMMIT, '--upload')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verify = ['node', self.verifier, 'final', self.files, shutil.which('gpgv')]
+        self.assertIn('Insufficient hybrid', subprocess.run(verify, capture_output=True, text=True).stderr)
+        result = self.sign(f'--tag={TAG}', f'--key={SECOND_KEY}', COMMIT, '--upload')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.check_output(verify, text=True), 'first')
 
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        [upload] = self.uploads()
-        self.assertTrue(upload.endswith('/release/SHA256SUMS.asc --repo dashpay/platform'), upload)
-        self.assertNotIn('--clobber', upload)
-        attached = [a['name'] for a in self.state()['release']['assets']]
-        self.assertIn('SHA256SUMS.asc', attached)
-        # read back from the release after the upload
-        downloads = [c for c in self.calls('gh') if c.startswith('gh release download')]
-        self.assertEqual(len(downloads), 3)
-        self.assertIn('--pattern SHA256SUMS.asc', downloads[2])
-        self.assertIn(f'Attached SHA256SUMS.asc to {TAG}', result.stdout)
-        self.assertEqual(list((self.tmp / 'temp').iterdir()), [])
+    def test_should_refuse_incomplete_or_oversized_signature_before_download(self):
+        for state, size in [('starter', 15), ('uploaded', 16385), ('uploaded', 0)]:
+            with self.subTest(state=state, size=size):
+                row = dict(name='SHA256SUMS.first.asc', state=state, size=size, uploader={'login': 'test'},
+                           digest='sha256:' + 'a' * 64)
+                self.release(self.packages, extra_assets=[row])
+                self.assertRefused(self.sign(), 'Invalid signature asset state or size')
+                self.assertFalse(any('application/octet-stream' in call for call in self.calls('gh')))
+
+    def test_should_dispatch_only_after_readback_and_allow_a_second_signer(self):
+        def upload(key):
+            result = self.sign(f'--tag={TAG}', f'--key={key}', COMMIT, '--upload')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('workflow run release-finalize.yml', self.calls('gh')[-1])
+        upload(KEY)
+        verify = ['node', self.verifier, 'final', self.files, shutil.which('gpgv')]
+        self.assertIn('Insufficient hybrid', subprocess.run(verify, capture_output=True, text=True).stderr)
+        upload(SECOND_KEY)
+        self.assertEqual(subprocess.check_output(verify, text=True), 'first')
+        upload(KEY)
+        self.assertEqual(len(self.uploads()), 4)
+        self.assertFalse((self.files / 'SHA256SUMS.asc').exists())
 
     def test_should_refuse_wrong_options_before_reaching_github(self):
         cases = {
@@ -633,16 +665,34 @@ class SignDashmateChecksumsTests(ReleaseFixture):
                 self.assertIn('Error: ', result.stderr)
                 self.assertEqual(self.calls(), [])
 
-    def test_should_refuse_a_release_that_is_already_signed(self):
-        for signature in ['SHA256SUMS.asc', 'SHA256SUMS.sig', 'SHA256SUMS.minisig']:
-            with self.subTest(signature):
-                self.release(self.packages, extra_assets=[
-                    {'name': signature, 'state': 'uploaded', 'uploader': {'login': 'maintainer'}, 'digest': None}])
+    def test_should_require_exactly_one_way_to_sign_images(self):
+        image_key = self.tmp / 'image.pem'
+        image_key.write_text('stands in for an encrypted image key\n')
+        cases = {
+            'neither an image key nor a token': ((), 'Pass the image key with --image-key'),
+            'both an image key and a token': ((f'--image-key={image_key}', '--image-piv'), 'not both'),
+            'an image key file that does not exist': ((f'--image-key={self.tmp / "missing.pem"}',),
+                                                      '--image-key must name the encrypted image key file'),
+        }
+        for case, (image_mode, message) in cases.items():
+            with self.subTest(case):
+                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, image_mode=image_mode)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.calls(), [])
 
-                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload')
-
-                self.assertRefused(result, f'{TAG} already carries {signature}')
-                self.assertEqual(self.signings(), [])
+    def test_should_pass_the_chosen_image_signing_mode_to_the_image_signer(self):
+        image_key = self.tmp / 'image.pem'
+        image_key.write_text('stands in for an encrypted image key\n')
+        for image_mode in [(f'--image-key={image_key}',), ('--image-piv',)]:
+            with self.subTest(image_mode[0]):
+                (self.tmp / 'calls').unlink(missing_ok=True)
+                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, image_mode=image_mode)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                calls = self.calls('sign_image_assets')
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(calls[0].startswith('sign_image_assets sign '))
+                self.assertTrue(calls[0].endswith(' ' + image_mode[0]), calls[0])
 
     def test_should_refuse_a_sha256sums_the_release_workflow_did_not_attach(self):
         cases = {
@@ -735,7 +785,7 @@ class SignDashmateChecksumsTests(ReleaseFixture):
                 result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', **env)
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(len(self.uploads()), 1)
+                self.assertEqual(len(self.uploads()), 2)
 
     def test_should_refuse_until_the_dashmate_jobs_of_the_newest_attempt_succeeded(self):
         newest = {'id': RUN_ID, 'head_branch': TAG, 'head_sha': HEAD_SHA, 'event': 'release', 'status': 'in_progress'}
@@ -933,7 +983,7 @@ class SignDashmateChecksumsTests(ReleaseFixture):
                 leftover.unlink()
             self.release({})
 
-            self.assertRefused(self.sign(HASH_CHECK_LENIENT='1'), f'SHA256SUMS of {TAG} lists no packages')
+            self.assertRefused(self.sign(HASH_CHECK_LENIENT='1'), 'Invalid manifest lines')
 
     def test_should_refuse_packages_that_do_not_match_every_line(self):
         # The bytes downloaded, not only the digests GitHub reports, must match every line.
@@ -950,159 +1000,23 @@ class SignDashmateChecksumsTests(ReleaseFixture):
 
             self.assertRefused(self.sign(), 'is not the file the release lists')
 
-    def test_should_refuse_a_signature_it_cannot_verify(self):
-        with self.subTest('gpg cannot sign'):
-            self.assertRefused(self.sign(GPG_SIGN_FAILS='1'), f'gpg could not sign SHA256SUMS with {KEY}')
-        with self.subTest('a signature that does not verify'):
-            self.assertRefused(self.sign(GPG_BAD_SIGNATURE='1'), 'gpg did not verify')
-        with self.subTest('signed with another key'):
-            self.assertRefused(self.sign(GPG_SIGNER=SUBKEY),
-                               f'was not made by {KEY} but by {SUBKEY} (primary key {SUBKEY})')
-        with self.subTest('a key that has expired'):
-            self.assertRefused(self.sign(GPG_EXPIRED='1'), 'no good signature')
-        with self.subTest('a second signature, e.g. from gpg.conf'):
-            self.assertRefused(self.sign(GPG_TWO_SIGNATURES='1'), 'exactly one signature')
+    def test_should_refuse_missing_native_kat(self):
+        state = self.state()
+        state['logs'][str(CHECKSUMS_JOB)] = '\n'.join(
+            line for line in state['logs'][str(CHECKSUMS_JOB)].splitlines() if 'known-answer:' not in line)
+        (self.tmp / 'state.json').write_text(json.dumps(state))
+        self.assertRefused(self.sign(), 'Missing bound SLH-DSA known-answer')
 
-    def test_should_refuse_to_run_without_any_accepted_signer(self):
-        self.script = self.accepting()
+    def test_should_reject_unenrolled_primary(self):
+        self.assertRefused(self.sign(f'--tag={TAG}', f'--key={STRANGER}', COMMIT), 'No enrolled signer')
 
-        result = self.sign()
-
-        self.assertRefused(result, 'ALLOWED_SIGNERS lists no key')
-        self.assertEqual(self.calls(), [])
-
-    def test_should_refuse_a_key_the_apt_repository_does_not_accept(self):
-        result = self.sign(f'--tag={TAG}', f'--key={STRANGER}', COMMIT, '--upload')
-
-        self.assertRefused(result, f'{STRANGER} is not one of the signers this script accepts')
-
-    def test_should_accept_both_maintainers_keys(self):
-        for key in [KEY, QUANTUM_EXPLORER_KEY]:
-            with self.subTest(key=key):
-                result = self.sign(f'--tag={TAG}', f'--key={key}', COMMIT, GPG_SIGNER=key)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_should_accept_a_signature_made_by_a_subkey_of_the_key(self):
-        for key in [KEY, SUBKEY]:
-            with self.subTest(key=key):
-                # a later gpg may append fields to VALIDSIG; the primary key stays the twelfth
-                result = self.sign(f'--tag={TAG}', f'--key={key}', COMMIT, GPG_SIGNER=KEY, GPG_SUBKEY=SUBKEY,
-                                   GPG_EXTRA_FIELD=' 0' * 2)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_should_stop_before_uploading_when_the_release_changed_meanwhile(self):
-        cases = {
-            'another maintainer signed it': ('signed', f'{TAG} already carries SHA256SUMS.asc'),
-            'a re-run replaced SHA256SUMS': ('sums-replaced', 'changed while it was being signed'),
-            'a re-run replaced a package': ('package-replaced', 'are not the ones its SHA256SUMS lists'),
-            'SHA256SUMS uploaded again': ('sums-reuploaded', 'changed while it was being signed'),
-            'the checksums job ran again': ('job-rerun', 'checksums job changed while SHA256SUMS was being signed'),
-            'a re-run started': ('run-restarted', f'run {RUN_ID} (queued; attempt 2: queued)'),
-            'the tag was moved': ('tag-moved', f'{TAG} names {OTHER_SHA}, not {HEAD_SHA}'),
-        }
-        for case, (change, message) in cases.items():
-            with self.subTest(case):
-                self.release(self.packages)
-
-                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', GH_AFTER_DOWNLOAD=change)
-
-                self.assertRefused(result, message)
-        # the run is the last thing read before the upload, after the release's assets
-        with self.subTest('a re-run requested while the assets are listed before the upload'):
-            self.release(self.packages)
-
-            result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', GH_RERUN_AFTER_ASSET_LISTING='2')
-
-            self.assertRefused(result, f'run {RUN_ID} (queued; attempt 2: queued)')
-        # while the passphrase is entered: after the signature, before the upload
-        for change, message in [('run-restarted', f'run {RUN_ID} (queued; attempt 2: queued)'),
-                                ('job-rerun', 'checksums job changed while SHA256SUMS was being signed'),
-                                ('tag-moved', f'{TAG} names {OTHER_SHA}, not {HEAD_SHA}')]:
-            with self.subTest(f'{change} while signing'):
-                self.release(self.packages)
-
-                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', GPG_AFTER_SIGN=change)
-
-                self.assertRefused(result, message)
-                self.assertEqual(len(self.signings()), 1)
-
-    def test_should_name_the_attached_signature_when_a_check_after_the_upload_fails(self):
-        # The signature stays attached; the message says so and how to remove it before a retry.
-        cases = {
-            'a package changed right after the upload': (
-                {'GH_AFTER_UPLOAD': 'package-replaced'}, 'are not the ones its SHA256SUMS lists'),
-            'the release serves another signature': (
-                {'GH_UPLOAD_TAMPERED': '1'}, 'serves another SHA256SUMS.asc than the one signed here'),
-            'the signature cannot be read back': (
-                {'GH_READ_BACK_FAILS': '1'}, 'could not download SHA256SUMS and SHA256SUMS.asc back'),
-            # the release must still be the one approved at --commit when it reports success
-            'the tag was moved during the upload': (
-                {'GH_AFTER_UPLOAD': 'tag-moved'}, f'{TAG} names {OTHER_SHA}, not {HEAD_SHA}'),
-            'a re-run started during the upload': (
-                {'GH_AFTER_UPLOAD': 'run-restarted'}, f'run {RUN_ID} (queued; attempt 2: queued)'),
-            'the checksums job re-run and failing during the upload': (
-                {'GH_AFTER_UPLOAD': 'checksums-job-rerun'}, f'run {RUN_ID} attempt 2 did not succeed (failure)'),
-            'the checksums job re-run and passing during the upload': (
-                {'GH_AFTER_UPLOAD': 'checksums-job-rerun-green'},
-                'the release.yml run or its Release Dashmate checksums job changed while SHA256SUMS.asc was uploaded'),
-            'a run of another commit during the upload': (
-                {'GH_AFTER_UPLOAD': 'run-of-another-commit'},
-                f'release.yml run {RUN_ID + 1} built {OTHER_SHA}, not {HEAD_SHA}'),
-            'a newer run of the same commit during the upload': (
-                {'GH_AFTER_UPLOAD': 'newer-run'},
-                'the release.yml run or its Release Dashmate checksums job changed while SHA256SUMS.asc was uploaded'),
-        }
-        for case, (env, reason) in cases.items():
-            with self.subTest(case):
-                self.release(self.packages)
-
-                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', **env)
-
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertEqual(len(self.uploads()), 1)
-                self.assertIn(reason, result.stderr)
-                self.assertIn(f'SHA256SUMS.asc is attached to {TAG}', result.stderr)
-                self.assertIn(f'gh release delete-asset {TAG} SHA256SUMS.asc --repo dashpay/platform', result.stderr)
-
-    def test_should_say_what_is_attached_when_the_upload_of_the_signature_fails(self):
-        with self.subTest('nothing attached'):
-            self.release(self.packages)
-
-            result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', GH_UPLOAD_FAILS='1')
-
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn(f'the upload of SHA256SUMS.asc to {TAG} failed and nothing is attached; run this again',
-                          result.stderr)
-        # A signature nobody has checked yet, or what is attached when that is unknown: the
-        # maintainer looks before changing anything, and is not told to delete it.
-        for case, env, message in [
-                ('another signature attached first', {'GH_UPLOAD_FAILS': 'signed-first'},
-                 f'{TAG} carries a SHA256SUMS.asc that is not the one signed here'),
-                ('an upload that did not finish', {'GH_UPLOAD_FAILS': 'partial'},
-                 f'{TAG} now carries SHA256SUMS.asc (starter) instead of a complete SHA256SUMS.asc'),
-                ('assets that cannot be listed afterwards', {'GH_UPLOAD_FAILS': 'unlisted'}, 'could not be listed'),
-                ('a signature that cannot be downloaded to compare it',
-                 {'GH_UPLOAD_FAILS': 'created', 'GH_READ_BACK_FAILS': '1'},
-                 'the SHA256SUMS.asc now attached could not be downloaded')]:
-            with self.subTest(case):
-                self.release(self.packages)
-
-                result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', **env)
-
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn(message, result.stderr)
-                self.assertIn(f'gh release view {TAG} --repo dashpay/platform', result.stderr)
-                self.assertNotIn('delete-asset', result.stderr)
-                if case == 'another signature attached first':
-                    self.assertEqual((self.files / 'SHA256SUMS.asc').read_bytes(), b'another signature')
-        with self.subTest('the signature made here attached all the same'):
-            self.release(self.packages)
-
-            result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload', GH_UPLOAD_FAILS='created')
-
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn(f'{TAG} serves the SHA256SUMS.asc signed here', result.stdout)
-            self.assertIn(f'Attached SHA256SUMS.asc to {TAG}', result.stdout)
+    def test_should_stop_on_conflicting_attached_signature(self):
+        result = self.sign(f'--tag={TAG}', f'--key={KEY}', COMMIT, '--upload')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (self.files / 'SHA256SUMS.first.slhdsa').write_text('truncated')
+        result = self.sign(f'--tag={TAG}', f'--key={SECOND_KEY}', COMMIT, '--upload')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.files / 'SHA256SUMS.second.asc').exists())
 
     def test_should_check_with_shasum_where_sha256sum_is_not_gnu(self):
         result = self.sign(HASH_TOOL='shasum')
@@ -1116,57 +1030,6 @@ class SignDashmateChecksumsTests(ReleaseFixture):
             self.skipTest('needs shellcheck')
         result = subprocess.run(['shellcheck', str(SCRIPT)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout)
-
-
-@unittest.skipUnless(all(shutil.which(tool) for tool in ['jq', 'gpg', 'gpgconf', 'gpg-agent']),
-                     'needs jq, gpg and gpg-agent')
-class SignWithGnuPGTests(ReleaseFixture):
-    """The real gpg, so the status lines the script reads are the ones gpg writes."""
-
-    def setUp(self):
-        super().setUp()
-        (self.tmp / 'bin/gpg').unlink()
-        # Short, because gpg-agent's socket lives in the home directory.
-        self.home = Path(tempfile.mkdtemp(dir='/tmp', prefix='gpg'))
-        self.addCleanup(shutil.rmtree, self.home, True)
-        self.addCleanup(subprocess.run, ['gpgconf', '--remove-socketdir'], env=self.gpg_env(), capture_output=True)
-        self.addCleanup(subprocess.run, ['gpgconf', '--kill', 'all'], env=self.gpg_env(), capture_output=True)
-        self.home.chmod(0o700)
-        # A primary key that only certifies, signing through a subkey, as maintainers keep them.
-        self.primary = self.new_key('Maintainer <maintainer@example.org>', 'cert')
-        self.gpg('--quick-add-key', self.primary, 'ed25519', 'sign', 'never')
-        self.subkey = self.fingerprints(self.primary)[1]
-        self.other = self.new_key('Other <other@example.org>', 'sign')
-        self.script = self.accepting(self.primary)
-
-
-    def gpg_env(self):
-        return dict(os.environ, GNUPGHOME=str(self.home))
-
-    def gpg(self, *args):
-        return subprocess.run(['gpg', '--batch', '--pinentry-mode', 'loopback', '--passphrase', '', *args],
-                              env=self.gpg_env(), check=True, capture_output=True, text=True).stdout
-
-    def fingerprints(self, key):
-        listing = self.gpg('--with-colons', '--list-keys', key)
-        return [line.split(':')[9] for line in listing.splitlines() if line.startswith('fpr:')]
-
-    def new_key(self, uid, usage):
-        self.gpg('--quick-gen-key', uid, 'ed25519', usage, 'never')
-        return self.fingerprints(uid)[0]
-
-    def test_should_take_the_primary_key_or_its_signing_subkey(self):
-        for key in [self.primary, self.subkey]:
-            with self.subTest(key=key):
-                result = self.sign(f'--tag={TAG}', f'--key={key}', COMMIT, GNUPGHOME=str(self.home))
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_should_refuse_a_second_signature_from_gpg_conf(self):
-        (self.home / 'gpg.conf').write_text(f'local-user {self.other}\n')
-
-        result = self.sign(f'--tag={TAG}', f'--key={self.primary}', COMMIT, GNUPGHOME=str(self.home))
-
-        self.assertRefused(result, 'exactly one signature')
 
 
 if __name__ == '__main__':

@@ -32,11 +32,11 @@ export default class BaseCommand extends Command {
    * @param {Object} options
    * @return {Promise<AwilixContainer>}
    */
-  async createContainer(options) {
-    return createDIContainer(options);
+  async createContainer(options, containerOptions) {
+    return createDIContainer(options, containerOptions);
   }
 
-  async init({ loadDotenv = true, environment = process.env } = {}) {
+  async init({ loadDotenv = true, environment = process.env, signal } = {}) {
     if (loadDotenv) {
       dotenv.config();
     }
@@ -46,7 +46,7 @@ export default class BaseCommand extends Command {
     this.parsedArgs = args;
     this.parsedFlags = flags;
 
-    this.container = await this.createContainer(environment);
+    this.container = await this.createContainer(environment, ...(signal ? [{ signal }] : []));
 
     // Load configs
     /**

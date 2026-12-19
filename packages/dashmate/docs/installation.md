@@ -59,6 +59,8 @@ The two files these commands write are, byte for byte, the ones the dashmate pac
 
 Instead of adding the repository first, you can download the dashmate package from the [GitHub releases page](https://github.com/dashpay/platform/releases/latest) and verify it with the release's `SHA256SUMS`. Installing it also adds Dash's apt repository, so later releases arrive through apt as above.
 
+Before downloading, obtain a binary OpenPGP keyring containing only the release primary keys whose fingerprints you independently trust. Set `DASHMATE_RELEASE_KEYRING` to its absolute path. Both examples verify the detached compatibility signature before checking the package hash. This first-install procedure checks one OpenPGP approval. Subsequent Dashmate-driven upgrades check two hybrid approvals using the keys shipped in the installed package.
+
 The block below downloads the newest final release: it reads `releases/latest`, which leaves prereleases out.
 For a prerelease, use the [prerelease download](#downloading-a-prerelease-package) below, or the [`testing` suite](#prereleases).
 
@@ -73,6 +75,8 @@ DASHMATE_DEB_DIR="$(mktemp -d)"
 if [ -n "$DASHMATE_DEB_URL" ] && [ -n "$DASHMATE_DEB_DIR" ] && [ -d "$DASHMATE_DEB_DIR" ] \
   && curl -fL -o "$DASHMATE_DEB_DIR/$(basename "$DASHMATE_DEB_URL")" "$DASHMATE_DEB_URL" \
   && curl -fL -o "$DASHMATE_DEB_DIR/SHA256SUMS" "$(dirname "$DASHMATE_DEB_URL")/SHA256SUMS" \
+  && curl -fL -o "$DASHMATE_DEB_DIR/SHA256SUMS.asc" "$(dirname "$DASHMATE_DEB_URL")/SHA256SUMS.asc" \
+  && gpgv --keyring "${DASHMATE_RELEASE_KEYRING:?Set an absolute trusted keyring path}" "$DASHMATE_DEB_DIR/SHA256SUMS.asc" "$DASHMATE_DEB_DIR/SHA256SUMS" \
   && (cd "$DASHMATE_DEB_DIR" && awk -v f="$(basename "$DASHMATE_DEB_URL")" '$2 == f' SHA256SUMS | sha256sum -c -); then
   DASHMATE_DEB="$DASHMATE_DEB_DIR/$(basename "$DASHMATE_DEB_URL")"
   echo "Downloaded $DASHMATE_DEB"
@@ -93,6 +97,8 @@ DASHMATE_DEB_DIR="$(mktemp -d)"
 if [ -n "$DASHMATE_DEB_DIR" ] && [ -d "$DASHMATE_DEB_DIR" ] \
   && curl -fL -o "$DASHMATE_DEB_DIR/$(basename "$DASHMATE_DEB_URL")" "$DASHMATE_DEB_URL" \
   && curl -fL -o "$DASHMATE_DEB_DIR/SHA256SUMS" "$(dirname "$DASHMATE_DEB_URL")/SHA256SUMS" \
+  && curl -fL -o "$DASHMATE_DEB_DIR/SHA256SUMS.asc" "$(dirname "$DASHMATE_DEB_URL")/SHA256SUMS.asc" \
+  && gpgv --keyring "${DASHMATE_RELEASE_KEYRING:?Set an absolute trusted keyring path}" "$DASHMATE_DEB_DIR/SHA256SUMS.asc" "$DASHMATE_DEB_DIR/SHA256SUMS" \
   && (cd "$DASHMATE_DEB_DIR" && awk -v f="$(basename "$DASHMATE_DEB_URL")" '$2 == f' SHA256SUMS | sha256sum -c -); then
   DASHMATE_DEB="$DASHMATE_DEB_DIR/$(basename "$DASHMATE_DEB_URL")"
   echo "Downloaded $DASHMATE_DEB"

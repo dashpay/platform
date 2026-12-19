@@ -1,3 +1,4 @@
+import { AUTO_UPDATE_MODES } from '../update/autoUpdatePolicy.js';
 import { NETWORKS } from '../constants.js';
 
 export default {
@@ -7,6 +8,7 @@ export default {
     docker: {
       type: 'object',
       properties: {
+        allowUnverified: { type: 'boolean' },
         image: {
           type: 'string',
           minLength: 1,
@@ -53,6 +55,7 @@ export default {
     dockerWithBuild: {
       type: 'object',
       properties: {
+        allowUnverified: { type: 'boolean' },
         image: {
           // null means "use the image line this dashmate build ships"; an
           // explicit string is an operator override. See config/derivedDefaults.js
@@ -228,6 +231,7 @@ export default {
         docker: {
           type: 'object',
           properties: {
+            allowUnverified: { type: 'boolean' },
             image: {
               type: 'string',
               minLength: 1,
@@ -942,6 +946,7 @@ export default {
                 docker: {
                   type: 'object',
                   properties: {
+                    allowUnverified: { type: 'boolean' },
                     image: {
                       type: ['string', 'null'],
                       minLength: 1,
@@ -1401,6 +1406,14 @@ export default {
     dashmate: {
       type: 'object',
       properties: {
+        autoUpdate: {
+          type: 'object',
+          properties: {
+            mode: { type: 'string', enum: AUTO_UPDATE_MODES, default: 'off' },
+          },
+          required: ['mode'],
+          additionalProperties: false,
+        },
         helper: {
           type: 'object',
           properties: {
@@ -1432,7 +1445,7 @@ export default {
           additionalProperties: false,
         },
       },
-      required: ['helper'],
+      required: ['helper', 'autoUpdate'],
       additionalProperties: false,
     },
     externalIp: {

@@ -1,0 +1,11 @@
+[Unit]
+Description=Dashmate automatic update timer for %i
+
+[Timer]
+OnCalendar=00/6:00:00
+RandomizedDelaySec=6h
+FixedRandomDelay=true
+Persistent=true
+
+[Install]
+WantedBy=timers.target

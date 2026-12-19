@@ -1,5 +1,8 @@
 import { promises as fsPromises } from 'fs';
 import semver from 'semver';
+import {
+  pinnedImage, samePinnedImage, runningImageId, recordedImageId, installedHelperRef, platformImageId,
+} from './pinnedImage.js';
 
 import getConfigFormatVersion from '../config/configFile/getConfigFormatVersion.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, DASHMATE_VERSION } from '../constants.js';
@@ -146,6 +149,8 @@ export function readHelperImageVersion(image) {
 
   // A string with no tag at all is not an image tagged with a version, even
   // when it reads like one.
+  const pin = pinnedImage(image);
+  if (pin) { return pin.tag && semver.valid(pin.tag); }
   const colon = image.lastIndexOf(':');
 
   if (colon === -1) {
@@ -181,7 +186,15 @@ function isOpaqueImageRef(image) {
 async function classifyRunningHelper(container, { expectedHelperImage, docker, getExpectedImageId }) {
   const rawImage = isNonEmptyString(container?.Image) ? container.Image : null;
 
-  if (rawImage !== null && !isOpaqueImageRef(rawImage)) {
+  const runningPin = pinnedImage(rawImage);
+  if (runningPin?.tag && !pinnedImage(expectedHelperImage) && readHelperImageVersion(rawImage)
+    && expectedHelperImage.startsWith(`${runningPin.repository}:`) && rawImage.split('@')[0] !== expectedHelperImage) {
+    return { kind: 'mismatch', runningImage: rawImage };
+  }
+  if (runningPin && pinnedImage(expectedHelperImage) && !samePinnedImage(rawImage, expectedHelperImage)) {
+    return { kind: 'mismatch', runningImage: rawImage };
+  }
+  if (rawImage !== null && !isOpaqueImageRef(rawImage) && !pinnedImage(expectedHelperImage)) {
     if (rawImage === expectedHelperImage) {
       return { kind: 'match', runningImage: rawImage };
     }
@@ -214,12 +227,12 @@ async function classifyRunningHelper(container, { expectedHelperImage, docker, g
 
   const expectedId = await getExpectedImageId();
   if (isNonEmptyString(inspected?.Image) && isNonEmptyString(expectedId)) {
-    if (inspected.Image === expectedId) {
+    if (runningImageId(inspected, expectedId) === expectedId) {
       return { kind: 'match', runningImage: expectedHelperImage };
     }
     const mismatchImage = configuredImage !== null
       && configuredImage !== expectedHelperImage
-      && !isOpaqueImageRef(configuredImage)
+      && (!isOpaqueImageRef(configuredImage) || readHelperImageVersion(configuredImage))
       ? configuredImage
       : (rawImage ?? inspected.Image);
     return { kind: 'mismatch', runningImage: mismatchImage };
@@ -227,7 +240,7 @@ async function classifyRunningHelper(container, { expectedHelperImage, docker, g
 
   if (configuredImage !== null
     && configuredImage !== expectedHelperImage
-    && !isOpaqueImageRef(configuredImage)) {
+    && (!isOpaqueImageRef(configuredImage) || readHelperImageVersion(configuredImage))) {
     return { kind: 'mismatch', runningImage: configuredImage };
   }
 
@@ -429,7 +442,10 @@ export async function probeHelperRestarted(config, options) {
     const {
       dockerCompose,
       docker,
-      expectedHelperImage = DASHMATE_HELPER_DOCKER_IMAGE,
+      expectedHelperImage = installedHelperRef(
+        dockerCompose?.imageState?.(config)?.pins?.dashmate_helper,
+        DASHMATE_HELPER_DOCKER_IMAGE,
+      ),
     } = options ?? {};
 
     if (isNonEmptyString(expectedHelperImage)) {
@@ -488,9 +504,11 @@ export async function probeHelperRestarted(config, options) {
     let expectedImageIdPromise;
     const getExpectedImageId = () => {
       if (expectedImageIdPromise === undefined) {
+        const pin = dockerCompose.imageState?.(config)?.pins?.dashmate_helper;
+        if (recordedImageId(pin) && pin.displayRef === expectedHelperImage) { return Promise.resolve(pin.imageId); }
         expectedImageIdPromise = Promise.resolve()
           .then(() => docker.getImage(expectedHelperImage).inspect())
-          .then((info) => (isNonEmptyString(info?.Id) ? info.Id : null))
+          .then((info) => platformImageId(info, pinnedImage(expectedHelperImage)?.digest))
           .catch(() => null);
       }
       return expectedImageIdPromise;

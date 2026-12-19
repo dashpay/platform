@@ -15,6 +15,7 @@ import {
   stockPrereleaseImagePattern,
   historicalStockImagePattern,
 } from '../src/config/stockImages.js';
+import { servicePaths } from '../src/update/images/services.js';
 import generateRandomString from '../src/util/generateRandomString.js';
 
 // The hostnames of Docker Hub. An image named with one of them is pulled from
@@ -93,7 +94,6 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
      */
     function repinStockImage(docker, repository, image) {
       if (docker && historicalStockImagePattern(repository).test(docker.image)) {
-        // eslint-disable-next-line no-param-reassign
         docker.image = image;
       }
     }
@@ -2068,6 +2068,52 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
           }
         }
 
+        return configFile;
+      },
+      // Seed `dashmate.autoUpdate` with the opt-out mode in every config that has
+      // none. An entry of its own, after the ones above: a config a development
+      // build already stamped `5.2.0-dev.4` would never run an earlier one. A mode
+      // already set is kept.
+      '5.2.0-dev.5': (configFile) => {
+        Object.entries(configFile.configs).forEach(([name, options]) => {
+          configFile.configs[name] = {
+            ...options,
+            dashmate: { ...options.dashmate, autoUpdate: options.dashmate?.autoUpdate ?? { mode: 'off' } },
+          };
+        });
+
+        return configFile;
+      },
+      '5.2.0-dev.6': (configFile) => {
+        const previous = {
+          core: 'dashpay/dashd:24',
+          core_tor: 'osminogin/tor-simple:0.4.9.11@sha256:7aef2e7d957e2236d5fac7fca8e67c15fe65e6349eb90099da1cdc26bc4caa69',
+          core_insight: 'dashpay/insight-api:latest',
+          core_insight_ui: 'dashpay/insight:latest',
+          drive_tenderdash: 'dashpay/tenderdash:2.0',
+          quorum_list: 'dashpay/quorum-list-server:latest',
+          gateway: 'dashpay/envoy:1.39.0-impr.1',
+          gateway_rate_limiter: 'envoyproxy/ratelimit:3fcc3609',
+          gateway_rate_limiter_metrics: 'prom/statsd-exporter:v0.26.1',
+        };
+        for (const [name, options] of Object.entries(configFile.configs)) {
+          const allowed = [];
+          for (const [key, basePath] of Object.entries(servicePaths)) {
+            const block = lodash.get(options, `${basePath}.docker`);
+            if (!block || !Object.hasOwn(block, 'image')) { continue; }
+            // Store only explicit exceptions. The effective default follows the network.
+            if (block.allowUnverified === ['local', 'devnet'].includes(options.network)) { delete block.allowUnverified; }
+            if (block.image === null) { continue; }
+            const currentDefault = base.getStored(`${basePath}.docker.image`);
+            if (block.image === previous[key] || block.image === currentDefault) {
+              block.image = currentDefault;
+            } else {
+              block.allowUnverified = true;
+              allowed.push(basePath);
+            }
+          }
+          if (allowed.length) { process.stderr.write(`Preserved custom images with allowUnverified on ${name}: ${allowed.join(', ')}\n`); }
+        }
         return configFile;
       },
     };
