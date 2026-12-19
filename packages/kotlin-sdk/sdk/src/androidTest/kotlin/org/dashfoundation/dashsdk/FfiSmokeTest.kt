@@ -1188,6 +1188,33 @@ class FfiSmokeTest {
         assertNotEquals(0, noSigner.code)
     }
 
+    /**
+     * The DashPay calls a host wallet makes besides the cached reads bind
+     * with the descriptors `DashpayNative` declares and reach their C
+     * functions, which refuse what they are given here: the name resolve an
+     * unknown wallet, the contact address reservation a null resolver, and
+     * the network profile read an unknown manager. An id of the wrong length
+     * is refused before the C call. The reads themselves need a network and
+     * the reservation an established contact; their Rust side is covered by
+     * the platform-wallet and platform-wallet-ffi tests.
+     */
+    @Test
+    fun dashPayHostWalletSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.resolveDpnsName(0L, "alice")
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.reservePaymentAddress(0L, ByteArray(32), ByteArray(32), 0L)
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.walletManagerFetchDashPayProfile(0L, ByteArray(32))
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.walletManagerFetchDashPayProfile(0L, ByteArray(31))
+        }
+    }
+
     @Test
     fun persistenceBridgeDescriptorsAllResolve() {
         NativeLoader.ensureLoaded()

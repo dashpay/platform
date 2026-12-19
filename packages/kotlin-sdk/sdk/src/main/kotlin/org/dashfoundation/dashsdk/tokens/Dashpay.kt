@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.tokens
 import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
@@ -659,6 +660,56 @@ class Dashpay internal constructor(private val walletHandle: Long,
             require(limit >= 0) { "limit must be non-negative, got $limit" }
             mapNativeErrors { DashpayNative.searchDpnsNames(walletHandle, prefix, limit) }
         }
+
+    /**
+     * Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the 32-byte id of
+     * the identity that owns it, against Platform with proof
+     * (wallet-scoped). Returns null when the name is unregistered; a network
+     * or proof failure throws. Blocking network call; runs on IO.
+     *
+     * Counted by the teardown gate although it borrows no handle teardown
+     * frees: the native call holds the wallet registry's read lock for the
+     * whole network round trip, so a close that destroyed the wallet
+     * meanwhile would wait on that lock and hold up every other registry
+     * reader. Under the gate the close waits for the resolve first, holding
+     * no lock, and a resolve started during a close fails fast.
+     * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
+     */
+    suspend fun resolveDpnsName(name: String): ByteArray? = gate.op {
+        mapNativeErrors { DashpayNative.resolveDpnsName(walletHandle, name) }
+    }
+
+    /**
+     * Reserve a fresh Core payout address of the established contact
+     * [toContactIdentityId] for [fromIdentityId], to send them a Platform or
+     * shielded withdrawal, keying the contact's account through
+     * [coreSignerHandle] (the manager's `MnemonicResolverHandle`,
+     * `PlatformWalletManager.mnemonicResolverHandle`). Call it only after
+     * the user confirmed the withdrawal: the wallet persists the reservation
+     * before returning, so each successful call consumes an address for
+     * good, shared with Core sends. It submits no payment and records no
+     * history. Returns the address string. Blocking; runs on IO.
+     *
+     * A caller cancelled while the native call runs still gets the address
+     * once the call returns, instead of a `CancellationException` (see
+     * `opReturningCompletedResult`): the reservation is already saved, so an
+     * address dropped here would be used up without anyone being told. Swift's
+     * detached task hands its value back the same way. Handle the address
+     * before suspending again: the coroutine stays cancelled.
+     * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
+     */
+    suspend fun reservePaymentAddress(
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        coreSignerHandle: Long,
+    ): String = gate.opReturningCompletedResult {
+        val address = mapNativeErrors {
+            DashpayNative.reservePaymentAddress(
+                walletHandle, fromIdentityId, toContactIdentityId, coreSignerHandle,
+            )
+        }
+        checkNotNull(address) { "native reservePaymentAddress returned no address" }
+    }
 
     // ── DIP-15 auto-accept QR (upstream #3841 parity) ──────────────────
 
