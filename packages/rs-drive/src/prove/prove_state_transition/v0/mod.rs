@@ -68,7 +68,13 @@ fn contract_ids_to_historical_path_query(contract_ids: &[Identifier]) -> PathQue
 
 impl Drive {
     /// The kinds whose proof this version makes of a fixed set of keys: a credit transfer's
-    /// two balances, a top-up's balance and revision, and a credit withdrawal's balance.
+    /// two balances, a top-up's balance and revision, a credit withdrawal's balance, and those
+    /// of a batch of one item: the keys the item names, which follow from the item and its
+    /// contract whatever the state holds, and the balance of the batch's owner.
+    ///
+    /// A batch was added with the reader of the state before one. Its only caller asks this
+    /// together with that reader, whose generation at protocol version 15 and earlier does
+    /// not read a batch, so nothing changes for a node at those versions.
     pub(super) fn state_transition_proof_has_fixed_keys_v0(
         state_transition: &StateTransition,
     ) -> bool {
@@ -77,7 +83,7 @@ impl Drive {
             StateTransition::IdentityCreditTransfer(_)
                 | StateTransition::IdentityTopUp(_)
                 | StateTransition::IdentityCreditWithdrawal(_)
-        )
+        ) || matches!(state_transition, StateTransition::Batch(batch) if batch.transitions_len() == 1)
     }
 
     pub(super) fn prove_state_transition_v0(

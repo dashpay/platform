@@ -13,22 +13,41 @@ use dapi_grpc::platform::v0::{
 };
 use dpp::block::block_info::BlockInfo;
 use dpp::bls::SecretKey;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::TokenConfiguration;
+use dpp::document::{Document, DocumentV0Getters};
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::platform_value::string_encoding::Encoding;
+use dpp::platform_value::Value;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, DocumentTransition,
+};
+use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+use dpp::state_transition::batch_transition::document_create_transition::{
+    DocumentCreateTransition, DocumentCreateTransitionV0, DocumentFromCreateTransition,
+};
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::proof_result::{CellState, StateCell, StateKey};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
+use drive::util::object_size_info::DocumentInfo::DocumentRefInfo;
+use drive::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use drive::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use drive_proof_verifier::{
     verify_state_transition_result_around_block, ContextProvider, ContextProviderError,
     StateBeforeBlockVerification, StateTransitionResultAroundBlock,
 };
-use signed_response::{signed_by_quorum, Provider};
+use serde_json::json;
+use signed_response::{signed_by_quorum, Provider, NEWER_PROTOCOL_VERSION};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const TRANSFER_AMOUNT: u64 = 500_000;
@@ -514,4 +533,304 @@ fn should_verify_each_side_of_a_pair_against_its_own_quorum_across_a_rotation() 
         ),
         "{error:?}"
     );
+}
+
+/// Knows one contract and the test quorum's key.
+struct ContractProvider(Arc<DataContract>);
+impl ContextProvider for ContractProvider {
+    fn get_data_contract(
+        &self,
+        id: &Identifier,
+        _: &PlatformVersion,
+    ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
+        Ok((*id == self.0.id()).then(|| self.0.clone()))
+    }
+    fn get_token_configuration(
+        &self,
+        id: &Identifier,
+    ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
+        Provider.get_token_configuration(id)
+    }
+    fn get_quorum_public_key(
+        &self,
+        kind: u32,
+        hash: [u8; 32],
+        core_chain_locked_height: u32,
+    ) -> Result<[u8; 48], ContextProviderError> {
+        Provider.get_quorum_public_key(kind, hash, core_chain_locked_height)
+    }
+    fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
+        Provider.get_platform_activation_height()
+    }
+}
+
+/// A create of a note by an owner with a balance, the document it writes, and the proofs of
+/// its keys before and after a block that applies it, each signed for its own block.
+struct NoteFixture {
+    provider: ContractProvider,
+    request: BroadcastStateTransitionRequest,
+    before: (Proof, ResponseMetadata),
+    after: (Proof, ResponseMetadata),
+    document: Document,
+    owner_balance: u64,
+}
+
+/// The fixture, with the block before the create's signed as of `before_protocol_version`: the
+/// version of the node that is said to have proved the state before the create.
+fn note_fixture(before_protocol_version: u32) -> NoteFixture {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    let contract = Arc::new(
+        DataContract::from_json(
+            json!({
+                "$formatVersion": "1",
+                "id": Identifier::from([0x72; 32]).to_string(Encoding::Base58),
+                "ownerId": Identifier::from([0x73; 32]).to_string(Encoding::Base58),
+                "version": 1,
+                "config": { "$formatVersion": "1" },
+                "documentSchemas": {
+                    "note": {
+                        "type": "object",
+                        "properties": {
+                            "text": { "type": "string", "position": 0, "maxLength": 50 }
+                        },
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            true,
+            platform_version,
+        )
+        .expect("expected the contract to register"),
+    );
+    drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            None,
+            platform_version,
+        )
+        .expect("expected to store the contract");
+    let owner = Identity::random_identity(3, Some(7), platform_version).unwrap();
+    drive
+        .add_new_identity(
+            owner.clone(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .unwrap();
+
+    let create = DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+        base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+            id: Identifier::from([8; 32]),
+            identity_contract_nonce: 1,
+            document_type_name: "note".to_string(),
+            data_contract_id: contract.id(),
+        }),
+        entropy: [8; 32],
+        data: BTreeMap::from([("text".to_string(), Value::Text("a note".to_string()))]),
+        prefunded_voting_balance: None,
+    });
+    let transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: owner.id(),
+        transitions: vec![BatchedTransition::Document(DocumentTransition::Create(
+            create.clone(),
+        ))],
+        ..Default::default()
+    }));
+
+    // The state the block before the create's left, proved by this build and signed as of
+    // `before_protocol_version`: a node at an earlier version cannot serve this contract
+    let (mut before_proof, _) = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT - 1,
+        platform_version,
+        &TEST_QUORUM,
+    );
+    let before_metadata = metadata_at(
+        BLOCK_HEIGHT - 1,
+        before_protocol_version,
+        TEST_QUORUM.core_chain_locked_height,
+    );
+    let root_before = drive
+        .grove
+        .root_hash(None, &platform_version.drive.grove_version)
+        .unwrap()
+        .unwrap();
+    before_proof = signed_by_quorum(
+        before_proof.grovedb_proof,
+        &before_metadata,
+        root_before,
+        TEST_QUORUM.hash,
+        &TEST_QUORUM.secret_key(),
+    );
+    let before = (before_proof, before_metadata);
+
+    // What the create's block does: the document, as the block that executes the create
+    // writes it
+    let block_info = BlockInfo {
+        time_ms: metadata_at(BLOCK_HEIGHT, 0, 0).time_ms,
+        height: BLOCK_HEIGHT,
+        core_height: TEST_QUORUM.core_chain_locked_height,
+        epoch: Default::default(),
+    };
+    let note = contract.document_type_for_name("note").unwrap();
+    let document = Document::try_from_create_transition(
+        &create,
+        owner.id(),
+        &block_info,
+        &contract,
+        &note,
+        platform_version,
+    )
+    .unwrap();
+    drive
+        .add_document_for_contract(
+            DocumentAndContractInfo {
+                owned_document_info: OwnedDocumentInfo {
+                    document_info: DocumentRefInfo((&document, None)),
+                    owner_id: None,
+                },
+                contract: &contract,
+                document_type: note,
+            },
+            false,
+            block_info,
+            true,
+            None,
+            platform_version,
+        )
+        .expect("expected to insert the note");
+
+    // The state the create's block left
+    let after = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT,
+        platform_version,
+        &TEST_QUORUM,
+    );
+
+    NoteFixture {
+        provider: ContractProvider(contract),
+        request: BroadcastStateTransitionRequest {
+            state_transition: transition.serialize_to_bytes().unwrap(),
+        },
+        before,
+        after,
+        document,
+        owner_balance: owner.balance(),
+    }
+}
+
+#[test]
+fn should_verify_a_document_as_absent_before_the_block_that_creates_it() {
+    let fixture = note_fixture(PlatformVersion::latest().protocol_version);
+
+    let verified = verify_with(
+        &fixture.provider,
+        fixture.request,
+        response(fixture.after, Some(fixture.before)),
+    )
+    .expect("expected both proofs to verify");
+
+    // After the block: the document the create describes
+    let StateTransitionProofResult::VerifiedDocuments(documents) = verified.outcome.result() else {
+        panic!(
+            "expected the created document, got {:?}",
+            verified.outcome.result()
+        );
+    };
+    assert_eq!(
+        documents.get(&fixture.document.id()),
+        Some(&Some(fixture.document.clone()))
+    );
+
+    // Before it: no such document, and the owner's balance
+    let StateBeforeBlockVerification::Verified(before) = &verified.state_before_block else {
+        panic!(
+            "expected the state before the block, got {:?}",
+            verified.state_before_block
+        );
+    };
+    assert_eq!(before.metadata.height, BLOCK_HEIGHT - 1);
+    assert_eq!(before.owner_balance, Some(fixture.owner_balance));
+    let StateTransitionProofResult::VerifiedBatchFinalState(state) = &before.state else {
+        panic!("expected the keys of a batch, got {:?}", before.state);
+    };
+    assert_eq!(state.items.len(), 1);
+    assert_eq!(
+        state.items[0].cells,
+        vec![StateCell {
+            key: StateKey::Document {
+                contract_id: fixture.provider.0.id(),
+                document_type: "note".to_string(),
+                document_id: fixture.document.id(),
+                contested: false,
+            },
+            state: CellState::Absent,
+        }]
+    );
+}
+
+#[test]
+fn should_not_read_the_state_before_a_batch_that_a_node_at_protocol_version_15_signed() {
+    // A node at protocol version 15 proves no batch before its block. A proof it is said to
+    // have made of one is not read, and the response's own proof is still verified
+    let fixture = note_fixture(15);
+
+    let verified = verify_with(
+        &fixture.provider,
+        fixture.request,
+        response(fixture.after, Some(fixture.before)),
+    )
+    .expect("expected the response's own proof to verify");
+
+    assert!(matches!(
+        verified.state_before_block,
+        StateBeforeBlockVerification::NotReadable
+    ));
+}
+
+#[test]
+fn should_not_read_the_state_before_a_batch_that_a_node_newer_than_this_build_signed() {
+    // Its keys may be kept elsewhere at a version this build does not know, where reading
+    // them with this build's tables could report as absent what is only moved
+    let fixture = note_fixture(NEWER_PROTOCOL_VERSION);
+
+    let verified = verify_with(
+        &fixture.provider,
+        fixture.request,
+        response(fixture.after, Some(fixture.before)),
+    )
+    .expect("expected the response's own proof to verify");
+
+    assert!(matches!(
+        verified.state_before_block,
+        StateBeforeBlockVerification::NotReadable
+    ));
+}
+
+#[test]
+fn should_refuse_a_state_before_a_batch_that_holds_the_state_after_it() {
+    // The proof of the state after the block, signed for the block before it: the document is
+    // there, where the block before the create's holds none. The signature is over another
+    // root than the one this proof verifies to.
+    let fixture = note_fixture(PlatformVersion::latest().protocol_version);
+    let mut forged = fixture.before.clone();
+    forged.0.grovedb_proof = fixture.after.0.grovedb_proof.clone();
+
+    let result = verify_with(
+        &fixture.provider,
+        fixture.request,
+        response(fixture.after, Some(forged)),
+    );
+
+    assert!(result.is_err(), "{result:?}");
 }

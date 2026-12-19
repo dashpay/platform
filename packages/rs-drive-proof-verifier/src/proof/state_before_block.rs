@@ -16,8 +16,8 @@
 //! same block that touched the same keys is part of it.
 
 use super::{
-    proof_query_platform_version, verify_state_transition_proof_outcome,
-    verify_wait_transaction_receipt,
+    proof_block_info, proof_query_platform_version, verify_state_transition_proof_outcome,
+    verify_wait_transaction_receipt, with_contract_lookup,
 };
 use crate::error::MapGroveDbError;
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
@@ -26,12 +26,13 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
+use dpp::fee::Credits;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
 use dpp::state_transition::StateTransition;
-use dpp::version::PlatformVersion;
+use dpp::version::{PlatformVersion, LATEST_VERSION};
 use drive::drive::Drive;
 
 /// The verified state of a state transition's keys at the block before the one the node reports
@@ -39,9 +40,15 @@ use drive::drive::Drive;
 #[derive(Debug)]
 pub struct StateBeforeBlock {
     /// The state of the keys in that block: `VerifiedBalanceTransfer` for a credit transfer,
-    /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal. A balance that did not exist
-    /// yet is `None`.
+    /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, where a balance that did
+    /// not exist yet is `None`, and `VerifiedBatchFinalState` for a batch of one document or
+    /// token item, each of its keys a value or absent.
     pub state: StateTransitionProofResult,
+    /// The credit balance of a batch's owner in that block: `None` when the owner had no
+    /// balance yet. It is set for a batch only. For a credit transfer, a top-up and a credit
+    /// withdrawal it is always `None`, and says nothing of a balance: the balances those
+    /// move are in `state`.
+    pub owner_balance: Option<Credits>,
     /// The block the state is of: the one right before the block the response's own proof is
     /// of, on the same chain. The quorum signature covers its height, time, protocol version,
     /// Core chain locked height and chain id; `epoch` is what the node reports, not signed.
@@ -90,8 +97,11 @@ pub struct StateTransitionResultAroundBlock {
 /// unproved by the pair.
 ///
 /// The state before the block is read for credit transfers, top-ups and credit withdrawals of
-/// an identity. For the other kinds the answer is [`StateBeforeBlockVerification::NotReadable`],
-/// and the response's own proof is still verified and returned.
+/// an identity and, when the caller and the node that made the proof are both at protocol
+/// version 16, for a batch of one document or token item. For the other kinds, and for a batch
+/// whose keys cannot be listed (as of a document type that keeps history), the answer is
+/// [`StateBeforeBlockVerification::NotReadable`], and the response's own proof is still
+/// verified and returned.
 ///
 /// The network is the one `provider` answers quorum keys for: the two blocks are checked to be
 /// of one chain, and each signature against the key `provider` gives for its quorum, so a
@@ -176,6 +186,7 @@ where
             &state_transition,
             proof,
             before_metadata,
+            &metadata,
             provider,
             platform_version,
         )?,
@@ -201,11 +212,13 @@ fn response_metadata(
 
 /// Verifies the proof of the state before the response's block against the signature of the
 /// block it names. The caller has checked that block is the one before the response's, on the
-/// same chain.
+/// same chain. `block_metadata` is of the response's block, the one that executed the
+/// transition.
 fn verify_state_before_block(
     state_transition: &StateTransition,
     proof: Proof,
     metadata: ResponseMetadata,
+    block_metadata: &ResponseMetadata,
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<StateBeforeBlockVerification, Error> {
@@ -222,23 +235,45 @@ fn verify_state_before_block(
     // makes it sound, not the signed root alone: the balance query accepts an absence proof,
     // so a balance moved elsewhere would prove absent at its old path under a genuine root.
     // Moving either path needs a client that reads the new one first.
-    proof_query_platform_version(&metadata)?;
+    //
+    //
+    // A batch is read with its producer's tables: its keys follow from them, and its proof
+    // reports explicit absence. A producer newer than this build may keep those keys
+    // elsewhere, so its proof is not read with the newest tables this build has: nothing of
+    // it is verified, as for a kind without a reader.
+    if matches!(state_transition, StateTransition::Batch(_))
+        && metadata.protocol_version > LATEST_VERSION
+    {
+        return Ok(StateBeforeBlockVerification::NotReadable);
+    }
+    let query_platform_version = proof_query_platform_version(&metadata)?;
 
-    let Some((root_hash, state)) = Drive::verify_state_transition_prior_state_with_proof(
-        state_transition,
-        supported_grovedb_proof_bytes(&proof)?,
-        platform_version,
-    )
-    .map_drive_error(&proof, &metadata)?
-    else {
+    // The block that executed the transition, as the reader of the response's own proof is
+    // given it
+    let block_info = proof_block_info(block_metadata);
+
+    let read = with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
+        Drive::verify_state_transition_prior_state_with_proof(
+            state_transition,
+            &block_info,
+            supported_grovedb_proof_bytes(&proof)?,
+            contracts_provider_fn,
+            query_platform_version,
+            platform_version,
+        )
+        .map_drive_error(&proof, &metadata)
+    })?;
+    let Some((root_hash, outcome)) = read else {
         return Ok(StateBeforeBlockVerification::NotReadable);
     };
 
     verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
 
+    let (_, state, owner_balance) = outcome.into_parts();
     Ok(StateBeforeBlockVerification::Verified(Box::new(
         StateBeforeBlock {
             state,
+            owner_balance,
             metadata,
             proof,
         },
@@ -422,6 +457,7 @@ mod tests {
             &state_transition,
             Proof::default(),
             metadata_at(9),
+            &metadata_at(10),
             &UnreachableContextProvider,
             PlatformVersion::latest(),
         )

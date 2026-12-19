@@ -74,8 +74,8 @@ use BatchedTransition as Item;
 use DocumentTransition as Doc;
 use TokenTransition as Token;
 
-const OWNER: Identifier = Identifier::new([37; 32]);
-const SHAPES: [&str; 17] = [
+pub(in crate::verify::state_transition) const OWNER: Identifier = Identifier::new([37; 32]);
+pub(in crate::verify::state_transition) const SHAPES: [&str; 17] = [
     "doc",
     "log",
     "contest",
@@ -95,13 +95,13 @@ const SHAPES: [&str; 17] = [
     "groupMintPool",
 ];
 
-struct Fixture {
-    drive: Drive,
-    contract: Arc<DataContract>,
-    version: PlatformVersion,
+pub(in crate::verify::state_transition) struct Fixture {
+    pub(in crate::verify::state_transition) drive: Drive,
+    pub(in crate::verify::state_transition) contract: Arc<DataContract>,
+    pub(in crate::verify::state_transition) version: PlatformVersion,
 }
 
-fn batch(transitions: Vec<Item>) -> StateTransition {
+pub(in crate::verify::state_transition) fn batch(transitions: Vec<Item>) -> StateTransition {
     StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
         owner_id: OWNER,
         transitions,
@@ -110,7 +110,7 @@ fn batch(transitions: Vec<Item>) -> StateTransition {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(in crate::verify::state_transition) fn new() -> Self {
         let mut version = PlatformVersion::latest().clone();
         version.system_limits.max_transitions_in_documents_batch = 10;
         let drive = setup_drive_with_initial_state_structure(Some(&version));
@@ -158,7 +158,12 @@ impl Fixture {
         fixture
     }
 
-    fn insert(&self, path: Vec<Vec<u8>>, key: &[u8], element: Element) {
+    pub(in crate::verify::state_transition) fn insert(
+        &self,
+        path: Vec<Vec<u8>>,
+        key: &[u8],
+        element: Element,
+    ) {
         self.drive
             .grove
             .insert(
@@ -173,7 +178,7 @@ impl Fixture {
             .unwrap();
     }
 
-    fn store_document(&self, doc: &Document, name: &str) {
+    pub(in crate::verify::state_transition) fn store_document(&self, doc: &Document, name: &str) {
         self.drive
             .add_document_for_contract(
                 DocumentAndContractInfo {
@@ -212,7 +217,7 @@ impl Fixture {
         })
     }
 
-    fn item(&self, shape: &str, n: u8) -> Item {
+    pub(in crate::verify::state_transition) fn item(&self, shape: &str, n: u8) -> Item {
         if matches!(shape, "doc" | "log" | "contest" | "like") {
             return Item::Document(Doc::Create(DocumentCreateTransition::V0(
                 DocumentCreateTransitionV0 {
@@ -309,7 +314,7 @@ impl Fixture {
         })
     }
 
-    fn proof(&self, st: &StateTransition) -> Vec<u8> {
+    pub(in crate::verify::state_transition) fn proof(&self, st: &StateTransition) -> Vec<u8> {
         let result = self
             .drive
             .prove_state_transition(st, None, &self.version)

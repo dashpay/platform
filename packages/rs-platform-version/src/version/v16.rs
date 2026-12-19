@@ -1003,6 +1003,15 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     and any archive charge. The batch settlement in `execute_event` 3 stays inactive
 ///     with `max_transitions_in_documents_batch: 1` and `process_batch: None`.
 ///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
+///
+/// 36. **State before a batch**. Not consensus: it selects what a node proves for a waiting
+///     client and what that client reads. `verify_state_transition_prior_state_with_proof` 1
+///     (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) reads, beside the state before a credit transfer, a
+///     top-up and a credit withdrawal, the state before a batch of one document or token item:
+///     each key the item names as a value or as absent, and the credit balance of the batch's
+///     owner. A node proves the state before a block for the kinds the generation of the
+///     block's protocol version reads, so one at protocol version 15 proves the three kinds
+///     it did, and a client reads a batch only from a node at this version.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

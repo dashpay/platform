@@ -251,6 +251,11 @@ impl PendingStateTransitionExecutionProof {
     pub(crate) fn before_bytes(&self) -> usize {
         self.before.retained_bytes()
     }
+
+    /// The GroveDB proof of the state before the block.
+    pub(crate) fn before_grovedb_proof(&self) -> &[u8] {
+        &self.before.proof.grovedb_proof
+    }
 }
 
 /// Why a state transition could not be registered.
