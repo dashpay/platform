@@ -3979,27 +3979,9 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
     .await
 }
 
-/// [`transfer_with_plan`], with `once_claimed` run right after the notes are reserved
-/// and before anything is built, recorded or sent. The wait for the store
-/// that reserving takes can be as long as a scan, so a caller whose
-/// permission to spend the account can lapse meanwhile (a tip paid from an
-/// identity's account, [`PlatformWallet::send_shielded_tip`]) checks it
-/// here, with the notes already its own: an `Err` releases them and is
-/// returned, with nothing sent. A plan that no longer holds is refused at
-/// the reservation, before any note is claimed; `once_claimed` then runs
-/// all the same, and its refusal is returned instead, so the plan is the
-/// last check either way. A plan refusal raised later (the version or the
-/// fee moved while the spend was built or before its dispatch) is returned
-/// as it is.
-///
-/// A refusal of the addresses, the note reservation or `once_claimed` is
-/// returned through [`PlatformWalletError::before_dispatch`]: `NotSent`, and
-/// one whose variant is otherwise classed possibly sent comes wrapped, with
-/// its diagnostic at [`PlatformWalletError::dispatched_source`]. A later
-/// failure keeps its own class, even one before the build: a failed
-/// recorded-anchor fetch is an SDK error, classed possibly sent.
-///
-/// [`PlatformWallet::send_shielded_tip`]: crate::wallet::platform_wallet::PlatformWallet::send_shielded_tip
+/// A plan that no longer holds is refused at the reservation, before any note is claimed;
+/// `once_claimed` then runs all the same, and its refusal is returned instead, so the plan is the
+/// last check either way.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     sdk: &Arc<dash_sdk::Sdk>,
