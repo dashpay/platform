@@ -142,6 +142,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .masternode_vote_state_transition
             },
             batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                identity_minimum_balance_pre_check: 2, // multi-item refusals are funded by the signer
                 revision: 1, // check the count before reading contract nonces
                 token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer

@@ -16,11 +16,11 @@ use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::StateTransition;
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
-use drive::grovedb::Transaction;
+use drive::grovedb::TransactionArg;
 use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeMap;
 
-pub(super) struct BatchItemView {
+pub(crate) struct BatchItemView {
     transition: StateTransition,
     pub member_index: usize,
     pub form: TransitionForm,
@@ -50,12 +50,18 @@ impl BatchItemView {
         platform: &PlatformRef<C>,
         identity: &PartialIdentity,
         sponsors: &BTreeMap<Identifier, Credits>,
+        mode: ValidationMode,
         block_info: &BlockInfo,
         context: &mut StateTransitionExecutionContext,
-        tx: &Transaction,
+        tx: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
         let batch = self.batch()?;
+        #[cfg(test)]
+        if matches!(mode, ValidationMode::CheckTx | ValidationMode::RecheckTx) {
+            super::tests::check_tx::ITEM_HEIGHTS
+                .with_borrow_mut(|heights| heights.push(block_info.height));
+        }
         let mut result = transform_batch(
             batch,
             self.form,
@@ -63,9 +69,9 @@ impl BatchItemView {
             block_info,
             Some(identity),
             Some(sponsors),
-            ValidationMode::Validator,
+            mode,
             context,
-            Some(tx),
+            tx,
         )?;
         if let (Some(digest), Some(StateTransitionAction::BatchAction(action))) =
             (self.group_digest, &mut result.data)
@@ -88,6 +94,14 @@ impl BatchItemView {
                 .ok_or(ExecutionError::CorruptedCodeExecution(
                     "missing transformed batch item",
                 ))?;
+            if mode == ValidationMode::RecheckTx {
+                if let StateTransitionAction::BatchAction(batch) = action {
+                    if let Err(error) = batch.validate_action_fee_agreements()? {
+                        return Ok(ConsensusValidationResult::new_with_error(error));
+                    }
+                }
+                return Ok(result);
+            }
             let advanced = batch.validate_advanced_structure_from_state(
                 block_info,
                 platform.config.network,

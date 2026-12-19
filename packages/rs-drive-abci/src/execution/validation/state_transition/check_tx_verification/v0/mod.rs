@@ -153,7 +153,7 @@ fn transform_into_action_for_check_tx<C: CoreRPCLike>(
 /// every batch here, and judge here the state of one whose signer relies on a gas sponsor.
 /// Only the height moves: the time, epoch and core height stay the last block's, as the next
 /// block's are not known yet.
-pub(super) fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
+pub(in crate::execution) fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
     BlockInfo {
         height: last_block_info.height.saturating_add(1),
         ..*last_block_info
@@ -490,8 +490,11 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                             "identity must be known to validate the balance".to_string(),
                         ))?;
 
-                let result = state_transition
-                    .validate_identity_minimum_balance_pre_check(identity, platform_version)?;
+                let result = state_transition.validate_identity_minimum_balance_pre_check(
+                    identity,
+                    state_transition_execution_context.archive_bytes(),
+                    platform_version,
+                )?;
 
                 if !result.is_valid() {
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
@@ -1201,7 +1204,7 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
 /// Mempool admission only, at every protocol version: a block validates the state and bills
 /// what it reads. No erase exists before protocol version 15, no lookup before 14 and no
 /// permissions before 16, so their reservations add nothing there.
-pub(super) fn reserve_unvalidated_state_work<C>(
+pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
     action: &StateTransitionAction,
     platform: &PlatformRef<C>,
     platform_version: &PlatformVersion,

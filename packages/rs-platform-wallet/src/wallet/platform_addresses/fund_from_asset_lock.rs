@@ -445,7 +445,7 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
     }
 }
 
-fn minimum_address_funding_asset_lock_duffs(
+pub(crate) fn minimum_address_funding_asset_lock_duffs(
     output_count: usize,
     platform_version: &PlatformVersion,
 ) -> u64 {
