@@ -26,6 +26,8 @@ pub enum StateTransitionExecutionContext {
 pub trait StateTransitionExecutionContextMethodsV0 {
     /// Record the wire lengths before validation can produce a paid refusal.
     fn set_archive_bytes(&mut self, bytes: ArchiveBytes);
+    /// Read the recorded lengths for the signer balance check.
+    fn archive_bytes(&self) -> ArchiveBytes;
     /// Include a witness slot whose size was resolved during validation.
     fn add_declared_witness_bytes(&mut self, bytes: u64) -> Result<(), Error>;
     /// Price the recorded lengths, or return zero when the fee is disabled.
@@ -62,6 +64,11 @@ impl StateTransitionExecutionContextMethodsV0 for StateTransitionExecutionContex
     fn set_archive_bytes(&mut self, bytes: ArchiveBytes) {
         let Self::V0(ctx) = self;
         ctx.archive_bytes = bytes;
+    }
+
+    fn archive_bytes(&self) -> ArchiveBytes {
+        let Self::V0(ctx) = self;
+        ctx.archive_bytes
     }
 
     fn add_declared_witness_bytes(&mut self, bytes: u64) -> Result<(), Error> {

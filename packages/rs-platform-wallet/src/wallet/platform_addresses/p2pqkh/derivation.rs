@@ -1,5 +1,6 @@
 //! How the wallet derives the key and the address of a `P2pqkh` platform address from its seed.
 
+use crate::WalletResult;
 use dash_sdk::platform::address_keys::derive_p2pqkh_address_key_in_class;
 use dpp::address_funds::P2PQKH_HASH_SIZE;
 use dpp::identity::KeyType;
@@ -75,7 +76,7 @@ pub fn derive_p2pqkh_address_key_from_seed(
     seed: &[u8; 64],
     network: Network,
     slot: P2pqkhAddressSlot,
-) -> Result<DerivedP2pqkhAddressKey, PlatformWalletError> {
+) -> WalletResult<DerivedP2pqkhAddressKey> {
     let P2pqkhAddressBranch {
         account_index,
         key_class,
@@ -101,7 +102,7 @@ pub fn derive_p2pqkh_address_from_seed(
     seed: &[u8; 64],
     network: Network,
     slot: P2pqkhAddressSlot,
-) -> Result<P2pqkhAddressHash, PlatformWalletError> {
+) -> WalletResult<P2pqkhAddressHash> {
     derive_p2pqkh_address_key_from_seed(seed, network, slot).map(|key| key.public_key.hash())
 }
 
@@ -122,7 +123,7 @@ pub fn seed_derives_platform_payment_account(
     account_index: u32,
     key_class: u32,
     account_xpub: &ExtendedPubKey,
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     let child = |value: u32, name: &str| {
         ChildIndex::new(value)
             .map_err(|e| PlatformWalletError::KeyDerivation(format!("invalid {name} {value}: {e}")))

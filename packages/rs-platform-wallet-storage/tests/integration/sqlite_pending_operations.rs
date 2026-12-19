@@ -1,0 +1,375 @@
+//! The pending operation store of the wallet database: the contract every
+//! store keeps, and what only this one does (the database, its durability,
+//! and what it keeps and drops across a restart). A restart is the persister
+//! dropped and the database opened again.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use platform_wallet::outbox::kind::Attribution;
+use platform_wallet::outbox::record::{LandedBy, OperationState};
+use platform_wallet::outbox::store::{
+    InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION,
+};
+use platform_wallet::outbox::store_contract::{
+    attempt, dispatched, gate, inserted, operation, probe, stored, CREATED_AT, OTHER_WALLET, WALLET,
+};
+use platform_wallet_storage::{SqliteOutboxStore, SqlitePersister, SqlitePersisterConfig};
+use rusqlite::params;
+
+use crate::common::{ensure_wallet_meta, fresh_persister, fresh_recovery_persister};
+
+const LANDED: OperationState = OperationState::Landed {
+    height: 9,
+    by: LandedBy::Hash,
+};
+
+fn with_store(test: fn(&dyn OutboxStore)) {
+    let (persister, _directory, _path) = fresh_persister();
+    test(&*persister.pending_operation_store().expect("the store"));
+}
+
+mod contract {
+    use super::with_store;
+
+    platform_wallet::outbox_store_contract_tests!(with_store);
+}
+
+fn store_of(persister: &SqlitePersister) -> Arc<SqliteOutboxStore> {
+    persister.pending_operation_store().expect("the store")
+}
+
+/// The persister of the database at `path`, opened again.
+fn reopened(path: &Path) -> SqlitePersister {
+    SqlitePersister::open(SqlitePersisterConfig::new(path)).expect("open again")
+}
+
+fn pragma(persister: &SqlitePersister, name: &str) -> i64 {
+    persister
+        .lock_conn_for_test()
+        .pragma_query_value(None, name, |row| row.get(0))
+        .expect("read pragma")
+}
+
+fn rows(persister: &SqlitePersister, table: &str) -> i64 {
+    persister
+        .lock_conn_for_test()
+        .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .expect("count")
+}
+
+#[test]
+fn should_leave_the_persisters_durability_setting_as_it_was_after_a_write() {
+    let (persister, _directory, _path) = fresh_persister();
+    let store = store_of(&persister);
+
+    dispatched(&*store, WALLET, probe(Attribution::Unknown));
+
+    // 1 is NORMAL, the persister's default; the write itself ran at EXTRA
+    // with fullfsync on (`sqlite::outbox`'s own tests read that).
+    assert_eq!(pragma(&persister, "synchronous"), 1);
+    assert_eq!(pragma(&persister, "fullfsync"), 0);
+    // A checkpoint on this connection, its close included, stays synced
+    // through to the drive.
+    assert_eq!(pragma(&persister, "checkpoint_fullfsync"), 1);
+}
+
+#[test]
+fn should_hand_out_one_store_and_keep_what_is_being_signed_when_asked_again() {
+    let (persister, _directory, _path) = fresh_persister();
+    let store = store_of(&persister);
+    let recorded = inserted(&*store, operation(WALLET, "recorded", &[gate(2)]));
+
+    let again = store_of(&persister);
+
+    assert!(Arc::ptr_eq(&store, &again));
+    assert_eq!(stored(&*again, recorded).state, OperationState::Recorded);
+}
+
+#[test]
+fn should_drop_recorded_operations_and_keep_dispatched_ones_on_reopen() {
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    let recorded = inserted(&*store, operation(WALLET, "recorded", &[gate(2)]));
+    store.record_attempt(recorded, attempt()).expect("attempt");
+    let sent = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    drop((store, persister));
+
+    let persister = reopened(&path);
+    let store = store_of(&persister);
+
+    // Its dispatch was never claimed, so nothing of it left the wallet.
+    assert_eq!(store.get(recorded).expect("get"), None);
+    assert_eq!(store.gate_holder(WALLET, &[gate(2)]).expect("holder"), None);
+    assert_eq!(stored(&*store, sent).state, OperationState::Dispatched);
+    assert_eq!(
+        store.gate_holder(WALLET, &[gate(1)]).expect("holder"),
+        Some((gate(1), sent))
+    );
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "intent", &[]))
+            .expect("insert"),
+        InsertOutcome::IntentHeld { by: sent }
+    );
+}
+
+#[test]
+fn should_read_back_the_exact_bytes_and_hash_of_an_attempt_after_reopen() {
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    let id = dispatched(&*store, WALLET, probe(Attribution::Landed { height: 42 }));
+    let before = stored(&*store, id);
+    drop((store, persister));
+
+    let persister = reopened(&path);
+    let after = stored(&*store_of(&persister), id);
+
+    assert_eq!(after, before);
+    assert_eq!(after.attempts[0].bytes, attempt().bytes);
+    assert_eq!(after.attempts[0].hash, attempt().hash);
+}
+
+#[test]
+fn should_drop_closed_operations_past_the_retention_on_reopen() {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the time")
+        .as_secs();
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    let close = |wallet_id, closed_at| {
+        let id = dispatched(&*store, wallet_id, probe(Attribution::Unknown));
+        store.set_outcome(id, LANDED).expect("outcome");
+        store.mark_applied(id, closed_at).expect("applied");
+        id
+    };
+    let recent = close(WALLET, now - CLOSED_RETENTION.as_secs() + 3600);
+    let old = close(OTHER_WALLET, now - CLOSED_RETENTION.as_secs() - 3600);
+    drop((store, persister));
+
+    let persister = reopened(&path);
+    let store = store_of(&persister);
+
+    assert!(stored(&*store, recent).applied);
+    assert_eq!(store.get(old).expect("get"), None);
+    assert_eq!(rows(&persister, "outbox_attempts"), 1);
+}
+
+#[test]
+fn should_keep_an_unreadable_rows_intent_key_and_gates_held() {
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    // A kind no build knows, as a newer build's row reads to this one.
+    persister
+        .lock_conn_for_test()
+        .execute(
+            "UPDATE outbox_operations SET kind = 65535 WHERE op_id = ?1",
+            params![id.0.as_slice()],
+        )
+        .expect("update kind");
+    drop((store, persister));
+
+    let persister = reopened(&path);
+    let store = store_of(&persister);
+
+    // Not an operation this build can resolve, change or withdraw.
+    assert!(store.open_operations(WALLET).expect("open").is_empty());
+    let unreadable = |result: Result<(), OutboxStoreError>| {
+        matches!(result, Err(OutboxStoreError::Unreadable(_)))
+    };
+    assert!(unreadable(store.get(id).map(|_| ())));
+    assert!(unreadable(store.withdraw(id)));
+    assert!(unreadable(store.mark_applied(id, CREATED_AT)));
+    // And still in the way of what it would collide with.
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "intent", &[]))
+            .expect("insert"),
+        InsertOutcome::IntentHeld { by: id }
+    );
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "another", &[gate(1)]))
+            .expect("insert"),
+        InsertOutcome::GateHeld {
+            gate: gate(1),
+            by: id
+        }
+    );
+    // Removing the wallet removes it.
+    assert_eq!(store.purge_wallet(WALLET).expect("purge"), 1);
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+}
+
+#[test]
+fn should_not_read_an_attempt_whose_bytes_are_not_the_ones_its_hash_names() {
+    let (persister, _directory, _path) = fresh_persister();
+    let store = store_of(&persister);
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    let mut altered = attempt().bytes;
+    *altered.last_mut().expect("bytes") ^= 1;
+    persister
+        .lock_conn_for_test()
+        .execute(
+            "UPDATE outbox_attempts SET bytes = ?2 WHERE op_id = ?1",
+            params![id.0.as_slice(), altered],
+        )
+        .expect("update bytes");
+
+    // Not an operation to resolve from other bytes, and still in the way.
+    assert!(matches!(
+        store.get(id),
+        Err(OutboxStoreError::Unreadable(unreadable)) if unreadable == id
+    ));
+    assert!(store.open_operations(WALLET).expect("open").is_empty());
+    assert_eq!(
+        store.gate_holder(WALLET, &[gate(1)]).expect("holder"),
+        Some((gate(1), id))
+    );
+}
+
+#[test]
+fn should_remove_a_deleted_wallets_operations_and_leave_another_wallets() {
+    let (persister, _directory, _path) = fresh_persister();
+    ensure_wallet_meta(&persister, &WALLET);
+    ensure_wallet_meta(&persister, &OTHER_WALLET);
+    let store = store_of(&persister);
+    let removed = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    let closed = inserted(&*store, operation(WALLET, "closed", &[gate(2)]));
+    store.record_attempt(closed, attempt()).expect("attempt");
+    store.claim_dispatch(closed, CREATED_AT).expect("claim");
+    store.set_outcome(closed, LANDED).expect("outcome");
+    store.mark_applied(closed, u64::MAX / 2).expect("applied");
+    let kept = dispatched(&*store, OTHER_WALLET, probe(Attribution::Unknown));
+
+    persister.delete_wallet_skip_backup(WALLET).expect("delete");
+
+    assert_eq!(store.get(removed).expect("get"), None);
+    assert_eq!(store.get(closed).expect("get"), None);
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+    assert_eq!(stored(&*store, kept).state, OperationState::Dispatched);
+    assert_eq!(rows(&persister, "outbox_operations"), 1);
+    assert_eq!(rows(&persister, "outbox_attempts"), 1);
+    assert_eq!(rows(&persister, "outbox_gates"), 1);
+    // The id is free for a wallet created again under it.
+    assert!(matches!(
+        store
+            .insert(operation(WALLET, "intent", &[gate(1)]))
+            .expect("insert"),
+        InsertOutcome::Inserted(_)
+    ));
+}
+
+#[test]
+fn should_refuse_the_store_of_a_database_opened_for_recovery() {
+    let (persister, _directory, _path) = fresh_recovery_persister(|_| {});
+
+    let refused = persister.pending_operation_store();
+
+    assert!(
+        matches!(&refused, Err(OutboxStoreError::Storage(why)) if why.contains("recovery")),
+        "{:?}",
+        refused.err()
+    );
+}
+
+/// A wallet whose row never reached the disk (a manual-flush persister that
+/// stopped before its first flush) still has the operations it dispatched.
+#[test]
+fn should_remove_the_operations_of_a_deleted_wallet_that_has_no_wallet_row() {
+    let (persister, _directory, _path) = fresh_persister();
+    ensure_wallet_meta(&persister, &OTHER_WALLET);
+    let store = store_of(&persister);
+    let removed = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    let kept = dispatched(&*store, OTHER_WALLET, probe(Attribution::Unknown));
+
+    persister.delete_wallet_skip_backup(WALLET).expect("delete");
+
+    assert_eq!(store.get(removed).expect("get"), None);
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+    assert_eq!(stored(&*store, kept).state, OperationState::Dispatched);
+    assert_eq!(rows(&persister, "outbox_operations"), 1);
+    assert_eq!(rows(&persister, "outbox_attempts"), 1);
+    assert_eq!(rows(&persister, "outbox_gates"), 1);
+    // With nothing of the wallet left, it is unknown again.
+    assert!(persister.delete_wallet_skip_backup(WALLET).is_err());
+}
+
+#[test]
+fn should_refuse_every_call_of_a_store_kept_past_its_persister() {
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    drop(persister);
+
+    let closed = |result: Result<(), OutboxStoreError>| matches!(result, Err(OutboxStoreError::Storage(why)) if why.contains("closed"));
+    assert!(closed(store.get(id).map(|_| ())));
+    assert!(closed(store.open_operations(WALLET).map(|_| ())));
+    assert!(closed(store.mark_applied(id, CREATED_AT)));
+    assert!(closed(store.purge_wallet(WALLET).map(|_| ())));
+
+    // The kept store holds nothing open: the path is free for a new
+    // persister, whose own store reads what was written.
+    let persister = reopened(&path);
+    assert_eq!(
+        stored(&*store_of(&persister), id).state,
+        OperationState::Dispatched
+    );
+    assert!(closed(store.get(id).map(|_| ())));
+}
+
+/// A purge erases the pages it frees, as a wallet's deletion does: the
+/// steady `secure_delete` setting clears only pages it rewrites.
+#[test]
+fn should_leave_no_purged_attempt_legible_in_the_database_file() {
+    const PURGED: &str = "PENDING-OPERATION-PROBE-PURGED-WALLET";
+    const KEPT: &str = "PENDING-OPERATION-PROBE-KEPT-WALLET";
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    // Attempts large and many enough to fill whole pages of their own.
+    let seed = |wallet_id, marker: &str| {
+        let id = dispatched(&*store, wallet_id, probe(Attribution::Unknown));
+        let bytes: Vec<u8> = marker.bytes().cycle().take(512).collect();
+        let conn = persister.lock_conn_for_test();
+        for seq in 1..=200 {
+            conn.execute(
+                "INSERT INTO outbox_attempts
+                     (op_id, seq, bytes, st_hash, protocol_version, dispatch)
+                 VALUES (?1, ?2, ?3, ?4, 12, 0)",
+                params![id.0.as_slice(), seq, bytes, [0u8; 32].as_slice()],
+            )
+            .expect("seed an attempt");
+        }
+    };
+    seed(WALLET, PURGED);
+    seed(OTHER_WALLET, KEPT);
+    let occurrences = |marker: &str| {
+        let mut bytes = std::fs::read(&path).expect("read the database");
+        let mut wal = path.clone().into_os_string();
+        wal.push("-wal");
+        bytes.extend(std::fs::read(wal).unwrap_or_default());
+        bytes
+            .windows(marker.len())
+            .filter(|window| *window == marker.as_bytes())
+            .count()
+    };
+    assert!(occurrences(PURGED) > 0, "the scan sees what is there");
+
+    assert_eq!(store.purge_wallet(WALLET).expect("purge"), 1);
+    assert!(
+        pragma(&persister, "freelist_count") > 0,
+        "the purge freed whole pages"
+    );
+    // 2 is FAST, the persister's steady setting, back after the purge.
+    assert_eq!(pragma(&persister, "secure_delete"), 2);
+    // Closing checkpoints the log into the database file.
+    drop((store, persister));
+
+    assert!(occurrences(KEPT) > 0, "the scan sees what is still there");
+    assert_eq!(occurrences(PURGED), 0);
+}

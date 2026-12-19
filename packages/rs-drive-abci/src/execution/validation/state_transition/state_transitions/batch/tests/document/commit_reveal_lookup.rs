@@ -54,7 +54,9 @@ mod commit_reveal_lookup_tests {
     use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
     use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
     use dpp::tokens::token_payment_info::TokenPaymentInfo;
+    use super::super::gas_sponsorship::gas_sponsorship_tests::signed_pair;
     use crate::execution::check_tx::CheckTxLevel;
+    use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::{check_tx::{check, ITEM_HEIGHTS}, version as batch_version};
     use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
     use crate::execution::types::execution_event::ExecutionEvent;
     use crate::execution::validation::state_transition::check_tx_verification::{
@@ -4539,6 +4541,51 @@ mod commit_reveal_lookup_tests {
             fixture.process(&reveal, REVEAL_HEIGHT),
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
+    }
+
+    #[tokio::test]
+    async fn should_build_every_item_at_the_next_blocks_height_in_check_tx() {
+        let mut fixture = CommitRevealFixture::new_with(domain_created_from_the_reveal_height);
+        let contract = fixture.contract.clone();
+        let mut reveals = vec![];
+        for (label, salt) in [("alice", [0x11; 32]), ("carol", [0x22; 32])] {
+            let (_, reveal) = fixture
+                .creation_transition(
+                    &contract,
+                    Who::Alice,
+                    "domain",
+                    &subdomain(label, label, "dash", salt),
+                    &[],
+                    None,
+                )
+                .await;
+            reveals.push(reveal);
+        }
+        let batch = signed_pair(
+            reveals.remove(0),
+            reveals.remove(0),
+            &fixture.alice.signer,
+            &fixture.alice.key,
+        )
+        .await;
+        let raw = batch.serialize_to_bytes().unwrap();
+        let v = batch_version();
+        for height in [COMMIT_HEIGHT - 1, COMMIT_HEIGHT] {
+            let last = block(height);
+            fast_forward_to_block(&fixture.platform, last.time_ms, last.height, 0, 0, false);
+            ITEM_HEIGHTS.take();
+            let first = check(&fixture.platform, &raw, &[], FirstTimeCheck, &v).unwrap();
+            if height < COMMIT_HEIGHT {
+                assert!(!first.is_valid(), "{first:?}");
+                assert_eq!(first.data.unwrap().item_index, Some(0));
+            } else {
+                assert!(first.is_valid(), "{first:?}");
+                assert_eq!(ITEM_HEIGHTS.take(), [REVEAL_HEIGHT; 2]);
+                let recheck = check(&fixture.platform, &raw, &[], Recheck, &v).unwrap();
+                assert!(recheck.is_valid(), "{recheck:?}");
+                assert_eq!(ITEM_HEIGHTS.take(), [REVEAL_HEIGHT; 2]);
+            }
+        }
     }
 
     /// Check tx builds a batch whose signer pays its own gas at the block it would join too:
