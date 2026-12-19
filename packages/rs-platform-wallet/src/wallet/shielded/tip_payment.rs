@@ -849,10 +849,9 @@ impl PlatformWallet {
             )
             .await;
         match result {
-            Err(refusal) if expected_plan.is_some() && is_plan_refusal(&refusal) => {
-                self.undo_plan_refusal(coordinator, seed, source, account, label, previous, refusal)
-                    .await
-            }
+            Err(refusal) if expected_plan.is_some() && is_plan_refusal(&refusal) => Err(self
+                .undo_plan_refusal(coordinator, seed, source, account, label, previous, refusal)
+                .await),
             other => other,
         }
     }
@@ -876,10 +875,10 @@ impl PlatformWallet {
         label: &str,
         previous: Option<ShieldedTipRecipient>,
         refusal: PlatformWalletError,
-    ) -> Result<(), PlatformWalletError> {
-        self.ensure_tip_source_selects(seed, source, account)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
+    ) -> PlatformWalletError {
+        if let Err(error) = self.ensure_tip_source_selects(seed, source, account).await {
+            return PlatformWalletError::before_dispatch(error);
+        }
         let previous = previous.map(|r| (r.identity_id.to_buffer(), r.address));
         let restored = coordinator.store().write().await.restore_tip_recipient(
             self.wallet_id(),
@@ -893,7 +892,7 @@ impl PlatformWallet {
                 "could not put back the recipient on file after a plan refusal"
             );
         }
-        Err(refusal)
+        refusal
     }
 
     /// Refuse unless `source` still selects `account`
