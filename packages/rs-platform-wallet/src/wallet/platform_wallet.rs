@@ -1119,7 +1119,7 @@ impl PlatformWallet {
     ///
     /// Host signers must return in bounded time. They run with gate and admission held.
     #[cfg(feature = "shielded")]
-    async fn admit_shielded_spend<'a>(
+    pub(crate) async fn admit_shielded_spend<'a>(
         &'a self,
         coordinator: &'a Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<ShieldedSpendAdmission<'a>> {

@@ -350,9 +350,9 @@ async fn should_bind_an_identity_account_again_after_a_clear_wiped_its_row() {
     );
 }
 
-/// The activity of a funding whose broadcast a Clear followed is not
-/// written, to the store or the host, once the wallet is bound again; one
-/// that started after the Clear is.
+/// The activity of a funding a Clear followed, or one that started between
+/// the Clear and the rebind, is not written to the store or the host once
+/// the wallet is bound again; one that started after the rebind is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_record_no_funding_activity_after_a_clear_that_followed_its_start() {
     let dir = tempfile::tempdir().unwrap();
@@ -365,29 +365,31 @@ async fn should_record_no_funding_activity_after_a_clear_that_followed_its_start
     let id = SubwalletId::new(wallet.wallet_id(), 0);
     let keys = OrchardKeySet::from_seed(&SEED, Network::Testnet, 0).unwrap();
     let actions = [output_to(keys.default_address, None)];
-    let funding_generation = coordinator.clear_generation();
+    let funding = wallet.shield_funding_binding(&coordinator).await.unwrap();
+    assert_eq!(funding, Some(coordinator.clear_generation()));
 
     manager.clear_shielded().await.unwrap();
+    // A funding that starts after the Clear and before the rebind belongs to no binding.
+    let unbound = wallet.shield_funding_binding(&coordinator).await.unwrap();
+    assert_eq!(unbound, None);
     wallet
         .bind_shielded(&SEED, &[0], &coordinator)
         .await
         .unwrap();
-    wallet
-        .record_shield_from_asset_lock_activity(&coordinator, &actions, 1_000, funding_generation)
-        .await;
+    for started in [funding, unbound] {
+        wallet
+            .record_shield_from_asset_lock_activity(&coordinator, &actions, 1_000, started)
+            .await;
+    }
 
     let store = coordinator.store().read().await;
     assert!(store.get_activity_ids(id).unwrap().is_empty());
     drop(store);
     assert_eq!(host.activity_rows.load(Ordering::SeqCst), 0);
 
+    let rebound = wallet.shield_funding_binding(&coordinator).await.unwrap();
     wallet
-        .record_shield_from_asset_lock_activity(
-            &coordinator,
-            &actions,
-            1_000,
-            coordinator.clear_generation(),
-        )
+        .record_shield_from_asset_lock_activity(&coordinator, &actions, 1_000, rebound)
         .await;
     assert_eq!(
         coordinator
@@ -414,13 +416,17 @@ async fn should_refuse_shielded_writes_from_a_handle_kept_past_its_removal() {
         .unwrap();
     let keys = OrchardKeySet::from_seed(&SEED, Network::Testnet, 0).unwrap();
     let actions = [output_to(keys.default_address, None)];
-    let funding_generation = coordinator.clear_generation();
+    let funding = wallet.shield_funding_binding(&coordinator).await.unwrap();
 
     manager.remove_wallet(&wallet.wallet_id()).await.unwrap();
 
     wallet
-        .record_shield_from_asset_lock_activity(&coordinator, &actions, 1_000, funding_generation)
+        .record_shield_from_asset_lock_activity(&coordinator, &actions, 1_000, funding)
         .await;
+    assert_matches!(
+        wallet.shield_funding_binding(&coordinator).await,
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_))
+    );
     assert_eq!(host.activity_rows.load(Ordering::SeqCst), 0);
     let refused = wallet
         .abandon_shielded_identity_debit(&coordinator, 0, [0x33; 32], true)

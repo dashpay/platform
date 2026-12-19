@@ -213,13 +213,13 @@ impl PlatformWallet {
         // by an earlier attempt, so its refusal keeps the conservative class.
         ensure_shield_batch_fits(num_actions, self.core().sdk.version())
             .map_err(|error| funding.refused_before_funding(error))?;
-        // Nothing is funded while a Clear's host wipe is pending. The Clear generation fences the
-        // activity write the funding ends with: the broadcast and ChainLock wait below hold no
+        // Nothing is funded while a Clear's host wipe is pending, and the binding this funding's
+        // activity write belongs to is fixed now: the broadcast and ChainLock wait below hold no
         // admission, so a Clear may complete meanwhile.
-        coordinator
-            .ensure_host_wiped()
+        let funding_binding = self
+            .shield_funding_binding(coordinator)
+            .await
             .map_err(|error| funding.refused_before_funding(error))?;
-        let funding_clear_generation = coordinator.clear_generation();
         // So is a surplus output Platform may not credit at the network's version (of a type
         // that version lacks, such as a post-quantum one before 16, or one dpp's rule refuses,
         // from 16 a P2PKH or a P2SH address), with the same class: Platform's own checks run
@@ -603,7 +603,7 @@ impl PlatformWallet {
             coordinator,
             &landed.actions,
             landed.shield_amount,
-            funding_clear_generation,
+            funding_binding,
         )
         .await;
 
@@ -786,26 +786,43 @@ impl PlatformWallet {
         ))
     }
 
+    /// The Clear generation this wallet is bound in on `coordinator` as a funding starts, or
+    /// `None` when it is not bound there; read under the admission that refuses a removed wallet
+    /// and a pending host wipe, so no Clear completes while it is read.
+    #[cfg(feature = "shielded")]
+    pub(super) async fn shield_funding_binding(
+        &self,
+        coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+    ) -> WalletResult<Option<u64>> {
+        let _admission = self.admit_current_generation(coordinator).await?;
+        let _config = self.shielded().config.lock().await;
+        Ok(self
+            .ensure_shielded_bound_on(coordinator)
+            .ok()
+            .map(|()| coordinator.clear_generation()))
+    }
+
     /// Record the confirmed `ShieldFromAssetLock` activity of a landed funding, best-effort.
     ///
-    /// Written under the wallet's spend admission, and only while the wallet is still current
-    /// and bound and no Clear completed since the funding started (`funding_clear_generation`):
-    /// a removal or a Clear in between dropped the state the entry belongs to, and the host may
-    /// have deleted its rows already.
+    /// Only for a funding whose wallet was bound as it started (`funding_binding`, from
+    /// [`Self::shield_funding_binding`]), and only while that same binding stands, checked under
+    /// the wallet's spend admission: a removal, a Clear or a rebind in between dropped the state
+    /// the entry belongs to, and the host may have deleted its rows already.
     #[cfg(feature = "shielded")]
     pub(super) async fn record_shield_from_asset_lock_activity(
         &self,
         coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         actions: &[dpp::shielded::SerializedAction],
         shield_amount: Credits,
-        funding_clear_generation: u64,
+        funding_binding: Option<u64>,
     ) {
-        let Ok(_admission) = self.admit_current_generation(coordinator).await else {
+        let Some(funding_generation) = funding_binding else {
             return;
         };
-        if coordinator.clear_generation() != funding_clear_generation
-            || self.ensure_shielded_attached().is_err()
-        {
+        let Ok(_admission) = self.admit_shielded_spend(coordinator).await else {
+            return;
+        };
+        if coordinator.clear_generation() != funding_generation {
             return;
         }
         use crate::wallet::shielded::activity::{
