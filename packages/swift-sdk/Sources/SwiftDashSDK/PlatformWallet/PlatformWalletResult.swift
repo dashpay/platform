@@ -1735,6 +1735,7 @@ public enum PlatformWalletError: LocalizedError {
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
         case .assetLockAbandonedBeforeSend: return .errorAssetLockAbandonedBeforeSend
+        case .shieldedClearIncomplete: return .errorShieldedClearIncomplete
         case .assetLockNotChainLocked: return .errorAssetLockNotChainLocked
         case .invitationKeysAlreadyRegistered: return .errorInvitationKeysAlreadyRegistered
         case .invitationClaimedByThisWallet: return .errorInvitationClaimedByThisWallet
