@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
+import org.dashfoundation.dashsdk.ffi.BatchNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
 import org.dashfoundation.dashsdk.ffi.CreditsNative
@@ -61,6 +62,25 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class FfiSmokeTest {
+
+    @Test
+    fun should_bind_batch_exports_and_reject_bad_inputs_before_signing() {
+        NativeLoader.ensureLoaded()
+        val error = arrayOfNulls<String>(1)
+        val sdk = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, error)
+        }
+        assertEquals(1, sdk.code)
+        val short = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeWallet(1L, ByteArray(31), "[]", 0, 1L, error)
+        }
+        assertEquals(1, short.code)
+        val invalidText = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeWallet(1L, ByteArray(32), "[\u0000]", 0, 1L, error)
+        }
+        assertEquals(1, invalidText.code)
+        assertNull(error.single())
+    }
 
     /**
      * The DPNS give-up exports bind with the descriptors
@@ -624,6 +644,20 @@ class FfiSmokeTest {
             assertTrue("${refused.message}", refused.message.orEmpty().contains(argument))
         }
         assertEquals(1000 + 3, register(identityIndex = 0, accountIndex = 0, amountCredits = 1L).code)
+    }
+
+    /**
+     * `DashpayNative.invitationMinimumDuffs` binds with its descriptor `(J)J`:
+     * an unknown wallet handle is `NotFound` (98, shifted by the
+     * platform-wallet offset) before the network is asked.
+     */
+    @Test
+    fun invitationMinimumSymbolBindsAndRejectsAnUnknownWallet() {
+        NativeLoader.ensureLoaded()
+        val thrown = assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationMinimumDuffs(Long.MAX_VALUE)
+        }
+        assertEquals(1000 + 98, thrown.code)
     }
 
     /**

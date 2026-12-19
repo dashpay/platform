@@ -1291,34 +1291,30 @@ fn tx_record_snapshot(rec: &TransactionRecord) -> AccountTransactionSnapshot {
 
 #[cfg(test)]
 mod spv_rescan_tests {
+    use crate::test_support::{NoopTestEventHandler as NoopEventHandler, NoopTestPersister};
     use std::sync::Arc;
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::events::PlatformEventHandler;
 
-    use crate::test_support::NoopTestPersister;
     use crate::PlatformWalletManager;
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
-    pub(super) struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
-
     #[tokio::test]
     async fn spv_rescan_only_rewinds_known_wallets() {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
             Arc::new(NoopTestPersister),
             event_handler,
         ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
         let wallet = manager
             .create_wallet_from_seed_bytes(
                 Network::Testnet,
@@ -1327,13 +1323,13 @@ mod spv_rescan_tests {
                 Some(100),
             )
             .await
-            .expect("wallet registration");
+            .unwrap();
         let wallet_id = wallet.wallet_id();
 
         tokio::task::spawn_blocking(move || {
             let initial_height = manager
                 .core_wallet_state_blocking(&wallet_id)
-                .expect("known wallet")
+                .unwrap()
                 .synced_height;
             let rewound_height = initial_height - 20;
             assert!(manager.spv_rescan_filters_blocking(&wallet_id, rewound_height));
@@ -1358,7 +1354,7 @@ mod spv_rescan_tests {
             assert!(!manager.spv_rescan_filters_blocking(&[0xFF; 32], 40));
         })
         .await
-        .expect("blocking accessor task");
+        .unwrap();
     }
 }
 
