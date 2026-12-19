@@ -72,9 +72,8 @@ impl Drive {
     /// of a batch of one item: the keys the item names, which follow from the item and its
     /// contract whatever the state holds, and the balance of the batch's owner.
     ///
-    /// A batch was added with the reader of the state before one. Its only caller asks this
-    /// together with that reader, whose generation at protocol version 15 and earlier does
-    /// not read a batch, so nothing changes for a node at those versions.
+    /// Its only caller asks this together with the reader of the state before a block, which
+    /// reads no kind before protocol version 16, so a node at an earlier version proves none.
     pub(super) fn state_transition_proof_has_fixed_keys_v0(
         state_transition: &StateTransition,
     ) -> bool {

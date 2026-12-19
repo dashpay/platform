@@ -63,9 +63,11 @@ pub enum StateBeforeBlockVerification {
     /// The response carries no state before the block: the client did not ask for it, or the
     /// node was not asked before the transition's block was finalized, or did not prove it.
     NotInResponse,
-    /// The response carries a proof of the state before the block, and this kind of state
-    /// transition has no reader for the state before it
-    /// (`Drive::state_transition_prior_state_is_readable`). Nothing of that proof was verified.
+    /// The response carries a proof of the state before the block that is not read: this kind
+    /// of state transition has no reader for the state before it
+    /// (`Drive::state_transition_prior_state_is_readable`), or the caller or the node that made
+    /// the proof is at a protocol version before 16, where no kind has one. Nothing of that
+    /// proof was verified.
     NotReadable,
     /// The state before the block, verified against the quorum signature of its own block.
     Verified(Box<StateBeforeBlock>),
@@ -96,10 +98,11 @@ pub struct StateTransitionResultAroundBlock {
 /// present, must prove execution in the later block. Without one, inclusion remains
 /// unproved by the pair.
 ///
-/// The state before the block is read for credit transfers, top-ups and credit withdrawals of
-/// an identity and, when the caller and the node that made the proof are both at protocol
-/// version 16, for a batch of one document or token item. For the other kinds, and for a batch
-/// whose keys cannot be listed (as of a document type that keeps history), the answer is
+/// The state before the block is read when the caller and the node that made the proof are
+/// both at protocol version 16 or later, for credit transfers, top-ups and credit withdrawals
+/// of an identity and for a batch of one document or token item. For the other kinds, for a
+/// batch whose keys cannot be listed (as of a document type that keeps history), and for any
+/// kind when the caller or that node is at an earlier protocol version, the answer is
 /// [`StateBeforeBlockVerification::NotReadable`], and the response's own proof is still
 /// verified and returned.
 ///
@@ -230,17 +233,19 @@ fn verify_state_before_block(
 
     // The same refusal as for the response's own proof: a producer version this build does not
     // have is refused unless it is newer than the newest one, which is read with the newest
-    // tables. The proof of the state before the block needs no producer's tables: it reads an
+    // tables. A credit transfer, a top-up and a credit withdrawal are read so: they read an
     // identity's balance and revision at paths no protocol version has moved. That is what
     // makes it sound, not the signed root alone: the balance query accepts an absence proof,
     // so a balance moved elsewhere would prove absent at its old path under a genuine root.
     // Moving either path needs a client that reads the new one first.
     //
-    //
     // A batch is read with its producer's tables: its keys follow from them, and its proof
     // reports explicit absence. A producer newer than this build may keep those keys
     // elsewhere, so its proof is not read with the newest tables this build has: nothing of
     // it is verified, as for a kind without a reader.
+    //
+    // A producer older than the protocol version that introduces the proof makes none, and
+    // the reader below answers that nothing is read for it.
     if matches!(state_transition, StateTransition::Batch(_))
         && metadata.protocol_version > LATEST_VERSION
     {
