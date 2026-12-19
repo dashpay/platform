@@ -31,6 +31,7 @@
 - [Validation Pipeline](state-transitions/validation-pipeline.md)
 - [Transform Into Action](state-transitions/transform-into-action.md)
 - [Drive Operations](state-transitions/drive-operations.md)
+- [Atomic Multi-Item Batches (PV16)](state-transitions/atomic-batches.md)
 
 # Fees
 
