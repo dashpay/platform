@@ -64,6 +64,9 @@ public struct BatchIntent: Sendable, Equatable {
     public struct WalletRecord: Sendable, Equatable {
         /// The identity that signed the batch.
         public let identityId: Identifier
+        /// The contract of the batch's first item. Any inclusion of the batch
+        /// consumes this contract's first reserved nonce.
+        public let firstContract: Identifier
         /// Every nonce range the batch reserved.
         public let nonces: [NonceRange]
         /// The ranges the wallet still holds for it.
@@ -202,10 +205,20 @@ public enum BatchError: Error, Sendable, Equatable {
     /// The native call returned output this SDK could not read. The batch may
     /// have executed: do not sign its items again until its state is read.
     case unreadableOutcome(String)
+    /// Resolving a stored batch
+    /// (`ManagedPlatformWallet.resolvePendingBatch`) failed without its
+    /// record: the wallet has no durable store
+    /// (`.pendingBatchStoreUnavailable`), holds no batch under that intent
+    /// for that identity (`.pendingBatchNotFound`), could not read its
+    /// records (`.pendingBatchLookup`), is not loaded, or an id was not 32
+    /// bytes. A missing record does not establish that the batch did not
+    /// execute: it may still execute, so its items must not be signed again.
+    case resolutionFailed(PlatformWalletError)
 
     /// The signed batch, when this SDK read one. `nil` does not prove that
-    /// nothing was sent: `.unreadableOutcome` has no intent and may still
-    /// execute. Read `mayStillExecute` before signing the items again.
+    /// nothing was sent: `.unreadableOutcome` and `.resolutionFailed` have
+    /// no intent and may still execute. Read `mayStillExecute` before
+    /// signing the items again.
     public var intent: BatchIntent? {
         switch self {
         case .insufficientBalance(_, _, let intent),
@@ -216,17 +229,18 @@ public enum BatchError: Error, Sendable, Equatable {
         case .unresolvedAfterSigning(_, let intent),
              .signedNotSent(_, let intent, _):
             return intent
-        case .sdkError, .unreadableOutcome:
+        case .sdkError, .unreadableOutcome, .resolutionFailed:
             return nil
         }
     }
 
     /// Whether the batch may still execute, so that its items must not be
     /// signed again: a signed batch that may have been sent and that no proof
-    /// resolved, or an output this SDK could not read.
+    /// resolved, an output this SDK could not read, or a resolution that
+    /// returned no record.
     public var mayStillExecute: Bool {
         switch self {
-        case .unreadableOutcome: return true
+        case .unreadableOutcome, .resolutionFailed: return true
         case .signedNotSent: return false
         default: return intent?.mayStillExecute ?? false
         }
@@ -260,6 +274,8 @@ extension BatchError: LocalizedError {
             detail = "The batch was not sent: \(message)"
         case .unreadableOutcome(let message):
             detail = "The batch's outcome could not be read and it may have executed: \(message)"
+        case .resolutionFailed(let error):
+            detail = "The stored batch could not be resolved: \(error.localizedDescription)"
         }
         guard mayStillExecute else { return detail }
         return detail + " It may still execute: do not sign its items again."
@@ -322,6 +338,7 @@ extension BatchIntent.WalletRecord {
         }
         self.init(
             identityId: try o.identifier("identity_id"),
+            firstContract: try o.identifier("first_contract"),
             nonces: try ranges("nonces"),
             heldNonces: try ranges("held_nonces"),
             consumedNonces: try o.objects("consumed_nonces").map {
@@ -409,6 +426,76 @@ extension BatchError {
             return .executionNotProved(message: try e.string("message"), intent: intent)
         default:
             return nil
+        }
+    }
+}
+
+// MARK: - Reading the wallet's stored batches
+
+extension BatchIntent {
+    /// The list `platform_wallet_batch_list_pending` returns: the wallet's
+    /// records of the identity's unresolved batches, oldest first, each with
+    /// the wallet's fields.
+    static func decode(pendingJSON json: String) throws -> [BatchIntent] {
+        guard case .array(let records) = try BatchJSONValue(json: json) else {
+            throw BatchJSONShapeError(description: "$: expected an array")
+        }
+        return try records.enumerated().map { index, record in
+            try BatchIntent(BatchJSONObject(record, path: "$[\(index)]"), requiringWalletRecord: true)
+        }
+    }
+
+    /// The record `platform_wallet_batch_resolve_pending` returns on success,
+    /// with the wallet's fields.
+    static func decode(walletRecordJSON json: String) throws -> BatchIntent {
+        try BatchIntent(BatchJSONObject(BatchJSONValue(json: json), path: "$"), requiringWalletRecord: true)
+    }
+
+    /// What `platform_wallet_batch_resolve_pending` returned: the updated
+    /// record on success, otherwise the `BatchError` its failure reads as.
+    /// A success whose record is missing or unreadable is
+    /// `.unreadableOutcome`, which may still execute.
+    static func resolved(_ result: PlatformWalletResult, recordJSON: String?, errorJSON: String?) throws -> BatchIntent {
+        guard result.isSuccess else {
+            throw BatchError(resolution: result, envelopeJSON: errorJSON)
+        }
+        guard let recordJSON else {
+            throw BatchError.unreadableOutcome("the batch resolution succeeded but returned no record")
+        }
+        do {
+            return try decode(walletRecordJSON: recordJSON)
+        } catch {
+            throw BatchError.unreadableOutcome("the batch resolution succeeded but its record could not be read: \(error)")
+        }
+    }
+}
+
+extension BatchError {
+    /// The error of a failed `platform_wallet_batch_resolve_pending`.
+    ///
+    /// The batch was signed by an earlier call, so whether it was sent is not
+    /// this call's to say: the result's payment class describes the
+    /// resolution, never the batch, and no resolution failure reads as a
+    /// batch that was not sent. Its envelope `{"error", "intent"}` reads as a
+    /// batch envelope with no class (a stored record that stays
+    /// `.unresolvedAfterSigning`), an incomplete or unreadable one as
+    /// `.unreadableOutcome`. A failure with no envelope, or with one that
+    /// holds no record, is `.resolutionFailed` with the wallet's typed error,
+    /// whatever refusal the envelope names.
+    init(resolution result: PlatformWalletResult, envelopeJSON: String?) {
+        let underlying = PlatformWalletError(result: result)
+        guard let envelopeJSON else {
+            self = .resolutionFailed(underlying)
+            return
+        }
+        let error = BatchError(nativeMessage: underlying.localizedDescription, envelopeJSON: envelopeJSON, payment: nil)
+        switch error {
+        case .unreadableOutcome:
+            self = error
+        case _ where error.intent == nil:
+            self = .resolutionFailed(underlying)
+        default:
+            self = error
         }
     }
 }
