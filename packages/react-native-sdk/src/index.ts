@@ -199,8 +199,8 @@ export function addListener(listener: (event: DashSdkEvent) => void): DashSdkSub
 /**
  * Resolves a name (`alice` or `alice.dash`) to the identity it points at, with
  * proof, or `null` when the name is not registered.
- * iOS: `ManagedPlatformWallet.resolveDpnsName(_:)`. Android: not in the Kotlin
- * SDK yet; added by a separate SDK pull request.
+ * iOS: `ManagedPlatformWallet.resolveDpnsName(_:)`.
+ * Android: `dashpay.resolveDpnsName(name)`.
  */
 export function resolveName(managerId: ManagerId, walletId: WalletId, name: string): Promise<IdentityId | null> {
   return call(() => NativeDashSdk.resolveName(managerId, walletId, name));
@@ -259,10 +259,13 @@ export function getContactProfile(
 }
 
 /**
- * Reads any identity's profile from the network, with proof, or `null` when
- * it publishes none or the network holds no such identity. Needs no wallet.
- * `PlatformWalletManager.fetchDashPayProfile(identityId)` in both SDKs, which
- * a separate SDK pull request adds.
+ * Reads any identity's profile from the network, with proof. `null` when the
+ * network holds no such identity, when it publishes no profile, or when its
+ * profile keeps no field once the SDK has sanitized it (an untrusted avatar
+ * URL is dropped, for example): `null` means no usable profile, not proof
+ * that no profile document exists. Needs no wallet.
+ * iOS: `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
+ * Android: `PlatformWalletManager.fetchDashPayProfile(identityId)`.
  */
 export function fetchProfile(managerId: ManagerId, identityId: IdentityId): Promise<DashPayProfile | null> {
   return call(() => NativeDashSdk.fetchProfile(managerId, identityId));
@@ -617,7 +620,7 @@ export function privateContact(
  * returns it as text. Each call consumes an address for good; call it only
  * once the user has confirmed the payment.
  * iOS: `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
- * Android: not in the Kotlin SDK yet; added by a separate SDK pull request.
+ * Android: `dashpay.reservePaymentAddress(fromIdentityId, toContactIdentityId, mnemonicResolverHandle)`.
  */
 export function reserveContactPaymentAddress(
   managerId: ManagerId,

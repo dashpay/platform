@@ -19,14 +19,7 @@ JavaScript unchanged.
 This version holds the TypeScript API, the codegen spec, the packaging and
 the two native modules: iOS (`ios/`) and Android (`android/`).
 
-Each call needs an SDK call on each platform. Where one is missing:
-
-| Call | iOS (Swift SDK) | Android (Kotlin SDK) |
-|---|---|---|
-| `resolveName` | Ready | Rejects with a `bridge` error until the Kotlin SDK has `Dashpay.resolveDpnsName` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
-| `reserveContactPaymentAddress` | Ready | Rejects with a `bridge` error until the Kotlin SDK has `Dashpay.reservePaymentAddress` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
-| `fetchProfile` | Rejects with a `bridge` error until the Swift SDK has `PlatformWalletManager.fetchDashPayProfile(identityId:)` ([#7149](https://github.com/dashpay/platform/pull/7149)) | Rejects with a `bridge` error until the Kotlin SDK has `PlatformWalletManager.fetchDashPayProfile` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
-| Every other call | Ready | Ready |
+Every call is wired to its SDK call on both platforms.
 
 **The Android library cannot be resolved by a host yet.** It depends on
 `org.dashj:dash-sdk-android`, which no release has published to Maven Central
@@ -162,10 +155,11 @@ while it is locked.
 
 Until `org.dashj:dash-sdk-android` is published (see Status), this is the only
 way to build the Android module. The module needs the Kotlin SDK of this
-branch, not the last release: every wallet, shielded and DashPay call it makes
-has the same signature in the Kotlin SDK at tag `v5.1.1`, but the error fields
-it reads are newer (`DashSdkError.delivery` and Rust's own retry flag, and
-`DashSdkError.nativeResultCode`, added for this module).
+branch, not the last release: the Kotlin SDK at tag `v5.1.1` has neither
+three of the calls it makes (`Dashpay.resolveDpnsName`,
+`Dashpay.reservePaymentAddress` and `PlatformWalletManager.fetchDashPayProfile`)
+nor the error fields it reads (`DashSdkError.delivery` and Rust's own retry
+flag, and `DashSdkError.nativeResultCode`, added for this module).
 
 Build the native library and publish the Kotlin SDK to the local Maven
 repository (`~/.m2`) under a version of your own:
