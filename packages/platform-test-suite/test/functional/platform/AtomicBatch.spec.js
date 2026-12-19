@@ -140,7 +140,7 @@ describe('Platform', () => {
       try {
         // Probe node admission directly so the branch follows the running
         // network even when both builds advertise the same protocol version.
-        await client.dapiClient.platform.broadcastStateTransition(Buffer.from(bytes));
+        await client.dapiClient.platform.broadcastStateTransition(bytes);
       } catch (error) {
         if (error.getCode?.() !== MAX_BATCH_ITEMS_EXCEEDED) {
           throw error;
