@@ -39,11 +39,12 @@ export function retryAt(header, now = Date.now()) {
   return clampRetryAt(time, now);
 }
 
-export async function fetchRelease(url, { cap = METADATA_LIMIT, destination } = {}) {
+// `timeout` bounds the whole transfer, including redirects; the socket stall timeout applies separately.
+export async function fetchRelease(url, { cap = METADATA_LIMIT, destination, timeout } = {}) {
   let target = new URL(url);
   if (target.protocol !== 'https:' || target.username || target.password || target.port
     || !['github.com', 'apt.services.dash.org'].includes(target.hostname)) { throw new Error('Invalid release URL'); }
-  const signal = AbortSignal.timeout(destination ? 600000 : 30000);
+  const signal = AbortSignal.timeout(timeout ?? (destination ? 600000 : 30000));
   try {
     for (let hops = 0; ; hops += 1) {
       const request = https.get(target, { agent: client, signal, timeout: 15000 });
@@ -77,7 +78,14 @@ export async function fetchRelease(url, { cap = METADATA_LIMIT, destination } = 
         });
         if (destination) {
           const handle = await fs.open(destination, 'wx', 0o600);
-          await pipeline(response, bounded, handle.createWriteStream(), { signal });
+          try {
+            await pipeline(response, bounded, handle.createWriteStream(), { signal });
+          } catch (error) {
+            // Close and remove the partial file this call created so a retry can open it again.
+            await handle.close().catch(() => {});
+            await fs.rm(destination, { force: true });
+            throw error;
+          }
           return hash.digest('hex');
         }
         await pipeline(response, bounded, async (source) => {

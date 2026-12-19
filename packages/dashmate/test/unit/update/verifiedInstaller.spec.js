@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import fsPromises from 'node:fs/promises';
+import http from 'node:http';
+import https from 'node:https';
 import lockfile from 'proper-lockfile';
 import semver from 'semver';
 import { DASHMATE_VERSION } from '../../../src/constants.js';
@@ -16,7 +19,9 @@ import manualPackageUpgrade from '../../../src/update/manualPackageUpgrade.js';
 import { defaultRunTransaction } from '../../../src/update/upgradePackage.js';
 import { assertFallbackAllowed, dashSources } from '../../../src/update/release/aptPolicy.js';
 import { assertSupportedInstall } from '../../../src/update/autoUpdateScheduler.js';
-import { checkedRedirect, FEED_LIMIT, releaseVersions, retryAt } from '../../../src/update/release/fetchRelease.js';
+import {
+  checkedRedirect, FEED_LIMIT, fetchRelease, releaseVersions, retryAt,
+} from '../../../src/update/release/fetchRelease.js';
 
 describe('verified installer', () => {
   const source = new URL('https://github.com/dashpay/platform/releases/download/v5.3.0/SHA256SUMS');
@@ -37,6 +42,46 @@ describe('verified installer', () => {
     assert.equal(retryAt('999999999999', now), now + 86400000);
     assert.equal(retryAt('invalid', now), now + 300000);
     assert.equal(retryAt('3600', now), now + 3600000);
+  });
+  it('should abort a slow package transfer at its budget, close the file and remove the partial download', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'fetch-release-'));
+    const destination = path.join(directory, 'dashmate.deb');
+    const server = http.createServer((request, response) => {
+      response.writeHead(200, { 'content-length': '1000000' });
+      response.write(Buffer.alloc(4096));
+    });
+    await new Promise((listening) => { server.listen(0, '127.0.0.1', listening); });
+    const { port } = server.address();
+    const { get } = https;
+    const { open } = fsPromises;
+    let handle;
+    https.get = (target, settings) => http.get(`http://127.0.0.1:${port}${target.pathname}`, {
+      signal: settings.signal, timeout: settings.timeout,
+    });
+    fsPromises.open = async (...args) => {
+      handle = await open(...args);
+      return handle;
+    };
+    const start = performance.now();
+    try {
+      await assert.rejects(fetchRelease('https://apt.services.dash.org/dashmate/pool/main/d/dashmate/dashmate.deb', {
+        cap: 2000000, destination, timeout: 300,
+      }), (error) => {
+        assert.match(error.message, /timed out/);
+        assert.ok(error.nextAttempt > Date.now());
+        return true;
+      });
+      assert.ok(performance.now() - start < 5000);
+      assert.ok(handle, 'the transfer opened the destination');
+      assert.equal(handle.fd, -1);
+      assert.ok(!fs.existsSync(destination));
+    } finally {
+      https.get = get;
+      fsPromises.open = open;
+      server.closeAllConnections();
+      server.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   });
   it('should scan a large whitespace-padded Atom link within the supervisor budget', () => {
     const feed = Buffer.from(`<link${' '.repeat(FEED_LIMIT - 128)}href="https://github.com/dashpay/platform/releases/tag/v5.2.1"/>`);
@@ -529,6 +574,471 @@ describe('verified package transaction', () => {
       assert.ok(calls.some((call) => call.includes('github.com') && call.endsWith('.deb')));
       assert.ok(calls.includes('pin check'));
       assert.deepEqual(calls.slice(-6), ['tick lock', 'pin check', 'leases held', 'tick lock', 'apt install', 'released']);
+    });
+  });
+
+  describe('apt pool and index poisoning', () => {
+    const pool = 'https://apt.services.dash.org/';
+    const githubDeb = (v) => `https://github.com/dashpay/platform/releases/download/v${v}/dashmate_${v}-1_amd64.deb`;
+    const observations = () => path.join(directory, 'releases.json');
+    const backoff = () => JSON.parse(fs.readFileSync(observations())).nextAttempt;
+    const timer = (extra = {}) => ({
+      mode: 'unattended',
+      policy: 'patch',
+      assertLock() {},
+      authorize: async () => ({ assertHeld() {}, release() {} }),
+      ...extra,
+    });
+    function age(hours) {
+      const history = JSON.parse(fs.readFileSync(observations()));
+      Object.keys(history.seen).forEach((hash) => { history.seen[hash].firstSeenAt -= hours * 3600000; });
+      fs.writeFileSync(observations(), JSON.stringify(history));
+    }
+    function failPool(failure) {
+      const { fetch } = services;
+      services.fetch = async (url, settings = {}) => {
+        if (url.startsWith(pool)) {
+          calls.push(url);
+          return failure(settings);
+        }
+        return fetch(url, settings);
+      };
+    }
+
+    describe('when apt offers an unsigned higher version', () => {
+      const fake = `${semver.major(next)}.${semver.minor(next)}.999`;
+      beforeEach(() => {
+        const { fetch } = services;
+        services.resolve = async () => ({
+          state: 'update-available', installableVersion: fake, packageVersion: `${fake}-1`,
+        });
+        services.fetch = async (url, settings) => {
+          if (url.includes(`/v${fake}/`)) {
+            calls.push(url);
+            throw Object.assign(new Error('Release source returned HTTP 404'), { status: 404 });
+          }
+          return fetch(url, settings);
+        };
+      });
+
+      it('should install the newest verified GitHub release at once on manual upgrade', async () => {
+        const result = await install();
+        assert.equal(result.outcome, 'upgraded');
+        assert.equal(result.version, next);
+        assert.match(result.message, new RegExp(`apt offered Dashmate ${fake}.*HTTP 404`));
+        assert.ok(calls.includes(githubDeb(next)));
+        assert.ok(calls.includes('pin check'));
+      });
+
+      it('should soak and then install the newest verified GitHub release without the apt freshness wait', async () => {
+        const first = await install(timer());
+        assert.equal(first.outcome, 'soaking');
+        assert.match(first.message, new RegExp(`apt offered Dashmate ${fake}`));
+        assert.equal(backoff(), undefined);
+        age(7);
+        const result = await install(timer());
+        assert.equal(result.outcome, 'upgraded');
+        assert.equal(result.version, next);
+        assert.ok(calls.includes(githubDeb(next)));
+        assert.equal(backoff(), undefined);
+      });
+    });
+
+    [
+      ['a SHA-256 mismatch', (settings) => {
+        fs.writeFileSync(settings.destination, 'poisoned', { flag: 'wx' });
+        return 'b'.repeat(64);
+      }, /SHA-256 differs/],
+      ['an HTTP 503', () => {
+        throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 86400000 });
+      }, /HTTP 503/],
+    ].forEach(([name, failure, cause]) => {
+      it(`should retry the signed package from GitHub after ${name} from the apt pool without backing off`, async () => {
+        failPool(failure);
+        assert.equal((await install(timer())).outcome, 'soaking');
+        age(7);
+        const result = await install(timer());
+        assert.equal(result.outcome, 'upgraded');
+        assert.match(result.message, /apt pool/);
+        assert.match(result.message, cause);
+        const poolIndex = calls.findIndex((call) => call.startsWith(pool));
+        assert.ok(poolIndex >= 0 && calls.indexOf(githubDeb(next)) > poolIndex);
+        assert.ok(!calls.includes('pin check'));
+        assert.equal(backoff(), undefined);
+      });
+    });
+
+    it('should retry the signed package from GitHub when the apt pool package has other control fields', async () => {
+      const { run } = services;
+      let fields = 0;
+      services.run = async (bin, args) => {
+        if (args[0] === '--field' && args.length === 5) {
+          fields += 1;
+          if (fields === 1) { return `Package: dashmate\nArchitecture: arm64\nVersion: ${packageVersion}\n`; }
+        }
+        return run(bin, args);
+      };
+      const result = await install();
+      assert.equal(result.outcome, 'upgraded');
+      assert.match(result.message, /control fields/);
+      assert.ok(calls.includes(githubDeb(next)));
+    });
+
+    it('should abort a slow apt pool download within its budget and finish from GitHub', async () => {
+      const deadline = Date.now() + 90000;
+      let budget;
+      failPool((settings) => {
+        budget = settings.timeout;
+        fs.writeFileSync(settings.destination, 'partial', { flag: 'wx' });
+        throw Object.assign(new Error('Release source timed out'), { nextAttempt: Date.now() + 300000 });
+      });
+      assert.equal((await install(timer({ deadline }))).outcome, 'soaking');
+      age(7);
+      const result = await install(timer({ deadline }));
+      assert.equal(result.outcome, 'upgraded');
+      assert.ok(budget > 0 && budget <= 30000, `pool budget ${budget}`);
+      assert.match(result.message, /timed out/);
+      assert.equal(backoff(), undefined);
+      budget = undefined;
+      state = `install ok installed\t${current}\tamd64\n`;
+      await install();
+      assert.equal(budget, 180000);
+    });
+
+    it('should report both causes and back off only for GitHub when the pool and GitHub both fail', async () => {
+      const { fetch } = services;
+      services.fetch = async (url, settings) => {
+        if (url.startsWith(pool)) {
+          calls.push(url);
+          fs.writeFileSync(settings.destination, 'poisoned', { flag: 'wx' });
+          return 'c'.repeat(64);
+        }
+        if (url.endsWith('.deb')) {
+          calls.push(url);
+          throw Object.assign(new Error('Release source returned HTTP 502'), { status: 502, nextAttempt: Date.now() + 600000 });
+        }
+        return fetch(url, settings);
+      };
+      assert.equal((await install(timer())).outcome, 'soaking');
+      age(7);
+      await assert.rejects(install(timer()), (error) => {
+        assert.match(error.message, /SHA-256 differs/);
+        assert.match(error.message, /HTTP 502/);
+        return true;
+      });
+      assert.ok(backoff() > Date.now());
+      assert.ok(!calls.includes('apt install'));
+    });
+
+    it('should report a GitHub connection reset after a pool failure without rediscovering or backing off', async () => {
+      const { fetch } = services;
+      services.fetch = async (url, settings) => {
+        if (url.startsWith(pool)) {
+          calls.push(url);
+          throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 600000 });
+        }
+        if (url.endsWith('.deb')) {
+          calls.push(url);
+          fs.writeFileSync(settings.destination, 'partial', { flag: 'wx' });
+          throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+        }
+        return fetch(url, settings);
+      };
+      assert.equal((await install(timer())).outcome, 'soaking');
+      age(7);
+      await assert.rejects(install(timer()), (error) => {
+        assert.doesNotMatch(error.message, /No package matches/);
+        assert.match(error.message, /HTTP 503/);
+        assert.match(error.message, /ECONNRESET/);
+        assert.ok(!error.aptUnusable);
+        return true;
+      });
+      assert.equal(calls.filter((call) => call === githubDeb(next)).length, 1);
+      assert.ok(!calls.includes('pin check'));
+      assert.ok(!calls.includes('apt install'));
+      assert.equal(backoff(), undefined);
+    });
+
+    it('should install a newer verified GitHub release at once when a replayed apt index offers nothing', async () => {
+      services.resolve = async () => ({ state: 'up-to-date' });
+      const result = await install();
+      assert.equal(result.outcome, 'upgraded');
+      assert.equal(result.version, next);
+      assert.ok(calls.includes(githubDeb(next)));
+      assert.ok(calls.includes('pin check'));
+    });
+
+    it('should keep the apt freshness window for the timer when a replayed apt index offers nothing', async () => {
+      services.resolve = async () => ({ state: 'up-to-date' });
+      assert.equal((await install(timer())).outcome, 'up-to-date');
+      const seen = Object.values(JSON.parse(fs.readFileSync(observations())).seen);
+      assert.deepEqual(seen.map((observation) => observation.version), [next]);
+      age(47);
+      assert.equal((await install(timer())).outcome, 'up-to-date');
+      age(2);
+      assert.equal((await install(timer())).outcome, 'upgraded');
+    });
+
+    it('should install the apt package from the pool without downloading it from GitHub', async () => {
+      const result = await install();
+      assert.equal(result.outcome, 'upgraded');
+      assert.equal(result.message, undefined);
+      assert.ok(calls.some((call) => call.startsWith(pool) && call.endsWith('.deb')));
+      assert.ok(!calls.some((call) => call.startsWith('https://github.com') && call.endsWith('.deb')));
+    });
+
+    it('should install a verified apt candidate while the GitHub release feed is failing', async () => {
+      const { fetch } = services;
+      services.fetch = async (url, settings) => {
+        if (url.endsWith('/releases.atom')) {
+          calls.push(url);
+          throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 600000 });
+        }
+        return fetch(url, settings);
+      };
+      const first = await install(timer());
+      assert.equal(first.outcome, 'soaking');
+      assert.match(first.message, /Could not check GitHub releases: Release source returned HTTP 503/);
+      age(7);
+      const result = await install(timer());
+      assert.equal(result.outcome, 'upgraded');
+      assert.match(result.message, /Could not check GitHub releases: Release source returned HTTP 503/);
+      assert.equal(backoff(), undefined);
+      assert.ok(calls.some((call) => call.startsWith(pool)));
+    });
+
+    describe('with an automatic update deadline', () => {
+      const poolFails = () => {
+        throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 600000 });
+      };
+      let githubTimeouts;
+      beforeEach(() => {
+        githubTimeouts = [];
+        const { fetch } = services;
+        services.fetch = async (url, settings = {}) => {
+          if (url.startsWith('https://github.com') && url.endsWith('.deb')) { githubTimeouts.push(settings.timeout); }
+          return fetch(url, settings);
+        };
+      });
+
+      it('should bound the GitHub retry by the time left in the tick', async () => {
+        failPool(poolFails);
+        assert.equal((await install(timer({ deadline: Date.now() + 5000 }))).outcome, 'soaking');
+        age(7);
+        assert.equal((await install(timer({ deadline: Date.now() + 5000 }))).outcome, 'upgraded');
+        assert.equal(githubTimeouts.length, 1);
+        assert.ok(githubTimeouts[0] > 0 && githubTimeouts[0] <= 5000, `GitHub timeout ${githubTimeouts[0]}`);
+      });
+
+      it('should bound a directly discovered GitHub package by the time left in the tick', async () => {
+        refresh = false;
+        services.resolve = async () => ({ state: 'up-to-date' });
+        assert.equal((await install(timer({ deadline: Date.now() + 5000 }))).outcome, 'soaking');
+        age(7);
+        assert.equal((await install(timer({ deadline: Date.now() + 5000 }))).outcome, 'upgraded');
+        assert.ok(githubTimeouts[0] > 0 && githubTimeouts[0] <= 5000, `GitHub timeout ${githubTimeouts[0]}`);
+      });
+
+      it('should defer instead of retrying GitHub when the pool used up the tick', async () => {
+        const options = timer({ deadline: Date.now() + 60000 });
+        assert.equal((await install(options)).outcome, 'soaking');
+        age(7);
+        failPool(() => {
+          options.deadline = Date.now() - 1;
+          return poolFails();
+        });
+        const result = await install(options);
+        assert.equal(result.outcome, 'deferred');
+        assert.match(result.message, /ran out of time/);
+        assert.deepEqual(githubTimeouts, []);
+        assert.ok(!calls.includes('apt install'));
+        assert.equal(backoff(), undefined);
+      });
+
+      it('should defer before downloading from the pool when the tick has already expired', async () => {
+        assert.equal((await install(timer({ deadline: Date.now() + 60000 }))).outcome, 'soaking');
+        age(7);
+        const result = await install(timer({ deadline: Date.now() - 1 }));
+        assert.equal(result.outcome, 'deferred');
+        assert.ok(!calls.some((call) => call.endsWith('.deb')));
+        assert.equal(backoff(), undefined);
+      });
+
+      it('should keep the default GitHub retry timeout on a manual upgrade', async () => {
+        failPool(poolFails);
+        assert.equal((await install()).outcome, 'upgraded');
+        assert.deepEqual(githubTimeouts, [undefined]);
+      });
+    });
+
+    it('should install the apt candidate when a custom pin refuses a newer GitHub release', async () => {
+      const newer = semver.inc(next, 'patch');
+      const { fetch } = services;
+      services.fetch = (url, settings) => {
+        if (url.endsWith('releases.atom')) {
+          return Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/v${newer}"/>`);
+        }
+        if (url.includes(`/v${newer}/SHA256SUMS`)) { return Buffer.from(`${digest}  dashmate_${newer}-1_amd64.deb\n`); }
+        return fetch(url, settings);
+      };
+      let guarded = 0;
+      services.fallbackGuard = async () => {
+        guarded += 1;
+        throw Object.assign(new Error('Custom apt pin policy prevents GitHub fallback.'), { outcome: 'deferred' });
+      };
+      const result = await install();
+      assert.equal(result.outcome, 'upgraded');
+      assert.equal(result.version, next);
+      assert.equal(guarded, 1);
+      assert.ok(calls.some((call) => call.startsWith(pool)));
+      assert.ok(!calls.some((call) => call.includes(`/v${newer}/`) && call.endsWith('.deb')));
+    });
+
+    it('should defer instead of using GitHub when apt is unusable and a custom pin refuses GitHub', async () => {
+      const fake = `${semver.major(next)}.${semver.minor(next)}.999`;
+      services.resolve = async () => ({ state: 'update-available', installableVersion: fake, packageVersion: `${fake}-1` });
+      const { fetch } = services;
+      services.fetch = async (url, settings) => {
+        if (url.includes(`/v${fake}/`)) { throw Object.assign(new Error('Release source returned HTTP 404'), { status: 404 }); }
+        return fetch(url, settings);
+      };
+      let guarded = 0;
+      services.fallbackGuard = async () => {
+        guarded += 1;
+        throw Object.assign(new Error('Custom apt pin policy prevents GitHub fallback.'), { outcome: 'deferred' });
+      };
+      await assert.rejects(install(), (error) => {
+        assert.equal(packageFailure(error).outcome, 'deferred');
+        assert.match(error.message, new RegExp(`apt offered Dashmate ${fake}`));
+        assert.match(error.message, /Custom apt pin/);
+        return true;
+      });
+      assert.equal(guarded, 1);
+      assert.ok(!calls.some((call) => call.endsWith('.deb')));
+    });
+
+    describe('when apt relabels a signed release with an epoch', () => {
+      beforeEach(() => {
+        services.resolve = async () => ({ state: 'update-available', installableVersion: next, packageVersion: `1:${next}-1` });
+      });
+
+      it('should install the signed GitHub package on manual upgrade', async () => {
+        const result = await install();
+        assert.equal(result.outcome, 'upgraded');
+        assert.equal(result.version, next);
+        assert.match(result.message, new RegExp(`apt offered Dashmate ${next} \\(package 1:${next}-1\\)`));
+        assert.doesNotMatch(result.message, /GitHub also failed|GitHub is unavailable/);
+        assert.ok(calls.includes('pin check'));
+        assert.equal(calls.filter((call) => call === githubDeb(next)).length, 2);
+      });
+
+      it('should soak and then install the signed GitHub package on the timer without backing off', async () => {
+        assert.equal((await install(timer())).outcome, 'soaking');
+        age(7);
+        const result = await install(timer());
+        assert.equal(result.outcome, 'upgraded');
+        assert.equal(result.version, next);
+        assert.ok(calls.includes('pin check'));
+        assert.equal(backoff(), undefined);
+      });
+    });
+
+    describe('when a newer GitHub release is temporarily unavailable above a verified apt candidate', () => {
+      let newer;
+      beforeEach(() => {
+        newer = semver.inc(next, 'patch');
+        const { fetch } = services;
+        services.fetch = async (url, settings) => {
+          if (url.endsWith('releases.atom')) {
+            return Buffer.from([newer, next].map((v) => `<link href="https://github.com/dashpay/platform/releases/tag/v${v}"/>`).join(''));
+          }
+          if (url.includes(`/v${newer}/`)) {
+            calls.push(url);
+            throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 600000 });
+          }
+          return fetch(url, settings);
+        };
+      });
+
+      it('should install the verified apt candidate on manual upgrade with a warning', async () => {
+        const result = await install();
+        assert.equal(result.outcome, 'upgraded');
+        assert.equal(result.version, next);
+        assert.match(result.message, new RegExp(`${newer}.*HTTP 503`));
+        assert.ok(calls.some((call) => call.startsWith(pool)));
+      });
+
+      it('should install the verified apt candidate on the timer without backing off', async () => {
+        const first = await install(timer());
+        assert.equal(first.outcome, 'soaking');
+        assert.match(first.message, /HTTP 503/);
+        assert.equal(backoff(), undefined);
+        age(7);
+        const result = await install(timer());
+        assert.equal(result.outcome, 'upgraded');
+        assert.equal(result.version, next);
+        assert.equal(backoff(), undefined);
+      });
+    });
+
+    it('should fail an explicit upgrade when apt offers nothing and the release feed is failing', async () => {
+      services.resolve = async () => ({ state: 'up-to-date' });
+      const { fetch } = services;
+      services.fetch = async (url, settings) => {
+        if (url.endsWith('/releases.atom')) {
+          throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 600000 });
+        }
+        return fetch(url, settings);
+      };
+      await assert.rejects(install(), (error) => {
+        assert.match(error.message, /HTTP 503/);
+        assert.equal(packageFailure(error).outcome, 'unknown');
+        assert.equal(packageFailure(error).packageState, 'unchanged');
+        return true;
+      });
+      assert.ok(!fs.existsSync(observations()) || backoff() === undefined);
+    });
+
+    it('should retry a package rebuild from GitHub when the apt pool fails', async () => {
+      version = DASHMATE_VERSION;
+      packageVersion = `${DASHMATE_VERSION}-2`;
+      services.resolve = async () => ({
+        state: 'update-available', reason: 'package-rebuild-available', installableVersion: version, packageVersion,
+      });
+      failPool(() => { throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 600000 }); });
+      const result = await install();
+      assert.equal(result.outcome, 'upgraded');
+      assert.ok(calls.includes(
+        `https://github.com/dashpay/platform/releases/download/v${version}/dashmate_${version}-2_amd64.deb`,
+      ));
+    });
+
+    it('should retry an exact prerelease from GitHub when the apt pool fails', async () => {
+      version = '5.3.0-rc.2';
+      packageVersion = '5.3.0~rc.2-1';
+      const rows = [
+        `  Installed: ${current}`, `  Candidate: ${packageVersion}`, '  Version table:',
+        `     ${packageVersion} 500`, '        500 https://apt.services.dash.org/dashmate testing/main amd64 Packages',
+        ` *** ${current} 100`, '        100 /var/lib/dpkg/status',
+      ].join('\n');
+      services.resolve = (options) => resolveUpdateCandidate({
+        ...options,
+        platform: 'linux',
+        runCommand: async (bin) => {
+          if (bin.endsWith('apt-cache')) { return rows; }
+          return bin.endsWith('dpkg-query') ? 'ii ' : '';
+        },
+      });
+      failPool((settings) => {
+        fs.writeFileSync(settings.destination, 'poisoned', { flag: 'wx' });
+        return 'd'.repeat(64);
+      });
+      const result = await install({ ...manual, prerelease: version });
+      assert.equal(result.version, version);
+      assert.ok(calls.includes(
+        'https://github.com/dashpay/platform/releases/download/v5.3.0-rc.2/dashmate_5.3.0.rc.2-1_amd64.deb',
+      ));
+      assert.ok(!calls.includes('pin check'));
     });
   });
 });
