@@ -67,6 +67,75 @@ enum DashSdkDashPayMarshal {
         }
     }
 
+    /// The required `InvitationIdentityKey[]` field `key` of the object
+    /// argument `object`, named `name`, as the Swift SDK's `IdentityPubkey`
+    /// rows: each element converted field by field, in the order given, none
+    /// added, dropped or reordered.
+    static func identityKeys(
+        _ object: Any?, _ key: String, _ name: String
+    ) throws -> [ManagedPlatformWallet.IdentityPubkey] {
+        guard let value = rawField(object, key) else {
+            throw DashSdkBridgeError("\(name).\(key) is required")
+        }
+        guard let rows = value as? NSArray else {
+            throw DashSdkBridgeError("\(name).\(key) must be an array")
+        }
+        return try rows.enumerated().map { index, row in
+            try identityKey(row, "\(name).\(key)[\(index)]")
+        }
+    }
+
+    /// One `InvitationIdentityKey` object, named `path`.
+    private static func identityKey(_ value: Any?, _ path: String) throws -> ManagedPlatformWallet.IdentityPubkey {
+        let key = try DashSdkArguments.object(value, path)
+        let keyType = try key.number("keyType")
+        let purpose = try key.number("purpose")
+        let securityLevel = try key.number("securityLevel")
+        guard let typeByte = UInt8(exactly: keyType), let type = KeyType(rawValue: typeByte) else {
+            throw DashSdkBridgeError("\(path).keyType is not a key type the Swift SDK knows")
+        }
+        guard let purposeByte = UInt8(exactly: purpose), let keyPurpose = KeyPurpose(rawValue: purposeByte) else {
+            throw DashSdkBridgeError("\(path).purpose is not a key purpose the Swift SDK knows")
+        }
+        guard let levelByte = UInt8(exactly: securityLevel), let level = SecurityLevel(rawValue: levelByte) else {
+            throw DashSdkBridgeError("\(path).securityLevel is not a security level the Swift SDK knows")
+        }
+        return ManagedPlatformWallet.IdentityPubkey(
+            keyId: try key.number("keyId"),
+            keyType: type,
+            purpose: keyPurpose,
+            securityLevel: level,
+            pubkeyBytes: try DashSdkArguments.bytes(try key.string("publicKey"), "\(path).publicKey"),
+            readOnly: try bool(value, "readOnly", path),
+            contractBounds: try contractBounds(value, key, path),
+            totalBudget: try key.optionalString("totalBudget").map {
+                try DashSdkArguments.uint64($0, "\(path).totalBudget")
+            },
+            expiresAt: try key.optionalString("expiresAt").map {
+                try DashSdkArguments.uint64($0, "\(path).expiresAt")
+            })
+    }
+
+    /// The `contractBounds` field of a key row, `nil` when absent or `null`.
+    private static func contractBounds(
+        _ row: Any?, _ key: DashSdkObject, _ path: String
+    ) throws -> ManagedPlatformWallet.ContractBounds? {
+        guard rawField(row, "contractBounds") != nil else { return nil }
+        let bounds = try key.object("contractBounds")
+        let id = try bounds.id("id")
+        switch try bounds.string("kind") {
+        case "singleContract":
+            return .singleContract(id: id)
+        case "singleContractDocumentType":
+            return .singleContractDocumentType(id: id, documentTypeName: try bounds.string("documentTypeName"))
+        case "contractGroup":
+            return .contractGroup(id: id)
+        default:
+            throw DashSdkBridgeError(
+                "\(path).contractBounds.kind must be singleContract, singleContractDocumentType or contractGroup")
+        }
+    }
+
     /// A Unix time in seconds the Swift SDK takes as `UInt32`, given as a
     /// decimal string.
     static func unixSeconds(_ given: DashSdkObject, _ key: String) throws -> UInt32 {

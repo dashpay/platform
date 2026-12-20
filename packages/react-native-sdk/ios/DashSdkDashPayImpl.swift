@@ -527,16 +527,9 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
-    /// `prePersistIdentityKeysForRegistration(identityIndex:)` stores the new
-    /// identity's keys in the Keychain, then `claimInvitation` registers
-    /// exactly the keys it returned.
-    ///
-    /// The Swift SDK has no call that derives and stores the classical
-    /// DashPay pair (SwiftExampleApp's `IdentityRegistrationKeys` does it in
-    /// app code, with the DashPay contract id and the pair's key layout), so
-    /// `includeDashPayKeys` where the key set says the network takes the pair
-    /// is refused as unavailable on iOS, before anything is sent, rather than
-    /// registering an identity without it.
+    /// `claimInvitation(uri:identityIndex:identityPubkeys:signer:nowUnix:)`
+    /// with the caller's key rows as given; their private keys are the
+    /// caller's to have stored in the Keychain, as that call requires.
     @objc(claimInvitation:walletId:args:resolve:reject:)
     public func claimInvitation(
         _ managerId: Any?, walletId: Any?, args: Any?,
@@ -549,22 +542,16 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 manager: ids.manager, wallet: ids.wallet,
                 uri: try given.string("uri"),
                 index: try given.number("identityIndex"),
-                includeDashPayKeys: try DashSdkDashPayMarshal.bool(args, "includeDashPayKeys", "args"),
+                keys: try DashSdkDashPayMarshal.identityKeys(args, "keys", "args"),
                 now: try DashSdkDashPayMarshal.unixSeconds(given, "nowUnix"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
-            let keys = try await wallet.prePersistIdentityKeysForRegistration(identityIndex: input.index)
-            if input.includeDashPayKeys && keys.takesClassicalDashPayKeys {
-                throw DashSdkCalls.unavailableOnIOS(
-                    "claimInvitation with includeDashPayKeys on a network that takes the classical DashPay pair",
-                    "call that derives and stores that pair")
-            }
             let identity = try await wallet.claimInvitation(
                 uri: input.uri,
                 identityIndex: input.index,
-                identityPubkeys: keys.keys,
+                identityPubkeys: input.keys,
                 signer: Self.signer(entry),
                 nowUnix: input.now)
             return DashSdkMarshal.hex(try identity.getId())
@@ -596,8 +583,8 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
         }
     }
 
-    /// `prePersistIdentityKeysForRegistration(identityIndex:)`, then
-    /// `resumeIdentityWithAssetLock` with exactly the keys it returned.
+    /// `resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher: true)`
+    /// with the caller's key rows as given, as `claimInvitation`.
     @objc(reclaimInvitationAsNewIdentity:walletId:args:resolve:reject:)
     public func reclaimInvitationAsNewIdentity(
         _ managerId: Any?, walletId: Any?, args: Any?,
@@ -610,17 +597,17 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 manager: ids.manager, wallet: ids.wallet,
                 txid: try given.id("outPointTxid"),
                 vout: try given.number("outPointVout"),
-                index: try given.number("identityIndex"))
+                index: try given.number("identityIndex"),
+                keys: try DashSdkDashPayMarshal.identityKeys(args, "keys", "args"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
-            let keys = try await wallet.prePersistIdentityKeysForRegistration(identityIndex: input.index)
             let (identityId, _) = try await wallet.resumeIdentityWithAssetLock(
                 outPointTxid: input.txid,
                 outPointVout: input.vout,
                 identityIndex: input.index,
-                identityPubkeys: keys.keys,
+                identityPubkeys: input.keys,
                 signer: Self.signer(entry),
                 consumeInvitationVoucher: true)
             return DashSdkMarshal.hex(identityId)

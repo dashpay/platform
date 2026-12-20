@@ -2,8 +2,11 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
+import org.dashfoundation.dashsdk.identity.ContractBounds
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
-import org.dashfoundation.dashsdk.identity.RegistrationKeys
+import org.dashfoundation.dashsdk.identity.KeyPurpose
+import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
@@ -73,30 +76,61 @@ internal object DashPayMarshal {
     // ── Registration keys ──────────────────────────────────────────────
 
     /**
-     * The registration rows of a new identity: [ownRows] (Rust's, from
-     * `NewIdentityKeySet.registrationRows()`) unchanged, then, only when the
-     * host asked for it ([includeDashPayKeys]) and Rust says the network
-     * takes it ([takesClassicalDashPayKeys]), the classical DashPay pair as
-     * the Kotlin SDK lays it out ([RegistrationKeys.buildRegistrationRows]).
-     * [storePairKey] derives and stores the pair key at the key id it is
-     * given, from [RegistrationKeys.dashPayFirstKeyId] on, one per key of
-     * [RegistrationKeys.DASHPAY_KEY_COUNT], and returns its public key; it is
-     * not called when the pair is not added.
+     * The required `InvitationIdentityKey[]` field [key] of the object
+     * argument [map], named [name], as the Kotlin SDK's [IdentityPubkey]
+     * rows: each element converted field by field, in the order given, none
+     * added, dropped or reordered.
      */
-    suspend fun registrationRows(
-        ownRows: List<IdentityPubkey>,
-        takesClassicalDashPayKeys: Boolean,
-        includeDashPayKeys: Boolean,
-        storePairKey: suspend (keyId: Int) -> ByteArray,
-    ): List<IdentityPubkey> {
-        if (!includeDashPayKeys || !takesClassicalDashPayKeys) {
-            return RegistrationKeys.buildRegistrationRows(ownRows)
+    fun identityKeys(map: ReadableMap?, key: String, name: String): List<IdentityPubkey> {
+        if (!given(map, key)) throw BridgeException("$name.$key is missing")
+        val fields = Marshal.present(map, name)
+        if (fields.getType(key) != ReadableType.Array) throw BridgeException("$name.$key must be an array")
+        val rows = fields.getArray(key) ?: throw BridgeException("$name.$key is missing")
+        return (0 until rows.size()).map { index ->
+            val path = "$name.$key[$index]"
+            if (rows.getType(index) != ReadableType.Map) throw BridgeException("$path must be an object")
+            identityKey(rows.getMap(index) ?: throw BridgeException("$path is missing"), path)
         }
-        val firstKeyId = RegistrationKeys.dashPayFirstKeyId(ownRows)
-        val pairPublicKeys = (0 until RegistrationKeys.DASHPAY_KEY_COUNT).map { offset ->
-            storePairKey(firstKeyId + offset)
+    }
+
+    /** One `InvitationIdentityKey` object, named [path]. */
+    fun identityKey(row: ReadableMap, path: String): IdentityPubkey {
+        val key = Args(row, path)
+        val keyType = key.count("keyType")
+        val purpose = key.count("purpose")
+        val securityLevel = key.count("securityLevel")
+        return IdentityPubkey(
+            keyId = key.count("keyId"),
+            keyType = KeyType.entries.firstOrNull { it.ffiValue == keyType }
+                ?: throw BridgeException("$path.keyType is not a key type the Kotlin SDK knows"),
+            purpose = KeyPurpose.entries.firstOrNull { it.ffiValue == purpose }
+                ?: throw BridgeException("$path.purpose is not a key purpose the Kotlin SDK knows"),
+            securityLevel = SecurityLevel.entries.firstOrNull { it.ffiValue == securityLevel }
+                ?: throw BridgeException("$path.securityLevel is not a security level the Kotlin SDK knows"),
+            pubkeyBytes = Marshal.bytes(key.string("publicKey"), "$path.publicKey"),
+            readOnly = bool(row, "readOnly", path),
+            contractBounds = if (given(row, "contractBounds")) {
+                contractBounds(key.obj("contractBounds"), "$path.contractBounds")
+            } else {
+                null
+            },
+            totalBudget = key.optString("totalBudget")?.let { Marshal.long(it, "$path.totalBudget") },
+            expiresAt = key.optString("expiresAt")?.let { Marshal.long(it, "$path.expiresAt") },
+        )
+    }
+
+    /** An `InvitationKeyContractBounds` object, named [path]. */
+    private fun contractBounds(bounds: Args, path: String): ContractBounds {
+        val id = bounds.hex("id", ByteLength.IDENTITY_ID)
+        return when (bounds.string("kind")) {
+            "singleContract" -> ContractBounds.SingleContract(id)
+            "singleContractDocumentType" ->
+                ContractBounds.SingleContractDocumentType(id, bounds.string("documentTypeName"))
+            "contractGroup" -> ContractBounds.ContractGroup(id)
+            else -> throw BridgeException(
+                "$path.kind must be singleContract, singleContractDocumentType or contractGroup",
+            )
         }
-        return RegistrationKeys.buildRegistrationRows(ownRows, pairPublicKeys)
     }
 
     // ── Results ────────────────────────────────────────────────────────

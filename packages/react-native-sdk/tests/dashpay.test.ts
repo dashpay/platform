@@ -104,7 +104,7 @@ describe('DashSdkDashPay arguments', () => {
     const failure = api.claimInvitation(M, W, {
       uri: 'dashpay://invite',
       identityIndex: 1,
-      includeDashPayKeys: true,
+      keys: [],
       nowUnix: '1',
     });
 

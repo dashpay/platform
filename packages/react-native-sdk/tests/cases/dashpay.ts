@@ -23,6 +23,35 @@ const profile = {
   shieldedAddress: ADDR,
 };
 
+/**
+ * Key rows of a claim: one plain key, and one with every optional field set,
+ * as `prepareNewIdentityKeys` and a classical DashPay pair key would give them.
+ */
+const claimKeys = [
+  {
+    keyId: 0,
+    keyType: 0,
+    purpose: 0,
+    securityLevel: 0,
+    publicKey: '02'.repeat(33),
+    readOnly: false,
+    contractBounds: null,
+    totalBudget: null,
+    expiresAt: null,
+  },
+  {
+    keyId: 3,
+    keyType: 0,
+    purpose: 1,
+    securityLevel: 3,
+    publicKey: '03'.repeat(33),
+    readOnly: true,
+    contractBounds: { kind: 'singleContractDocumentType' as const, id: C, documentTypeName: 'contactRequest' },
+    totalBudget: '1000',
+    expiresAt: '1765000000000',
+  },
+];
+
 /** Every field of `ProfileUpdateArgs`, each address update kind once. */
 export const profileArgs = {
   identityId: I,
@@ -235,18 +264,10 @@ export const cases: ForwardCase[] = [
   forward('invitations', [M, W], 'invitations', [M, W], [invitation]),
   forward(
     'claimInvitation',
-    [M, W, { uri: URI, identityIndex: 2, includeDashPayKeys: true, nowUnix: '1765000000' }],
+    [M, W, { uri: URI, identityIndex: 2, keys: claimKeys, nowUnix: '1765000000' }],
     'claimInvitation',
-    [M, W, { uri: URI, identityIndex: 2, includeDashPayKeys: true, nowUnix: '1765000000' }],
+    [M, W, { uri: URI, identityIndex: 2, keys: claimKeys, nowUnix: '1765000000' }],
     C,
-  ),
-  forward(
-    'claimInvitation',
-    [M, W, { uri: URI, identityIndex: 2, includeDashPayKeys: false, nowUnix: '1765000000' }],
-    'claimInvitation',
-    [M, W, { uri: URI, identityIndex: 2, includeDashPayKeys: false, nowUnix: '1765000000' }],
-    C,
-    'without the classical DashPay pair',
   ),
   forward(
     'reclaimInvitationAsTopUp',
@@ -257,9 +278,9 @@ export const cases: ForwardCase[] = [
   ),
   forward(
     'reclaimInvitationAsNewIdentity',
-    [M, W, { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 3 }],
+    [M, W, { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     'reclaimInvitationAsNewIdentity',
-    [M, W, { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 3 }],
+    [M, W, { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
     C,
   ),
 ];

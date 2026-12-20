@@ -17,6 +17,7 @@ import {
   output,
   press,
   renderApp,
+  settle,
   shownTestIds,
   text,
   type,
@@ -39,6 +40,19 @@ import {
   reclaimMark,
   trackReclaim,
 } from '../src/screens/dashpay/reclaims';
+
+/** One key row, as the identities calls would give it, typed as pasted JSON. */
+const KEY_ROW = {
+  keyId: 0,
+  keyType: 0,
+  purpose: 0,
+  securityLevel: 0,
+  publicKey: '02'.repeat(33),
+  readOnly: false,
+  contractBounds: null,
+  totalBudget: null,
+  expiresAt: null,
+};
 
 const BOB = '22'.repeat(32);
 const CAROL = '33'.repeat(32);
@@ -191,12 +205,13 @@ test('should open a sent invitation with its outpoint split for the reclaim', as
   await press('invitations-button');
   await press('invitations-row-0');
   await type('reclaimInvitationAsNewIdentity-identityIndex-input', '4');
+  await type('reclaimInvitationAsNewIdentity-keys-input', JSON.stringify([KEY_ROW]));
   await press('reclaimInvitationAsNewIdentity-button');
 
   expect(nativeCalls()).toStrictEqual({
     invitations: [['m', 'w']],
     reclaimInvitationAsNewIdentity: [
-      ['m', 'w', { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 4 }],
+      ['m', 'w', { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 4, keys: [KEY_ROW] }],
     ],
   });
 });
@@ -214,6 +229,23 @@ test('should show the reclaimed mark the app keeps on a row the SDK still stores
   await press('invitations-button');
 
   expect(text('invitations-row-0-title')).toBe('120000 duffs, created, reclaimed (this app)');
+});
+
+test('should update the shown list when a reclaim settles after going back to it', async () => {
+  nativeModule.invitations.mockResolvedValue(RESULTS.invitations);
+  let finish: (balance: string) => void = () => undefined;
+  nativeModule.reclaimInvitationAsTopUp.mockReturnValue(new Promise<string>(resolve => { finish = resolve; }));
+  await open('dashpay-invitations');
+  await press('invitations-button');
+  await press('invitations-row-0');
+  await press('reclaimInvitationAsTopUp-button');
+  await press('back-button');
+  expect(text('invitations-row-0-title')).toBe('120000 duffs, created, reclaim in flight (this app)');
+
+  await settle(() => finish('12000000000'));
+
+  expect(text('invitations-row-0-title')).toBe('120000 duffs, created, reclaimed (this app)');
+  expect(nativeCalls().invitations).toStrictEqual([['m', 'w']]);
 });
 
 test('should leave the inviter out by default and mask the invitation link until revealed', async () => {
@@ -260,37 +292,37 @@ test('should pass the inviter with its username when both are given', async () =
   });
 });
 
-test('should claim with the typed slot and the DashPay pair, and offer the new identity as the session identity', async () => {
+test('should claim with the typed slot and the pasted key rows, and offer the new identity as the session identity', async () => {
   nativeModule.claimInvitation.mockResolvedValue('55'.repeat(32));
   await open('dashpay-claim-invitation');
 
   await type('invitation-uri-input', 'dashpay://invite?x');
   await type('claimInvitation-identityIndex-input', '2');
+  await type('claimInvitation-keys-input', JSON.stringify([KEY_ROW]));
   await type('claimInvitation-nowUnix-input', '1765000000');
   await press('claimInvitation-button');
   await press('claimInvitation-use-identity-button');
 
   expect(nativeCalls()).toStrictEqual({
     claimInvitation: [
-      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, includeDashPayKeys: true, nowUnix: '1765000000' }],
+      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, keys: [KEY_ROW], nowUnix: '1765000000' }],
     ],
   });
   expect(inputValue('session-identityId-input')).toBe('55'.repeat(32));
 });
 
-test('should claim without the DashPay pair when it is turned off', async () => {
-  nativeModule.claimInvitation.mockResolvedValue('55'.repeat(32));
+test('should pass key text that is not JSON on as typed, for the native module to refuse', async () => {
   await open('dashpay-claim-invitation');
 
   await type('invitation-uri-input', 'dashpay://invite?x');
   await type('claimInvitation-identityIndex-input', '2');
+  await type('claimInvitation-keys-input', 'not json');
   await type('claimInvitation-nowUnix-input', '1765000000');
-  await press('claimInvitation-includeDashPayKeys-false');
   await press('claimInvitation-button');
 
   expect(nativeCalls()).toStrictEqual({
     claimInvitation: [
-      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, includeDashPayKeys: false, nowUnix: '1765000000' }],
+      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, keys: 'not json', nowUnix: '1765000000' }],
     ],
   });
 });
@@ -356,4 +388,44 @@ describe('reclaims', () => {
     ).rejects.toThrow('not a native error');
     expect(reclaimMark(joinOutPoint('cc'.repeat(32), 0))).toBe('inFlight');
   });
+
+  test('should keep a reclaimed mark when a later attempt is refused with nothing sent', async () => {
+    const raw = joinOutPoint('dd'.repeat(32), 2);
+    await expect(trackReclaim('dd'.repeat(32), 2, () => Promise.resolve('1'))).resolves.toBe('1');
+
+    let refuse: (error: unknown) => void = () => undefined;
+    const second = trackReclaim('dd'.repeat(32), 2, () => new Promise<string>((_, reject) => { refuse = reject; }));
+    expect(reclaimMark(raw)).toBe('reclaimed');
+    refuse(notSent());
+    await expect(second).rejects.toBeInstanceOf(DashSdkError);
+
+    expect(reclaimMark(raw)).toBe('reclaimed');
+  });
+
+  test('should keep a reclaim in flight while another attempt of it is refused with nothing sent', async () => {
+    const raw = joinOutPoint('ee'.repeat(32), 0);
+    let finish: (value: string) => void = () => undefined;
+    const first = trackReclaim('ee'.repeat(32), 0, () => new Promise<string>(resolve => { finish = resolve; }));
+    await expect(
+      trackReclaim('ee'.repeat(32), 0, () => Promise.reject(notSent())),
+    ).rejects.toBeInstanceOf(DashSdkError);
+
+    expect(reclaimMark(raw)).toBe('inFlight');
+    finish('1');
+    await expect(first).resolves.toBe('1');
+    expect(reclaimMark(raw)).toBe('reclaimed');
+  });
 });
+
+/** A native refusal that says nothing was sent. */
+function notSent(): DashSdkError {
+  return new DashSdkError({
+    domain: 'wallet',
+    code: 6,
+    consensusCode: null,
+    consensusKind: null,
+    delivery: 'notSent',
+    retryable: false,
+    message: 'refused',
+  });
+}

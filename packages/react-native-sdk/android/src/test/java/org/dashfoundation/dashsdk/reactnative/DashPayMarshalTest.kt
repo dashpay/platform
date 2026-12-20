@@ -1,12 +1,11 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
-import kotlinx.coroutines.runBlocking
 import org.dashfoundation.dashsdk.identity.ContractBounds
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
 import org.dashfoundation.dashsdk.identity.KeyPurpose
 import org.dashfoundation.dashsdk.identity.KeyType
-import org.dashfoundation.dashsdk.identity.RegistrationKeys
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
@@ -44,55 +43,122 @@ class DashPayMarshalTest {
         }
     }
 
-    /** Two own keys, as Rust gives them, at key ids 0 and 1. */
-    private val ownRows = listOf(
-        IdentityPubkey(0, KeyType.ECDSA_SECP256K1, KeyPurpose.AUTHENTICATION, SecurityLevel.MASTER, ByteArray(33) { 0x02 }),
-        IdentityPubkey(1, KeyType.ECDSA_SECP256K1, KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH, ByteArray(33) { 0x03 }),
+    /** An `InvitationIdentityKey` with no bounds, budget or expiry, as JavaScript gives it. */
+    private fun keyRow(keyId: Int, publicKey: String): JavaOnlyMap = JavaOnlyMap.of(
+        "keyId", keyId.toDouble(),
+        "keyType", 0.0,
+        "purpose", 0.0,
+        "securityLevel", 0.0,
+        "publicKey", publicKey,
+        "readOnly", false,
+        "contractBounds", null,
+        "totalBudget", null,
+        "expiresAt", null,
     )
 
-    /** A pair key's public key for [keyId], recognisable in the rows. */
-    private fun pairKey(keyId: Int): ByteArray = ByteArray(33) { (0x40 + keyId).toByte() }
+    @Test
+    fun shouldReadEveryKeyRowFieldByFieldInTheOrderGiven() {
+        val contractId = ByteArray(32) { 0x33 }
+        val bounded = JavaOnlyMap.of(
+            "keyId", 3.0,
+            "keyType", 0.0,
+            "purpose", 1.0,
+            "securityLevel", 3.0,
+            "publicKey", "03".repeat(33),
+            "readOnly", true,
+            "contractBounds", JavaOnlyMap.of(
+                "kind", "singleContractDocumentType",
+                "id", "33".repeat(32),
+                "documentTypeName", "contactRequest",
+            ),
+            "totalBudget", "1000",
+            "expiresAt", "1765000000000",
+        )
+        val args = JavaOnlyMap.of("keys", JavaOnlyArray.of(bounded, keyRow(0, "02".repeat(33))))
+
+        assertEquals(
+            listOf(
+                IdentityPubkey(
+                    keyId = 3,
+                    keyType = KeyType.ECDSA_SECP256K1,
+                    purpose = KeyPurpose.ENCRYPTION,
+                    securityLevel = SecurityLevel.MEDIUM,
+                    pubkeyBytes = ByteArray(33) { 0x03 },
+                    readOnly = true,
+                    contractBounds = ContractBounds.SingleContractDocumentType(contractId, "contactRequest"),
+                    totalBudget = 1000L,
+                    expiresAt = 1_765_000_000_000L,
+                ),
+                IdentityPubkey(
+                    keyId = 0,
+                    keyType = KeyType.ECDSA_SECP256K1,
+                    purpose = KeyPurpose.AUTHENTICATION,
+                    securityLevel = SecurityLevel.MASTER,
+                    pubkeyBytes = ByteArray(33) { 0x02 },
+                ),
+            ),
+            DashPayMarshal.identityKeys(args, "keys", "args"),
+        )
+    }
 
     @Test
-    fun shouldAddTheClassicalDashPayPairAfterTheOwnKeysWhereAskedAndTaken() = runBlocking<Unit> {
-        val stored = mutableListOf<Int>()
-        val rows = DashPayMarshal.registrationRows(
-            ownRows = ownRows,
-            takesClassicalDashPayKeys = true,
-            includeDashPayKeys = true,
-        ) { keyId ->
-            stored += keyId
-            pairKey(keyId)
-        }
-
-        assertEquals(listOf(2, 3), stored)
-        assertEquals(listOf(0, 1, 2, 3), rows.map { it.keyId })
-        assertTrue(rows.take(2).zip(ownRows).all { (row, own) -> row.pubkeyBytes.contentEquals(own.pubkeyBytes) })
-        val bounds = ContractBounds.SingleContractDocumentType(
-            RegistrationKeys.DASHPAY_CONTRACT_ID,
-            RegistrationKeys.DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE,
-        )
-        for ((row, purpose) in rows.drop(2).zip(listOf(KeyPurpose.ENCRYPTION, KeyPurpose.DECRYPTION))) {
-            assertEquals(RegistrationKeys.DASHPAY_KEY_TYPE, row.keyType)
-            assertEquals(purpose, row.purpose)
-            assertEquals(SecurityLevel.MEDIUM, row.securityLevel)
-            assertEquals(bounds, row.contractBounds)
-            assertArrayEquals(pairKey(row.keyId), row.pubkeyBytes)
+    fun shouldReadEachContractBoundsKind() {
+        val id = "44".repeat(32)
+        val expected = ByteArray(32) { 0x44 }
+        for ((bounds, kind) in listOf(
+            JavaOnlyMap.of("kind", "singleContract", "id", id) to ContractBounds.SingleContract(expected),
+            JavaOnlyMap.of("kind", "contractGroup", "id", id) to ContractBounds.ContractGroup(expected),
+        )) {
+            val row = keyRow(0, "02".repeat(33)).apply { putMap("contractBounds", bounds) }
+            val keys = DashPayMarshal.identityKeys(JavaOnlyMap.of("keys", JavaOnlyArray.of(row)), "keys", "args")
+            assertEquals(kind, keys.single().contractBounds)
         }
     }
 
     @Test
-    fun shouldRegisterTheOwnKeysOnlyWhenThePairIsNotAskedForOrNotTaken() = runBlocking<Unit> {
-        for ((takes, include) in listOf(true to false, false to true, false to false)) {
-            val rows = DashPayMarshal.registrationRows(
-                ownRows = ownRows,
-                takesClassicalDashPayKeys = takes,
-                includeDashPayKeys = include,
-            ) { fail("takes=$takes include=$include: no pair key may be derived"); ByteArray(0) }
+    fun shouldPassAnEmptyKeyListOnForTheSdkToJudge() {
+        assertTrue(DashPayMarshal.identityKeys(JavaOnlyMap.of("keys", JavaOnlyArray.of()), "keys", "args").isEmpty())
+    }
 
-            assertEquals("takes=$takes include=$include", listOf(0, 1), rows.map { it.keyId })
-            assertTrue(rows.zip(ownRows).all { (row, own) -> row.pubkeyBytes.contentEquals(own.pubkeyBytes) })
-        }
+    @Test
+    fun shouldRefuseAKeyRowThatDoesNotConvertNamingTheField() {
+        fun refused(title: String, expected: String, args: JavaOnlyMap) =
+            assertRefused(title, expected) { DashPayMarshal.identityKeys(args, "keys", "args") }
+        fun withRow(row: JavaOnlyMap) = JavaOnlyMap.of("keys", JavaOnlyArray.of(row))
+
+        refused("missing", "args.keys is missing", JavaOnlyMap.of())
+        refused("not an array", "args.keys must be an array", JavaOnlyMap.of("keys", "[]"))
+        refused("an element not an object", "args.keys[0] must be an object", JavaOnlyMap.of("keys", JavaOnlyArray.of(1.0)))
+        refused(
+            "an unknown key type",
+            "args.keys[0].keyType is not a key type the Kotlin SDK knows",
+            withRow(keyRow(0, "02").apply { putDouble("keyType", 99.0) }),
+        )
+        refused(
+            "an unknown purpose",
+            "args.keys[0].purpose is not a key purpose the Kotlin SDK knows",
+            withRow(keyRow(0, "02").apply { putDouble("purpose", 99.0) }),
+        )
+        refused(
+            "an unknown security level",
+            "args.keys[0].securityLevel is not a security level the Kotlin SDK knows",
+            withRow(keyRow(0, "02").apply { putDouble("securityLevel", 99.0) }),
+        )
+        refused("a key that is not hex", "args.keys[0].publicKey is not hex", withRow(keyRow(0, "zz")))
+        refused(
+            "readOnly missing",
+            "args.keys[0].readOnly is missing",
+            withRow(keyRow(0, "02").apply { putNull("readOnly") }),
+        )
+        refused(
+            "an unknown bounds kind",
+            "args.keys[0].contractBounds.kind must be singleContract, singleContractDocumentType or contractGroup",
+            withRow(
+                keyRow(0, "02").apply {
+                    putMap("contractBounds", JavaOnlyMap.of("kind", "group", "id", "44".repeat(32)))
+                },
+            ),
+        )
     }
 
     @Test

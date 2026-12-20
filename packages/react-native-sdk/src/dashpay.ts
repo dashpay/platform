@@ -279,28 +279,60 @@ export interface StoredInvitation {
   reclaimInFlight: boolean;
 }
 
+/**
+ * Where a key may be used, when it is bound to a contract (Swift
+ * `ManagedPlatformWallet.ContractBounds`, Kotlin `ContractBounds`). `id` is
+ * 32 bytes. The same shape as the identities calls' `ContractBounds`.
+ */
+export type InvitationKeyContractBounds =
+  | { kind: 'singleContract'; id: Hex }
+  | { kind: 'singleContractDocumentType'; id: Hex; documentTypeName: string }
+  | { kind: 'contractGroup'; id: Hex };
+
+/**
+ * One key the new identity of {@link claimInvitation} or
+ * {@link reclaimInvitationAsNewIdentity} registers (Swift
+ * `ManagedPlatformWallet.IdentityPubkey`, Kotlin `IdentityPubkey`). The same
+ * shape as the identities calls' `IdentityKey`, so the keys
+ * `prepareNewIdentityKeys` returns can be passed as they come.
+ */
+export interface InvitationIdentityKey {
+  keyId: number;
+  /** DPP key type number. */
+  keyType: number;
+  /** DPP purpose number. */
+  purpose: number;
+  /** DPP security level number. */
+  securityLevel: number;
+  /** The key's data as the identity holds it. */
+  publicKey: Hex;
+  readOnly: boolean;
+  contractBounds: InvitationKeyContractBounds | null;
+  /**
+   * Lifetime credit budget (protocol version 14), `null` for none. Android
+   * refuses 2^63 or more as a `bridge` error (the Kotlin SDK takes a `Long`).
+   */
+  totalBudget: Credits | null;
+  /** Block time in milliseconds after which the key cannot sign, `null` for none; as `totalBudget` on Android. */
+  expiresAt: UInt64String | null;
+}
+
 /** Arguments of {@link claimInvitation}. */
 export interface ClaimInvitationArgs {
   /** The `dashpay://invite` link. A bearer credential: never log it. */
   uri: string;
   /**
-   * The wallet's identity slot the new identity takes; pass an unused one. A
-   * u32 on iOS; Android refuses 2^31 or more as a `bridge` error, as the
-   * Kotlin SDK takes a non-negative `Int`.
+   * The wallet's identity slot the new identity takes, the slot `keys` were
+   * derived at; pass an unused one. A hardened derivation index: Rust refuses
+   * 2^31 or more, and Android refuses it first as a `bridge` error (the
+   * Kotlin SDK takes a non-negative `Int`).
    */
   identityIndex: number;
   /**
-   * Whether the new identity also registers the classical DashPay encryption
-   * and decryption pair after its own keys, where the network takes it
-   * (Rust's `takesClassicalDashPayKeys`: before protocol version 16). Both
-   * reference apps pass `true` for a claim: without the pair, an identity on
-   * such a network can neither send nor receive contact requests until it
-   * adds DashPay keys. Where the network does not take the pair it adds
-   * nothing: the identity's own keys already hold the two for key exchanges.
-   * On iOS, `true` on a network that takes the pair is refused (see
-   * {@link claimInvitation}).
+   * Every key the new identity registers, in key id order, each private key
+   * already stored (see {@link claimInvitation}). Passed to the SDK as given.
    */
-  includeDashPayKeys: boolean;
+  keys: InvitationIdentityKey[];
   /** The current time in seconds since the Unix epoch. */
   nowUnix: UInt64String;
 }
@@ -314,7 +346,7 @@ export interface ReclaimInvitationAsTopUpArgs {
   /**
    * The last 4 bytes of `rawOutPoint`, little-endian. A u32 on iOS; Android
    * refuses 2^31 or more as a `bridge` error, as the Kotlin SDK takes a
-   * non-negative `Int`.
+   * non-negative `Int` (no Core transaction has that many outputs).
    */
   outPointVout: number;
 }
@@ -324,11 +356,15 @@ export interface ReclaimInvitationAsNewIdentityArgs {
   outPointTxid: Hex;
   /** As {@link ReclaimInvitationAsTopUpArgs.outPointVout}, Android's range included. */
   outPointVout: number;
-  /**
-   * The wallet's identity slot the new identity takes; pass an unused one. A
-   * u32 on iOS; Android refuses 2^31 or more as a `bridge` error.
-   */
+  /** As {@link ClaimInvitationArgs.identityIndex}. */
   identityIndex: number;
+  /**
+   * Every key the new identity registers, each private key already stored,
+   * as {@link ClaimInvitationArgs.keys}. Both reference apps register the
+   * identity's own keys only here, without the classical DashPay pair: a
+   * reclaim recovers funds and sends no contact request.
+   */
+  keys: InvitationIdentityKey[];
 }
 
 // ---------------------------------------------------------------------------
@@ -760,31 +796,33 @@ export function invitations(managerId: ManagerId, walletId: WalletId): Promise<S
 
 /**
  * Claims an invitation: registers a new identity of the wallet at
- * `identityIndex`, funded by the link's voucher, and returns its id. The
- * module first stores the new identity's keys, the set the SDK decides for
- * the network's protocol version, then, with `includeDashPayKeys` where the
- * network takes it, the classical DashPay pair, and claims with exactly
- * those keys. Sending a contact request back to the inviter is a separate
+ * `identityIndex` with exactly `keys`, funded by the link's voucher, and
+ * returns its id. Sending a contact request back to the inviter is a separate
  * `sendContactRequest`.
  *
- * The classical pair is not available on iOS: the Swift SDK has no call that
- * derives and stores it (SwiftExampleApp does it in app code). On iOS,
- * `includeDashPayKeys: true` on a network that takes the pair rejects with a
- * `bridge` error before anything is sent; the new identity's own keys are
- * then already stored, which a later claim at the same slot writes over.
- * Pass `false` there to register the own keys only.
+ * This call neither derives nor stores keys; preparing them is the caller's
+ * step, as both SDKs' claim calls require:
+ * - The new identity's own keys, as Rust decides them for the network's
+ *   protocol version, with each private key stored where the manager's signer
+ *   reads it. iOS: `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
+ *   returns them and stores them in the Keychain. Android:
+ *   `identityRegistration.newIdentityKeys(walletHandle, mnemonicResolverHandle, identityIndex)`
+ *   returns them, and the caller stores each private key with
+ *   `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`.
+ *   The identities calls' `prepareNewIdentityKeys` does this step.
+ * - After them, where the network takes it (`takesClassicalDashPayKeys`,
+ *   before protocol version 16), the classical DashPay encryption and
+ *   decryption pair, as both reference apps add it to a claim: without it an
+ *   identity on such a network can neither send nor receive contact requests.
+ *   Its layout is the Kotlin SDK's `RegistrationKeys.buildRegistrationRows`
+ *   (secp256k1, MEDIUM, bound to DashPay's `contactRequest`, at the key ids
+ *   after the own keys); each pair key is derived and stored at its slot, as
+ *   the identities calls' `deriveAndStoreIdentityKey` does. From protocol
+ *   version 16 Rust refuses a registration carrying the pair.
  *
- * iOS: `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`,
- * then `claimInvitation(uri:identityIndex:identityPubkeys:signer:nowUnix:)`
- * with the key set's `keys`.
- * Android: `identityRegistration.newIdentityKeys(walletHandle, mnemonicResolverHandle, identityIndex)`,
- * each private key stored with `WalletStorage.storePrivateKey(publicKeyHex, privateKey, walletId)`;
- * with `includeDashPayKeys` and the key set's `takesClassicalDashPayKeys`,
- * each pair key derived with `PlatformWalletManager.deriveIdentityKeyPair(walletId,
- * RegistrationKeys.DASHPAY_KEY_TYPE, identityIndex, keyIndex)` at the key ids
- * from `RegistrationKeys.dashPayFirstKeyId`, stored the same way and its
- * private key zeroed, and the rows built by `RegistrationKeys.buildRegistrationRows`;
- * then `identityRegistration.claimInvitation(walletHandle, uri, identityIndex, keys, signerHandle, nowUnix)`.
+ * iOS: `ManagedPlatformWallet.claimInvitation(uri:identityIndex:identityPubkeys:signer:nowUnix:)`.
+ * Android: `identityRegistration.claimInvitation(walletHandle, uri, identityIndex,
+ * RegistrationKeySet(identityIndex, keys), signerHandle, nowUnix)`.
  */
 export function claimInvitation(
   managerId: ManagerId,
@@ -812,16 +850,14 @@ export function reclaimInvitationAsTopUp(
 
 /**
  * Reclaims an unclaimed invitation this wallet created by registering a new
- * identity of the wallet at `identityIndex` funded by it, and returns its id.
- * The keys are stored and registered as {@link claimInvitation} does them,
- * without the classical DashPay pair: as in both reference apps, a reclaim
- * recovers funds and sends no contact request. The stored invitation row is
- * not changed ({@link StoredInvitation.status}).
- * iOS: `prePersistIdentityKeysForRegistration(identityIndex:)`, then
- * `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher: true)`.
- * Android: `newIdentityKeys` and `WalletStorage.storePrivateKey` as in
- * {@link claimInvitation}, then
- * `identityRegistration.reclaimInvitationAsNewIdentity(walletHandle, outPointTxid, outPointVout, identityIndex, keys, signerHandle, mnemonicResolverHandle)`.
+ * identity of the wallet at `identityIndex` with exactly `keys`, funded by
+ * it, and returns its id. Reads the stored mnemonic. Each key's private key
+ * must already be stored, as for {@link claimInvitation}; this call stores
+ * none. The stored invitation row is not changed
+ * ({@link StoredInvitation.status}).
+ * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:consumeInvitationVoucher: true)`.
+ * Android: `identityRegistration.reclaimInvitationAsNewIdentity(walletHandle, outPointTxid, outPointVout,
+ * identityIndex, RegistrationKeySet(identityIndex, keys), signerHandle, mnemonicResolverHandle)`.
  */
 export function reclaimInvitationAsNewIdentity(
   managerId: ManagerId,

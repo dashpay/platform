@@ -8,9 +8,13 @@
  * masked until revealed. The reference apps mark their stored invitation
  * "reclaim in flight" and then "reclaimed"; the SDK's row stays "created",
  * so this app keeps those marks itself (`reclaims.ts`) and shows them on the
- * list. After a claim, the reference apps offer a contact request back
- * to the inviter: resolve the link's username on Identities > Names and send
- * it on DashPay > Contacts with the new identity as the session identity.
+ * list. The claim and the reclaim as a new identity take the new identity's
+ * key rows as pasted JSON: the reference apps derive and store them first,
+ * which the identities calls (`prepareNewIdentityKeys`,
+ * `deriveAndStoreIdentityKey`) do. After a claim, the reference apps offer a
+ * contact request back to the inviter: resolve the link's username on
+ * Identities > Names and send it on DashPay > Contacts with the new identity
+ * as the session identity.
  */
 import React, { useState } from 'react';
 import {
@@ -25,11 +29,12 @@ import {
 } from '@dashevo/react-native-sdk';
 import type {
   CreateInvitationArgs,
+  InvitationIdentityKey,
   StoredInvitation,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
-import { Button, ChoiceField, Section, TextField } from '../../components/fields';
-import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
+import { Button, Section, TextField } from '../../components/fields';
+import { jsonArg, optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
@@ -40,7 +45,7 @@ import {
   shortId,
   splitOutPoint,
 } from './dashpayRows';
-import { reclaimMark, trackReclaim } from './reclaims';
+import { reclaimMark, trackReclaim, useReclaimMarks } from './reclaims';
 import { Rows } from './Rows';
 
 /** DashPay > Create invitation. */
@@ -133,6 +138,9 @@ export function InvitationsScreen() {
   const { managerId, walletId } = useSession();
   const navigation = useNavigation();
   const [rows, setRows] = useState<StoredInvitation[]>([]);
+  // This screen stays mounted under the invitation it pushes: render the
+  // marks again when a reclaim there changes them.
+  useReclaimMarks();
 
   return (
     <Action
@@ -173,6 +181,7 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
   const [outPointVout, setOutPointVout] = useState(params.outPointVout ?? '');
   const [topUpIdentityId, setTopUpIdentityId] = useState(identityId);
   const [identityIndex, setIdentityIndex] = useState('');
+  const [keys, setKeys] = useState('');
 
   return (
     <>
@@ -218,7 +227,7 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="reclaimInvitationAsNewIdentity"
-        note="Uses managerId and walletId. Registers a new identity of the wallet at an unused slot; resolves its id."
+        note={`Uses managerId and walletId. Registers a new identity of the wallet at an unused slot with the pasted keys; resolves its id. ${KEYS_NOTE} The reference apps register the identity's own keys only here.`}
         run={() => {
           const vout = requiredNumberArg(outPointVout);
           const index = requiredNumberArg(identityIndex);
@@ -227,6 +236,7 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
               outPointTxid,
               outPointVout: vout,
               identityIndex: index,
+              keys: jsonArg(keys) as InvitationIdentityKey[],
             }),
           );
         }}
@@ -236,6 +246,12 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
           label="identityIndex (an unused slot of the wallet)"
           value={identityIndex}
           onChangeText={setIdentityIndex}
+        />
+        <TextField
+          testID="reclaimInvitationAsNewIdentity-keys-input"
+          label="keys (JSON array of key rows)"
+          value={keys}
+          onChangeText={setKeys}
         />
       </Action>
     </>
@@ -247,7 +263,7 @@ export function ClaimInvitationScreen() {
   const { managerId, walletId, setIdentityId } = useSession();
   const [uri, setUri] = useState('');
   const [identityIndex, setIdentityIndex] = useState('');
-  const [includeDashPayKeys, setIncludeDashPayKeys] = useState<'true' | 'false'>('true');
+  const [keys, setKeys] = useState('');
   const [nowUnix, setNowUnix] = useState(nowUnixSeconds);
   const [claimedId, setClaimedId] = useState('');
 
@@ -273,12 +289,12 @@ export function ClaimInvitationScreen() {
 
       <Action
         call="claimInvitation"
-        note="Uses managerId and walletId. Stores the new identity's keys (and the classical DashPay pair where the network takes it and includeDashPayKeys is true, as the reference apps always do), then registers it funded by the voucher; resolves its id. iOS refuses true on such a network: pass false there."
+        note={`Uses managerId and walletId. Registers a new identity of the wallet at an unused slot with the pasted keys, funded by the voucher; resolves its id. ${KEYS_NOTE} Before protocol version 16, add the classical DashPay pair after the own keys, as the reference apps do (deriveAndStoreIdentityKey stores each pair key).`}
         run={() =>
           claimInvitation(managerId, walletId, {
             uri,
             identityIndex: requiredNumberArg(identityIndex),
-            includeDashPayKeys: includeDashPayKeys === 'true',
+            keys: jsonArg(keys) as InvitationIdentityKey[],
             nowUnix,
           })
         }
@@ -290,12 +306,11 @@ export function ClaimInvitationScreen() {
           value={identityIndex}
           onChangeText={setIdentityIndex}
         />
-        <ChoiceField
-          testID="claimInvitation-includeDashPayKeys"
-          label="includeDashPayKeys (the classical pair, before protocol version 16)"
-          options={['true', 'false'] as const}
-          value={includeDashPayKeys}
-          onChange={setIncludeDashPayKeys}
+        <TextField
+          testID="claimInvitation-keys-input"
+          label="keys (JSON array of key rows)"
+          value={keys}
+          onChangeText={setKeys}
         />
         <TextField
           testID="claimInvitation-nowUnix-input"
@@ -320,6 +335,13 @@ export function ClaimInvitationScreen() {
     </>
   );
 }
+
+/**
+ * Where the pasted key rows come from. This screen neither derives nor stores
+ * keys, as the calls do neither.
+ */
+const KEYS_NOTE =
+  "The keys are the InvitationIdentityKey rows of the slot, each private key already stored: prepare them with the identities calls (prepareNewIdentityKeys gives the identity's own keys and stores them) and paste them here.";
 
 /** The list suffix of this app's own reclaim mark. */
 function appMarkText(mark: ReturnType<typeof reclaimMark>): string {

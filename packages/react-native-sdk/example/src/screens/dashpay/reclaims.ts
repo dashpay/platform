@@ -7,13 +7,55 @@
  * before the reclaim and "reclaimed" after it; this app leaves the SDK's
  * rows alone and keeps the same two marks here instead, keyed by the
  * invitation's `rawOutPoint` hex. A mark is lost when the app restarts.
+ *
+ * A screen that shows the marks subscribes with {@link useReclaimMarks}, so
+ * it renders again when a reclaim started elsewhere (the invitation's own
+ * screen) changes one.
  */
+import { useSyncExternalStore } from 'react';
 import { isDashSdkError } from '@dashevo/react-native-sdk';
 
 /** `inFlight`: submitted, outcome unknown (it may have consumed the voucher). */
 export type ReclaimMark = 'inFlight' | 'reclaimed';
 
-const marks = new Map<string, ReclaimMark>();
+/**
+ * What this app knows of the reclaims of one invitation. Presses are not
+ * serialized, so several reclaims of one voucher can overlap: the mark comes
+ * from all of them, and a later attempt never clears what an earlier one
+ * learned.
+ */
+interface Attempts {
+  /** Reclaims submitted and not settled yet. */
+  pending: number;
+  /** One settled with a rejection that does not say nothing was sent. */
+  maybeSent: boolean;
+  /** One resolved: the voucher is consumed. */
+  reclaimed: boolean;
+}
+
+const attempts = new Map<string, Attempts>();
+const listeners = new Set<() => void>();
+let version = 0;
+
+function changed(): void {
+  version += 1;
+  listeners.forEach(listener => listener());
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/**
+ * Renders the calling component again whenever a mark changes. Returns a
+ * number that changes with them, for components that memoize on it.
+ */
+export function useReclaimMarks(): number {
+  return useSyncExternalStore(subscribe, () => version);
+}
 
 /**
  * A stored invitation's `rawOutPoint` hex from a reclaim's two arguments:
@@ -30,17 +72,29 @@ export function joinOutPoint(outPointTxid: string, outPointVout: number): string
   return `${outPointTxid.toLowerCase()}${vout}`;
 }
 
-/** This app's mark for the invitation of `rawOutPoint`, if it reclaimed it. */
+/**
+ * This app's mark for the invitation of `rawOutPoint`: `reclaimed` once any
+ * reclaim of it resolved, `inFlight` while one is pending or after one that
+ * may have been sent, and none when every reclaim of it was refused with
+ * nothing sent (or there was none).
+ */
 export function reclaimMark(rawOutPoint: string): ReclaimMark | undefined {
-  return marks.get(rawOutPoint.toLowerCase());
+  const state = attempts.get(rawOutPoint.toLowerCase());
+  if (state === undefined) {
+    return undefined;
+  }
+  if (state.reclaimed) {
+    return 'reclaimed';
+  }
+  return state.pending > 0 || state.maybeSent ? 'inFlight' : undefined;
 }
 
 /**
- * Runs a reclaim of the invitation at the outpoint and marks it: in flight
- * before the call, reclaimed once it resolves. A rejection that says nothing
- * was sent (`delivery: 'notSent'`) clears the mark; any other rejection keeps
- * it in flight, as the voucher may have been consumed. Returns or rethrows
- * what the call did.
+ * Runs a reclaim of the invitation at the outpoint and records it (see
+ * {@link reclaimMark}): pending before the call, reclaimed once it resolves.
+ * A rejection that says nothing was sent (`delivery: 'notSent'`) adds
+ * nothing; any other rejection keeps the voucher marked in flight, as it may
+ * have been consumed. Returns or rethrows what the call did.
  */
 export async function trackReclaim<T>(
   outPointTxid: string,
@@ -48,20 +102,30 @@ export async function trackReclaim<T>(
   reclaim: () => Promise<T>,
 ): Promise<T> {
   const key = joinOutPoint(outPointTxid, outPointVout);
-  marks.set(key, 'inFlight');
+  const state = attempts.get(key) ?? { pending: 0, maybeSent: false, reclaimed: false };
+  attempts.set(key, state);
+  state.pending += 1;
+  changed();
   try {
     const value = await reclaim();
-    marks.set(key, 'reclaimed');
+    state.reclaimed = true;
     return value;
   } catch (error) {
-    if (isDashSdkError(error) && error.delivery === 'notSent') {
-      marks.delete(key);
+    if (!(isDashSdkError(error) && error.delivery === 'notSent')) {
+      state.maybeSent = true;
     }
     throw error;
+  } finally {
+    state.pending -= 1;
+    if (reclaimMark(key) === undefined) {
+      attempts.delete(key);
+    }
+    changed();
   }
 }
 
 /** Forgets every mark. For tests. */
 export function clearReclaimMarks(): void {
-  marks.clear();
+  attempts.clear();
+  changed();
 }
