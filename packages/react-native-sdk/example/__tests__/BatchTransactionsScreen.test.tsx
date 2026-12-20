@@ -39,7 +39,10 @@ import {
   holds,
   refusal,
 } from '../src/screens/tokens/batchGuard';
-import { EMPTY_DRAFT, itemOf } from '../src/screens/tokens/BatchTransactionsScreen';
+import {
+  EMPTY_DRAFT,
+  itemOf,
+} from '../src/screens/tokens/BatchTransactionsScreen';
 
 const IDENTITY = 'bb'.repeat(32);
 const CONTRACT = 'cc'.repeat(32);
@@ -86,22 +89,30 @@ async function composeTwoTransfers(): Promise<void> {
 }
 
 test('should say at the top that no batch executes today, and still pass a list of any length to the SDK', async () => {
-  expect(text('batch-limit-note')).toContain('max_transitions_in_documents_batch is 1');
+  expect(text('batch-limit-note')).toContain(
+    'max_transitions_in_documents_batch is 1',
+  );
   expect(text('batch-limit-note')).toContain('10412');
   expect(text('batch-store-note')).toContain('configureShielded');
   expect(text('batch-store-note')).toContain('bindShielded');
-  const minimum = batchRejection({
+  const empty = batchRejection({
     code: 2,
     batchMayStillExecute: false,
-    message: 'a batch takes at least 2 items; send one item with its own call',
+    message: 'a batch takes at least one item',
   });
-  nativeModule.executeBatch.mockRejectedValue(minimum);
+  nativeModule.executeBatch.mockRejectedValue(empty);
 
   // No item at all: the app checks no count, the SDK does.
   await press('executeBatch-button');
 
   expect(nativeCalls()).toStrictEqual({
-    executeBatch: [['m', 'w', { identityId: IDENTITY, items: [], userFeeIncrease: undefined }]],
+    executeBatch: [
+      [
+        'm',
+        'w',
+        { identityId: IDENTITY, items: [], userFeeIncrease: undefined },
+      ],
+    ],
   });
   // Every field as native sent it; the output leaves out a null batchIntent.
   expect(output('executeBatch')).toStrictEqual({
@@ -116,7 +127,7 @@ test('should say at the top that no batch executes today, and still pass a list 
       delivery: null,
       retryable: false,
       batchMayStillExecute: false,
-      message: 'a batch takes at least 2 items; send one item with its own call',
+      message: 'a batch takes at least one item',
     },
   });
   expect(text('batch-mayStillExecute-status')).toBe('no');
@@ -128,8 +139,11 @@ test('should show the protocol limit refusal of two items as it came, and leave 
     consensusCode: 10412,
     consensusKind: 'basic',
     delivery: 'notSent',
+    // Refused before signing: Rust classes it as not sent and retryable.
+    retryable: true,
     batchMayStillExecute: false,
-    message: 'batch refused: Amount of document transitions must be less or equal to 1',
+    message:
+      'batch refused: Amount of document transitions must be less or equal to 1',
   });
   nativeModule.executeBatch.mockRejectedValue(limit);
   await composeTwoTransfers();
@@ -137,7 +151,14 @@ test('should show the protocol limit refusal of two items as it came, and leave 
   await press('executeBatch-button');
 
   expect(nativeCalls().executeBatch).toMatchObject([
-    ['m', 'w', { identityId: IDENTITY, items: [{ amount: '18446744073709551615' }, { amount: '1' }] }],
+    [
+      'm',
+      'w',
+      {
+        identityId: IDENTITY,
+        items: [{ amount: '18446744073709551615' }, { amount: '1' }],
+      },
+    ],
   ]);
   expect(output('executeBatch')).toStrictEqual({
     call: 1,
@@ -149,9 +170,10 @@ test('should show the protocol limit refusal of two items as it came, and leave 
       consensusCode: 10412,
       consensusKind: 'basic',
       delivery: 'notSent',
-      retryable: false,
+      retryable: true,
       batchMayStillExecute: false,
-      message: 'batch refused: Amount of document transitions must be less or equal to 1',
+      message:
+        'batch refused: Amount of document transitions must be less or equal to 1',
     },
   });
   expect(text('batch-mayStillExecute-status')).toBe('no');
@@ -227,7 +249,9 @@ test('should send the composed items to executeBatch as one list, and never sign
   });
   expect(text('executeBatch-status')).toBe('ok');
   expect(text('batch-mayStillExecute-status')).toBe('no');
-  expect(text('batch-receipt')).toContain('the receipt proves the batch executed');
+  expect(text('batch-receipt')).toContain(
+    'the receipt proves the batch executed',
+  );
   expect(text('batch-result-items-row-0-title')).toBe('#0 tokenTransfer');
   expect(shownTestIds().has('batch-composer-section')).toBe(false);
 
@@ -236,7 +260,10 @@ test('should send the composed items to executeBatch as one list, and never sign
   expect(output('executeBatch')).toMatchObject({
     call: 2,
     ok: false,
-    error: { kind: 'other', message: expect.stringContaining('these items were already signed') },
+    error: {
+      kind: 'other',
+      message: expect.stringContaining('these items were already signed'),
+    },
   });
 
   await press('batch-newBatch-button');
@@ -260,26 +287,38 @@ test('should hold everything while a batch may still execute, until a resolution
   expect(text('batch-doNotResign')).toContain('Do not sign these items again');
   expect(output('executeBatch')).toMatchObject({
     ok: false,
-    error: { kind: 'DashSdkError', batchMayStillExecute: true, batchIntent: PENDING_BATCH },
+    error: {
+      kind: 'DashSdkError',
+      batchMayStillExecute: true,
+      batchIntent: PENDING_BATCH,
+    },
   });
   expect(shownTestIds().has('batch-newBatch-button')).toBe(false);
   await press('executeBatch-button');
   expect(nativeCalls().executeBatch).toHaveLength(1);
   expect(output('executeBatch')).toMatchObject({
     call: 2,
-    error: { message: expect.stringContaining('the last batch may still execute') },
+    error: {
+      message: expect.stringContaining('the last batch may still execute'),
+    },
   });
 
   // Reading the pending list does not lift it; a row fills the resolution.
   await press('listPendingBatches-button');
-  expect(text('batch-pending-row-0-subtitle')).toBe('may still execute: never sign its items again');
+  expect(text('batch-pending-row-0-subtitle')).toBe(
+    'may still execute: never sign its items again',
+  );
   await press('batch-pending-row-0');
-  expect(inputValue('resolvePendingBatch-intentId-input')).toBe(PENDING_BATCH.intentId);
+  expect(inputValue('resolvePendingBatch-intentId-input')).toBe(
+    PENDING_BATCH.intentId,
+  );
   expect(text('batch-mayStillExecute-status')).toBe('YES');
 
   // Nothing proved yet: it still holds.
   await press('resolvePendingBatch-button');
-  expect(text('batch-resolve-note')).toContain('No proof has settled this batch yet');
+  expect(text('batch-resolve-note')).toContain(
+    'No proof has settled this batch yet',
+  );
   expect(text('batch-mayStillExecute-status')).toBe('YES');
 
   // Proved included: it no longer may execute, and a new batch is offered.
@@ -353,22 +392,42 @@ test('should send a JSON item exactly as typed, and remove an item from its row 
 });
 
 test('should write each kind with the fields its SDK item takes', () => {
-  const draft = { ...EMPTY_DRAFT, contractId: CONTRACT, documentType: 'note', documentId: 'ab'.repeat(32) };
-  expect(itemOf({ ...draft, kind: 'documentCreate', properties: '{"a":1}' })).toStrictEqual({
+  const draft = {
+    ...EMPTY_DRAFT,
+    contractId: CONTRACT,
+    documentType: 'note',
+    documentId: 'ab'.repeat(32),
+  };
+  expect(
+    itemOf({ ...draft, kind: 'documentCreate', properties: '{"a":1}' }),
+  ).toStrictEqual({
     kind: 'documentCreate',
     contractId: CONTRACT,
     documentType: 'note',
     properties: '{"a":1}',
   });
-  expect(itemOf({ ...draft, kind: 'tokenSetPrice', price: '' })).toMatchObject({ pricing: null });
-  expect(itemOf({ ...draft, kind: 'tokenSetPrice', price: '9' })).toMatchObject({
-    pricing: { kind: 'singlePrice', price: '9' },
+  expect(itemOf({ ...draft, kind: 'tokenSetPrice', price: '' })).toMatchObject({
+    pricing: null,
   });
-  expect(itemOf({ ...draft, kind: 'tokenFreeze', identityId: RECIPIENT })).toMatchObject({
+  expect(itemOf({ ...draft, kind: 'tokenSetPrice', price: '9' })).toMatchObject(
+    {
+      pricing: { kind: 'singlePrice', price: '9' },
+    },
+  );
+  expect(
+    itemOf({ ...draft, kind: 'tokenFreeze', identityId: RECIPIENT }),
+  ).toMatchObject({
     kind: 'tokenFreeze',
     frozenIdentityId: RECIPIENT,
   });
-  expect(itemOf({ ...draft, kind: 'tokenDirectPurchase', amount: '10', price: '900' })).toStrictEqual({
+  expect(
+    itemOf({
+      ...draft,
+      kind: 'tokenDirectPurchase',
+      amount: '10',
+      price: '900',
+    }),
+  ).toStrictEqual({
     kind: 'tokenDirectPurchase',
     contractId: CONTRACT,
     tokenPosition: 0,
@@ -378,7 +437,11 @@ test('should write each kind with the fields its SDK item takes', () => {
 });
 
 test('should offer a signed batch that was never sent again only when the SDK says so', () => {
-  const neverSent = { ...PENDING_BATCH, mayStillExecute: false, neverSent: true } as BatchIntent;
+  const neverSent = {
+    ...PENDING_BATCH,
+    mayStillExecute: false,
+    neverSent: true,
+  } as BatchIntent;
   const signedNotSent = (retryable: boolean) =>
     failedAttempt(
       new DashSdkError({
@@ -394,12 +457,22 @@ test('should offer a signed batch that was never sent again only when the SDK sa
       }),
       0,
     );
-  expect(signedNotSent(true)).toMatchObject({ mayStillExecute: false, itemsSent: false });
-  expect(signedNotSent(false)).toMatchObject({ mayStillExecute: false, itemsSent: true });
+  expect(signedNotSent(true)).toMatchObject({
+    mayStillExecute: false,
+    itemsSent: false,
+  });
+  expect(signedNotSent(false)).toMatchObject({
+    mayStillExecute: false,
+    itemsSent: true,
+  });
   expect(holds(signedNotSent(false), [], 0)).toBe(false);
 
   const unknown = failedAttempt(new Error('plain'), 0);
-  expect(unknown).toMatchObject({ mayStillExecute: true, verdictGiven: false, itemsSent: true });
+  expect(unknown).toMatchObject({
+    mayStillExecute: true,
+    verdictGiven: false,
+    itemsSent: true,
+  });
   expect(holds(unknown, [], 0)).toBe(true);
   expect(holds(unknown, [], 1)).toBe(false);
   expect(refusal(unknown, [], 1)).toContain('these items were already signed');

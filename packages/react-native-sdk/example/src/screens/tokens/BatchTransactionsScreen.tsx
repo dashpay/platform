@@ -24,7 +24,11 @@
  */
 import React, { useRef, useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
-import { executeBatch, listPendingBatches, resolvePendingBatch } from '@dashevo/react-native-sdk';
+import {
+  executeBatch,
+  listPendingBatches,
+  resolvePendingBatch,
+} from '@dashevo/react-native-sdk';
 import type {
   BatchIntent,
   BatchItem,
@@ -32,8 +36,18 @@ import type {
   TokenDistributionType,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
-import { Button, ChoiceField, Section, TextField } from '../../components/fields';
-import { jsonArg, numberArg, optionalText, requiredNumberArg } from '../../inputs';
+import {
+  Button,
+  ChoiceField,
+  Section,
+  TextField,
+} from '../../components/fields';
+import {
+  jsonArg,
+  numberArg,
+  optionalText,
+  requiredNumberArg,
+} from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
@@ -103,7 +117,11 @@ export const EMPTY_DRAFT: ItemDraft = {
   action: 'pause',
 };
 
-const DISTRIBUTIONS: readonly TokenDistributionType[] = ['preProgrammed', 'perpetual', 'oncePerIdentity'];
+const DISTRIBUTIONS: readonly TokenDistributionType[] = [
+  'preProgrammed',
+  'perpetual',
+  'oncePerIdentity',
+];
 
 /**
  * The item the draft describes, with what was typed passed as typed: what
@@ -117,7 +135,10 @@ export function itemOf(draft: ItemDraft): BatchItem {
     documentType: draft.documentType,
     documentId: draft.documentId,
   };
-  const token = { contractId: draft.contractId, tokenPosition: requiredNumberArg(draft.tokenPosition) };
+  const token = {
+    contractId: draft.contractId,
+    tokenPosition: requiredNumberArg(draft.tokenPosition),
+  };
   const publicNote = optionalText(draft.publicNote);
   switch (draft.kind) {
     case 'documentCreate':
@@ -128,11 +149,19 @@ export function itemOf(draft: ItemDraft): BatchItem {
         properties: draft.properties,
       };
     case 'documentReplace':
-      return { kind: 'documentReplace', ...document, properties: draft.properties };
+      return {
+        kind: 'documentReplace',
+        ...document,
+        properties: draft.properties,
+      };
     case 'documentDelete':
       return { kind: 'documentDelete', ...document };
     case 'documentTransfer':
-      return { kind: 'documentTransfer', ...document, recipientId: draft.identityId };
+      return {
+        kind: 'documentTransfer',
+        ...document,
+        recipientId: draft.identityId,
+      };
     case 'documentUpdatePrice':
       return { kind: 'documentUpdatePrice', ...document, price: draft.price };
     case 'documentPurchase':
@@ -148,24 +177,53 @@ export function itemOf(draft: ItemDraft): BatchItem {
     case 'tokenBurn':
       return { kind: 'tokenBurn', ...token, amount: draft.amount, publicNote };
     case 'tokenTransfer':
-      return { kind: 'tokenTransfer', ...token, amount: draft.amount, recipientId: draft.identityId, publicNote };
+      return {
+        kind: 'tokenTransfer',
+        ...token,
+        amount: draft.amount,
+        recipientId: draft.identityId,
+        publicNote,
+      };
     case 'tokenFreeze':
     case 'tokenUnfreeze':
     case 'tokenDestroyFrozenFunds':
-      return { kind: draft.kind, ...token, frozenIdentityId: draft.identityId, publicNote };
+      return {
+        kind: draft.kind,
+        ...token,
+        frozenIdentityId: draft.identityId,
+        publicNote,
+      };
     case 'tokenClaim':
-      return { kind: 'tokenClaim', ...token, distribution: draft.distribution, publicNote };
+      return {
+        kind: 'tokenClaim',
+        ...token,
+        distribution: draft.distribution,
+        publicNote,
+      };
     case 'tokenEmergencyAction':
-      return { kind: 'tokenEmergencyAction', ...token, action: draft.action, publicNote };
+      return {
+        kind: 'tokenEmergencyAction',
+        ...token,
+        action: draft.action,
+        publicNote,
+      };
     case 'tokenSetPrice':
       return {
         kind: 'tokenSetPrice',
         ...token,
-        pricing: draft.price === '' ? null : { kind: 'singlePrice', price: draft.price },
+        pricing:
+          draft.price === ''
+            ? null
+            : { kind: 'singlePrice', price: draft.price },
         publicNote,
       };
     case 'tokenDirectPurchase':
-      return { kind: 'tokenDirectPurchase', ...token, amount: draft.amount, totalAgreedPrice: draft.price };
+      return {
+        kind: 'tokenDirectPurchase',
+        ...token,
+        amount: draft.amount,
+        totalAgreedPrice: draft.price,
+      };
   }
 }
 
@@ -203,13 +261,19 @@ function priceLabel(kind: ItemKind): string | undefined {
 }
 
 const takesAmount = (kind: ItemKind) =>
-  ['tokenMint', 'tokenBurn', 'tokenTransfer', 'tokenDirectPurchase'].includes(kind);
-const takesProperties = (kind: ItemKind) => kind === 'documentCreate' || kind === 'documentReplace';
-const takesNote = (kind: ItemKind) => !isDocument(kind) && kind !== 'tokenDirectPurchase';
+  ['tokenMint', 'tokenBurn', 'tokenTransfer', 'tokenDirectPurchase'].includes(
+    kind,
+  );
+const takesProperties = (kind: ItemKind) =>
+  kind === 'documentCreate' || kind === 'documentReplace';
+const takesNote = (kind: ItemKind) =>
+  !isDocument(kind) && kind !== 'tokenDirectPurchase';
 
 /** An item's kind, for its row; a JSON item is shown whatever it holds. */
 function kindOf(item: unknown): string {
-  return typeof item === 'object' && item !== null && 'kind' in item ? String(item.kind) : 'item';
+  return typeof item === 'object' && item !== null && 'kind' in item
+    ? String(item.kind)
+    : 'item';
 }
 
 export function BatchTransactionsScreen({ params }: ScreenProps) {
@@ -217,7 +281,10 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
   const palette = usePalette();
   const [signer, setSigner] = useState(params.identityId ?? identityId);
 
-  const [pending, setPending] = useState<{ identityId: string; records: BatchIntent[] } | null>(null);
+  const [pending, setPending] = useState<{
+    identityId: string;
+    records: BatchIntent[];
+  } | null>(null);
   // Counts the pending-list reads that ended, so a guard set by an attempt
   // knows whether the list was read after it.
   const pendingReads = useRef(0);
@@ -239,7 +306,8 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
   const holding = holds(attempt, settled, pendingReadCount);
   const sent = attempt !== null && attempt.itemsSent;
-  const mayStillExecute = attempt === null ? 'no batch sent yet' : holding ? 'YES' : 'no';
+  const mayStillExecute =
+    attempt === null ? 'no batch sent yet' : holding ? 'YES' : 'no';
 
   const add = (item: BatchItem) => setItems(list => [...list, item]);
   const newBatch = () => {
@@ -251,19 +319,30 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
   return (
     <>
       <Section title="No batch executes today" testID="batch-notice-section">
-        <Text testID="batch-limit-note" style={[styles.notice, { color: palette.error }]}>
-          No protocol version released so far accepts a documents batch of more than one transition
-          (max_transitions_in_documents_batch is 1 in every one), and both SDKs take at least two
-          items. So the SDK refuses every batch, before signing anything, until a protocol version
-          raises that limit: fewer than two items with Rust's minimum, two or more with consensus
-          code 10412 (MaxDocumentsTransitionsExceededError), each with batchMayStillExecute false.
-          The button still makes the call; executeBatch's output shows the refusal as it came.
+        <Text
+          testID="batch-limit-note"
+          style={[styles.notice, { color: palette.error }]}
+        >
+          No protocol version released so far accepts a documents batch of more
+          than one transition (max_transitions_in_documents_batch is 1 in every
+          one), and both SDKs take at least two items. So the SDK refuses every
+          batch, before signing anything, until a protocol version raises that
+          limit, in the order Rust checks: no item (or more than 64) with the
+          parser's refusal, one item with the two-item minimum, two or more
+          without a pending-batch store with wallet code 110, and otherwise
+          consensus code 10412 (MaxDocumentsTransitionsExceededError), each with
+          batchMayStillExecute false. The button still makes the call;
+          executeBatch's output shows the refusal as it came.
         </Text>
-        <Text testID="batch-store-note" style={[styles.notice, { color: palette.text }]}>
-          The batch calls need the wallet's durable pending-batch store, which comes from its
-          shielded binding: run configureShielded (Wallets &gt; Manager and wallets, before
-          loadWallets) and bindShielded for this wallet (Wallets &gt; Shielded pool) first, after
-          every launch. Without it each call here rejects with wallet code 110
+        <Text
+          testID="batch-store-note"
+          style={[styles.notice, { color: palette.text }]}
+        >
+          The batch calls need the wallet's durable pending-batch store, which
+          comes from its shielded binding: run configureShielded (Wallets &gt;
+          Manager and wallets, before loadWallets) and bindShielded for this
+          wallet (Wallets &gt; Shielded pool) first, after every launch. Without
+          it each call here rejects with wallet code 110
           (PendingBatchStoreUnavailable; executeBatch on iOS with a null code).
         </Text>
       </Section>
@@ -275,23 +354,39 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
       >
         <Text
           testID="batch-mayStillExecute-status"
-          style={[styles.verdict, { color: holding ? palette.error : palette.text }]}
+          style={[
+            styles.verdict,
+            { color: holding ? palette.error : palette.text },
+          ]}
         >
           {mayStillExecute}
         </Text>
         {holding ? (
-          <Text testID="batch-doNotResign" style={[styles.warning, { color: palette.error }]}>
+          <Text
+            testID="batch-doNotResign"
+            style={[styles.warning, { color: palette.error }]}
+          >
             {attempt?.intent === null
               ? 'This batch may have been signed and sent, and may still execute. Do not sign these items again, together or one by one. Read the pending batches (listPendingBatches) to see what the wallet holds.'
-              : `This batch (intent ${shortId(attempt?.intent?.intentId ?? '')}) was signed and may still execute. Do not sign these items again, together or one by one, until resolvePendingBatch proves what became of it.`}
+              : `This batch (intent ${shortId(
+                  attempt?.intent?.intentId ?? '',
+                )}) was signed and may still execute. Do not sign these items again, together or one by one, until resolvePendingBatch proves what became of it.`}
           </Text>
         ) : null}
         {sent && !holding ? (
-          <Button testID="batch-newBatch-button" title="Start a new batch" onPress={newBatch} />
+          <Button
+            testID="batch-newBatch-button"
+            title="Start a new batch"
+            onPress={newBatch}
+          />
         ) : null}
       </Section>
 
-      <Section title="Signer" note="Uses managerId and walletId (the wallet that holds the signing identity)." testID="batch-signer-section">
+      <Section
+        title="Signer"
+        note="Uses managerId and walletId (the wallet that holds the signing identity)."
+        testID="batch-signer-section"
+      >
         <TextField
           testID="batch-identityId-input"
           label="identityId (the signing identity; the session's by default)"
@@ -306,12 +401,14 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
         run={() => {
           // The identity this read is for, whatever the field holds when it ends.
           const readFor = signer;
-          return listPendingBatches(managerId, walletId, readFor).then(records => {
-            pendingReads.current += 1;
-            setPendingReadCount(pendingReads.current);
-            setPending({ identityId: readFor, records });
-            return records;
-          });
+          return listPendingBatches(managerId, walletId, readFor).then(
+            records => {
+              pendingReads.current += 1;
+              setPendingReadCount(pendingReads.current);
+              setPending({ identityId: readFor, records });
+              return records;
+            },
+          );
         }}
       />
       {pending === null ? null : (
@@ -336,10 +433,15 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
         run={() => resolvePendingBatch(managerId, walletId, signer, intentId)}
         onSuccess={record => {
           if (record.mayStillExecute) {
-            setResolveNote('No proof has settled this batch yet. Its nonces stay held; resolve it again later, and never sign it again.');
+            setResolveNote(
+              'No proof has settled this batch yet. Its nonces stay held; resolve it again later, and never sign it again.',
+            );
           } else {
             setResolveNote('');
-            setSettled(list => [...list.filter(r => r.intentId !== record.intentId), record]);
+            setSettled(list => [
+              ...list.filter(r => r.intentId !== record.intentId),
+              record,
+            ]);
           }
         }}
       >
@@ -367,7 +469,11 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
       )}
 
       {sent ? (
-        <Section title="Items" note="These items were signed; they are not offered for signing again." testID="batch-items-section" />
+        <Section
+          title="Items"
+          note="These items were signed; they are not offered for signing again."
+          testID="batch-items-section"
+        />
       ) : (
         <Section
           title="Add an item"
@@ -392,14 +498,18 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
               testID="batchItem-documentType-input"
               label="documentType"
               value={draft.documentType}
-              onChangeText={documentType => setDraft({ ...draft, documentType })}
+              onChangeText={documentType =>
+                setDraft({ ...draft, documentType })
+              }
             />
           ) : (
             <TextField
               testID="batchItem-tokenPosition-input"
               label="tokenPosition"
               value={draft.tokenPosition}
-              onChangeText={tokenPosition => setDraft({ ...draft, tokenPosition })}
+              onChangeText={tokenPosition =>
+                setDraft({ ...draft, tokenPosition })
+              }
             />
           )}
           {isDocument(draft.kind) && draft.kind !== 'documentCreate' ? (
@@ -468,7 +578,11 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
               onChangeText={publicNote => setDraft({ ...draft, publicNote })}
             />
           ) : null}
-          <Button testID="batchItem-add-button" title="Add item" onPress={() => add(itemOf(draft))} />
+          <Button
+            testID="batchItem-add-button"
+            title="Add item"
+            onPress={() => add(itemOf(draft))}
+          />
           <TextField
             testID="batchItem-json-input"
             label="or a whole item as JSON (any BatchItem: group actions, price tiers, payments, entropy)"
@@ -491,7 +605,9 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
           title: `#${index} ${kindOf(item)}`,
           subtitle: JSON.stringify(item) ?? String(item),
           // Removing is offered only before the items were sent.
-          onPress: sent ? undefined : () => setItems(list => list.filter((_, at) => at !== index)),
+          onPress: sent
+            ? undefined
+            : () => setItems(list => list.filter((_, at) => at !== index)),
         }))}
       />
 
@@ -538,14 +654,21 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
       {result === null ? null : (
         <>
           <Section title="Execution" testID="batch-receipt-section">
-            <Text testID="batch-receipt" style={{ color: result.receipt === null ? palette.error : palette.text }}>
+            <Text
+              testID="batch-receipt"
+              style={{
+                color: result.receipt === null ? palette.error : palette.text,
+              }}
+            >
               {result.receipt === null
                 ? 'No receipt: this answer does not prove execution.'
-                : `Block ${result.receipt.blockHeight}, code ${result.receipt.code}, gas ${result.receipt.gasUsed}: ${
-                  result.receipt.code === 0
-                    ? 'the receipt proves the batch executed, every item of it.'
-                    : 'the receipt proves a refusal that was included and paid.'
-                }`}
+                : `Block ${result.receipt.blockHeight}, code ${
+                    result.receipt.code
+                  }, gas ${result.receipt.gasUsed}: ${
+                    result.receipt.code === 0
+                      ? 'the receipt proves the batch executed, every item of it.'
+                      : 'the receipt proves a refusal that was included and paid.'
+                  }`}
             </Text>
           </Section>
           <Rows

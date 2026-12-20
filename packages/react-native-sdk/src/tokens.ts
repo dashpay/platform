@@ -1657,14 +1657,16 @@ export interface BatchResult {
  * protocol version, the one in development included. Until a protocol
  * version raises it, every call rejects before anything is signed or sent,
  * with `batchMayStillExecute` `false` and `batchIntent` `null`, in the first
- * of these that applies:
+ * of these that applies, in the order Rust checks them:
  *
- * - fewer than two items: Rust's "a batch takes at least 2 items; send one
- *   item with its own call" (wallet code 2 on Android; `null` on iOS);
- * - a wallet without a durable pending-batch store (below): Rust's "Signing
- *   a batch needs a durable pending-batch store ..." (wallet code 110 on
- *   Android; `null` on iOS);
- * - two or more items: the protocol's limit, `consensusCode` 10412
+ * - no item at all, or more than 64: the parser's refusal ("a batch takes at
+ *   least one item", or the item limit), before any other check;
+ * - one item: Rust's "a batch takes at least 2 items; send one item with its
+ *   own call" (wallet code 2 on Android; `null` on iOS);
+ * - two or more items, on a wallet without a durable pending-batch store
+ *   (below): Rust's "Signing a batch needs a durable pending-batch store ..."
+ *   (wallet code 110 on Android; `null` on iOS);
+ * - two or more items with the store: the protocol's limit, `consensusCode` 10412
  *   (`MaxDocumentsTransitionsExceededError`, kind `basic`), checked before
  *   any contract or document is fetched (wallet code 6 on Android; `null`
  *   on iOS).

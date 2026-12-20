@@ -447,7 +447,9 @@ development (`max_transitions_in_documents_batch` is 1 in every protocol
 version), while both SDKs take at least two items. So the SDK refuses every
 `executeBatch` before signing anything, until a protocol version raises that
 limit: the caller receives `batchMayStillExecute` `false`, `batchIntent`
-`null`, and for two or more items `consensusCode` 10412
+`null`, and, in the order Rust checks: for no item or more than 64 the
+parser's refusal, for one item the two-item minimum, for two or more without
+a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
 (`MaxDocumentsTransitionsExceededError`). The package passes the list on and
 checks neither count. The three batch calls also need the wallet's durable
 pending-batch store, which a wallet takes from its shielded binding: call
