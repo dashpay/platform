@@ -25,6 +25,7 @@ pub struct IdentityTransitionIntent {
 struct LegacyAttempt {
     raw: RawStateTransition,
     persisted: bool,
+    possibly_admitted: bool,
 }
 
 impl IdentityTransitionIntent {
@@ -84,8 +85,9 @@ impl IdentityTransitionIntent {
         F: FnOnce(&RawStateTransition) -> Fut,
         Fut: Future<Output = Result<(), Error>>,
     {
-        if self.fallback.is_none() {
-            match broadcast_and_wait_at(
+        let attempt = match &mut self.fallback {
+            Some(attempt) => attempt,
+            None => match broadcast_and_wait_at(
                 &self.first,
                 sdk,
                 require,
@@ -103,26 +105,25 @@ impl IdentityTransitionIntent {
                         &self.platform_version,
                     )
                     .await?;
-                    self.fallback = Some(LegacyAttempt {
+                    self.fallback.insert(LegacyAttempt {
                         raw,
                         persisted: false,
-                    });
+                        possibly_admitted: false,
+                    })
                 }
                 result => return result,
-            }
-        }
-        if let Some(attempt) = &mut self.fallback {
-            if !attempt.persisted {
-                before_fallback_send(&attempt.raw).await?;
-                attempt.persisted = true;
-            }
+            },
+        };
+        if !attempt.persisted {
+            before_fallback_send(&attempt.raw).await?;
+            attempt.persisted = true;
         }
         broadcast_and_wait_at(
-            self.current_attempt(),
+            &attempt.raw,
             sdk,
             require,
             settings,
-            None,
+            Some(&mut attempt.possibly_admitted),
             &self.platform_version,
         )
         .await

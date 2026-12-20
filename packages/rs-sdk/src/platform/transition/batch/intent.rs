@@ -153,6 +153,7 @@ pub struct BatchIntent<'a> {
     first_contract: Identifier,
     settings: PutSettings,
     fallback_signed: bool,
+    fallback_persisted: bool,
     possibly_admitted: bool,
     resolution: Option<Resolution>,
 }
@@ -175,6 +176,7 @@ impl<'a> BatchIntent<'a> {
             first_contract,
             settings,
             fallback_signed: false,
+            fallback_persisted: false,
             possibly_admitted: false,
             resolution: None,
         }
@@ -209,24 +211,35 @@ impl<'a> BatchIntent<'a> {
         self.resolution.is_some()
     }
 
+    fn fallback_needs_persistence(&self) -> bool {
+        self.fallback_signed && !self.fallback_persisted
+    }
+
     /// Resend the latest signed bytes until resolved. Only a witness refusal
     /// can cause a new signature, and only once, to switch to legacy form.
     /// A previous uncertain or cancelled dispatch rules out replacement.
+    /// After a failed or cancelled persistence hook, retry through
+    /// [`Self::submit_with_before_fallback_send`] to complete the write.
     pub async fn submit<S: Signer<IdentityPublicKey>>(
         &mut self,
         signer: &S,
         bundle: Option<&dyn BatchBundleSigner>,
         relay: Option<&dyn SplitBatchTransport>,
     ) -> Result<(), BatchError> {
+        if self.fallback_needs_persistence() {
+            return Err(Error::InvalidRequest(
+                "retry the pending write with submit_with_before_fallback_send".into(),
+            )
+            .into());
+        }
         self.submit_with_before_fallback_send(signer, bundle, relay, |_| async { Ok(()) })
             .await
     }
 
-    /// [`Self::submit`], with `before_fallback_send` run on a newly signed legacy-form
-    /// fallback after it joins [`Self::attempts`] and before it is sent, so a caller can keep
-    /// it first. When the hook fails the fallback is not sent and its error is returned; the
-    /// fallback stays the latest attempt, and the next submit sends it without running the
-    /// hook again.
+    /// Like [`Self::submit`], but persist the legacy fallback after it joins
+    /// [`Self::attempts`] and before sending it. A failed or cancelled write
+    /// stops dispatch. Retry with this method to run the hook on the same
+    /// signed bytes until it succeeds. Later sends skip the successful hook.
     pub async fn submit_with_before_fallback_send<S, F, Fut>(
         &mut self,
         signer: &S,
@@ -269,12 +282,15 @@ impl<'a> BatchIntent<'a> {
                         .await?;
                     self.attempts.push(legacy);
                     self.fallback_signed = true;
-                    before_fallback_send(Self::current_attempt(&self.attempts)?).await?;
                 }
                 Err(error) => return admission(error),
             }
         }
         let attempt = Self::current_attempt(&self.attempts)?;
+        if self.fallback_needs_persistence() {
+            before_fallback_send(attempt).await?;
+            self.fallback_persisted = true;
+        }
         let (_, result) = TransitionSubmission::submit_request(
             &attempt.transition,
             attempt.raw.broadcast_request_for_state_transition()?,

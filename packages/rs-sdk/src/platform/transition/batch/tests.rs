@@ -1752,49 +1752,55 @@ async fn should_send_no_fallback_the_caller_could_not_keep() {
         .unwrap();
     let relay = Forbidden(AtomicUsize::new(0));
 
-    // The hook cannot keep the fallback: it is signed, but never sent.
+    let count = AtomicUsize::new(0);
+    let signer = CountingSigner(&signer, &count);
+    let mut writes = 0;
+    for _ in 0..2 {
+        let error = intent
+            .submit_with_before_fallback_send(&signer, None, Some(&relay), |attempt| {
+                writes += 1;
+                assert_eq!(attempt.raw(), legacy.attempts()[0].raw());
+                async { Err(BatchError::from(Error::Generic("not kept".into()))) }
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(error, BatchError::Sdk(e) if matches!(*e, Error::Generic(_))));
+        assert_eq!(network.mock_dapi().lock().await.request_count(&expected), 0);
+    }
+
+    // Switching to plain submit cannot acknowledge a failed persistence hook.
     let error = intent
-        .submit_with_before_fallback_send(&signer, None, Some(&relay), |attempt| {
-            assert_eq!(attempt.raw().form(), StateTransitionForm::Legacy);
-            async { Err(BatchError::from(Error::Generic("not kept".into()))) }
-        })
+        .submit(&signer, None, Some(&relay))
         .await
         .unwrap_err();
-    assert!(matches!(error, BatchError::Sdk(e) if matches!(*e, Error::Generic(_))));
-    assert_eq!(intent.attempts().len(), 2);
-    assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+    assert!(matches!(error, BatchError::Sdk(e) if matches!(*e, Error::InvalidRequest(_))));
     assert_eq!(network.mock_dapi().lock().await.request_count(&expected), 0);
 
-    // A fallback kept by the hook is sent only after the hook returned.
-    let expected_ = expected.clone();
-    let fresh = sdk(0).await;
-    fresh
-        .mock_dapi()
-        .lock()
-        .await
-        .expect(
-            &expected,
-            &Ok(response(BroadcastStateTransitionResponse {})),
-        )
-        .unwrap();
-    let mut kept = two(u64::MAX)
-        .with_verified_max_witness_bytes(1024)
-        .build_at(&fresh, &key, &signer, None, &version)
+    // Only the first successful write releases the retained bytes for dispatch.
+    intent
+        .submit_with_before_fallback_send(&signer, None, Some(&relay), |attempt| {
+            writes += 1;
+            assert_eq!(attempt.raw(), legacy.attempts()[0].raw());
+            async {
+                assert_eq!(network.mock_dapi().lock().await.request_count(&expected), 0);
+                Ok(())
+            }
+        })
         .await
         .unwrap();
-    let watcher = fresh.clone();
-    let sent_before_hook_returned = std::sync::Arc::new(Mutex::new(None));
-    let seen = sent_before_hook_returned.clone();
-    let relay = Forbidden(AtomicUsize::new(0));
-    kept.submit_with_before_fallback_send(&signer, None, Some(&relay), |_| async move {
-        let sent = watcher.mock_dapi().lock().await.request_count(&expected_);
-        *seen.lock().unwrap() = Some(sent);
-        Ok(())
-    })
-    .await
-    .unwrap();
-    assert_eq!(*sent_before_hook_returned.lock().unwrap(), Some(0));
-    assert_eq!(fresh.mock_dapi().lock().await.request_count(&expected), 1);
+    assert_eq!(writes, 3);
+    assert_eq!(network.mock_dapi().lock().await.request_count(&expected), 1);
+    intent
+        .submit_with_before_fallback_send(&signer, None, Some(&relay), |_| async {
+            panic!("already persisted")
+        })
+        .await
+        .unwrap();
+    assert_eq!(network.mock_dapi().lock().await.request_count(&expected), 2);
+    assert_eq!(relay.0.load(Ordering::SeqCst), 1);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(intent.attempts().len(), 2);
+    assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
 }
 
 #[test]
@@ -2386,7 +2392,7 @@ async fn should_only_resign_a_transfer_after_a_definite_witness_refusal() {
 }
 
 #[tokio::test]
-async fn should_keep_a_single_signature_fallback_until_the_store_accepts_it() {
+async fn should_retain_single_signature_fallback_persistence_and_admission_across_retries() {
     let sdk = SdkBuilder::new_mock()
         .with_version(&TEST_PLATFORM_V8)
         .build()
@@ -2441,6 +2447,36 @@ async fn should_keep_a_single_signature_fallback_until_the_store_accepts_it() {
         .unwrap_err();
     assert!(error.is_state_transition_result_unconfirmed());
     assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 1);
+
+    // A second node's refusal cannot rule out delivery before the failed proof wait.
+    let cause = ConsensusError::from(IdentityInsufficientBalanceError::new(OWNER, 1, 100));
+    let mut status = Status::invalid_argument("insufficient balance");
+    status.metadata_mut().insert_bin(
+        "dash-serialized-consensus-error-bin",
+        MetadataValue::from_bytes(
+            &cause
+                .serialize_to_bytes_with_platform_version(sdk.version())
+                .unwrap(),
+        ),
+    );
+    {
+        let mut dapi = sdk.mock_dapi().lock().await;
+        assert!(dapi.remove(&request));
+        dapi.expect(&request, &Err(refused(status, false))).unwrap();
+    }
+    let error = intent
+        .submit_with_before_fallback_send(&sdk, &BatchSigner([0; 32]), require, None, |_| async {
+            panic!("already persisted")
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::StateTransitionResultUnconfirmed(inner)
+        if inner.is_definite_consensus_refusal()),
+        "{error:?}"
+    );
+    assert_eq!(intent.current_attempt(), &fallback);
+    assert_eq!(sdk.mock_dapi().lock().await.request_count(&wait), 1);
 }
 
 #[tokio::test]
