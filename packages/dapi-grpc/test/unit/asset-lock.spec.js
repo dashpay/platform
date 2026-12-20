@@ -468,7 +468,17 @@ describe('asset-lock Node RPC construction', () => {
     ]);
     assert.throws(() => rpc.requestDeserialize(requestCrossingV0), RangeError);
     assert.throws(() => rpc.responseDeserialize(responseCrossingV0), RangeError);
+
+    const unterminatedCredits = Buffer.from([
+      0x0a, 0x05, 0x0a, 0x03, 0x10, 0x80, 0x80,
+    ]);
+    const terminatedCredits = Buffer.from([
+      0x0a, 0x05, 0x0a, 0x03, 0x10, 0x80, 0x00,
+    ]);
+    assert.throws(() => platformMessages.GetAssetLockOutpointInfoResponse.decode(unterminatedCredits), /unterminated uint64/);
+    assert.throws(() => rpc.responseDeserialize(unterminatedCredits), RangeError);
+    assert.equal(rpc.responseDeserialize(terminatedCredits).v0.assetLockOutpointInfo.remainingCredits.toString(), '0');
     assert.equal(requestDecode.callCount, 0);
-    assert.equal(responseDecode.callCount, 0);
+    assert.equal(responseDecode.callCount, 1);
   });
 });

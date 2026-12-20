@@ -5,6 +5,21 @@ var $protobuf = require("@dashevo/protobufjs/minimal");
 
 // Common aliases
 var $Reader = $protobuf.Reader, $Writer = $protobuf.Writer, $util = $protobuf.util;
+function readBoundedUint64(reader) {
+    var pos = reader.pos;
+    for (var count = 0; count < 10; ++count) {
+        if (pos >= reader.len)
+            throw RangeError("unterminated uint64");
+        var byte = reader.buf[pos++];
+        if (byte < 128) {
+            if (count === 9 && byte > 1)
+                throw Error("invalid uint64 encoding");
+            return reader.uint64();
+        }
+    }
+    throw Error("invalid uint64 encoding");
+}
+
 
 // Exported root namespace
 var $root = $protobuf.roots.platform_root || ($protobuf.roots.platform_root = {});
@@ -5407,7 +5422,7 @@ $root.org = (function() {
                                     case 1:
                                         if ((tag & 7) !== 0)
                                             throw Error("invalid wire type for ResponseMetadata field 1");
-                                        message.height = reader.uint64();
+                                        message.height = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         if ((tag & 7) !== 0)
@@ -5422,7 +5437,7 @@ $root.org = (function() {
                                     case 4:
                                         if ((tag & 7) !== 0)
                                             throw Error("invalid wire type for ResponseMetadata field 4");
-                                        message.timeMs = reader.uint64();
+                                        message.timeMs = readBoundedUint64(reader);
                                         break;
                                     case 5:
                                         if ((tag & 7) !== 0)
@@ -7601,10 +7616,10 @@ $root.org = (function() {
                                     message.id = reader.bytes();
                                     break;
                                 case 2:
-                                    message.balance = reader.uint64();
+                                    message.balance = readBoundedUint64(reader);
                                     break;
                                 case 3:
-                                    message.revision = reader.uint64();
+                                    message.revision = readBoundedUint64(reader);
                                     break;
                                 case 4:
                                     if (!(message.keysBytes && message.keysBytes.length))
@@ -11378,7 +11393,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.identityNonce = reader.uint64();
+                                        message.identityNonce = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
@@ -11866,7 +11881,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.identityContractNonce = reader.uint64();
+                                        message.identityContractNonce = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
@@ -13079,7 +13094,7 @@ $root.org = (function() {
                                             message.keyId = reader.uint32();
                                             break;
                                         case 2:
-                                            message.remainingBudget = reader.uint64();
+                                            message.remainingBudget = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -13747,7 +13762,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.balance = reader.uint64();
+                                        message.balance = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
@@ -14480,10 +14495,10 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.balance = reader.uint64();
+                                            message.balance = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.revision = reader.uint64();
+                                            message.revision = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -17739,7 +17754,7 @@ $root.org = (function() {
                                             message.nextStartAfterKeyId = reader.uint32();
                                             break;
                                         case 3:
-                                            message.identityRevision = reader.uint64();
+                                            message.identityRevision = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -20694,7 +20709,7 @@ $root.org = (function() {
                                             message.proTxHash = reader.bytes();
                                             break;
                                         case 2:
-                                            message.count = reader.uint64();
+                                            message.count = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -22577,7 +22592,7 @@ $root.org = (function() {
                                             message.identityId = reader.bytes();
                                             break;
                                         case 2:
-                                            message.balance = reader.uint64();
+                                            message.balance = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -25133,7 +25148,7 @@ $root.org = (function() {
                                         case 2:
                                             if ((tag & 7) !== 0)
                                                 throw Error("invalid wire type for AssetLockOutpointInfo field 2");
-                                            message.remainingCredits = reader.uint64();
+                                            message.remainingCredits = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -31096,7 +31111,7 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.warnedAt = reader.uint64();
+                                    message.warnedAt = readBoundedUint64(reader);
                                     break;
                                 case 2:
                                     message.reason = $root.org.dash.platform.dapi.v0.ContractModerationReason.decode(reader, reader.uint32());
@@ -32120,7 +32135,7 @@ $root.org = (function() {
                                         message.banned = reader.bool();
                                         break;
                                     case 2:
-                                        message.suspendedUntil = reader.uint64();
+                                        message.suspendedUntil = readBoundedUint64(reader);
                                         break;
                                     case 3:
                                         if (!(message.lists && message.lists.length))
@@ -33499,7 +33514,7 @@ $root.org = (function() {
                                         message.identityId = reader.bytes();
                                         break;
                                     case 2:
-                                        message.until = reader.uint64();
+                                        message.until = readBoundedUint64(reader);
                                         break;
                                     case 3:
                                         message.reason = $root.org.dash.platform.dapi.v0.ContractModerationReason.decode(reader, reader.uint32());
@@ -35429,7 +35444,7 @@ $root.org = (function() {
                                         message.moderatorId = reader.bytes();
                                         break;
                                     case 2:
-                                        message.restoredAt = reader.uint64();
+                                        message.restoredAt = readBoundedUint64(reader);
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -35734,7 +35749,7 @@ $root.org = (function() {
                                         message.moderatorId = reader.bytes();
                                         break;
                                     case 4:
-                                        message.removedAt = reader.uint64();
+                                        message.removedAt = readBoundedUint64(reader);
                                         break;
                                     case 5:
                                         message.reason = $root.org.dash.platform.dapi.v0.ContractModerationReason.decode(reader, reader.uint32());
@@ -37548,10 +37563,10 @@ $root.org = (function() {
                                         message.documentId = reader.bytes();
                                         break;
                                     case 3:
-                                        message.documentLastModifiedAt = reader.uint64();
+                                        message.documentLastModifiedAt = readBoundedUint64(reader);
                                         break;
                                     case 4:
-                                        message.documentRevision = reader.uint64();
+                                        message.documentRevision = readBoundedUint64(reader);
                                         break;
                                     case 5:
                                         message.reason = $root.org.dash.platform.dapi.v0.ContractModerationReason.decode(reader, reader.uint32());
@@ -37880,7 +37895,7 @@ $root.org = (function() {
                                         message.proposerId = reader.bytes();
                                         break;
                                     case 3:
-                                        message.proposedAt = reader.uint64();
+                                        message.proposedAt = readBoundedUint64(reader);
                                         break;
                                     case 4:
                                         message.deleteSettledDocument = $root.org.dash.platform.dapi.v0.GetContractTeamActionsResponse.DeleteSettledDocument.decode(reader, reader.uint32());
@@ -41837,7 +41852,7 @@ $root.org = (function() {
                                         message.epoch = reader.uint32();
                                         break;
                                     case 2:
-                                        message.timeMs = reader.uint64();
+                                        message.timeMs = readBoundedUint64(reader);
                                         break;
                                     case 3:
                                         message.claimantId = reader.bytes();
@@ -42078,7 +42093,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.credits = reader.uint64();
+                                        message.credits = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.lastClaim = $root.org.dash.platform.dapi.v0.GetContractFeePotsResponse.ContractFeePotLastClaim.decode(reader, reader.uint32());
@@ -46592,7 +46607,7 @@ $root.org = (function() {
                                         message.offset = $root.google.protobuf.UInt32Value.decode(reader, reader.uint32());
                                         break;
                                     case 4:
-                                        message.startAtMs = reader.uint64();
+                                        message.startAtMs = readBoundedUint64(reader);
                                         break;
                                     case 5:
                                         message.prove = reader.bool();
@@ -47340,7 +47355,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.date = reader.uint64();
+                                            message.date = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.value = reader.bytes();
@@ -48155,7 +48170,7 @@ $root.org = (function() {
                                         message.int64Value = reader.sint64();
                                         break;
                                     case 3:
-                                        message.uint64Value = reader.uint64();
+                                        message.uint64Value = readBoundedUint64(reader);
                                         break;
                                     case 4:
                                         message.doubleValue = reader.double();
@@ -48721,7 +48736,7 @@ $root.org = (function() {
                                         message.selector = reader.int32();
                                         break;
                                     case 2:
-                                        message.startMs = reader.uint64();
+                                        message.startMs = readBoundedUint64(reader);
                                         break;
                                     case 3:
                                         message.grid = $root.org.dash.platform.dapi.v0.GetDocumentsRequest.TimeRangeSelection.Grid.decode(reader, reader.uint32());
@@ -49000,13 +49015,13 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.range = reader.uint64();
+                                            message.range = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.step = reader.uint64();
+                                            message.step = readBoundedUint64(reader);
                                             break;
                                         case 3:
-                                            message.phase = reader.uint64();
+                                            message.phase = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -49494,13 +49509,13 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.range = reader.uint64();
+                                            message.range = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.step = reader.uint64();
+                                            message.step = readBoundedUint64(reader);
                                             break;
                                         case 3:
-                                            message.phase = reader.uint64();
+                                            message.phase = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -54358,7 +54373,7 @@ $root.org = (function() {
                                             message.key = reader.bytes();
                                             break;
                                         case 3:
-                                            message.count = reader.uint64();
+                                            message.count = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -54827,7 +54842,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.aggregateCount = reader.uint64();
+                                            message.aggregateCount = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.entries = $root.org.dash.platform.dapi.v0.GetDocumentsResponse.GetDocumentsResponseV1.CountEntries.decode(reader, reader.uint32());
@@ -55811,7 +55826,7 @@ $root.org = (function() {
                                             message.key = reader.bytes();
                                             break;
                                         case 3:
-                                            message.count = reader.uint64();
+                                            message.count = readBoundedUint64(reader);
                                             break;
                                         case 4:
                                             message.sum = reader.sint64();
@@ -56291,7 +56306,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.count = reader.uint64();
+                                            message.count = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.sum = reader.sint64();
@@ -56824,7 +56839,7 @@ $root.org = (function() {
                                             message.key = reader.bytes();
                                             break;
                                         case 2:
-                                            message.count = reader.uint64();
+                                            message.count = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.sum = reader.sint64();
@@ -57126,7 +57141,7 @@ $root.org = (function() {
                                             message.entries.push($root.org.dash.platform.dapi.v0.GetDocumentsResponse.GetDocumentsResponseV1.RankedEntry.decode(reader, reader.uint32()));
                                             break;
                                         case 2:
-                                            message.skipped = reader.uint64();
+                                            message.skipped = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -59010,7 +59025,7 @@ $root.org = (function() {
                                         message.offset = $root.google.protobuf.UInt32Value.decode(reader, reader.uint32());
                                         break;
                                     case 6:
-                                        message.startAtMs = reader.uint64();
+                                        message.startAtMs = readBoundedUint64(reader);
                                         break;
                                     case 7:
                                         message.prove = reader.bool();
@@ -59408,16 +59423,16 @@ $root.org = (function() {
                                         message.prove = reader.bool();
                                         break;
                                     case 6:
-                                        message.startAtMs = reader.uint64();
+                                        message.startAtMs = readBoundedUint64(reader);
                                         break;
                                     case 7:
                                         message.startAfter = $root.org.dash.platform.dapi.v0.GetDocumentHistoryRequest.GetDocumentHistoryRequestV1.Cursor.decode(reader, reader.uint32());
                                         break;
                                     case 8:
-                                        message.startAtRevision = reader.uint64();
+                                        message.startAtRevision = readBoundedUint64(reader);
                                         break;
                                     case 9:
-                                        message.revision = reader.uint64();
+                                        message.revision = readBoundedUint64(reader);
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -59759,10 +59774,10 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.timeMs = reader.uint64();
+                                            message.timeMs = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.revision = reader.uint64();
+                                            message.revision = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -60515,7 +60530,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.date = reader.uint64();
+                                            message.date = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.value = reader.bytes();
@@ -61240,10 +61255,10 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.timeMs = reader.uint64();
+                                            message.timeMs = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.revision = reader.uint64();
+                                            message.revision = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.document = reader.bytes();
@@ -61545,19 +61560,19 @@ $root.org = (function() {
                                             message.state = reader.int32();
                                             break;
                                         case 2:
-                                            message.remainingRevisions = reader.uint64();
+                                            message.remainingRevisions = readBoundedUint64(reader);
                                             break;
                                         case 3:
-                                            message.deletedAtMs = reader.uint64();
+                                            message.deletedAtMs = readBoundedUint64(reader);
                                             break;
                                         case 4:
-                                            message.erasingStartedAtMs = reader.uint64();
+                                            message.erasingStartedAtMs = readBoundedUint64(reader);
                                             break;
                                         case 5:
-                                            message.erasingFromTimeMs = reader.uint64();
+                                            message.erasingFromTimeMs = readBoundedUint64(reader);
                                             break;
                                         case 6:
-                                            message.erasingFromRevision = reader.uint64();
+                                            message.erasingFromRevision = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -67611,7 +67626,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.ownerBalance = reader.uint64();
+                                        message.ownerBalance = readBoundedUint64(reader);
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -70234,7 +70249,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.height = reader.uint64();
+                                            message.height = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.error = $root.org.dash.platform.dapi.v0.StateTransitionBroadcastError.decode(reader, reader.uint32());
@@ -75971,13 +75986,13 @@ $root.org = (function() {
                                             message.number = reader.uint32();
                                             break;
                                         case 2:
-                                            message.firstBlockHeight = reader.uint64();
+                                            message.firstBlockHeight = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.firstCoreBlockHeight = reader.uint32();
                                             break;
                                         case 4:
-                                            message.startTime = reader.uint64();
+                                            message.startTime = readBoundedUint64(reader);
                                             break;
                                         case 5:
                                             message.feeMultiplier = reader.double();
@@ -77577,13 +77592,13 @@ $root.org = (function() {
                                             message.number = reader.uint32();
                                             break;
                                         case 2:
-                                            message.firstBlockHeight = reader.uint64();
+                                            message.firstBlockHeight = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.firstCoreBlockHeight = reader.uint32();
                                             break;
                                         case 4:
-                                            message.firstBlockTime = reader.uint64();
+                                            message.firstBlockTime = readBoundedUint64(reader);
                                             break;
                                         case 5:
                                             message.feeMultiplier = reader.double();
@@ -77592,22 +77607,22 @@ $root.org = (function() {
                                             message.protocolVersion = reader.uint32();
                                             break;
                                         case 7:
-                                            message.totalBlocksInEpoch = reader.uint64();
+                                            message.totalBlocksInEpoch = readBoundedUint64(reader);
                                             break;
                                         case 8:
                                             message.nextEpochStartCoreBlockHeight = reader.uint32();
                                             break;
                                         case 9:
-                                            message.totalProcessingFees = reader.uint64();
+                                            message.totalProcessingFees = readBoundedUint64(reader);
                                             break;
                                         case 10:
-                                            message.totalDistributedStorageFees = reader.uint64();
+                                            message.totalDistributedStorageFees = readBoundedUint64(reader);
                                             break;
                                         case 11:
-                                            message.totalCreatedStorageFees = reader.uint64();
+                                            message.totalCreatedStorageFees = readBoundedUint64(reader);
                                             break;
                                         case 12:
-                                            message.coreBlockRewards = reader.uint64();
+                                            message.coreBlockRewards = readBoundedUint64(reader);
                                             break;
                                         case 13:
                                             if (!(message.blockProposers && message.blockProposers.length))
@@ -77615,10 +77630,10 @@ $root.org = (function() {
                                             message.blockProposers.push($root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.decode(reader, reader.uint32()));
                                             break;
                                         case 14:
-                                            message.totalDistributedArchiveFees = reader.uint64();
+                                            message.totalDistributedArchiveFees = readBoundedUint64(reader);
                                             break;
                                         case 15:
-                                            message.totalCreatedArchiveFees = reader.uint64();
+                                            message.totalCreatedArchiveFees = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -80349,7 +80364,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.startTimeMs = reader.uint64();
+                                            message.startTimeMs = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.startTimeIncluded = reader.bool();
@@ -80573,7 +80588,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.endTimeMs = reader.uint64();
+                                            message.endTimeMs = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.endTimeIncluded = reader.bool();
@@ -81283,7 +81298,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.timestamp = reader.uint64();
+                                            message.timestamp = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             if (!(message.serializedVotePolls && message.serializedVotePolls.length))
@@ -82691,13 +82706,13 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.height = reader.uint64();
+                                            message.height = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.coreHeight = reader.uint32();
                                             break;
                                         case 3:
-                                            message.timeMs = reader.uint64();
+                                            message.timeMs = readBoundedUint64(reader);
                                             break;
                                         case 4:
                                             message.epoch = reader.uint32();
@@ -86737,10 +86752,10 @@ $root.org = (function() {
                                             message.pauseTiersFired = reader.uint32();
                                             break;
                                         case 5:
-                                            message.pausedUntilMs = reader.uint64();
+                                            message.pausedUntilMs = readBoundedUint64(reader);
                                             break;
                                         case 6:
-                                            message.offSinceMs = reader.uint64();
+                                            message.offSinceMs = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -90040,13 +90055,13 @@ $root.org = (function() {
                                             message.wonByIdentityId = reader.bytes();
                                             break;
                                         case 3:
-                                            message.finishedAtBlockHeight = reader.uint64();
+                                            message.finishedAtBlockHeight = readBoundedUint64(reader);
                                             break;
                                         case 4:
                                             message.finishedAtCoreBlockHeight = reader.uint32();
                                             break;
                                         case 5:
-                                            message.finishedAtBlockTimeMs = reader.uint64();
+                                            message.finishedAtBlockTimeMs = readBoundedUint64(reader);
                                             break;
                                         case 6:
                                             message.finishedAtEpoch = reader.uint32();
@@ -95117,7 +95132,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.balance = reader.uint64();
+                                        message.balance = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
@@ -96003,7 +96018,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.credits = reader.uint64();
+                                        message.credits = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
@@ -99470,13 +99485,13 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.local = reader.uint64();
+                                            message.local = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.block = reader.uint64();
+                                            message.block = readBoundedUint64(reader);
                                             break;
                                         case 3:
-                                            message.genesis = reader.uint64();
+                                            message.genesis = readBoundedUint64(reader);
                                             break;
                                         case 4:
                                             message.epoch = reader.uint32();
@@ -100058,7 +100073,7 @@ $root.org = (function() {
                                             message.latestAppHash = reader.bytes();
                                             break;
                                         case 4:
-                                            message.latestBlockHeight = reader.uint64();
+                                            message.latestBlockHeight = readBoundedUint64(reader);
                                             break;
                                         case 5:
                                             message.earliestBlockHash = reader.bytes();
@@ -100067,10 +100082,10 @@ $root.org = (function() {
                                             message.earliestAppHash = reader.bytes();
                                             break;
                                         case 7:
-                                            message.earliestBlockHeight = reader.uint64();
+                                            message.earliestBlockHeight = readBoundedUint64(reader);
                                             break;
                                         case 9:
-                                            message.maxPeerBlockHeight = reader.uint64();
+                                            message.maxPeerBlockHeight = readBoundedUint64(reader);
                                             break;
                                         case 10:
                                             message.coreChainLockedHeight = reader.uint32();
@@ -100712,28 +100727,28 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.totalSyncedTime = reader.uint64();
+                                            message.totalSyncedTime = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.remainingTime = reader.uint64();
+                                            message.remainingTime = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.totalSnapshots = reader.uint32();
                                             break;
                                         case 4:
-                                            message.chunkProcessAvgTime = reader.uint64();
+                                            message.chunkProcessAvgTime = readBoundedUint64(reader);
                                             break;
                                         case 5:
-                                            message.snapshotHeight = reader.uint64();
+                                            message.snapshotHeight = readBoundedUint64(reader);
                                             break;
                                         case 6:
-                                            message.snapshotChunksCount = reader.uint64();
+                                            message.snapshotChunksCount = readBoundedUint64(reader);
                                             break;
                                         case 7:
-                                            message.backfilledBlocks = reader.uint64();
+                                            message.backfilledBlocks = readBoundedUint64(reader);
                                             break;
                                         case 8:
-                                            message.backfillBlocksTotal = reader.uint64();
+                                            message.backfillBlocksTotal = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -103503,7 +103518,7 @@ $root.org = (function() {
                                             message.tokenId = reader.bytes();
                                             break;
                                         case 2:
-                                            message.balance = reader.uint64();
+                                            message.balance = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -104900,7 +104915,7 @@ $root.org = (function() {
                                             message.identityId = reader.bytes();
                                             break;
                                         case 2:
-                                            message.balance = reader.uint64();
+                                            message.balance = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -110763,10 +110778,10 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.quantity = reader.uint64();
+                                            message.quantity = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.price = reader.uint64();
+                                            message.price = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -111237,7 +111252,7 @@ $root.org = (function() {
                                             message.tokenId = reader.bytes();
                                             break;
                                         case 2:
-                                            message.fixedPrice = reader.uint64();
+                                            message.fixedPrice = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.variablePrice = $root.org.dash.platform.dapi.v0.GetTokenDirectPurchasePricesResponse.GetTokenDirectPurchasePricesResponseV0.PricingSchedule.decode(reader, reader.uint32());
@@ -113321,7 +113336,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.startTimeMs = reader.uint64();
+                                            message.startTimeMs = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.startRecipient = reader.bytes();
@@ -114052,7 +114067,7 @@ $root.org = (function() {
                                             message.recipientId = reader.bytes();
                                             break;
                                         case 2:
-                                            message.amount = reader.uint64();
+                                            message.amount = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -114284,7 +114299,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.timestamp = reader.uint64();
+                                            message.timestamp = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             if (!(message.distributions && message.distributions.length))
@@ -115962,10 +115977,10 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.timestampMs = reader.uint64();
+                                            message.timestampMs = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.blockHeight = reader.uint64();
+                                            message.blockHeight = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.epoch = reader.uint32();
@@ -117166,10 +117181,10 @@ $root.org = (function() {
                                             message.tokenId = reader.bytes();
                                             break;
                                         case 2:
-                                            message.totalAggregatedAmountInUserAccounts = reader.uint64();
+                                            message.totalAggregatedAmountInUserAccounts = readBoundedUint64(reader);
                                             break;
                                         case 3:
-                                            message.totalSystemAmount = reader.uint64();
+                                            message.totalSystemAmount = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -122117,7 +122132,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.amount = reader.uint64();
+                                            message.amount = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.recipientId = reader.bytes();
@@ -122372,7 +122387,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.amount = reader.uint64();
+                                            message.amount = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.burnFromId = reader.bytes();
@@ -123068,7 +123083,7 @@ $root.org = (function() {
                                             message.frozenId = reader.bytes();
                                             break;
                                         case 2:
-                                            message.amount = reader.uint64();
+                                            message.amount = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.publicNote = reader.string();
@@ -124272,7 +124287,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.fixedPrice = reader.uint64();
+                                            message.fixedPrice = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.variablePrice = $root.org.dash.platform.dapi.v0.GetGroupActionsResponse.GetGroupActionsResponseV0.UpdateDirectPurchasePriceEvent.PricingSchedule.decode(reader, reader.uint32());
@@ -124516,10 +124531,10 @@ $root.org = (function() {
                                             var tag = reader.uint32();
                                             switch (tag >>> 3) {
                                             case 1:
-                                                message.quantity = reader.uint64();
+                                                message.quantity = readBoundedUint64(reader);
                                                 break;
                                             case 2:
-                                                message.price = reader.uint64();
+                                                message.price = readBoundedUint64(reader);
                                                 break;
                                             default:
                                                 reader.skipType(tag & 7);
@@ -124976,7 +124991,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.amount = reader.uint64();
+                                            message.amount = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.actionsDigest = reader.bytes();
@@ -125231,7 +125246,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.amount = reader.uint64();
+                                            message.amount = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.actionsDigest = reader.bytes();
@@ -129620,7 +129635,7 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.balance = reader.uint64();
+                                    message.balance = readBoundedUint64(reader);
                                     break;
                                 case 2:
                                     message.nonce = reader.uint32();
@@ -130080,10 +130095,10 @@ $root.org = (function() {
                                     message.address = reader.bytes();
                                     break;
                                 case 2:
-                                    message.setBalance = reader.uint64();
+                                    message.setBalance = readBoundedUint64(reader);
                                     break;
                                 case 3:
-                                    message.addToBalance = reader.uint64();
+                                    message.addToBalance = readBoundedUint64(reader);
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -130339,7 +130354,7 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.blockHeight = reader.uint64();
+                                    message.blockHeight = readBoundedUint64(reader);
                                     break;
                                 case 2:
                                     if (!(message.changes && message.changes.length))
@@ -134800,7 +134815,7 @@ $root.org = (function() {
                                         message.depth = reader.uint32();
                                         break;
                                     case 3:
-                                        message.checkpointHeight = reader.uint64();
+                                        message.checkpointHeight = readBoundedUint64(reader);
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -135667,7 +135682,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.startHeight = reader.uint64();
+                                        message.startHeight = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.prove = reader.bool();
@@ -136389,10 +136404,10 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.blockHeight = reader.uint64();
+                                    message.blockHeight = readBoundedUint64(reader);
                                     break;
                                 case 2:
-                                    message.credits = reader.uint64();
+                                    message.credits = readBoundedUint64(reader);
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -136655,7 +136670,7 @@ $root.org = (function() {
                                     message.address = reader.bytes();
                                     break;
                                 case 2:
-                                    message.setCredits = reader.uint64();
+                                    message.setCredits = readBoundedUint64(reader);
                                     break;
                                 case 3:
                                     message.addToCreditsOperations = $root.org.dash.platform.dapi.v0.AddToCreditsOperations.decode(reader, reader.uint32());
@@ -137129,10 +137144,10 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.startBlockHeight = reader.uint64();
+                                    message.startBlockHeight = readBoundedUint64(reader);
                                     break;
                                 case 2:
-                                    message.endBlockHeight = reader.uint64();
+                                    message.endBlockHeight = readBoundedUint64(reader);
                                     break;
                                 case 3:
                                     if (!(message.changes && message.changes.length))
@@ -137814,7 +137829,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.startBlockHeight = reader.uint64();
+                                        message.startBlockHeight = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.prove = reader.bool();
@@ -138755,7 +138770,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.startIndex = reader.uint64();
+                                        message.startIndex = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.count = reader.uint32();
@@ -142689,7 +142704,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.totalBalance = reader.uint64();
+                                        message.totalBalance = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
@@ -143607,7 +143622,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.totalNotesCount = reader.uint64();
+                                        message.totalNotesCount = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
@@ -145515,7 +145530,7 @@ $root.org = (function() {
                                         message.documentTypeName = reader.string();
                                         break;
                                     case 3:
-                                        message.startPosition = reader.uint64();
+                                        message.startPosition = readBoundedUint64(reader);
                                         break;
                                     case 5:
                                         message.prove = reader.bool();
@@ -145806,7 +145821,7 @@ $root.org = (function() {
                                         message.bucket = reader.uint32();
                                         break;
                                     case 4:
-                                        message.startPosition = reader.uint64();
+                                        message.startPosition = readBoundedUint64(reader);
                                         break;
                                     case 5:
                                         message.prove = reader.bool();
@@ -146566,13 +146581,13 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.position = reader.uint64();
+                                            message.position = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.blockHeight = reader.uint64();
+                                            message.blockHeight = readBoundedUint64(reader);
                                             break;
                                         case 3:
-                                            message.blockTimeMs = reader.uint64();
+                                            message.blockTimeMs = readBoundedUint64(reader);
                                             break;
                                         case 4:
                                             message.data = reader.bytes();
@@ -146856,7 +146871,7 @@ $root.org = (function() {
                                             message.entries.push($root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesResponse.GetPrivateDocumentEntriesResponseV0.PrivateDocumentEntry.decode(reader, reader.uint32()));
                                             break;
                                         case 2:
-                                            message.totalCount = reader.uint64();
+                                            message.totalCount = readBoundedUint64(reader);
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -147891,16 +147906,16 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.blockVersion = reader.uint64();
+                                        message.blockVersion = readBoundedUint64(reader);
                                         break;
                                     case 2:
-                                        message.appVersion = reader.uint64();
+                                        message.appVersion = readBoundedUint64(reader);
                                         break;
                                     case 3:
                                         message.chainId = reader.string();
                                         break;
                                     case 4:
-                                        message.height = reader.uint64();
+                                        message.height = readBoundedUint64(reader);
                                         break;
                                     case 5:
                                         message.coreChainLockedHeight = reader.uint32();
@@ -147945,7 +147960,7 @@ $root.org = (function() {
                                         message.proposerProTxHash = reader.bytes();
                                         break;
                                     case 19:
-                                        message.proposedAppVersion = reader.uint64();
+                                        message.proposedAppVersion = readBoundedUint64(reader);
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -148969,7 +148984,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.height = reader.uint64();
+                                        message.height = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.ownerId = reader.bytes();
@@ -150226,7 +150241,7 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.startHeight = reader.uint64();
+                                        message.startHeight = readBoundedUint64(reader);
                                         break;
                                     case 2:
                                         message.count = reader.uint32();
@@ -151262,13 +151277,13 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.height = reader.uint64();
+                                            message.height = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.hash = reader.bytes();
                                             break;
                                         case 3:
-                                            message.timeMs = reader.uint64();
+                                            message.timeMs = readBoundedUint64(reader);
                                             break;
                                         case 4:
                                             message.coreChainLockedHeight = reader.uint32();
@@ -153333,7 +153348,7 @@ $root.org = (function() {
                                         message.filters.push($root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.decode(reader, reader.uint32()));
                                         break;
                                     case 2:
-                                        message.fromBlockHeight = reader.uint64();
+                                        message.fromBlockHeight = readBoundedUint64(reader);
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -154133,10 +154148,10 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.blockHeight = reader.uint64();
+                                            message.blockHeight = readBoundedUint64(reader);
                                             break;
                                         case 2:
-                                            message.blockTimeMs = reader.uint64();
+                                            message.blockTimeMs = readBoundedUint64(reader);
                                             break;
                                         case 3:
                                             message.protocolVersion = reader.uint32();
@@ -154561,7 +154576,7 @@ $root.org = (function() {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
                                         case 1:
-                                            message.blockHeight = reader.uint64();
+                                            message.blockHeight = readBoundedUint64(reader);
                                             break;
                                         case 2:
                                             message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.decode(reader, reader.uint32());
@@ -155393,7 +155408,7 @@ $root.google = (function() {
                     var tag = reader.uint32();
                     switch (tag >>> 3) {
                     case 1:
-                        message.value = reader.uint64();
+                        message.value = readBoundedUint64(reader);
                         break;
                     default:
                         reader.skipType(tag & 7);

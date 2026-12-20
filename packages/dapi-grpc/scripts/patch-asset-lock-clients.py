@@ -159,6 +159,19 @@ def patch_shared_pbjs_dictionaries(source, type_name, next_type_name):
 
 
 def patch_pbjs(source, types):
+    # protobufjs 6.10's short uint64 path returns after its final bounded byte
+    # without checking that the continuation bit is clear. Validate the complete
+    # varint against the current enclosing decoder before delegating to it; this
+    # applies to shared metadata and every uint64 field in both published copies.
+    helper = '''\nfunction readBoundedUint64(reader) {\n    var pos = reader.pos;\n    for (var count = 0; count < 10; ++count) {\n        if (pos >= reader.len)\n            throw RangeError("unterminated uint64");\n        var byte = reader.buf[pos++];\n        if (byte < 128) {\n            if (count === 9 && byte > 1)\n                throw Error("invalid uint64 encoding");\n            return reader.uint64();\n        }\n    }\n    throw Error("invalid uint64 encoding");\n}\n'''
+    marker = 'var $Reader = $protobuf.Reader, $Writer = $protobuf.Writer, $util = $protobuf.util;'
+    source = replace_once(source, marker, marker + helper)
+    source = source.replace('reader.uint64()', 'readBoundedUint64(reader)')
+    # Restore the helper's delegation after the source-wide replacement.
+    source = replace_once(source, 'return readBoundedUint64(reader);', 'return reader.uint64();')
+    # The schema checker validates the locked generator operation; the bounded
+    # wrapper is deliberately substituted after that check in merge_decoder.
+    source = source.replace('readBoundedUint64(reader)', 'reader.uint64()')
     start = source.index('v0.GetAssetLockOutpointInfoRequest = (function() {')
     end = source.index('return GetAssetLockOutpointInfoResponse;', start)
     block = source[start:end]
@@ -233,6 +246,9 @@ def patch_pbjs(source, types):
                  'GetAssetLockOutpointInfoRequestV0', 'GetAssetLockOutpointInfoResponseV0',
                  'AssetLockOutpointInfo', 'Proof', 'ResponseMetadata'):
         source = merge_decoder(source, name, types)
+    # Replace uint64 reads after all schema-shape checks and decoder patches.
+    source = source.replace('reader.uint64()', 'readBoundedUint64(reader)')
+    source = source.replace('return readBoundedUint64(reader);', 'return reader.uint64();')
     source = patch_shared_pbjs_dictionaries(
         source, 'v0.Proof = (function()', '\n                    v0.ResponseMetadata = (function()')
     metadata_start = source.index('v0.ResponseMetadata = (function()')
