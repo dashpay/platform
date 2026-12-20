@@ -767,12 +767,15 @@ export function withdrawPlatformCreditsAmount(
  * Funds the wallet's own Platform addresses from a new Core asset lock built
  * from the wallet's Core funds: Rust builds and broadcasts the lock, waits
  * for its InstantSend or ChainLock proof, submits the funding transition and
- * marks the lock consumed. It can take minutes. Its progress shows in the
- * lock's stored row ({@link walletAssetLocks}, funding type 4); if the call
- * fails after the lock was built, the lock stays there and
- * {@link resumeFundPlatformAddressesFromAssetLock} picks it up. A failure
- * with `delivery` `lockHeld` names that lock in the error's
- * `heldAssetLock`.
+ * marks the lock consumed. It can take minutes. Its progress usually shows
+ * in the lock's stored row ({@link walletAssetLocks}, funding type 4), and
+ * if the call fails after the lock was built,
+ * {@link resumeFundPlatformAddressesFromAssetLock} resumes it from there. The
+ * SDK stores that row on a best-effort basis, though: a broadcast lock can
+ * be missing from the list (after a failed store and a restart), so a
+ * missing row never shows that nothing was sent. A failure with `delivery`
+ * `lockHeld` names the lock in the error's `heldAssetLock`: keep that
+ * outpoint and resume from it.
  *
  * The lock is broadcast through the manager's SPV client, and the wallet's
  * Core funds are what SPV has synced: start it with `startSpv` (sync area)
