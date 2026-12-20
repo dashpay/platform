@@ -123,8 +123,8 @@ export type NativeStoredTransaction = {
   lastUpdatedMs: string;
 };
 
-/** Plain shape of `StoredIdentityKey`. */
-export type NativeStoredIdentityKey = {
+/** Plain shape of `WalletIdentityKey`. */
+export type NativeWalletIdentityKey = {
   identityId: string;
   identityIndex: number;
   keyId: number;
@@ -204,8 +204,8 @@ export type NativeTestnetFaucetOutcome = {
   reason?: string;
 };
 
-/** Plain shape of `DerivedIdentityKeyPublic`. */
-export type NativeDerivedIdentityKey = {
+/** Plain shape of `IdentityKeyAtSlot`. */
+export type NativeIdentityKeyAtSlot = {
   keyType: number;
   identityIndex: number;
   keyIndex: number;
@@ -237,7 +237,7 @@ export interface Spec extends TurboModule {
   walletCoreAddresses(managerId: string, walletId: string): Promise<Array<NativeStoredCoreAddress>>;
   walletTxos(managerId: string, walletId: string): Promise<Array<NativeStoredTxo>>;
   storedTransactions(managerId: string, txids: Array<string>): Promise<Array<NativeStoredTransaction>>;
-  walletIdentityKeys(managerId: string, walletId: string): Promise<Array<NativeStoredIdentityKey>>;
+  walletIdentityKeys(managerId: string, walletId: string): Promise<Array<NativeWalletIdentityKey>>;
 
   // Balances and unlock
   accountBalances(managerId: string, walletId: string): Promise<Array<NativeAccountBalance>>;
@@ -268,7 +268,7 @@ export interface Spec extends TurboModule {
     managerId: string,
     walletId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<NativeDerivedIdentityKey>;
+  ): Promise<NativeIdentityKeyAtSlot>;
   probeIdentityKeyRecoverability(
     managerId: string,
     publicKeyData: string,

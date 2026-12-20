@@ -15,6 +15,8 @@ import {
   output,
   press,
   renderApp,
+  screen,
+  settle,
   text,
   type,
   unmountApp,
@@ -39,19 +41,59 @@ beforeEach(async () => {
 
 afterEach(unmountApp);
 
-test('should show the generated phrase only when revealed, and create the wallet only after the quiz', async () => {
+/** Every string the screen `key` renders, hidden or not, button titles included. */
+function renderedStrings(key: string): string {
+  const strings = (children: unknown): string[] =>
+    Array.isArray(children)
+      ? children.flatMap(strings)
+      : typeof children === 'string'
+      ? [children]
+      : [];
+  return screen(key)
+    .findAll(node => typeof node.type === 'string')
+    .flatMap(node => strings(node.props.children))
+    .join(' ');
+}
+
+/** Whether any word of the phrase is rendered on the seed backup screen. */
+function showsAPhraseWord(): boolean {
+  const rendered = renderedStrings('walletSeedBackup');
+  return ['abandon', 'absurd', 'accident'].some(word =>
+    rendered.includes(word),
+  );
+}
+
+/** Opens a manager for `network` that resolves as `id`, so the session knows its network. */
+async function openManagerFor(id: string, network: 'testnet' | 'mainnet') {
+  nativeModule.openManager.mockResolvedValueOnce(id);
+  await open('wallet');
+  await press(`openManager-network-${network}`);
+  await press('openManager-button');
+}
+
+test('should render no word of the phrase unless revealed, and create the wallet only after the quiz', async () => {
   nativeModule.generateMnemonic.mockResolvedValue(PHRASE);
   nativeModule.createWallet.mockResolvedValue('dd'.repeat(32));
   await open('walletSeedBackup');
 
   await press('seedBackup-wordCount-12');
   await press('seedBackup-generate-button');
-  expect(text('seedBackup-words')).not.toContain('abandon');
+  // Neither the phrase nor a quiz chip shows a word before a reveal.
+  expect(showsAPhraseWord()).toBe(false);
+  expect(allByTestId('seedBackup-chip-0')).toHaveLength(0);
   await press('seedBackup-reveal-button');
   expect(text('seedBackup-words')).toContain('1. abandon');
+  await press('seedBackup-reveal-button');
+  expect(showsAPhraseWord()).toBe(false);
 
   await press('seedBackup-create-button');
   expect(text('seedBackup-create-status')).toBe('error');
+
+  // Showing the quiz hides the phrase.
+  await press('seedBackup-reveal-button');
+  await press('seedBackup-quiz-button');
+  expect(text('seedBackup-words')).not.toContain('abandon');
+  expect(allByTestId('seedBackup-chip-0').length).toBeGreaterThan(0);
 
   // "ability" is the second word: tapped first, it starts over.
   await press('seedBackup-chip-1');
@@ -61,6 +103,8 @@ test('should show the generated phrase only when revealed, and create the wallet
     await press(`seedBackup-chip-${index}`);
   }
   expect(text('seedBackup-progress')).toBe('12 of 12 words');
+  // Confirmed: the chips are gone and the confirmed words are not shown.
+  expect(showsAPhraseWord()).toBe(false);
 
   await press('seedBackup-create-button');
   expect(nativeCalls()).toStrictEqual({
@@ -70,7 +114,37 @@ test('should show the generated phrase only when revealed, and create the wallet
   expect(inputValue('session-walletId-input')).toBe('dd'.repeat(32));
 });
 
-test('should recover an orphan mnemonic with its iOS metadata, and drop the old entry under a new id', async () => {
+test('should drop a phrase whose generate ends after the wallet was created', async () => {
+  let late: (phrase: string) => void = () => undefined;
+  nativeModule.generateMnemonic
+    .mockResolvedValueOnce(PHRASE)
+    .mockReturnValueOnce(new Promise<string>(resolve => (late = resolve)));
+  nativeModule.createWallet.mockResolvedValue('dd'.repeat(32));
+  await open('walletSeedBackup');
+
+  await press('seedBackup-generate-button');
+  await press('seedBackup-quiz-button');
+  for (let index = 0; index < 12; index += 1) {
+    await press(`seedBackup-chip-${index}`);
+  }
+  // A second generate is still running when the wallet is created.
+  await press('seedBackup-generate-button');
+  await press('seedBackup-create-button');
+  expect(text('seedBackup-create-status')).toBe('ok');
+  await settle(() => late(PHRASE));
+
+  expect(output('seedBackup-generate')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: { dropped: 'a later generate or a create replaced it' },
+  });
+  expect(text('seedBackup-progress')).toBe('0 of 0 words');
+  await press('seedBackup-reveal-button');
+  expect(showsAPhraseWord()).toBe(false);
+});
+
+test('should recover an orphan on the manager of its stored network, from its birth height, and keep the old entry', async () => {
+  await openManagerFor('m', 'testnet');
   nativeModule.storedWallets.mockResolvedValue([{ walletId: WALLET }]);
   nativeModule.walletIdsWithMnemonic.mockResolvedValue([WALLET, ORPHAN]);
   nativeModule.walletMnemonic.mockResolvedValue(PHRASE);
@@ -86,19 +160,139 @@ test('should recover an orphan mnemonic with its iOS metadata, and drop the old 
   await press('storedWallets-button');
   await press('walletIdsWithMnemonic-button');
   expect(allByTestId(`walletStored-orphan-${WALLET}`)).toHaveLength(0);
-  await press(`walletStored-recover-${ORPHAN}-button`);
+  await press(`walletStored-orphan-${ORPHAN}`);
+  await press('walletStored-recover-button');
 
-  expect(text(`walletStored-recover-${ORPHAN}-status`)).toBe('ok');
-  expect(nativeCalls()).toStrictEqual({
-    storedWallets: [['m']],
-    walletIdsWithMnemonic: [['m']],
+  expect(text('walletStored-recover-status')).toBe('ok');
+  expect(output('walletStored-recover')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: {
+      walletId: 'ee'.repeat(32),
+      managerId: 'm',
+      sameId: false,
+      listsRead: true,
+      note: 'recovered under another id: the old entry is kept, delete it here once the wallet is checked',
+    },
+  });
+  const calls = nativeCalls();
+  expect(calls.openManager).toHaveLength(1);
+  delete calls.openManager;
+  expect(calls).toStrictEqual({
+    storedWallets: [['m'], ['m']],
+    walletIdsWithMnemonic: [['m'], ['m']],
     walletMnemonic: [['m', ORPHAN]],
     walletKeychainMetadata: [['m', ORPHAN]],
     createWallet: [
       ['m', { mnemonic: PHRASE, name: 'Savings', birthHeight: 900 }],
     ],
-    deleteWalletMnemonic: [['m', ORPHAN]],
   });
+});
+
+test('should recover from height 0 when no birth height is stored, on another opened manager of the stored network', async () => {
+  await openManagerFor('main', 'mainnet');
+  await openManagerFor('m', 'testnet');
+  nativeModule.storedWallets.mockResolvedValue([]);
+  nativeModule.walletIdsWithMnemonic.mockResolvedValue([ORPHAN]);
+  nativeModule.walletMnemonic.mockResolvedValue(PHRASE);
+  nativeModule.walletKeychainMetadata.mockResolvedValue({
+    name: null,
+    description: null,
+    networks: ['mainnet'],
+    birthHeight: null,
+  });
+  nativeModule.createWallet.mockResolvedValue(ORPHAN);
+  await open('walletStored');
+
+  await press('storedWallets-button');
+  await press('walletIdsWithMnemonic-button');
+  await press(`walletStored-orphan-${ORPHAN}`);
+  await press('walletStored-recover-button');
+
+  expect(nativeCalls().createWallet).toStrictEqual([
+    ['main', { mnemonic: PHRASE, birthHeight: 0 }],
+  ]);
+  expect(nativeCalls().deleteWalletMnemonic).toBeUndefined();
+});
+
+test('should refuse to recover when no manager is open for the stored network, creating nothing', async () => {
+  await openManagerFor('m', 'testnet');
+  nativeModule.storedWallets.mockResolvedValue([]);
+  nativeModule.walletIdsWithMnemonic.mockResolvedValue([ORPHAN]);
+  nativeModule.walletMnemonic.mockResolvedValue(PHRASE);
+  nativeModule.walletKeychainMetadata.mockResolvedValue({
+    name: null,
+    description: null,
+    networks: ['mainnet'],
+    birthHeight: 5,
+  });
+  await open('walletStored');
+
+  await press('storedWallets-button');
+  await press('walletIdsWithMnemonic-button');
+  await press(`walletStored-orphan-${ORPHAN}`);
+  await press('walletStored-recover-button');
+
+  expect(text('walletStored-recover-status')).toBe('error');
+  expect(text('walletStored-recover-output')).toContain(
+    'open a manager for mainnet in this app first',
+  );
+  expect(nativeCalls().createWallet).toBeUndefined();
+  expect(nativeCalls().deleteWalletMnemonic).toBeUndefined();
+});
+
+test('should show no orphan until both lists are read for this manager, and check again before deleting one', async () => {
+  nativeModule.walletIdsWithMnemonic.mockResolvedValue([WALLET, ORPHAN]);
+  nativeModule.storedWallets.mockRejectedValueOnce(new Error('store closed'));
+  await open('walletStored');
+
+  // A mnemonic list alone, or with a failed wallet read, finds no orphan.
+  await press('walletIdsWithMnemonic-button');
+  await press('storedWallets-button');
+  expect(allByTestId(`walletStored-orphan-${WALLET}`)).toHaveLength(0);
+  expect(allByTestId('walletStored-orphans-unknown').length).toBeGreaterThan(
+    0,
+  );
+
+  nativeModule.storedWallets.mockResolvedValueOnce([{ walletId: WALLET }]);
+  await press('storedWallets-button');
+  expect(allByTestId(`walletStored-orphan-${ORPHAN}`).length).toBeGreaterThan(
+    0,
+  );
+
+  // Another manager in the session: the lists read for "m" no longer count.
+  await type('session-managerId-input', 'other');
+  expect(allByTestId(`walletStored-orphan-${ORPHAN}`)).toHaveLength(0);
+  await type('session-managerId-input', 'm');
+
+  // The orphan's wallet was stored since the lists were read: refused.
+  nativeModule.storedWallets.mockResolvedValueOnce([{ walletId: ORPHAN }]);
+  await press(`walletStored-orphan-${ORPHAN}`);
+  await press('walletStored-delete-button');
+  expect(text('walletStored-delete-status')).toBe('error');
+  expect(nativeCalls().deleteWalletMnemonic).toBeUndefined();
+
+  nativeModule.storedWallets.mockResolvedValueOnce([{ walletId: WALLET }]);
+  await press('walletStored-delete-button');
+  expect(text('walletStored-delete-status')).toBe('ok');
+  expect(nativeCalls().deleteWalletMnemonic).toStrictEqual([['m', ORPHAN]]);
+  expect(nativeCalls().deleteWalletKeychainMetadata).toStrictEqual([
+    ['m', ORPHAN],
+  ]);
+  expect(allByTestId(`walletStored-orphan-${ORPHAN}`)).toHaveLength(0);
+});
+
+test('should always mask a provider key result, also after includePrivate is set back to no', async () => {
+  nativeModule.providerKey.mockResolvedValue({ privateKeyHex: 'f00dbabe' });
+  await open('walletProviderKeys');
+
+  await press('providerKey-includePrivate-yes');
+  await press('providerKey-button');
+  await press('providerKey-includePrivate-no');
+
+  expect(text('providerKey-output')).not.toContain('f00dbabe');
+  await press('providerKey-reveal-button');
+  expect(text('providerKey-output')).toContain('f00dbabe');
 });
 
 test('should find the next unused receive address from the stored rows and draw its QR code', async () => {

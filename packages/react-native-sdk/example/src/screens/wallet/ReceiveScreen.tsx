@@ -3,8 +3,14 @@
  * next unused external address of the BIP44 account, read from the stored
  * rows, with its QR code, and the testnet faucet.
  *
- * The next address is app logic (`nextReceiveAddress`), as in both apps: the
- * SDKs' `nextReceiveAddress` is not what they use here. The faucet: on iOS
+ * The next address is app logic (`nextReceiveAddress`), as in both apps
+ * (`ReceiveAddressView.nextCoreReceiveAddress`, `ReceiveAddressSheet`): the
+ * SDKs' `ManagedCoreWallet.nextReceiveAddress` is not what they use here,
+ * as it advances the receive pool on each call (SwiftExampleApp calls it at
+ * most once per withdrawal sheet for that reason), so reading it on every
+ * visit would hand out a new address each time. Stored rows can lag the
+ * wallet: with no unused row the screen says to sync, as the apps do. The
+ * faucet: on iOS
  * the Swift SDK's `TestnetFaucet` (`requestTestnetFaucet`); the Kotlin SDK
  * has none (KotlinExampleApp has its own client), so on Android the screen
  * opens the faucet's web page, the fallback both apps use when a request
@@ -78,7 +84,11 @@ export function ReceiveScreen({ params }: ScreenProps) {
         <Line
           testID="walletReceive-address"
           label="address"
-          value={address === '' ? 'none yet: sync the wallet' : address}
+          value={
+            address === ''
+              ? 'none yet: sync the wallet to extend the pool'
+              : address
+          }
         />
         <Line
           testID="walletReceive-path"

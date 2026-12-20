@@ -326,7 +326,7 @@ enum DashSdkWalletMarshal {
         }
     }
 
-    /// The public half of `DerivedIdentityKey`; its private key is not copied.
+    /// `IdentityKeyAtSlot`: the public half of `DerivedIdentityKey`; its private key is not copied.
     static func derivedIdentityKey(_ key: ManagedPlatformWallet.DerivedIdentityKey) -> [String: Any] {
         [
             "keyType": NSNumber(value: key.keyType.rawValue),

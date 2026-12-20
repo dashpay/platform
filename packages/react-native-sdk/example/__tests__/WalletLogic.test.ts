@@ -20,6 +20,7 @@ import {
   orphanWalletIds,
   parsePaymentLink,
   quizTap,
+  recoveryManager,
   shuffledIndexes,
   sortTransactions,
   walletTxids,
@@ -206,4 +207,30 @@ test('should draw a QR code of the address as square rows of runs', () => {
   }
   // A finder pattern opens the first row: seven dark modules.
   expect(rows[0][0]).toStrictEqual({ dark: true, length: 7 });
+});
+
+test('should recover on the manager opened for the stored network, else refuse, and without metadata on the session manager', () => {
+  const networks = { m: 'testnet', main: 'mainnet' } as const;
+  expect(recoveryManager('m', networks, ['testnet', 'mainnet'])).toStrictEqual({
+    managerId: 'm',
+  });
+  expect(recoveryManager('m', networks, ['mainnet'])).toStrictEqual({
+    managerId: 'main',
+  });
+  expect(recoveryManager('m', networks, null)).toStrictEqual({
+    managerId: 'm',
+  });
+  expect(recoveryManager('m', networks, [])).toStrictEqual({ managerId: 'm' });
+  expect(recoveryManager('typed', {}, undefined)).toStrictEqual({
+    managerId: 'typed',
+  });
+  expect(recoveryManager('m', { m: 'testnet' }, ['devnet'])).toStrictEqual({
+    refusal:
+      'the wallet was stored for devnet: open a manager for devnet in this app first',
+  });
+  // A typed manager id whose network the app does not know is not trusted.
+  expect(recoveryManager('typed', {}, ['testnet'])).toStrictEqual({
+    refusal:
+      'the wallet was stored for testnet: open a manager for testnet in this app first',
+  });
 });

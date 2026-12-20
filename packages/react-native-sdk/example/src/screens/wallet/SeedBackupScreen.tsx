@@ -7,12 +7,19 @@
  * wallet from `createWallet`, whose own buttons are on the "Manager and
  * wallets" screen.
  *
+ * No word is rendered unless the user asked for it: the phrase only while
+ * revealed, the quiz's word chips only while the quiz is shown (showing one
+ * hides the other, so the quiz is answered from what was written down), and
+ * the confirmed words never (the progress counts them). A generate that
+ * ends after a later generate or a create is dropped, so a late phrase
+ * cannot come back after the screen let go of it.
+ *
  * testIDs: `seedBackup-wordCount-<n>`, the flows `seedBackup-generate` and
  * `seedBackup-create`, `seedBackup-reveal-button`, `seedBackup-words`,
- * `seedBackup-chip-<position>` (the shuffled chips), `seedBackup-progress`
- * and `seedBackup-mistake`.
+ * `seedBackup-quiz-button`, `seedBackup-chip-<position>` (the shuffled
+ * chips), `seedBackup-progress` and `seedBackup-mistake`.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { createWallet, generateMnemonic } from '@dashevo/react-native-sdk';
 import {
@@ -36,6 +43,7 @@ export function SeedBackupScreen() {
     useState<(typeof WORD_COUNTS)[number]>('12');
   const [phrase, setPhrase] = useState('');
   const [revealed, setRevealed] = useState(false);
+  const [quizShown, setQuizShown] = useState(false);
   const [confirmed, setConfirmed] = useState(0);
   const [mistake, setMistake] = useState(false);
   const [name, setName] = useState('');
@@ -47,6 +55,9 @@ export function SeedBackupScreen() {
   );
   const order = useMemo(() => shuffledIndexes(words.length), [words]);
   const done = words.length > 0 && confirmed === words.length;
+  // Bumped by each generate and by a create: a generate that ends after a
+  // later bump is dropped.
+  const phraseEpoch = useRef(0);
 
   return (
     <>
@@ -65,9 +76,15 @@ export function SeedBackupScreen() {
           name="seedBackup-generate"
           title="Generate phrase"
           run={async () => {
+            phraseEpoch.current += 1;
+            const epoch = phraseEpoch.current;
             const generated = await generateMnemonic(Number(wordCount));
+            if (epoch !== phraseEpoch.current) {
+              return { dropped: 'a later generate or a create replaced it' };
+            }
             setPhrase(generated);
             setRevealed(false);
+            setQuizShown(false);
             setConfirmed(0);
             setMistake(false);
             return { words: generated.split(' ').length };
@@ -79,7 +96,10 @@ export function SeedBackupScreen() {
         <Button
           testID="seedBackup-reveal-button"
           title={revealed ? 'Hide phrase' : 'Reveal phrase'}
-          onPress={() => setRevealed(value => !value)}
+          onPress={() => {
+            setQuizShown(false);
+            setRevealed(value => !value);
+          }}
         />
         <Text
           testID="seedBackup-words"
@@ -96,8 +116,16 @@ export function SeedBackupScreen() {
 
       <Section
         title="3. Confirm"
-        note="Tap the words in the order of the phrase. A wrong tap starts over."
+        note="Show the quiz (it hides the phrase), then tap the words in the order of the phrase. A wrong tap starts over."
       >
+        <Button
+          testID="seedBackup-quiz-button"
+          title={quizShown ? 'Hide quiz words' : 'Show quiz words'}
+          onPress={() => {
+            setRevealed(false);
+            setQuizShown(value => !value);
+          }}
+        />
         <Text testID="seedBackup-progress" style={{ color: palette.muted }}>
           {`${confirmed} of ${words.length} words`}
         </Text>
@@ -106,24 +134,23 @@ export function SeedBackupScreen() {
             That was not the next word: starting over.
           </Text>
         ) : null}
-        <Text style={[styles.words, { color: palette.text }]}>
-          {words.slice(0, confirmed).join(' ')}
-        </Text>
-        <View style={styles.chips}>
-          {order.map(index => (
-            <View key={index} style={styles.chip}>
-              <Button
-                testID={`seedBackup-chip-${index}`}
-                title={words[index]}
-                onPress={() => {
-                  const next = quizTap(words, confirmed, words[index]);
-                  setConfirmed(next.confirmed);
-                  setMistake(next.mistake);
-                }}
-              />
-            </View>
-          ))}
-        </View>
+        {quizShown && !done ? (
+          <View style={styles.chips}>
+            {order.map(index => (
+              <View key={index} style={styles.chip}>
+                <Button
+                  testID={`seedBackup-chip-${index}`}
+                  title={words[index]}
+                  onPress={() => {
+                    const next = quizTap(words, confirmed, words[index]);
+                    setConfirmed(next.confirmed);
+                    setMistake(next.mistake);
+                  }}
+                />
+              </View>
+            ))}
+          </View>
+        ) : null}
       </Section>
 
       <Section
@@ -158,8 +185,12 @@ export function SeedBackupScreen() {
               }),
             );
             setWalletId(walletId);
+            phraseEpoch.current += 1;
             setPhrase('');
+            setRevealed(false);
+            setQuizShown(false);
             setConfirmed(0);
+            setMistake(false);
             return walletId;
           }}
         />

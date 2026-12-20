@@ -171,7 +171,7 @@ export interface StoredTransaction {
 }
 
 /** One stored public key of an identity the wallet holds, as the key-health check reads it. */
-export interface StoredIdentityKey {
+export interface WalletIdentityKey {
   identityId: IdentityId;
   /** The identity's registration index in the wallet. */
   identityIndex: number;
@@ -316,8 +316,8 @@ export interface DeriveIdentityKeyAtSlotArgs {
   expectedPublicKeyData?: Hex;
 }
 
-/** The public half of `DerivedIdentityKey` (Swift); the private key is not returned. */
-export interface DerivedIdentityKey {
+/** The public half of the Swift SDK's `ManagedPlatformWallet.DerivedIdentityKey`; the private key is not returned. */
+export interface IdentityKeyAtSlot {
   keyType: number;
   identityIndex: number;
   keyIndex: number;
@@ -520,7 +520,7 @@ export function storedTransactions(managerId: ManagerId, txids: Hex[]): Promise<
  * Android: `identityDao().observeByWallet(walletId)`, then
  * `publicKeyDao().getByIdentityId(base58 id)` of each.
  */
-export function walletIdentityKeys(managerId: ManagerId, walletId: WalletId): Promise<StoredIdentityKey[]> {
+export function walletIdentityKeys(managerId: ManagerId, walletId: WalletId): Promise<WalletIdentityKey[]> {
   return call(() => NativeDashSdkWallet.walletIdentityKeys(managerId, walletId));
 }
 
@@ -634,6 +634,11 @@ export function coreAddressPrivateKey(
  * with the stored mnemonic, and validates the addresses for the manager's
  * network.
  *
+ * Both SDKs broadcast through the manager's SPV client, which this call does
+ * not start: start it first (`startSpv` of the sync module) and let it sync,
+ * or the SDK refuses the broadcast (and has no current outputs to fund the
+ * payment from).
+ *
  * iOS: `CoreTransactionBuilder(network:)`, `addOutput(address:amountDuffs:)`
  * per recipient, `finalizeAtomic(wallet:accountType:accountIndex:)`, then
  * `ManagedPlatformWallet.coreWallet().broadcastTransactionWithOutcome(_:)`,
@@ -700,7 +705,7 @@ export function deriveIdentityKeyAtSlot(
   managerId: ManagerId,
   walletId: WalletId,
   args: DeriveIdentityKeyAtSlotArgs,
-): Promise<DerivedIdentityKey> {
+): Promise<IdentityKeyAtSlot> {
   return call(() => NativeDashSdkWallet.deriveIdentityKeyAtSlot(managerId, walletId, args));
 }
 

@@ -154,7 +154,7 @@ export function SendScreen({ params }: ScreenProps) {
 
       <Action
         call="sendCoreTransaction"
-        note="Builds, signs and broadcasts one payment to every recipient. An amount that is not DASH with at most 8 decimals is sent as typed, for the SDK to refuse."
+        note="Builds, signs and broadcasts one payment to every recipient, through the manager's SPV client: start it on the Sync tab first (the SDK refuses a broadcast while it is not running). An amount that is not DASH with at most 8 decimals is sent as typed, for the SDK to refuse."
         run={() =>
           sendCoreTransaction(
             managerId,

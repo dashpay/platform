@@ -112,7 +112,7 @@ internal object WalletResults {
         "lastUpdatedMs" to millis(row.lastUpdated),
     )
 
-    /** `StoredIdentityKey` from a `PublicKeyEntity` row of [identity]. */
+    /** `WalletIdentityKey` from a `PublicKeyEntity` row of [identity]. */
     fun storedIdentityKey(row: PublicKeyEntity, identity: IdentityEntity): Map<String, Any?> = mapOf(
         "identityId" to Marshal.hex(identity.identityId),
         "identityIndex" to identity.identityIndex,

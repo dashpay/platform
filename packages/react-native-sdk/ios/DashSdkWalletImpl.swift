@@ -376,27 +376,35 @@ public final class DashSdkWalletImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
-            let accountType = try input.accountType.map {
-                try DashSdkWalletMarshal.coreAccountType($0, "args.accountType")
-            }
-            let builder = try CoreTransactionBuilder(network: entry.network)
-            for recipient in input.recipients {
-                _ = try builder.addOutput(address: recipient.address, amountDuffs: recipient.amount)
-            }
-            // Only what the host passed is passed: an omitted option keeps
-            // the Swift SDK's default.
-            let transaction: FinalizedCoreTransaction
-            switch (accountType, input.accountIndex) {
-            case let (type?, index?):
-                transaction = try builder.finalizeAtomic(wallet: wallet, accountType: type, accountIndex: index)
-            case let (type?, nil):
-                transaction = try builder.finalizeAtomic(wallet: wallet, accountType: type)
-            case let (nil, index?):
-                transaction = try builder.finalizeAtomic(wallet: wallet, accountIndex: index)
-            case (nil, nil):
-                transaction = try builder.finalizeAtomic(wallet: wallet)
-            }
-            let outcome = try wallet.coreWallet().broadcastTransactionWithOutcome(transaction)
+            let network = entry.network
+            // Signing reads the Keychain and the broadcast blocks until the
+            // network answers (up to the SPV client's acceptance wait), all
+            // in synchronous FFI calls: they run off the main actor so the
+            // host's UI keeps running. The task holds the wallet until it
+            // ends; only the outcome comes back to the main actor.
+            let outcome = try await Task.detached(priority: .userInitiated) {
+                let accountType = try input.accountType.map {
+                    try DashSdkWalletMarshal.coreAccountType($0, "args.accountType")
+                }
+                let builder = try CoreTransactionBuilder(network: network)
+                for recipient in input.recipients {
+                    _ = try builder.addOutput(address: recipient.address, amountDuffs: recipient.amount)
+                }
+                // Only what the host passed is passed: an omitted option
+                // keeps the Swift SDK's default.
+                let transaction: FinalizedCoreTransaction
+                switch (accountType, input.accountIndex) {
+                case let (type?, index?):
+                    transaction = try builder.finalizeAtomic(wallet: wallet, accountType: type, accountIndex: index)
+                case let (type?, nil):
+                    transaction = try builder.finalizeAtomic(wallet: wallet, accountType: type)
+                case let (nil, index?):
+                    transaction = try builder.finalizeAtomic(wallet: wallet, accountIndex: index)
+                case (nil, nil):
+                    transaction = try builder.finalizeAtomic(wallet: wallet)
+                }
+                return try wallet.coreWallet().broadcastTransactionWithOutcome(transaction)
+            }.value
             return DashSdkWalletMarshal.sendOutcome(outcome)
         }
     }

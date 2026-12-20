@@ -6,6 +6,7 @@
  * functions over the SDK's plain results, so tests can drive them.
  */
 import type {
+  Network,
   StoredAccountKey,
   StoredCoreAddress,
   StoredTransaction,
@@ -28,6 +29,38 @@ export function orphanWalletIds(
 ): WalletId[] {
   const known = new Set(stored.map(row => row.walletId.toLowerCase()));
   return withMnemonic.filter(id => !known.has(id.toLowerCase()));
+}
+
+/**
+ * The manager to recover an orphan on, as SwiftExampleApp routes it: the
+ * first network its Keychain metadata names (wallet ids are per network, so
+ * a wallet recovered on another network is another wallet), else the
+ * session's manager (KotlinExampleApp, which stores no metadata, always uses
+ * the active one). The manager must be one this app opened, so its network
+ * is known: the session's own when it has that network, else another. With
+ * none open for that network the recovery is refused (`refusal`), as
+ * nothing here opens a manager behind the user's back.
+ */
+export function recoveryManager(
+  sessionManagerId: string,
+  managerNetworks: Readonly<Record<string, Network>>,
+  storedNetworks: readonly string[] | null | undefined,
+): { managerId: string } | { refusal: string } {
+  const network = storedNetworks?.[0];
+  if (network === undefined) {
+    return { managerId: sessionManagerId };
+  }
+  if (managerNetworks[sessionManagerId] === network) {
+    return { managerId: sessionManagerId };
+  }
+  const other = Object.keys(managerNetworks).find(
+    id => managerNetworks[id] === network,
+  );
+  return other === undefined
+    ? {
+        refusal: `the wallet was stored for ${network}: open a manager for ${network} in this app first`,
+      }
+    : { managerId: other };
 }
 
 /** Whether two account keys name the same account. */

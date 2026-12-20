@@ -327,11 +327,12 @@ elsewhere than the network it was given.
   host's to protect: never log it, show it only behind the host's own gate,
   and drop every reference to it once the wallet is created or the user
   leaves the flow.
-- Two wallet calls return secrets the SDKs store, for reveal screens only:
-  `walletMnemonic` (a wallet's stored mnemonic) and `coreAddressPrivateKey`
-  (one Core address's private key). The same rules apply: call them only
-  after the host has authenticated the device owner, never log the value,
-  and drop it when the screen goes away.
+- Three wallet calls return secrets the SDKs store, for reveal screens only:
+  `walletMnemonic` (a wallet's stored mnemonic), `coreAddressPrivateKey`
+  (one Core address's private key) and, on iOS, `providerKey` with
+  `includePrivate` (a provider key's private half). The same rules apply:
+  call them only after the host has authenticated the device owner, never
+  log the value, and drop it when the screen goes away.
 - When `createWallet` rejects, the wallet is normally gone again. If its
   removal was refused too, the rejection's `message` says so and a wallet
   without a stored mnemonic may remain: `loadWallets` lists it and

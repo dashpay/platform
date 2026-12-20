@@ -33,8 +33,8 @@ export function ProviderKeysScreen({ params }: ScreenProps) {
   return (
     <Action
       call="providerKey"
-      secret={includePrivate === 'yes'}
-      note="iOS only. With includePrivate the output holds the private key: masked until revealed."
+      secret
+      note="iOS only. With includePrivate the output holds the private key, so every result is masked until revealed (whatever the option is now)."
       run={() =>
         providerKey(managerId, walletId, {
           kind,

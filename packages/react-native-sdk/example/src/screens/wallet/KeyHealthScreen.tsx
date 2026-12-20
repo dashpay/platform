@@ -26,7 +26,7 @@ import {
   repairIdentityKey,
   walletIdentityKeys,
 } from '@dashevo/react-native-sdk';
-import type { StoredIdentityKey } from '@dashevo/react-native-sdk';
+import type { WalletIdentityKey } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
 import {
@@ -43,7 +43,7 @@ import { Flow, Row, rowsOf, short } from './parts';
 type Health = string;
 
 /** The stored key type as a number, or `undefined` when the row's text is not one. */
-function keyTypeOf(key: StoredIdentityKey): number | undefined {
+function keyTypeOf(key: WalletIdentityKey): number | undefined {
   return /^\d+$/.test(key.keyType) ? Number(key.keyType) : undefined;
 }
 
@@ -51,7 +51,7 @@ export function KeyHealthScreen({ params }: ScreenProps) {
   const session = useSession();
   const { managerId } = session;
   const [walletId, setWalletId] = useState(params.walletId ?? session.walletId);
-  const [keys, setKeys] = useState<StoredIdentityKey[]>([]);
+  const [keys, setKeys] = useState<WalletIdentityKey[]>([]);
   const [health, setHealth] = useState<Record<string, Health>>({});
   const [identityIndex, setIdentityIndex] = useState('0');
   const [keyId, setKeyId] = useState('0');
@@ -59,9 +59,9 @@ export function KeyHealthScreen({ params }: ScreenProps) {
   const [publicKeyData, setPublicKeyData] = useState('');
   const [identityId, setIdentityId] = useState(session.identityId);
 
-  const name = (key: StoredIdentityKey) => `${key.identityId}-${key.keyId}`;
+  const name = (key: WalletIdentityKey) => `${key.identityId}-${key.keyId}`;
 
-  const check = async (key: StoredIdentityKey): Promise<Health> => {
+  const check = async (key: WalletIdentityKey): Promise<Health> => {
     try {
       if (Platform.OS === 'ios') {
         await deriveIdentityKeyAtSlot(
@@ -104,7 +104,7 @@ export function KeyHealthScreen({ params }: ScreenProps) {
         note="The stored keys of every identity of the wallet. Then check them all."
         run={() => walletIdentityKeys(managerId, walletId)}
         onSuccess={value => {
-          setKeys(rowsOf<StoredIdentityKey>(value));
+          setKeys(rowsOf<WalletIdentityKey>(value));
           setHealth({});
         }}
       >
