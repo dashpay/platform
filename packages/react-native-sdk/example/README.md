@@ -1,0 +1,234 @@
+# Example app of @dashevo/react-native-sdk
+
+A React Native 0.86 app (new architecture, iOS and Android) that calls
+`@dashevo/react-native-sdk` from this checkout. It has one screen per group of
+calls:
+
+- **Wallet**: `openManager`, `closeManager`, `configureShielded`,
+  `loadWallets`, `createWallet`, `deleteWallet`, `walletIdentityIds`,
+  `discoverIdentities`, and the event stream (`addListener`).
+- **Names**: `resolveName`, `searchNames`.
+- **Profiles**: `getOwnProfile`, `getContactProfile`, `fetchProfile`,
+  `paymentAddressString`, and the DashPay sync (`startDashPaySync`,
+  `stopDashPaySync`, `setDashPaySyncInterval`, `dashPaySyncNow`) that fills the
+  cache the first two read.
+
+Shielded payments and contacts have no screen yet.
+
+The app has no logic of its own. Every button makes exactly one call of the
+package with what the form holds and shows what came back, unchanged. It
+validates nothing, adds no defaults, retries nothing and caches nothing, so a
+wrong or missing value reaches the module, and the module's error is what the
+screen shows.
+
+## How the screens work
+
+**Handles.** The bar above every screen holds the active `managerId`,
+`walletId` and `identityId` as plain text, used by every call that takes them.
+They are never checked and can always be edited, to try a call with a wrong
+handle. As a convenience a few results fill them in:
+
+| Call | Fills |
+|---|---|
+| `openManager` | `managerId` |
+| `createWallet` | `walletId` |
+| `loadWallets` | `walletId`, with the first id, when the list is not empty |
+| `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
+
+**Fields.** Text is passed exactly as typed, the empty string included. An
+optional field left empty is left out of the call, so the SDK applies its own
+default. A number field is passed as `Number(text)`, so `1.5`, `-1` and `abc`
+(`NaN`) reach the module as they are; a required number left empty is passed
+as `undefined`. A choice of `omitted` leaves that option out.
+
+The one suggested value is `configureShielded`'s `dbPath`:
+`<files folder>/shielded-<network>.db`, following the network chosen for
+`openManager` until it is edited. The files folder is the iOS Documents
+directory or Android's `Context.getFilesDir()`, passed by the native side at
+launch as the root component's `filesDirectory` prop
+(`ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).
+
+**Output.** Each call shows the JSON of its last result:
+
+```json
+{ "call": 3, "ok": true, "value": "…" }
+```
+
+`value` is left out when the call returns nothing, and is `null` when it
+returns `null`. `call` numbers the presses of that button: every press makes a
+call, also while an earlier one is still running, and the output is that of
+the last call to end. A failure shows every field of the `DashSdkError`:
+
+```json
+{
+  "call": 1,
+  "ok": false,
+  "error": {
+    "kind": "DashSdkError",
+    "domain": "bridge",
+    "code": null,
+    "consensusCode": null,
+    "consensusKind": null,
+    "delivery": null,
+    "retryable": false,
+    "message": "…"
+  }
+}
+```
+
+Anything else that was thrown, for example the plain `Error` React Native
+throws on Android for a top-level argument of the wrong type, shows as
+`"kind": "other"` with its `name`, `message`, `code`, `userInfo` and text.
+
+**Events.** `subscribe` calls `addListener` once and `unsubscribe` removes the
+newest subscription; with two subscriptions every event shows twice. The log
+shows the newest 50 events, newest first, and counts all of them.
+
+**Reload.** The bar's reload button calls `DevSettings.reload()`, which
+reloads the JavaScript bundle (debug builds) and so tears the native module
+down: both SDKs close their managers, and `openManager` can be tried again.
+
+## testIDs
+
+Every element a test drives has a stable `testID`, the same on iOS
+(accessibility identifier) and Android (resource id):
+
+| Element | testID |
+|---|---|
+| Tab, screen | `tab-<key>`, `screen-<key>`, for `wallet`, `names`, `profiles` |
+| Handles | `session-managerId-input`, `session-walletId-input`, `session-identityId-input` |
+| Reload | `dev-reload-button` |
+| A call | `<call>-button`, `<call>-status` (`idle`, `running`, `ok`, `error`), `<call>-output` |
+| A call's field | `<call>-<field>-input`, for example `createWallet-mnemonic-input` |
+| A call's choice | `<call>-<field>-<option>`, for example `openManager-network-mainnet` |
+| Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-output` |
+
+`<call>` is the package's function name, such as `openManager`. A new screen
+is one entry in `src/screens/index.ts`; each call on it is an `Action`
+(`src/components/Action.tsx`), which gives it these testIDs.
+
+## Requirements
+
+The package's own (see its README): iOS 18 and an Apple silicon Mac for the
+simulator (the simulator library is arm64 only); Android API 29 and a 64-bit
+device or emulator (`arm64-v8a` or `x86_64`). Then Node 22.11 or later, Xcode
+and CocoaPods, and JDK 17 with an Android SDK that has platform 36 and NDK
+27.1.
+
+## Install
+
+This folder is not a Yarn workspace, like the package itself: it installs on
+its own with npm, and takes the package from the folder above (`file:..`).
+
+```bash
+cd packages/react-native-sdk/example
+npm ci
+```
+
+Metro bundles the package's TypeScript sources (`../src`), so a change there
+shows on the next reload without a build.
+
+## iOS
+
+The package's pod compiles the Swift SDK sources and links
+`DashSDKFFI.xcframework`. Neither is in git: they go in
+`packages/react-native-sdk/ios/vendor/`, from this checkout.
+
+1. Build the xcframework (`packages/swift-sdk/BUILD_GUIDE_FOR_AI.md` has the
+   details):
+
+   ```bash
+   cd packages/swift-sdk
+   ./build_ios.sh --target sim
+   ```
+
+   It writes `packages/swift-sdk/DashSDKFFI.xcframework`. Keep the default
+   release profile: a `--profile dev` build has debug assertions that abort
+   the app.
+
+2. Copy it and the Swift SDK sources into `ios/vendor/` of the package, then
+   install the pods:
+
+   ```bash
+   cd packages/react-native-sdk/example
+   npm run prepare:ios:local
+   cd ios
+   pod install          # or: bundle install && bundle exec pod install
+   ```
+
+   `pod install` stops with a message if `ios/vendor/` is not filled. With
+   `DASH_SDK_PREPARE_IOS=local pod install` it runs the copy itself first:
+   use that after changing the Swift SDK's sources, since the pod compiles a
+   copy of them. After rebuilding the xcframework, run either again.
+
+3. Run it on a simulator:
+
+   ```bash
+   npm start            # Metro, in its own terminal
+   npm run ios
+   ```
+
+   or open `ios/DashSdkExample.xcworkspace` in Xcode.
+
+To build without a simulator, for example on a Mac whose simulator runtime
+does not work:
+
+```bash
+cd ios
+xcodebuild -workspace DashSdkExample.xcworkspace -scheme DashSdkExample \
+  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 build
+```
+
+## Android
+
+The package's Android library depends on `org.dashj:dash-sdk-android`, which
+is not on Maven Central yet. The app resolves it from the local Maven
+repository (`mavenLocal()`, for the `org.dashj` group only, in
+`android/build.gradle`) at the version `dashSdkAndroidVersion` names in
+`android/gradle.properties`, `5.2.0-local`.
+
+1. Build the Kotlin SDK's native library and publish the SDK under that
+   version (`packages/kotlin-sdk/BUILD_GUIDE_FOR_AI.md` has the details):
+
+   ```bash
+   cd packages/kotlin-sdk
+   ./build_android.sh   # libdash_sdk_jni.so for arm64-v8a and x86_64
+   ./gradlew :sdk:publishToMavenLocal -PsdkVersion=5.2.0-local
+   ```
+
+   To build against another version, publish it under that version and pass
+   `-PdashSdkAndroidVersion=<version>` to the app's Gradle build.
+
+2. Run it on an emulator or a device:
+
+   ```bash
+   cd packages/react-native-sdk/example
+   npm start            # Metro, in its own terminal
+   npm run android
+   ```
+
+Checking that the app compiles needs no native library: publish with
+`-PallowMissingJni` into a scratch repository and build against that one, so
+the local repository never holds a library-less SDK. An app built this way
+cannot make SDK calls: the SDK's native library is missing from it.
+
+```bash
+cd packages/kotlin-sdk
+./gradlew :sdk:publishToMavenLocal -PsdkVersion=5.2.0-local -PallowMissingJni \
+  -Dmaven.repo.local=/tmp/dash-sdk-m2
+cd ../react-native-sdk/example/android
+./gradlew :app:assembleDebug -Dmaven.repo.local=/tmp/dash-sdk-m2
+```
+
+`androidKeySecurityPolicy` is fixed per install (see the package's README):
+to try the other policy, uninstall the app first. With `authGated`, signing
+needs a device unlock or authentication within the last 30 seconds, and the
+module never shows a prompt.
+
+## Checks
+
+```bash
+npm run typecheck
+npm run lint
+npm test             # jest, the native module mocked
+```
