@@ -29,6 +29,7 @@ use dpp::state_transition::proof_result::{
 use dpp::state_transition::split_form::{sign::AddressInput, RawStateTransition};
 use dpp::state_transition::{StateTransition, StateTransitionEstimatedFeeValidation};
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
@@ -112,6 +113,37 @@ fn split_top_up<'a>(
 ) -> bool {
     witness_limit(None, platform_version) > 0
         && inputs.all(|address| matches!(address, PlatformAddress::P2pkh(_)))
+}
+
+fn unsigned_split_top_up(
+    identity_id: Identifier,
+    inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> WalletResult<StateTransition> {
+    match platform_version
+        .dpp
+        .state_transition_conversion_versions
+        .identity_to_identity_top_up_from_addresses_transition
+    {
+        0 => Ok(StateTransition::from(
+            IdentityTopUpFromAddressesTransitionV0 {
+                inputs,
+                identity_id,
+                fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                user_fee_increase,
+                ..Default::default()
+            },
+        )),
+        v => Err(top_up_error(
+            ProtocolError::UnknownVersionMismatch {
+                method: "sign_top_up_from_addresses".to_string(),
+                known_versions: vec![0],
+                received: v,
+            }
+            .into(),
+        )),
+    }
 }
 
 fn split_pair(
@@ -241,7 +273,10 @@ pub(crate) fn top_up_fee_for_selection<'v>(
         platform_version,
     )?;
     Ok(move |inputs: &Vec<(PlatformAddress, Credits)>| {
+        // Oversized prefixes still need a finite estimate so the selector can report the input cap.
         let fee = if archive.is_charged()
+            && inputs.len()
+                <= usize::from(platform_version.dpp.state_transitions.max_address_inputs)
             && split_top_up(inputs.iter().map(|(address, _)| address), platform_version)
         {
             // P2PKH slots have fixed-width signatures. Their filled placeholders
@@ -438,13 +473,8 @@ impl IdentityWallet {
                 .keys()
                 .map(|address| (*address, AddressInput::P2pkh(())))
                 .collect();
-            let unsigned = StateTransition::from(IdentityTopUpFromAddressesTransitionV0 {
-                inputs,
-                identity_id: identity.id(),
-                fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-                user_fee_increase,
-                ..Default::default()
-            });
+            let unsigned =
+                unsigned_split_top_up(identity.id(), inputs, user_fee_increase, version)?;
             unsigned
                 .sign_address_inputs_external_split(&choices, address_signer, version)
                 .await

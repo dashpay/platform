@@ -211,6 +211,42 @@ fn should_keep_the_archive_fee_of_the_selected_inputs_on_top_of_the_reserve() {
 }
 
 #[test]
+fn should_leave_an_oversized_split_top_up_to_the_input_limit_check() {
+    let version = split_version();
+    let candidates: Vec<_> = (0..17)
+        .map(|i| (PlatformAddress::P2pkh([i; 20]), AMOUNT))
+        .collect();
+    let identity = Identifier::from(TARGET);
+    let keys = BTreeMap::new();
+    let reserve =
+        top_up_fee_for_selection(identity, RESERVE, 0, &candidates, &keys, version).unwrap();
+    let mut legacy = version.clone();
+    legacy.consensus.segregated_witness_active = false;
+    let fallback =
+        top_up_fee_for_selection(identity, RESERVE, 0, &candidates, &keys, &legacy).unwrap();
+    assert!(reserve(&candidates) < Credits::MAX);
+    assert_eq!(reserve(&candidates), fallback(&candidates));
+}
+
+#[test]
+fn should_reject_an_unknown_split_top_up_conversion_version() {
+    let mut version = split_version().clone();
+    version
+        .dpp
+        .state_transition_conversion_versions
+        .identity_to_identity_top_up_from_addresses_transition = 1;
+    let inputs = BTreeMap::from([(PlatformAddress::P2pkh([1; 20]), (1, AMOUNT))]);
+    let error =
+        super::unsigned_split_top_up(Identifier::from(TARGET), inputs, 0, &version).unwrap_err();
+    assert!(matches!(
+        error,
+        PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::UnknownVersionMismatch {
+            method, known_versions, received: 1,
+        })) if method == "sign_top_up_from_addresses" && known_versions == vec![0]
+    ));
+}
+
+#[test]
 fn should_size_and_price_both_fields_of_a_split_top_up() {
     let mut version = version_charging_archive_fee();
     version.consensus = split_version().consensus.clone();
