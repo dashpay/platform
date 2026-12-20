@@ -29,6 +29,8 @@
     "core_wallet_tx_builder_change_to_first_input": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "core_wallet_tx_builder_finalize": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "core_wallet_tx_builder_preserve_output_order": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+    "core_wallet_pooled_max_sendable": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+    "core_wallet_pooled_spendable_balance": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "dash_sdk_contested_resource_cast_vote_with_signer": "packages/rs-sdk-ffi/src/contested_resource/transitions/cast_vote.rs",
     "dash_sdk_contract_get_fee_pots": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_contract_moderation_get_action_counts": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
@@ -88,6 +90,8 @@
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_wallet_batch_list_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
+    "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_claim_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
@@ -112,6 +116,7 @@
     "platform_wallet_identity_withdrawals": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_identity_withdrawals_free": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_invitation_claim_status_for_identity": "packages/rs-platform-wallet-ffi/src/invitation.rs",
+    "platform_wallet_invitation_minimum_duffs": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_manager_accept_contact_request_replying_in_kind": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_manager_accept_private_contact_request": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_manager_create_with_persistence_capabilities": "packages/rs-platform-wallet-ffi/src/manager.rs",
@@ -222,7 +227,10 @@
     "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
     "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs",
     "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs",
-    "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs"
+    "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs",
+    "platform_wallet_manager_fetch_dashpay_profile": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
+    "platform_wallet_reserve_dashpay_payment_address": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
+    "platform_wallet_resolve_dpns_name": "packages/rs-platform-wallet-ffi/src/dpns.rs"
   },
   "capabilities": [
     {
@@ -727,6 +735,7 @@
       "area": "persistence",
       "shared_apis": [
         "platform_wallet_create_invitation",
+        "platform_wallet_invitation_minimum_duffs",
         "platform_wallet_claim_invitation",
         "platform_wallet_manager_create_with_persistence_capabilities",
         "platform_wallet_resume_identity_with_existing_asset_lock_signer",
@@ -759,6 +768,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/InvitationPersistenceTests.swift",
           "id": "testPersistInvitationsReportsSuccessOnCleanUpsert",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/InvitationPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/NewIdentityKeysTests.swift",
+          "id": "testTheInvitationMinimumOfAnUnknownWalletHandleIsNotFound",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/NewIdentityKeysTests/testTheInvitationMinimumOfAnUnknownWalletHandleIsNotFound",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/InvitationMinimumTest.kt",
+          "id": "shouldTakeAnAmountFromRustsMinimumToTheMaximum",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*InvitationMinimumTest*'",
           "covers_restart": false
         },
         {
@@ -1375,10 +1400,10 @@
       ],
       "hosts": {
         "swift": {
-          "sdk": "unsupported",
+          "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "The Swift bindings, the SwiftData identity-recipient sidecar and the recovery UI are a separate change landing in parallel (dashpay/platform#5924 PR C)."
+          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a snapshot conflicting with a row terminal (consumed or drain-completed) before the round skipped whole, an assignment refused on a missing row, on a consumed row unless it repeats the recorded identity, fail-closed loads) and the handler attests bit 18; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller as soon as the lock is built, as Kotlin does, with a post-return fallback and never twice), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. No example-app screen yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
         },
         "kotlin": {
           "sdk": "partial",
@@ -1388,6 +1413,38 @@
         }
       },
       "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldKeepTheRecipientThroughLaterSnapshotsAndAStoreReopen",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldAcceptTheSameRecipientAgainAndRefuseADifferentOne",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldRoundTripTheRecipientThroughTheExtensionCallbacks",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IdentityTopUpRecipientTests.swift",
+          "id": "testShouldReportNoOutPointWhenNothingWasBuilt",
+          "command": "swift test --package-path packages/swift-sdk --filter IdentityTopUpRecipientTests",
+          "covers_restart": false
+        },
         {
           "host": "kotlin",
           "kind": "unit",
@@ -3144,6 +3201,150 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "CORE-06",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "core.pooled_max_sendable",
+      "title": "Pooled Core spendable balance and max sendable amount",
+      "area": "correctness",
+      "shared_apis": [
+        "core_wallet_pooled_spendable_balance",
+        "core_wallet_pooled_max_sendable"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "The example app shows pooledSpendableBalance() as the DashPay sender's spendable balance (DP-03); nothing in the app uses pooledMaxSendable(), and there is no Max/send-all flow."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "The example app shows pooledSpendableBalance() as the DashPay sender's spendable balance (DP-03); nothing in the app uses pooledMaxSendable(), and there is no Max/send-all flow."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ManagedCoreWalletPooledTests.swift",
+          "id": "testShouldReportZeroForAnUnfundedWalletThroughThePublicApi",
+          "command": "swift test --package-path packages/swift-sdk --filter ManagedCoreWalletPooledTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ManagedCoreWalletPooledTests.swift",
+          "id": "testShouldMapAMissingAccountToATypedPlatformWalletError",
+          "command": "swift test --package-path packages/swift-sdk --filter ManagedCoreWalletPooledTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-03",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreWalletPooledMaxSendableBindingTest.kt",
+          "id": "shouldReportZeroForAnUnfundedWalletThroughThePublicApi",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreWalletPooledMaxSendableBindingTest.kt",
+          "id": "shouldMapAMissingAccountToATypedPlatformWalletError",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ManagedCoreWalletPooledTest.kt",
+          "id": "ManagedCoreWalletPooledTest",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DP-03",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_spendable_balance_reports_the_funding_set_and_stays_strict",
+          "command": "cargo test -p platform-wallet pooled_spendable_balance_reports_the_funding_set_and_stays_strict",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_spendable_balance_counts_contacts_and_excludes_coinjoin",
+          "command": "cargo test -p platform-wallet pooled_spendable_balance_counts_contacts_and_excludes_coinjoin",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_is_an_amount_a_build_accepts",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_is_an_amount_a_build_accepts",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_respects_the_input_cap",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_respects_the_input_cap",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "should_count_only_final_coins_in_the_pooled_balance_and_max_sendable",
+          "command": "cargo test -p platform-wallet should_count_only_final_coins_in_the_pooled_balance_and_max_sendable",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+          "id": "pooled_spendable_balance_resolves_the_core_wallet_handle",
+          "command": "cargo test -p platform-wallet-ffi pooled_spendable_balance_resolves_the_core_wallet_handle",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+          "id": "pooled_max_sendable_resolves_the_core_wallet_handle",
+          "command": "cargo test -p platform-wallet-ffi pooled_max_sendable_resolves_the_core_wallet_handle",
           "covers_restart": false
         }
       ]
@@ -8226,6 +8427,169 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/CurrentEpochFfiTest.kt",
           "id": "shouldRefuseANullSdkHandleWithAnError",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.CurrentEpochFfiTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.host_wallet_calls",
+      "title": "Resolve a name and reserve a contact's payment address through the wallet, and read any identity's DashPay profile from the network",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_resolve_dpns_name",
+        "platform_wallet_reserve_dashpay_payment_address",
+        "platform_wallet_manager_fetch_dashpay_profile"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.resolveDpnsName and reserveDashPayPaymentAddress were already bridged (DP-13 drives the resolve). PlatformWalletManager.fetchDashPayProfile(identityId:) (PlatformWalletManagerDashPaySync.swift) is new: it returns the DashPayProfile the cached reads return, or nil when the identity has no profile, and needs no wallet. It has no Swift test and has not been run against a network. The three are SDK calls for host wallets; SwiftExampleApp does not call the profile read. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "Dashpay.resolveDpnsName (the 32-byte id, or null for an unregistered name), Dashpay.reservePaymentAddress (keyed through the manager's mnemonicResolverHandle) and PlatformWalletManager.fetchDashPayProfile (the JSON shape of Dashpay.getProfile, or null) bridge the three exports through DashpayNative, one JNI export each. The SDK compiles with them; FfiSmokeTest.dashPayHostWalletSymbolsBindAndRejectInvalidInput checks the symbols and descriptors but has not been run on a device, and no call has been run against a network. The three are SDK calls for host wallets; KotlinExampleApp does not call them. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/tests.rs",
+          "id": "should_fetch_a_profile_without_a_wallet_in_its_cached_form",
+          "command": "cargo test -p platform-wallet --lib should_fetch_a_profile_without_a_wallet_in_its_cached_form",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/tests.rs",
+          "id": "should_fetch_no_profile_for_an_identity_without_one",
+          "command": "cargo test -p platform-wallet --lib should_fetch_no_profile_for_an_identity_without_one",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
+          "id": "should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use",
+          "command": "cargo test -p platform-wallet-ffi --lib should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-13",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "dashPayHostWalletSymbolsBindAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "batch.pending_recovery",
+      "title": "List a wallet's unresolved signed batches after a restart and resolve one by proof without signing again",
+      "area": "recovery",
+      "shared_apis": [
+        "platform_wallet_batch_list_pending",
+        "platform_wallet_batch_resolve_pending"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "ManagedPlatformWallet.listPendingBatches(identityId:) and resolvePendingBatch(identityId:intentId:) wrap the two exports. Codes 110 to 113 map to typed PlatformWalletError cases, BatchIntent.WalletRecord reads firstContract, and both ids are checked as 32 bytes before Rust is called. Every failed resolution throws BatchError.resolutionFailed with the wallet's typed error, which keeps Rust's MaybeSent class, and the stored record when Rust returns one; its mayStillExecute follows that class, also over a record whose state looks settled, and an id refused in Swift has no class and reads as possibly sent. BatchTransactionsView lists the chosen identity's records, keeps Sign and Send Batch disabled until the list is read, and resolves one on tap (TEST_PLAN DOC-21). Partial because no simulator or network run has listed a batch signed before a restart: the decoding, the codes and the id checks are unit-tested only."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.listPendingBatches and resolvePendingBatch bridge the two exports through rs-unified-sdk-jni. Codes 110 to 113 map to DashSdkError.PlatformWallet subtypes, and BatchException.mayStillExecute reads the native MaybeSent class Rust gives every failed resolution. BatchTransactionsScreen lists the records and resolves one on tap. Partial because no emulator or network run has listed a batch signed before a restart: the decoding is unit-tested and the JNI descriptors are covered only by FfiSmokeTest."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/batch/tests.rs",
+          "id": "should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_proof",
+          "command": "cargo test -p platform-wallet-ffi --lib batch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldReadEveryStoredBatchOfTheList",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldReadAFailedResolutionByRustsClass",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ErrorHandlingTests.swift",
+          "id": "testShouldReportPendingBatchRecoveryFailuresByTheirOwnCases",
+          "command": "swift test --package-path packages/swift-sdk --filter ErrorHandlingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DOC-21",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/batch/BatchTest.kt",
+          "id": "should_read_pending_records_and_each_recovery_outcome",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*BatchTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/batch/BatchTest.kt",
+          "id": "should_not_treat_a_missing_record_as_proof_that_a_batch_was_never_sent",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*BatchTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/errors/DashSdkErrorTest.kt",
+          "id": "should_map_pending_batch_recovery_codes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*DashSdkErrorTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/testDebug/java/org/dashfoundation/example/ui/tokens/BatchFailureTest.kt",
+          "id": "should_show_the_stored_record_and_resolve_only_on_tap",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*BatchFailureTest*'",
           "covers_restart": false
         }
       ]

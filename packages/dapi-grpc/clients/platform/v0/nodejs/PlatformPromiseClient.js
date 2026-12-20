@@ -82,8 +82,8 @@ const {
             GetOwnerTransactionsInBlockResponse: PBJSGetOwnerTransactionsInBlockResponse,
             GetBlocksRequest: PBJSGetBlocksRequest,
             GetBlocksResponse: PBJSGetBlocksResponse,
-            SubscribeToStateTransitionsRequest: PBJSSubscribeToStateTransitionsRequest,
-            SubscribeToStateTransitionsResponse: PBJSSubscribeToStateTransitionsResponse,
+            SubscribeToEventsRequest: PBJSSubscribeToEventsRequest,
+            SubscribeToEventsResponse: PBJSSubscribeToEventsResponse,
           },
         },
       },
@@ -120,7 +120,7 @@ const {
   GetRecentStateTransitionStatusResponse: ProtocGetRecentStateTransitionStatusResponse,
   GetOwnerTransactionsInBlockResponse: ProtocGetOwnerTransactionsInBlockResponse,
   GetBlocksResponse: ProtocGetBlocksResponse,
-  SubscribeToStateTransitionsResponse: ProtocSubscribeToStateTransitionsResponse,
+  SubscribeToEventsResponse: ProtocSubscribeToEventsResponse,
 } = require('./platform_protoc');
 
 const getPlatformDefinition = require('../../../../lib/getPlatformDefinition');
@@ -1214,13 +1214,13 @@ class PlatformPromiseClient {
    * Committed state transitions matching the request's filters, block by block, with
    * checkpoints to resume from. The node asserts what it sends and does not prove it.
    *
-   * @param {!SubscribeToStateTransitionsRequest} subscribeToStateTransitionsRequest
+   * @param {!SubscribeToEventsRequest} subscribeToEventsRequest
    * @param {?Object<string, string>} metadata
    * @param {CallOptions} [options={}]
-   * @return {!grpc.web.ClientReadableStream<!SubscribeToStateTransitionsResponse>|undefined}
+   * @return {!grpc.web.ClientReadableStream<!SubscribeToEventsResponse>|undefined}
    */
-  subscribeToStateTransitions(
-    subscribeToStateTransitionsRequest,
+  subscribeToEvents(
+    subscribeToEventsRequest,
     metadata = {},
     options = {},
   ) {
@@ -1232,8 +1232,8 @@ class PlatformPromiseClient {
     // plain objects the service sends, so they see the messages and the conversion still runs.
     const { interceptors: callerInterceptors = [], ...callOptions } = options;
 
-    return this.client.subscribeToStateTransitions(
-      subscribeToStateTransitionsRequest,
+    return this.client.subscribeToEvents(
+      subscribeToEventsRequest,
       convertObjectToMetadata(metadata),
       {
         ...callOptions,
@@ -1241,11 +1241,11 @@ class PlatformPromiseClient {
           ...callerInterceptors,
           jsonToProtobufInterceptorFactory(
             jsonToProtobufFactory(
-              ProtocSubscribeToStateTransitionsResponse,
-              PBJSSubscribeToStateTransitionsResponse,
+              ProtocSubscribeToEventsResponse,
+              PBJSSubscribeToEventsResponse,
             ),
             protobufToJsonFactory(
-              PBJSSubscribeToStateTransitionsRequest,
+              PBJSSubscribeToEventsRequest,
             ),
           ),
         ],

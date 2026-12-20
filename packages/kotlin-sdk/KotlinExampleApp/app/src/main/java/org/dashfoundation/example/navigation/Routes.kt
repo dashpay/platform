@@ -395,6 +395,8 @@ import kotlinx.serialization.Serializable
 /** Identity-scoped balances + network token list (← `TokensView.swift`). */
 @Serializable object TokensHome
 
+@Serializable data class BatchTransactions(val identityIdHex: String, val walletIdHex: String, val network: Int)
+
 /** Search + capability filter chips (← `TokenSearchView.swift`). */
 @Serializable object TokenSearch
 

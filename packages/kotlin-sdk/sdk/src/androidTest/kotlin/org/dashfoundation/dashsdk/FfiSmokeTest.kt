@@ -8,6 +8,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.AddressHistoryNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
+import org.dashfoundation.dashsdk.ffi.BatchNative
 import org.dashfoundation.dashsdk.ffi.ContractModerationNative
 import org.dashfoundation.dashsdk.ffi.ContractUpdateNative
 import org.dashfoundation.dashsdk.ffi.CreditsNative
@@ -61,6 +62,48 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class FfiSmokeTest {
+
+    @Test
+    fun should_bind_pending_batch_exports_and_reject_invalid_ids_and_slots() {
+        NativeLoader.ensureLoaded()
+        val id = ByteArray(32)
+        val error = arrayOfNulls<String>(1)
+        assertEquals(1, assertThrows(DashSDKException::class.java) {
+            BatchNative.listPendingBatches(1L, ByteArray(31))
+        }.code)
+        assertEquals(1, assertThrows(DashSDKException::class.java) {
+            BatchNative.resolvePendingBatch(1L, id, ByteArray(33), error)
+        }.code)
+        assertEquals(1, assertThrows(DashSDKException::class.java) {
+            BatchNative.resolvePendingBatch(1L, id, id, emptyArray())
+        }.code)
+        assertEquals(DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND, assertThrows(DashSDKException::class.java) {
+            BatchNative.listPendingBatches(-1L, id)
+        }.code)
+        assertEquals(DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND, assertThrows(DashSDKException::class.java) {
+            BatchNative.resolvePendingBatch(-1L, id, id, error)
+        }.code)
+        assertNull(error.single())
+    }
+
+    @Test
+    fun should_bind_batch_exports_and_reject_bad_inputs_before_signing() {
+        NativeLoader.ensureLoaded()
+        val error = arrayOfNulls<String>(1)
+        val sdk = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeSdk(0L, ByteArray(32), "[]", 0L, 0L, 0, error)
+        }
+        assertEquals(1, sdk.code)
+        val short = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeWallet(1L, ByteArray(31), "[]", 0, 1L, error)
+        }
+        assertEquals(1, short.code)
+        val invalidText = assertThrows(DashSDKException::class.java) {
+            BatchNative.executeWallet(1L, ByteArray(32), "[\u0000]", 0, 1L, error)
+        }
+        assertEquals(1, invalidText.code)
+        assertNull(error.single())
+    }
 
     /**
      * The DPNS give-up exports bind with the descriptors
@@ -627,6 +670,20 @@ class FfiSmokeTest {
     }
 
     /**
+     * `DashpayNative.invitationMinimumDuffs` binds with its descriptor `(J)J`:
+     * an unknown wallet handle is `NotFound` (98, shifted by the
+     * platform-wallet offset) before the network is asked.
+     */
+    @Test
+    fun invitationMinimumSymbolBindsAndRejectsAnUnknownWallet() {
+        NativeLoader.ensureLoaded()
+        val thrown = assertThrows(DashSDKException::class.java) {
+            DashpayNative.invitationMinimumDuffs(Long.MAX_VALUE)
+        }
+        assertEquals(1000 + 98, thrown.code)
+    }
+
+    /**
      * The live-wallet identity removal binds, and an unknown manager handle
      * throws the mapped [DashSDKException] instead of crashing. The removal
      * itself is covered by the platform-wallet and platform-wallet-ffi tests.
@@ -1152,6 +1209,33 @@ class FfiSmokeTest {
             )
         }
         assertNotEquals(0, noSigner.code)
+    }
+
+    /**
+     * The DashPay calls a host wallet makes besides the cached reads bind
+     * with the descriptors `DashpayNative` declares and reach their C
+     * functions, which refuse what they are given here: the name resolve an
+     * unknown wallet, the contact address reservation a null resolver, and
+     * the network profile read an unknown manager. An id of the wrong length
+     * is refused before the C call. The reads themselves need a network and
+     * the reservation an established contact; their Rust side is covered by
+     * the platform-wallet and platform-wallet-ffi tests.
+     */
+    @Test
+    fun dashPayHostWalletSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.resolveDpnsName(0L, "alice")
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.reservePaymentAddress(0L, ByteArray(32), ByteArray(32), 0L)
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.walletManagerFetchDashPayProfile(0L, ByteArray(32))
+        }
+        assertThrows(DashSDKException::class.java) {
+            DashpayNative.walletManagerFetchDashPayProfile(0L, ByteArray(31))
+        }
     }
 
     @Test

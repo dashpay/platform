@@ -154,4 +154,8 @@ pub enum ExecutionError {
         /// Whether an earlier verification for this identity nonce succeeded.
         previously_verified: bool,
     },
+
+    /// The current block transaction cannot be reused after a journal failure.
+    #[error("candidate state is unrecoverable")]
+    CandidateStateUnrecoverable,
 }

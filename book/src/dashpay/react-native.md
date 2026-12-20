@@ -1,0 +1,644 @@
+# React Native
+
+`@dashevo/react-native-sdk` gives a React Native wallet the calls of this chapter: names,
+profiles, shielded payments and contacts. It is a Turbo Module over the Swift SDK
+(`SwiftDashSDK`) on iOS and the Kotlin SDK (`org.dashj:dash-sdk-android`) on Android, so a
+React Native wallet pays from the shielded pool with the same Orchard prover and the same
+checks as a native one.
+
+The TypeScript layer only forwards. It validates nothing, adds no defaults, retries nothing,
+caches nothing and holds no keys: the Swift and Kotlin SDKs do all of that, and their errors
+reach JavaScript unchanged. What the other pages of this chapter say the SDKs check, they
+check here too. This page covers what is particular to React Native: installing, the form
+values take across the bridge, the calls for each flow, events and errors.
+
+The module reads and pays. It does not create identities, register names or publish
+profiles, and it sends no Core transactions
+(see [Left out of this version](#left-out-of-this-version)).
+
+## Requirements
+
+| | Needs |
+|---|---|
+| React Native | 0.86 or later, with the new architecture |
+| iOS | 18.0 or later. The simulator slice is arm64 only, so an Intel Mac cannot build for the simulator |
+| Android | minSdk 29 (Android 10), and 64-bit ABIs only (`arm64-v8a`, `x86_64`). The Orchard prover needs 64 bits, so an `armeabi-v7a` or `x86` split gets no native library |
+| Networks | `mainnet` and `testnet` |
+
+These are the requirements of the Swift and Kotlin SDKs underneath.
+
+## Installing
+
+Once the package is published:
+
+```bash
+npm install @dashevo/react-native-sdk
+cd ios && pod install
+```
+
+Autolinking adds the pod `react-native-sdk` and the Android library. The package's version is
+the Platform version, and its Android library depends on the Kotlin SDK of the same version.
+
+As this page is written, neither is published: the npm package waits on
+[#7193](https://github.com/dashpay/platform/pull/7193), and `org.dashj:dash-sdk-android` is
+not on Maven Central ([#7159](https://github.com/dashpay/platform/issues/7159)). Until then a
+host installs the package from a Platform checkout:
+
+```bash
+# In the checkout: the iOS library, then the package's types and its iOS vendor folder.
+packages/swift-sdk/build_ios.sh --target all
+cd packages/react-native-sdk
+npm ci
+npm run build
+npm run prepare:ios -- --local
+
+# In the app:
+npm install <checkout>/packages/react-native-sdk
+cd ios && pod install
+```
+
+`npm run prepare:ios -- --local` copies the Swift SDK's sources and the local
+`DashSDKFFI.xcframework` into the package's `ios/vendor/`, which the pod links. An Android
+host also builds the Kotlin SDK into its local Maven repository and points the module at that
+version, as the
+[package README](https://github.com/dashpay/platform/blob/v5.2-dev/packages/react-native-sdk/README.md)
+describes under "Android: building against a local Kotlin SDK".
+
+### iOS
+
+- **Frameworks.** In a Podfile that uses `use_frameworks!`, `:linkage => :dynamic` builds in
+  Debug and in Release. `:linkage => :static` builds in Release; a Debug build on React
+  Native 0.86 also needs React Native's core built from source, by running `pod install` with
+  `RCT_USE_PREBUILT_RNCORE=0` in the environment.
+- **Three `UserDefaults` keys are taken.** The Swift SDK reads `useDockerSetup`,
+  `platformDAPIAddresses` and `platformQuorumURL` from `UserDefaults.standard` when it is
+  created, to point itself at a local network. In a host app those are the app's own
+  defaults: use these keys for nothing else, or `openManager` connects elsewhere than the
+  network it was given.
+- **A locked device.** The Swift SDK's Keychain items can be read only while the device is
+  unlocked, so calls that sign or read the mnemonic fail while it is locked
+  (see [A locked device](#a-locked-device)).
+
+### Android
+
+**Keep the wallet secrets out of backups.** The Kotlin SDK stores the mnemonic and identity
+keys encrypted under Android Keystore keys, which never leave the device. A backed-up copy
+cannot be decrypted on another device, and a restored one can hide a key that needs repair.
+Exclude the store with the rule files the Kotlin SDK ships:
+
+```xml
+<application
+    android:fullBackupContent="@xml/dash_sdk_backup_rules"
+    android:dataExtractionRules="@xml/dash_sdk_data_extraction_rules">
+```
+
+`fullBackupContent` applies up to Android 11 and `dataExtractionRules` from Android 12, where
+it covers device-to-device transfer too. An app with rules of its own adds the exclusion of
+`datastore/org.dashfoundation.wallet.secrets.preferences_pb` (domain `file`) to them instead.
+`android:allowBackup="false"` turns cloud backup off as well, but from Android 12 it does not
+stop a device-to-device transfer, so it does not replace the rules.
+
+**Choose `androidKeySecurityPolicy` once.** `openManager` passes it to the Kotlin SDK's
+`WalletStorage`, which wraps the identity keys under it. It does not affect the mnemonic.
+
+| Policy | Signing | Fits a host that |
+|---|---|---|
+| `authGated` (the default) | Every decrypt of an identity key needs Android user authentication (biometric or device credential) within the last 30 seconds. The module gives the Kotlin SDK no prompt to show, so outside that window signing fails | Signs only while it is on screen, right after the user unlocked or authenticated |
+| `deviceBound` | Identity keys are wrapped by a non-exportable Keystore key with no authentication gate, and signing never prompts | Gates signing itself (its own PIN or biometrics), or signs with no Activity on screen |
+
+- **It is enforced per process.** The first `openManager` of a process fixes the policy, and
+  a later `openManager` with another one (an omitted policy counts as `authGated`) rejects
+  with a `bridge` error.
+- **Nothing checks it across launches.** A new process opens with whatever policy it is
+  given, without an error. Identity keys stored under the other policy then cannot be
+  decrypted and have to be derived again. Pass the same policy on every launch: make it a
+  constant of the app.
+- **A device with no screen lock** cannot hold an authentication-gated key, so under
+  `authGated` the Kotlin SDK writes new keys under the device-bound key instead. The module
+  has no call that reads which policy is in effect: a host that needs to know checks the
+  device's screen lock itself.
+
+**R8.** A host that enables R8 (`minifyEnabled`, which the React Native template turns on
+with `enableProguardInReleaseBuilds`) adds this rule to its ProGuard file until the Kotlin
+SDK ships it ([#7197](https://github.com/dashpay/platform/issues/7197)):
+
+```proguard
+-keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
+    <fields>;
+}
+```
+
+Without it, `createWallet` and every call that reads the stored mnemonic fail in a minified
+build.
+
+## Values across the bridge
+
+- **Bytes** (ids, addresses, hashes) are hex strings without `0x`. Results are lowercase;
+  arguments may use either case. A value of the wrong length for its type is refused before
+  any SDK call.
+- **Every 64-bit quantity** is a decimal string: credits, revisions, block heights,
+  timestamps, store positions and sync intervals. A JavaScript number is exact only up to
+  2^53 - 1, about 90,072 DASH in credits, so compute with `BigInt`. 1,000 credits are one
+  duff and 10^11 credits one DASH.
+- **Account numbers, indexes, limits and page counts** are numbers.
+- **A tagged union** carries its tag in `kind` in results and in `type` in events.
+- **Arguments are checked natively.** React Native does not type-check arguments, so the
+  native modules do, before any SDK call. A missing, `null` or mistyped argument or field is
+  a `bridge` error that names it and never repeats its value. On Android a top-level
+  argument of the wrong JavaScript type is refused by React Native itself, as a plain
+  `Error`.
+
+### Handles
+
+- **A manager** is an opaque `ManagerId` string from `openManager`, tied to one network.
+  There is one per network per process: a second would share the first one's stores, so
+  `openManager` rejects with a `bridge` error for a network that already has an open manager.
+- **`closeManager`** invalidates the handle and stops the manager's events at once, on iOS
+  and on Android. Its promise resolves when the SDK's shutdown has ended, which waits for
+  native work already running, such as a sync pass or a payment. On iOS that can take tens of
+  seconds, with no upper bound if an operation never returns, so do not block the UI on it.
+  An `openManager` for the same network made meanwhile waits for the shutdown instead of
+  rejecting.
+- **A wallet** is its 32-byte wallet id, and **a contact request** the pair of identity ids it
+  is between.
+- **The mnemonic** crosses the bridge once, from JavaScript to native, in `createWallet`. No
+  call returns it. Both SDKs keep an encrypted copy (Keychain on iOS, Keystore-wrapped
+  storage on Android) and read it to sign; `deleteWallet` removes it. Signers stay native.
+  The module does not generate mnemonics: the wallet passes one it generated or the user
+  restored.
+
+## Opening a wallet
+
+```typescript
+import {
+  configureShielded, createWallet, discoverIdentities, loadWallets, openManager,
+  walletIdentityIds,
+} from '@dashevo/react-native-sdk';
+
+const manager = await openManager({ network: 'testnet', androidKeySecurityPolicy: 'deviceBound' });
+
+// Once per manager, before any wallet is loaded.
+await configureShielded(manager, `${documentsDir}/shielded-testnet.db`);
+
+const stored = await loadWallets(manager);
+const walletId = stored[0] ?? (await createWallet(manager, { mnemonic, birthHeight: 0 }));
+
+// The identities this device tracks, then any others the seed holds on the network.
+const known = await walletIdentityIds(manager, walletId);
+const found = await discoverIdentities(manager, walletId); // optional { startIndex, gapLimit }
+const identities = [...known, ...found];
+```
+
+- `openManager` also takes `contextProvider`, where proofs get their quorum keys
+  (`adaptive`, the default, or `trusted`), and on iOS `iosStorePath`, the file of the
+  SwiftData store.
+- `birthHeight` is where the wallet's scan starts. Omit it for a newly generated mnemonic
+  (the scan starts at the current tip) and pass `0` for a restored one.
+- When `createWallet` rejects, the wallet is normally removed again. If that removal was
+  refused too, the rejection's `message` says so, and a wallet without a stored mnemonic may
+  remain. Call `loadWallets` before creating the wallet again; `deleteWallet` removes such a
+  wallet.
+
+## Names and profiles
+
+The lookups of [Usernames and Profiles](usernames-and-profiles.md). All are proved reads and
+cost nothing.
+
+| To | Call | Returns |
+|---|---|---|
+| Resolve a name | `resolveName(manager, walletId, name)` | The identity id, or `null` when the name is not registered |
+| Find names as the user types | `searchNames(manager, walletId, prefix, limit)` | `{ fullName, identityId }` for each match. The SDK normalizes the prefix |
+| Read any identity's profile | `fetchProfile(manager, identityId)` | A `DashPayProfile`, or `null`. Needs no wallet |
+| Read the cached profile of the wallet's own identity, or of a contact | `getOwnProfile(manager, walletId, identityId)`, `getContactProfile(manager, walletId, ownerIdentityId, contactIdentityId)` | From the cache the [DashPay sync](#dashpay-sync) fills |
+| Render a profile address | `paymentAddressString(kind, bytes, network)` | The text form on `network`, or `null` when the bytes are not an address of that `kind` (`core`, `platform` or `shielded`) |
+
+```typescript
+import { fetchProfile, paymentAddressString, resolveName } from '@dashevo/react-native-sdk';
+
+async function coreAddressOf(name: string) {
+  const identityId = await resolveName(manager, walletId, name);
+  if (identityId === null) {
+    return { status: 'no such name' };
+  }
+  const bytes = (await fetchProfile(manager, identityId))?.corePaymentAddress;
+  const address = bytes ? await paymentAddressString('core', bytes, 'testnet') : null;
+  if (address === null) {
+    return { status: 'no public Core address', identityId };
+  }
+  return { status: 'ok', identityId, address };
+}
+```
+
+- `fetchProfile` returns `null` when the identity does not exist, when it publishes no
+  profile, or when its profile keeps no field once the SDK has dropped what it does not trust
+  (an avatar URL, for example). `null` means no usable profile, not proof that none is
+  stored.
+- Every field of a `DashPayProfile` is `null` when the profile does not publish it, and byte
+  fields are hex. `platformPaymentAddress` holds 21 bytes for a P2PKH or P2SH Platform address
+  or 33 for a post-quantum one; a profile that publishes both carries the post-quantum one
+  here, so the SDK makes the
+  [choice between the two fields](usernames-and-profiles.md#when-a-profile-publishes-several-addresses).
+- `getOwnProfile` and `getContactProfile` read an empty cache until the DashPay sync has run.
+- A payment goes to the identity, and the name is its label: resolve the name again before
+  each payment and compare (see [A name can move](usernames-and-profiles.md#a-name-can-move)).
+  The shielded tip calls compare for the wallet. For a Core payment the wallet compares, and
+  sends the transaction with its own Core code.
+
+## DashPay sync
+
+Neither SDK starts a sync by itself. The DashPay sync fetches public contact requests and
+profiles for every loaded wallet, and fills the cache that `getOwnProfile`,
+`getContactProfile` and `contactLists` read. It does not read private contact requests:
+`syncPrivateContactRequests` does.
+
+```typescript
+import {
+  dashPaySyncNow, setDashPaySyncInterval, startDashPaySync, stopDashPaySync,
+} from '@dashevo/react-native-sdk';
+
+await setDashPaySyncInterval(manager, '60'); // seconds between passes, from the next pass on
+await startDashPaySync(manager); // starting it twice is a no-op
+
+// Pull to refresh: one pass now, resolved when it ends.
+const { success, errors, syncUnixSeconds } = await dashPaySyncNow(manager);
+
+await stopDashPaySync(manager); // a pass already running ends by itself
+```
+
+- `dashPaySyncNow` reports the wallets that synced, the wallets that failed and when the pass
+  ended. All three are zero when no pass ran because one was already running.
+- The `dashPaySyncing` event mirrors a flag the SDKs read about once a second, so a pass
+  shorter than that can go unreported. On Android that once-a-second poll starts with
+  `startDashPaySync`, and also when `loadWallets` restores at least one stored wallet
+  (`createWallet` does not start it). A `dashPaySyncNow` pass before either has happened
+  sends no `dashPaySyncing` event. Show a pull to refresh as running until its promise
+  settles, not from the event.
+- Neither SDK announces an incoming contact request. Run the sync or `syncContactRequests`
+  for public requests and `syncPrivateContactRequests` for private ones, then read
+  `contactLists`.
+
+## Shielded payments
+
+### Setting up
+
+1. `configureShielded(manager, dbPath)` opens the manager's shielded store, once per manager
+   and before wallets are loaded. A second call with another path is refused.
+2. Load or create the wallet.
+3. `bindShielded(manager, walletId, accounts)` derives the wallet's Orchard keys for the
+   ZIP-32 account numbers given and registers them for sync. It reads the stored mnemonic.
+4. `startShieldedSync(manager)` starts the background sync, and `stopShieldedSync` stops it.
+   `setShieldedSyncInterval(manager, seconds)` sets its interval, and
+   `syncShieldedNow(manager)` runs one pass and resolves when it ends.
+
+```typescript
+import { bindShielded, startShieldedSync } from '@dashevo/react-native-sdk';
+
+await bindShielded(manager, walletId, [0]);
+await startShieldedSync(manager);
+```
+
+### The balance
+
+```typescript
+import { addListener, shieldedBalance, type ShieldedBalanceUpdate } from '@dashevo/react-native-sdk';
+
+// The revision on screen, per wallet. Revisions start again with each manager: clear it then.
+const shown = new Map<string, bigint>();
+
+function show(update: ShieldedBalanceUpdate) {
+  const revision = BigInt(update.revision);
+  if (revision <= (shown.get(update.walletId) ?? 0n)) {
+    return; // older than what is on screen, such as a read that settled after a newer event
+  }
+  shown.set(update.walletId, revision);
+  const { state } = update;
+  if (state.kind === 'ready' && state.ordinaryBalanceEstablished) {
+    showBalance(update.walletId, state.ordinarySpendableCredits); // credits, a decimal string
+  } else {
+    showBalanceUnknown(update.walletId); // not a zero
+  }
+}
+
+const subscription = addListener((event) => {
+  if (event.type === 'shieldedBalance' && event.managerId === manager) {
+    show(event);
+  }
+});
+const latest = await shieldedBalance(manager, walletId); // null until Rust has emitted one
+if (latest !== null) {
+  show(latest);
+}
+```
+
+- `unbound`: no shielded account is bound. `restoreIncomplete`: accounts are bound and their
+  ledger is not available yet. `ready`: `ordinarySpendableCredits` is the balance, but only
+  when `ordinaryBalanceEstablished` is true. Nothing else is a zero balance.
+- `ordinarySpendableCredits` leaves out identity accounts. `accounts` lists every bound
+  account, identity accounts included, each with its own `spendableCredits` and
+  `established`.
+- `revision` grows with each update of a wallet for the life of the native manager, and an
+  update can be skipped. `show` keeps the highest revision on screen for each wallet,
+  comparing as `BigInt`, so a `shieldedBalance` read that settles after a newer event does
+  not replace it. A new manager starts again at 1.
+
+### Paying a name
+
+The three calls of
+[Pay a name from the shielded pool](shielded-payments.md#pay-a-name-from-the-shielded-pool):
+
+```typescript
+import { parseShieldedTipAmount, reviewShieldedTip, sendShieldedTip } from '@dashevo/react-native-sdk';
+
+const amount = await parseShieldedTipAmount(manager, typedText); // DASH as typed, to credits
+const review = await reviewShieldedTip(manager, walletId, 'alice');
+// Show amount, review.recipient and review.change, and wait for the user to confirm.
+
+await sendShieldedTip(manager, {
+  walletId,
+  source: { kind: 'account', account: 0 }, // or { kind: 'identity', identityId }
+  username: 'alice',
+  expectedRecipient: review.recipient, // unchanged
+  amount,
+  memo: 'Thanks', // optional, up to 32 bytes of UTF-8
+});
+```
+
+- Show the parsed amount in the confirmation, not the typed text.
+- `review.recipient` is the identity id and the 43-byte address. `review.change.kind` is
+  `new`, `unchanged`, or `changed` with the `previous` recipient. Show a change plainly.
+  `unchanged` does not mean the name was paid before: the SDK records the recipient when a
+  send starts.
+- `review.unresolved` is `true` when a saved payment to this recipient may still execute, so
+  a send now would be refused. `false` does not mean an earlier payment failed.
+- For a tip that starts from a saved contact, pass the contact's identity id to both calls:
+  as the fourth argument of `reviewShieldedTip` and as `contactIdentityId` of
+  `sendShieldedTip`.
+- `sendShieldedTip` resolves the name once more and refuses when the recipient differs from
+  `expectedRecipient`.
+- Building the proof takes tens of seconds on a phone. It runs natively, not on the
+  JavaScript thread; show progress until the promise settles.
+
+How to treat a rejection is under [Errors](#errors): read it before shipping a send.
+
+### Other shielded calls
+
+| To | Call |
+|---|---|
+| Pay a shielded address, a contact's for example | `shieldedTransfer(manager, { walletId, account, recipient, amount, memo })` |
+| Shield credits from the wallet's Platform addresses | `shieldFromPlatformAddress(manager, { walletId, shieldedAccount, paymentAccount, amount })` |
+| Shield credits from an identity's balance | `shieldFromIdentity(manager, { walletId, shieldedAccount, identityId, amount })`. Resolves with the identity's proven balance after the debit |
+| Learn what became of earlier payments | `shieldedActivity(manager, walletId)` |
+
+`shieldedActivity` returns every shielded operation the SDK has stored for the wallet, in no
+particular order, from the SDK's own store and with no network request. A payment is stored
+as pending before it is broadcast, and the same entry (the same `account` and `entryId`)
+later becomes confirmed, failed or unknown: `status` is 0 pending, 1 confirmed, 2 failed and
+3 unknown. That is where the outcome of a shielded payment that rejected with `maybeSent` is
+read, after a sync.
+
+### Receiving
+
+- `prepareShieldedIdentityAddress(manager, walletId, identityId)` prepares the identity's
+  dedicated shielded account, adds it to the scan and returns the 43-byte address to publish
+  in its profile. It reads the stored mnemonic. Until
+  [#6651](https://github.com/dashpay/platform/issues/6651) it refuses identities created at
+  protocol version 16, and the module itself cannot publish the profile.
+- `shieldedIdentityBalance(manager, walletId, identityId)` is `unverified` until
+  `prepareShieldedIdentityAddress` has proved in this session which account is the
+  identity's, `unavailable` (not a zero) while that account's ledger is not established, and
+  `available` with its `account` and `credits`.
+- `shieldedDefaultAddress(manager, walletId, account)` is the default address of a bound
+  account, or `null` when the account is not bound.
+
+## Contacts
+
+The flow of [Contacts](contacts.md) at protocol version 15, with private requests.
+
+| Step | Call |
+|---|---|
+| Fetch incoming requests | `syncContactRequests(manager, walletId)` or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read |
+| Read the lists | `contactLists(manager, walletId, identityId)`: the identity ids of `incoming`, `outgoing` and `established` contacts |
+| Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, accountLabel, autoAcceptProof })` |
+| Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, account, accountLabel, autoAcceptProof })` |
+| Accept a request | `acceptContactRequest(manager, walletId, ourIdentityId, senderIdentityId, account)` |
+| Read how a contact was made, and its shielded address | `privateContact(manager, walletId, ourIdentityId, contactIdentityId)` |
+| Get the next Core address to pay a contact | `reserveContactPaymentAddress(manager, walletId, fromIdentityId, toContactIdentityId)` |
+
+- `sendContactRequest` needs the sender's classical DashPay keys, which identities created at
+  protocol version 16 do not have. `accountLabel` and `autoAcceptProof` are optional.
+- `sendPrivateContactRequest` is paid from the shielded account `account`.
+- `acceptContactRequest` replies the way the request came: privately, paid from the shielded
+  account `account`, to a private request, and with a `contactRequest` otherwise. When the
+  wallet holds no incoming request from that sender it rejects with a `bridge` error and
+  sends nothing.
+- `syncPrivateContactRequests` reads at most `maxPages` pages (omitted: to the end) and
+  returns a report. When its `complete` is false, sync again.
+- **A contact's Core address.** `reserveContactPaymentAddress` returns the next address as
+  text and consumes it for good, so call it only once the user has confirmed the payment.
+  The wallet then pays it with its own Core transaction.
+- **A contact's shielded address.** `privateContact(...).shieldedAddress` is the address the
+  contact asked to be paid at privately, once a private sync has read it. Pay it with
+  `shieldedTransfer`.
+
+```typescript
+import {
+  acceptContactRequest, contactLists, privateContact, shieldedTransfer, syncContactRequests,
+  syncPrivateContactRequests,
+} from '@dashevo/react-native-sdk';
+
+await syncContactRequests(manager, walletId); // public requests
+const report = await syncPrivateContactRequests(manager, walletId); // private ones
+// report.complete false: the pass stopped before the end; sync again later.
+const { incoming } = await contactLists(manager, walletId, identityId);
+// Show each sender (fetchProfile(manager, senderId)); on the user's accept:
+await acceptContactRequest(manager, walletId, identityId, incoming[0], 0);
+
+const contact = await privateContact(manager, walletId, identityId, contactId);
+if (contact?.shieldedAddress) {
+  await shieldedTransfer(manager, { walletId, account: 0, recipient: contact.shieldedAddress, amount });
+}
+```
+
+## Events
+
+`addListener(listener)` receives one stream for every open manager, and each event names its
+manager. `remove()` on the subscription it returns stops delivery to that listener.
+
+| `type` | When | Fields besides `managerId` |
+|---|---|---|
+| `shieldedBalance` | A wallet's shielded balance changed. A revision can be skipped | `walletId`, `revision`, `state` |
+| `shieldedSyncProgress` | Notes downloaded so far in the running pass | `scanned`, `blockHeight` |
+| `shieldedTreeProgress` | Note commitments added to the local tree in the running pass | `committed`, `total` (`"0"` when not known) |
+| `shieldedSyncCompleted` | A shielded sync pass over every wallet ended | `syncUnixSeconds`, `walletCount` |
+| `dashPaySyncing` | A DashPay sync pass started or ended | `syncing` |
+
+Events sent while no listener is attached are not kept. After attaching, read the current
+state with `shieldedBalance`. In a component, remove the listener in the effect's cleanup:
+
+```typescript
+import { useEffect } from 'react';
+import { addListener, shieldedBalance } from '@dashevo/react-native-sdk';
+
+useEffect(() => {
+  const subscription = addListener((event) => {
+    if (event.managerId !== manager) return;
+    if (event.type === 'shieldedBalance') show(event);
+    if (event.type === 'dashPaySyncing') setSyncing(event.syncing);
+  });
+  shieldedBalance(manager, walletId).then((latest) => latest && show(latest));
+  return () => subscription.remove();
+}, [manager, walletId]);
+```
+
+**A JavaScript reload** tears the module down. Its managers close in the background, and
+their handles and listeners are gone. The new JavaScript instance opens its manager again,
+and that `openManager` waits for the old manager of the network to finish closing. So open
+the manager in one place at startup, never keep a `ManagerId` beyond the JavaScript instance
+that opened it, and attach listeners again with it.
+
+## Errors
+
+Every function rejects with a `DashSdkError` for an error the SDK or the module reported.
+`isDashSdkError(error)` tells it apart. Any other rejection is passed on unchanged.
+
+| Field | Meaning |
+|---|---|
+| `domain` | `wallet` (a Rust `PlatformWalletFFIResultCode`), `sdk` (a Rust `DashSDKErrorCode`), `keystore` (the platform's secret store) or `bridge` (the native module itself: an unknown manager id, a value that is not hex, a second manager for a network) |
+| `code` | The Rust code for `wallet` and `sdk`, as Rust numbers it, and `null` for `keystore` and `bridge`. For an error an SDK raised before calling Rust: `null` on Android, the code of the error's kind on iOS |
+| `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering, see [Error Codes](../error-handling/error-codes.md)), and `null` otherwise |
+| `consensusKind` | Its family: `basic`, `signature`, `fee`, `state`, or `unknown` (Android only). `null` when `consensusCode` is `null` |
+| `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and always for `keystore` and `bridge` |
+| `retryable` | Whether the SDK says the same call may be made again. Always `false` for `keystore` and `bridge` |
+| `message` | For people. Never branch on it |
+
+Branch on `domain` and `code`, and on `consensusCode` for a refusal by Platform. The codes
+are the SDKs' own; the package does not map them.
+
+### When a payment may still happen
+
+`delivery` is passed on with every `wallet` error Rust classified, but it is about money only
+on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformAddress`,
+`shieldFromIdentity`, `sendContactRequest`, `sendPrivateContactRequest` and
+`acceptContactRequest`. On those calls:
+
+- **`maybeSent`**: the payment may have left and may still execute. Show it as pending and
+  never send it again. How it settles depends on what was sent:
+  - A shielded operation (a tip, a shielded transfer, a shielding, or a private contact
+    request or private reply) has an entry in `shieldedActivity`. A later sync moves it from
+    pending (0) to confirmed (1), failed (2) or unknown (3), and that can take more than one
+    sync.
+  - A public `contactRequest` (from `sendContactRequest`, or from `acceptContactRequest`
+    replying publicly) has no shielded entry. The wallet holds it until a public contact
+    request sync (`syncContactRequests` or the DashPay sync) settles it with a proved read,
+    and until then refuses any other request to the same recipient, public or private, with
+    wallet code 76 (`PublicContactRequestUnconfirmed`).
+- **`notSent`**: this call sent nothing.
+
+**Wallet code 85 (`shieldedTipPending`)** is a refusal with `notSent`: this call sent
+nothing. Rust gives it while another tip from this wallet is being sent, whoever that one
+pays, or while an earlier shielded payment to the recipient may still execute. It does not
+say which, and in both cases the earlier payment may be this same tip, sent twice. Neither
+the refusal nor its going away says how an earlier attempt ended, so the rule is about the
+wallet's own earlier attempts to pay this recipient:
+
+- An attempt whose call is still running ends with that call's own result.
+- An attempt that rejected with `maybeSent` ends in `shieldedActivity`, as confirmed,
+  failed or unknown.
+- Send the tip again only when every earlier attempt is known to have failed. An attempt
+  whose entry reads unknown, or whose outcome cannot be found, is unknown, and the tip is not
+  sent again.
+- With no earlier attempt of its own, the refusal came from another tip being sent; this one
+  can be tried when that one has ended.
+
+`reviewShieldedTip`'s `unresolved` is not part of that rule: `false` does not cover a tip
+that is still being sent.
+
+```typescript
+import { isDashSdkError, sendShieldedTip } from '@dashevo/react-native-sdk';
+
+try {
+  await sendShieldedTip(manager, args);
+  markSent(attempt);
+} catch (error) {
+  if (!isDashSdkError(error)) throw error;
+  if (error.delivery === 'maybeSent') {
+    markPending(attempt); // settled by shieldedActivity after a sync; never send it again
+  } else if (error.domain === 'wallet' && error.code === 85) {
+    markWaitingForEarlierTip(attempt); // sent nothing; see the rule above
+  } else if (error.consensusCode !== null) {
+    showRefusal(error.consensusCode, error.message); // Platform refused the transition
+  } else {
+    showFailure(error.message);
+  }
+}
+```
+
+### A locked device
+
+On iOS, and on Android with the exception below, calls that store or read the mnemonic fail
+while the device is locked, and they report it in two ways:
+
+- `createWallet` rejects with a `keystore` error.
+- A call that reads the mnemonic through Rust's resolver (`bindShielded`,
+  `discoverIdentities`, `prepareShieldedIdentityAddress` and the shielded sends, among
+  others) rejects with `wallet` code 6 (`MnemonicResolverFailed`) and `retryable: false`: the
+  same error as a mnemonic that cannot be read for any other reason. Until a code of its own
+  is added ([#7198](https://github.com/dashpay/platform/issues/7198)), the error does not
+  tell the two apart.
+
+The Android exception is a device whose Keystore keeps refusing lock-bound keys after the user
+has unlocked it, a defect of some vendors' builds. Once the Kotlin SDK has seen the defect on
+a device, it stores new mnemonics there under a key with no lock requirement, so
+`createWallet` succeeds while the device is locked and those mnemonics can be read while it
+is locked. A mnemonic stored before the defect was seen stays under the lock-bound key until
+its next successful read moves it, so until then reading it while the device is locked still
+fails.
+
+So avoid these calls while the device may be locked, from a background task for example.
+On Android under `authGated`, signing also needs the user to have authenticated within the
+last 30 seconds.
+
+### Where the platforms differ
+
+The module passes the differences between the two SDKs on rather than hiding them:
+
+- For an identity the wallet does not hold, `getOwnProfile`, `contactLists` and
+  `privateContact` reject on iOS, and resolve `null` or empty lists on Android.
+  `acceptContactRequest` rejects on both, with the SDK's `wallet` error on iOS and a `bridge`
+  error on Android.
+- An argument an SDK refuses before it calls Rust is a `wallet` error on iOS and a `bridge`
+  error on Android, and the two SDKs do not refuse the same values: a sync interval of `"0"`,
+  an amount of `"0"`, and a page count or account number of 2^31 or more are refused by the
+  Kotlin SDK and passed to Rust by the Swift SDK.
+- On iOS, a call on a wallet id the manager has not loaded (with `loadWallets` or
+  `createWallet`) is a `bridge` error. Its `code` is the code of the Swift error's case,
+  which is not always the number Rust sent, and `consensusKind` is never `unknown`: the Swift
+  SDK drops a verdict of a family it does not name, and both consensus fields are `null`.
+
+## Left out of this version
+
+- **Identities, names and profiles.** No call creates an identity, registers a name or
+  publishes a profile, so the steps of [Giving Your Users a Username](receiving.md), and
+  publishing the address `prepareShieldedIdentityAddress` returns, are not available through
+  the module.
+- **Core funds.** Core funds belong to the host wallet, and the SDKs' asset-lock calls spend
+  from their own Core wallet, so the module funds nothing from Core: no shielding from an
+  asset lock, and no Core payments. The wallet pays a published Core address, or a contact's
+  reserved one, with its own Core code.
+- **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no DAPI configuration
+  at construction yet.
+- **Contacts for identities created at protocol version 16.** They need the post-quantum
+  contact flow, which the SDKs do not have yet
+  (see [Protocol version 16](contacts.md#protocol-version-16)).
+
+## More
+
+- The
+  [package README](https://github.com/dashpay/platform/blob/v5.2-dev/packages/react-native-sdk/README.md)
+  holds the native contract, the packaging and the development setup, and
+  [`src/types.ts`](https://github.com/dashpay/platform/blob/v5.2-dev/packages/react-native-sdk/src/types.ts)
+  documents every type.
+- The example app, `packages/react-native-sdk/example`, drives every call on iOS and Android.
+  As this page is written it is in review: wallets, names and profiles in
+  [#7192](https://github.com/dashpay/platform/pull/7192), shielded payments and contacts in
+  [#7195](https://github.com/dashpay/platform/pull/7195).

@@ -101,6 +101,19 @@ sealed class DashSdkError(
         get() = native?.paymentDelivery
 
     /**
+     * The Rust result code this error was mapped from, as Rust numbers it,
+     * with the Rust enum it belongs to; `null` when no native result is
+     * behind the error (Kotlin raised it, for example on a native reply it
+     * could not decode). For a host that passes the code on across a
+     * boundary of its own, such as a React Native bridge, so the code
+     * crosses without the offset the JNI bridge adds to a platform-wallet
+     * code ([PLATFORM_WALLET_CODE_OFFSET]). Within Kotlin, branch on the
+     * error's type, [delivery] and [isRetryable] instead.
+     */
+    val nativeResultCode: NativeResultCode?
+        get() = native?.let(NativeResultCode::of)
+
+    /**
      * The tracked asset lock the failed payment holds when [delivery] is
      * [PaymentDelivery.LOCK_HELD], `null` otherwise: resume it (for example
      * with `resumeFundFromAssetLockExternal`) instead of paying again. The
@@ -1283,6 +1296,31 @@ sealed class DashSdkError(
         )
 
         /**
+         * `ErrorPendingBatchStoreUnavailable` (native code 110).
+         * The wallet has no durable batch store. Submission stops before signing.
+         * On resolution the original submission may still execute.
+         */
+        class PendingBatchStoreUnavailable(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPendingBatchNotFound` (native code 111).
+         * No pending record matches the intent. The batch may already have executed.
+         */
+        class PendingBatchNotFound(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPendingBatchLookup` (native code 112).
+         * The wallet could not read the pending records for this identity.
+         */
+        class PendingBatchLookup(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPendingBatchResolution` (native code 113).
+         * Reconciliation failed. The signed batch may still execute. Do not sign again.
+         */
+        class PendingBatchResolution(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
          * Carries the platform-wallet [nativeCode] (already de-offset) and
          * the Rust-supplied message.
@@ -1665,6 +1703,10 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            110 -> PlatformWallet.PendingBatchStoreUnavailable(message, cause)
+            111 -> PlatformWallet.PendingBatchNotFound(message, cause)
+            112 -> PlatformWallet.PendingBatchLookup(message, cause)
+            113 -> PlatformWallet.PendingBatchResolution(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

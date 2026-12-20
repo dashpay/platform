@@ -2050,6 +2050,21 @@ fn verify_state_transition_proof_outcome<'r>(
     )
 }
 
+/// The block a wait's proof is of, as the readers of a state transition's proof are given it:
+/// the reader of the response's own proof, and the reader of the state before the block,
+/// which is given the block that executed the transition.
+fn proof_block_info(metadata: &ResponseMetadata) -> BlockInfo {
+    BlockInfo {
+        time_ms: metadata.time_ms,
+        height: metadata.height,
+        core_height: metadata.core_chain_locked_height,
+        // Response metadata is not part of the authenticated state ID.
+        // Current proof consumers do not require an epoch, so do not
+        // propagate an unsigned selector into the verification context.
+        epoch: Default::default(),
+    }
+}
+
 /// Verifies a wait response proof against an already-resolved producer version.
 fn verify_state_transition_proof_outcome_for_query_version<'r>(
     state_transition: &StateTransition,
@@ -2084,15 +2099,7 @@ fn verify_state_transition_proof_outcome_for_query_version<'r>(
         });
     }
 
-    let block_info = BlockInfo {
-        time_ms: mtd.time_ms,
-        height: mtd.height,
-        core_height: mtd.core_chain_locked_height,
-        // Response metadata is not part of the authenticated state ID.
-        // Current proof consumers do not require an epoch, so do not
-        // propagate an unsigned selector into the verification context.
-        epoch: Default::default(),
-    };
+    let block_info = proof_block_info(mtd);
 
     // The proof of a contract create, update, or merged multi-item batch carries
     // state that full verification parses before returning. Its preliminary root
@@ -5020,6 +5027,7 @@ mod tests {
         // Cannot deserialize random bytes into a StateTransition, so we hit
         // the ProtocolError branch before any proof work happens.
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![0xFFu8; 16], // nonsense bytes
         };
         // Response structure only needs to have a valid proof field since
@@ -7300,6 +7308,7 @@ mod tests {
     #[test]
     fn broadcast_state_transition_no_proof_when_response_empty() {
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![],
         };
         let response = platform::WaitForStateTransitionResultResponse::default();
@@ -7336,6 +7345,7 @@ mod tests {
             WaitForStateTransitionResultResponseV0,
         };
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![0xFFu8; 4],
         };
         let response = platform::WaitForStateTransitionResultResponse {

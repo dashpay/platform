@@ -1,0 +1,38 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
+      The Kotlin SDK keeps the mnemonic and identity keys encrypted under
+      Android Keystore keys that never leave the device, so its secrets store
+      must not be backed up or moved to another device. The two rule files
+      ship with the Kotlin SDK (packages/kotlin-sdk/sdk/src/main/res/xml/) and
+      exclude it: fullBackupContent up to Android 11, dataExtractionRules
+      from Android 12 on, where they also cover device-to-device transfer.
+      This test app also turns cloud backup off.
+    -->
+    <application
+      android:name=".MainApplication"
+      android:label="@string/app_name"
+      android:icon="@mipmap/ic_launcher"
+      android:roundIcon="@mipmap/ic_launcher_round"
+      android:allowBackup="false"
+      android:fullBackupContent="@xml/dash_sdk_backup_rules"
+      android:dataExtractionRules="@xml/dash_sdk_data_extraction_rules"
+      android:theme="@style/AppTheme"
+      android:usesCleartextTraffic="${usesCleartextTraffic}"
+      android:supportsRtl="true">
+      <activity
+        android:name=".MainActivity"
+        android:label="@string/app_name"
+        android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+        android:launchMode="singleTask"
+        android:windowSoftInputMode="adjustResize"
+        android:exported="true">
+        <intent-filter>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+      </activity>
+    </application>
+</manifest>

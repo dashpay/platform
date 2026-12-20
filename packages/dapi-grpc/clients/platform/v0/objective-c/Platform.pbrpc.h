@@ -174,8 +174,8 @@
 @class GetVotePollsByEndDateResponse;
 @class GetYesNoVotePollStateRequest;
 @class GetYesNoVotePollStateResponse;
-@class SubscribeToStateTransitionsRequest;
-@class SubscribeToStateTransitionsResponse;
+@class SubscribeToEventsRequest;
+@class SubscribeToEventsResponse;
 @class WaitForStateTransitionResultRequest;
 @class WaitForStateTransitionResultResponse;
 
@@ -592,15 +592,15 @@ NS_ASSUME_NONNULL_BEGIN
  */
 - (GRPCUnaryProtoCall *)getBlocksWithMessage:(GetBlocksRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
-#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+#pragma mark subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse)
 
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  */
-- (GRPCUnaryProtoCall *)subscribeToStateTransitionsWithMessage:(SubscribeToStateTransitionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+- (GRPCUnaryProtoCall *)subscribeToEventsWithMessage:(SubscribeToEventsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 @end
 
@@ -1356,27 +1356,27 @@ NS_ASSUME_NONNULL_BEGIN
 - (GRPCProtoCall *)RPCTogetBlocksWithRequest:(GetBlocksRequest *)request handler:(void(^)(GetBlocksResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
-#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+#pragma mark subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse)
 
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  *
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
-- (void)subscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
+- (void)subscribeToEventsWithRequest:(SubscribeToEventsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToEventsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
 
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  *
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
-- (GRPCProtoCall *)RPCTosubscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
+- (GRPCProtoCall *)RPCTosubscribeToEventsWithRequest:(SubscribeToEventsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToEventsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
 
 
 @end

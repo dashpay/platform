@@ -125,7 +125,7 @@ describe('verified image command boundaries', () => {
     options.core.docker.image = 'example/custom-core:old';
     options.platform.dapi.rsDapi.docker.image = base.get('platform.dapi.rsDapi.docker.image');
     const write = this.sinon.stub(process.stderr, 'write');
-    const migrate = getConfigFileMigrationsFactory(null, new Map([['base', base]]))()['5.2.0-dev.6'];
+    const migrate = getConfigFileMigrationsFactory(null, new Map([['base', base]]))()['5.2.0-dev.7'];
     migrate({ configs: { node: options } });
     assert.equal(options.core.insight.docker.image, base.get('core.insight.docker.image'));
     assert.equal(options.platform.drive.abci.docker.image, null);

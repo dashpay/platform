@@ -3,7 +3,7 @@ use dapi_grpc::platform::v0::get_documents_request::{
     DocumentFieldValue as ProtoDocumentFieldValue, WhereClause as ProtoWhereClause,
     WhereOperator as ProtoWhereOperator,
 };
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::{
+use dapi_grpc::platform::v0::subscribe_to_events_request::{
     document_filter, state_transition_filter, DocumentFilter as ProtoDocumentFilter,
     StateTransitionFilter as ProtoStateTransitionFilter, Version,
 };
