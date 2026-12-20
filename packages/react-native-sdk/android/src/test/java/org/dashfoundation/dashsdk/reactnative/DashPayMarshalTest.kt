@@ -43,7 +43,7 @@ class DashPayMarshalTest {
         }
     }
 
-    /** An `InvitationIdentityKey` with no bounds, budget or expiry, as JavaScript gives it. */
+    /** An `IdentityKey` with no bounds, budget or expiry, as JavaScript gives it. */
     private fun keyRow(keyId: Int, publicKey: String): JavaOnlyMap = JavaOnlyMap.of(
         "keyId", keyId.toDouble(),
         "keyType", 0.0,

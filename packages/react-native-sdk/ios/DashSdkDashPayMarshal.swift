@@ -67,7 +67,7 @@ enum DashSdkDashPayMarshal {
         }
     }
 
-    /// The required `InvitationIdentityKey[]` field `key` of the object
+    /// The required `IdentityKey[]` field `key` of the object
     /// argument `object`, named `name`, as the Swift SDK's `IdentityPubkey`
     /// rows: each element converted field by field, in the order given, none
     /// added, dropped or reordered.
@@ -85,7 +85,7 @@ enum DashSdkDashPayMarshal {
         }
     }
 
-    /// One `InvitationIdentityKey` object, named `path`.
+    /// One `IdentityKey` object, named `path`.
     private static func identityKey(_ value: Any?, _ path: String) throws -> ManagedPlatformWallet.IdentityPubkey {
         let key = try DashSdkArguments.object(value, path)
         let keyType = try key.number("keyType")

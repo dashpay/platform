@@ -76,7 +76,7 @@ internal object DashPayMarshal {
     // ── Registration keys ──────────────────────────────────────────────
 
     /**
-     * The required `InvitationIdentityKey[]` field [key] of the object
+     * The required `IdentityKey[]` field [key] of the object
      * argument [map], named [name], as the Kotlin SDK's [IdentityPubkey]
      * rows: each element converted field by field, in the order given, none
      * added, dropped or reordered.
@@ -93,7 +93,7 @@ internal object DashPayMarshal {
         }
     }
 
-    /** One `InvitationIdentityKey` object, named [path]. */
+    /** One `IdentityKey` object, named [path]. */
     fun identityKey(row: ReadableMap, path: String): IdentityPubkey {
         val key = Args(row, path)
         val keyType = key.count("keyType")
@@ -119,7 +119,7 @@ internal object DashPayMarshal {
         )
     }
 
-    /** An `InvitationKeyContractBounds` object, named [path]. */
+    /** A `ContractBounds` object, named [path]. */
     private fun contractBounds(bounds: Args, path: String): ContractBounds {
         val id = bounds.hex("id", ByteLength.IDENTITY_ID)
         return when (bounds.string("kind")) {
