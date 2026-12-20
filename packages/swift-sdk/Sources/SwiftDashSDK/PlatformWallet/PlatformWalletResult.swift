@@ -1796,6 +1796,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .identityFundingBelowMinimum: return .errorIdentityFundingBelowMinimum
         case .newIdentityClassicalDashPayKeys: return .errorNewIdentityClassicalDashPayKeys
         case .identityUpdateKeysAlreadyHeld: return .errorIdentityUpdateKeysAlreadyHeld
+        case .pendingOperationInProgress: return .errorPendingOperationInProgress
+        case .earlierOperationExecuted: return .errorEarlierOperationExecuted
+        case .pendingOperationStore: return .errorPendingOperationStore
+        case .pendingOperationNotAbandoned: return .errorPendingOperationNotAbandoned
         case .p2pqkhAddressStorageUnsupported: return .errorP2pqkhAddressStorageUnsupported
         case .pendingBatchStoreUnavailable: return .errorPendingBatchStoreUnavailable
         case .pendingBatchNotFound: return .errorPendingBatchNotFound

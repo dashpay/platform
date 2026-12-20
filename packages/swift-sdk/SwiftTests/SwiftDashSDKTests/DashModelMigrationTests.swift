@@ -636,13 +636,15 @@ final class DashModelMigrationTests: XCTestCase {
     }
 
     /// V7 adds one optional contact-request column, one optional asset-lock
-    /// column and the post-quantum Platform address table to the published V6.
+    /// column, the post-quantum Platform address table and the two pending
+    /// operation tables to the published V6.
     func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
         let v6 = Schema(versionedSchema: DashSchemaV6.self)
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
         XCTAssertEqual(
             Set(v7.entities.map(\.name)).symmetricDifference(v6.entities.map(\.name)),
-            ["PersistentPlatformP2pqkhAddress"])
+            ["PersistentPendingOperation", "PersistentPendingOperationGate",
+             "PersistentPlatformP2pqkhAddress"])
         let name = "PersistentDashpayContactRequest"
         let published = try XCTUnwrap(v6.entities.first { $0.name == name })
         let added = try XCTUnwrap(v7.entities.first { $0.name == name })
