@@ -462,6 +462,7 @@ manager's events from the first call of `sync.ts` that names that manager.
 in memory and leave the SDK's stored rows as they are: both SDKs leave those
 to the host, and this package never writes the SDKs' stores. The masternode
 calls of `sync.ts` are iOS only: the Kotlin SDK has none.
+
 The Platform address balances of `addresses.ts` (`platformAddresses`,
 `platformAddressBalances`, `platformAddressTotalCredits`) are what the last
 Platform address sync stored. Run `syncPlatformAddressNow`, or start
