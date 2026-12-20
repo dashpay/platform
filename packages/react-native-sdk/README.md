@@ -511,6 +511,12 @@ too. The sources that go into the package are then exported from that commit
 by git, not copied from the checkout, so they are exactly what the commit
 holds. The packed package is about 107 MB.
 
+Each Platform release publishes the package to npm under the release's
+version and npm dist-tag: `.github/workflows/release-react-native-sdk.yml`,
+called from `release.yml` once the Swift SDK release has attached the
+xcframework, runs the checks below, packs the package at the release tag and
+publishes it.
+
 For development, `npm run prepare:ios -- --local` takes the xcframework from a
 local build at `../swift-sdk/DashSDKFFI.xcframework` instead. Nothing checks a
 local build against the sources, so `prepack` never uses one.
