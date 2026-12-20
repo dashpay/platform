@@ -65,6 +65,7 @@
     "ios": {
       "modulesProvider": {
         "DashSdk": "DashSdk",
+        "DashSdkNames": "DashSdkNames",
         "DashSdkPlatform": "DashSdkPlatform",
         "DashSdkShielded": "DashSdkShielded",
         "DashSdkTokens": "DashSdkTokens",
