@@ -56,22 +56,16 @@ export type NativeWalletDrainOutpoint = {
   vout: number;
 };
 
-/** Plain shape of `DashSdkErrorInfo`, as a drain outcome carries it. */
-export type NativeErrorInfo = {
-  domain: string;
-  code: number | null;
-  consensusCode: number | null;
-  consensusKind: string | null;
-  delivery: string | null;
-  retryable: boolean;
-  message: string;
-};
-
 /** Plain shape of `WalletDrainOutcome`. */
 export type NativeWalletDrainOutcome = {
   state: string;
   outpoint: NativeWalletDrainOutpoint | null;
-  error: NativeErrorInfo | null;
+  /**
+   * A `DashSdkErrorInfo` (`types.ts`), built by the shared error code of each
+   * platform. Untyped here so that a field the shared error shape gains
+   * reaches this outcome without a change to this spec.
+   */
+  error: CodegenTypes.UnsafeObject | null;
 };
 
 /** Plain shape of `ShieldedTokenPoolBalance`. */

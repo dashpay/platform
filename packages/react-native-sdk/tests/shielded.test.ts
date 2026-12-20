@@ -8,10 +8,8 @@ import type {
   NativeWalletDrainOutcome,
   NativeWalletDrainOutpoint,
   NativeWalletDrainPreview,
-  NativeErrorInfo,
 } from '../src/NativeDashSdkShielded';
 import type {
-  DashSdkErrorInfo,
   ShieldedAssetLock,
   ShieldedEvent,
   ShieldedIdentityDebitRecoveryRecord,
@@ -36,7 +34,6 @@ describe('native shapes of DashSdkShielded', () => {
       shape<WalletDrainPreview, NativeWalletDrainPreview>(true),
       shape<WalletDrainOutcome, NativeWalletDrainOutcome>(true),
       shape<WalletDrainOutpoint, NativeWalletDrainOutpoint>(true),
-      shape<DashSdkErrorInfo, NativeErrorInfo>(true),
       shape<ShieldedTokenPoolBalance, NativeShieldedTokenPoolBalance>(true),
       shape<ShieldedTokenSpendPreview, NativeShieldedTokenSpendPreview>(true),
     ];
