@@ -5,9 +5,10 @@
  * invitation sheets do.
  *
  * The link `createInvitation` returns holds the voucher's private key: it is
- * masked until revealed. The reference apps also mark a stored invitation
- * "reclaim in flight" before a reclaim; this app leaves the SDK's stored
- * rows alone. After a claim, the reference apps offer a contact request back
+ * masked until revealed. The reference apps mark their stored invitation
+ * "reclaim in flight" and then "reclaimed"; the SDK's row stays "created",
+ * so this app keeps those marks itself (`reclaims.ts`) and shows them on the
+ * list. After a claim, the reference apps offer a contact request back
  * to the inviter: resolve the link's username on Identities > Names and send
  * it on DashPay > Contacts with the new identity as the session identity.
  */
@@ -27,7 +28,7 @@ import type {
   StoredInvitation,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
-import { Button, Section, TextField } from '../../components/fields';
+import { Button, ChoiceField, Section, TextField } from '../../components/fields';
 import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useNavigation } from '../../navigation/Navigator';
 import type { ScreenProps } from '../../navigation/types';
@@ -39,14 +40,17 @@ import {
   shortId,
   splitOutPoint,
 } from './dashpayRows';
+import { reclaimMark, trackReclaim } from './reclaims';
 import { Rows } from './Rows';
 
 /** DashPay > Create invitation. */
 export function CreateInvitationScreen() {
-  const { managerId, walletId, identityId } = useSession();
+  const { managerId, walletId } = useSession();
   const [amountDuffs, setAmountDuffs] = useState('');
   const [fundingAccount, setFundingAccount] = useState('0');
-  const [inviterIdentityId, setInviterIdentityId] = useState(identityId);
+  // Empty by default: an inviter needs its username too, and both empty make
+  // a pure funding voucher.
+  const [inviterIdentityId, setInviterIdentityId] = useState('');
   const [inviterUsername, setInviterUsername] = useState('');
   const [nowUnix, setNowUnix] = useState(nowUnixSeconds);
 
@@ -74,7 +78,7 @@ export function CreateInvitationScreen() {
       <Action
         call="createInvitation"
         secret
-        note="Uses managerId and walletId. Funds the voucher with a Core asset lock. The link is a bearer credential: share it with the invitee only, never log it. Leave the inviter empty for a pure funding voucher."
+        note="Uses managerId and walletId. Funds the voucher with a Core asset lock. The link is a bearer credential: share it with the invitee only, never log it. Leave the inviter empty for a pure funding voucher; give the inviter's identity and username together to let the invitee add them back."
         run={() =>
           createInvitation(
             managerId,
@@ -103,7 +107,7 @@ export function CreateInvitationScreen() {
         />
         <TextField
           testID="createInvitation-inviterIdentityId-input"
-          label="inviterIdentityId (empty: left out)"
+          label="inviterIdentityId (empty: left out; needs inviterUsername)"
           value={inviterIdentityId}
           onChangeText={setInviterIdentityId}
         />
@@ -133,7 +137,7 @@ export function InvitationsScreen() {
   return (
     <Action
       call="invitations"
-      note="Uses managerId and walletId. The invitations this device created, newest first. Tap one to reclaim it."
+      note="Uses managerId and walletId. The invitations this device created, newest first. Tap one to reclaim it. The SDK keeps a reclaimed row as created; this app's own marks show after it."
       run={() => invitations(managerId, walletId)}
       onSuccess={value => setRows(Array.isArray(value) ? newestFirst(value) : [])}
     >
@@ -144,7 +148,7 @@ export function InvitationsScreen() {
           key: row.outPointHex,
           title: `${row.amountDuffs} duffs, ${invitationStatus(row.status)}${
             row.reclaimInFlight ? ', reclaim in flight' : ''
-          }`,
+          }${appMarkText(reclaimMark(row.rawOutPoint))}`,
           detail: `${shortId(row.outPointHex)}\ncreated ${row.createdAtSecs}, funding index ${row.fundingIndex}`,
         }))}
         empty="No invitations created on this device."
@@ -193,13 +197,16 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
       <Action
         call="reclaimInvitationAsTopUp"
         note="Uses managerId and walletId. Credits an existing identity; resolves its new balance."
-        run={() =>
-          reclaimInvitationAsTopUp(managerId, walletId, {
-            identityId: topUpIdentityId,
-            outPointTxid,
-            outPointVout: requiredNumberArg(outPointVout),
-          })
-        }
+        run={() => {
+          const vout = requiredNumberArg(outPointVout);
+          return trackReclaim(outPointTxid, vout, () =>
+            reclaimInvitationAsTopUp(managerId, walletId, {
+              identityId: topUpIdentityId,
+              outPointTxid,
+              outPointVout: vout,
+            }),
+          );
+        }}
       >
         <TextField
           testID="reclaimInvitationAsTopUp-identityId-input"
@@ -212,13 +219,17 @@ export function InvitationDetailScreen({ params }: ScreenProps) {
       <Action
         call="reclaimInvitationAsNewIdentity"
         note="Uses managerId and walletId. Registers a new identity of the wallet at an unused slot; resolves its id."
-        run={() =>
-          reclaimInvitationAsNewIdentity(managerId, walletId, {
-            outPointTxid,
-            outPointVout: requiredNumberArg(outPointVout),
-            identityIndex: requiredNumberArg(identityIndex),
-          })
-        }
+        run={() => {
+          const vout = requiredNumberArg(outPointVout);
+          const index = requiredNumberArg(identityIndex);
+          return trackReclaim(outPointTxid, vout, () =>
+            reclaimInvitationAsNewIdentity(managerId, walletId, {
+              outPointTxid,
+              outPointVout: vout,
+              identityIndex: index,
+            }),
+          );
+        }}
       >
         <TextField
           testID="reclaimInvitationAsNewIdentity-identityIndex-input"
@@ -236,6 +247,7 @@ export function ClaimInvitationScreen() {
   const { managerId, walletId, setIdentityId } = useSession();
   const [uri, setUri] = useState('');
   const [identityIndex, setIdentityIndex] = useState('');
+  const [includeDashPayKeys, setIncludeDashPayKeys] = useState<'true' | 'false'>('true');
   const [nowUnix, setNowUnix] = useState(nowUnixSeconds);
   const [claimedId, setClaimedId] = useState('');
 
@@ -261,11 +273,12 @@ export function ClaimInvitationScreen() {
 
       <Action
         call="claimInvitation"
-        note="Uses managerId and walletId. Stores the new identity's keys, then registers it funded by the voucher; resolves its id."
+        note="Uses managerId and walletId. Stores the new identity's keys (and the classical DashPay pair where the network takes it and includeDashPayKeys is true, as the reference apps always do), then registers it funded by the voucher; resolves its id. iOS refuses true on such a network: pass false there."
         run={() =>
           claimInvitation(managerId, walletId, {
             uri,
             identityIndex: requiredNumberArg(identityIndex),
+            includeDashPayKeys: includeDashPayKeys === 'true',
             nowUnix,
           })
         }
@@ -276,6 +289,13 @@ export function ClaimInvitationScreen() {
           label="identityIndex (an unused slot of the wallet)"
           value={identityIndex}
           onChangeText={setIdentityIndex}
+        />
+        <ChoiceField
+          testID="claimInvitation-includeDashPayKeys"
+          label="includeDashPayKeys (the classical pair, before protocol version 16)"
+          options={['true', 'false'] as const}
+          value={includeDashPayKeys}
+          onChange={setIncludeDashPayKeys}
         />
         <TextField
           testID="claimInvitation-nowUnix-input"
@@ -299,4 +319,12 @@ export function ClaimInvitationScreen() {
       )}
     </>
   );
+}
+
+/** The list suffix of this app's own reclaim mark. */
+function appMarkText(mark: ReturnType<typeof reclaimMark>): string {
+  if (mark === 'inFlight') {
+    return ', reclaim in flight (this app)';
+  }
+  return mark === 'reclaimed' ? ', reclaimed (this app)' : '';
 }

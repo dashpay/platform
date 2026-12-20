@@ -7,6 +7,8 @@
  * @format
  */
 
+import { DashSdkError } from '@dashevo/react-native-sdk';
+import type { PaymentDelivery } from '@dashevo/react-native-sdk';
 import {
   allByTestId,
   inputValue,
@@ -31,12 +33,19 @@ import {
   newestFirst,
   splitOutPoint,
 } from '../src/screens/dashpay/dashpayRows';
+import {
+  clearReclaimMarks,
+  joinOutPoint,
+  reclaimMark,
+  trackReclaim,
+} from '../src/screens/dashpay/reclaims';
 
 const BOB = '22'.repeat(32);
 const CAROL = '33'.repeat(32);
 const DAVE = '44'.repeat(32);
 
 beforeEach(async () => {
+  clearReclaimMarks();
   resetNativeModule();
   await renderApp();
   await type('session-managerId-input', 'm');
@@ -192,12 +201,27 @@ test('should open a sent invitation with its outpoint split for the reclaim', as
   });
 });
 
-test('should mask the invitation link until revealed and pass the inviter only when given', async () => {
+test('should show the reclaimed mark the app keeps on a row the SDK still stores as created', async () => {
+  nativeModule.invitations.mockResolvedValue(RESULTS.invitations);
+  nativeModule.reclaimInvitationAsTopUp.mockResolvedValue('12000000000');
+  await open('dashpay-invitations');
+  await press('invitations-button');
+  expect(text('invitations-row-0-title')).toBe('120000 duffs, created');
+
+  await press('invitations-row-0');
+  await press('reclaimInvitationAsTopUp-button');
+  await press('back-button');
+  await press('invitations-button');
+
+  expect(text('invitations-row-0-title')).toBe('120000 duffs, created, reclaimed (this app)');
+});
+
+test('should leave the inviter out by default and mask the invitation link until revealed', async () => {
   nativeModule.createInvitation.mockResolvedValue('dashpay://invite?secret');
   await open('dashpay-create-invitation');
 
+  expect(inputValue('createInvitation-inviterIdentityId-input')).toBe('');
   await type('createInvitation-amountDuffs-input', '120000');
-  await type('createInvitation-inviterIdentityId-input', '');
   await type('createInvitation-nowUnix-input', '1765000000');
   await press('createInvitation-button');
 
@@ -209,7 +233,34 @@ test('should mask the invitation link until revealed and pass the inviter only w
   expect(output('createInvitation')).toStrictEqual({ call: 1, ok: true, value: 'dashpay://invite?secret' });
 });
 
-test('should claim with the typed slot and offer the new identity as the session identity', async () => {
+test('should pass the inviter with its username when both are given', async () => {
+  nativeModule.createInvitation.mockResolvedValue('dashpay://invite?secret');
+  await open('dashpay-create-invitation');
+
+  await type('createInvitation-amountDuffs-input', '120000');
+  await type('createInvitation-inviterIdentityId-input', 'i');
+  await type('createInvitation-inviterUsername-input', 'alice');
+  await type('createInvitation-nowUnix-input', '1765000000');
+  await press('createInvitation-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    createInvitation: [
+      [
+        'm',
+        'w',
+        {
+          amountDuffs: '120000',
+          fundingAccount: 0,
+          inviterIdentityId: 'i',
+          inviterUsername: 'alice',
+          nowUnix: '1765000000',
+        },
+      ],
+    ],
+  });
+});
+
+test('should claim with the typed slot and the DashPay pair, and offer the new identity as the session identity', async () => {
   nativeModule.claimInvitation.mockResolvedValue('55'.repeat(32));
   await open('dashpay-claim-invitation');
 
@@ -220,7 +271,89 @@ test('should claim with the typed slot and offer the new identity as the session
   await press('claimInvitation-use-identity-button');
 
   expect(nativeCalls()).toStrictEqual({
-    claimInvitation: [['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, nowUnix: '1765000000' }]],
+    claimInvitation: [
+      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, includeDashPayKeys: true, nowUnix: '1765000000' }],
+    ],
   });
   expect(inputValue('session-identityId-input')).toBe('55'.repeat(32));
+});
+
+test('should claim without the DashPay pair when it is turned off', async () => {
+  nativeModule.claimInvitation.mockResolvedValue('55'.repeat(32));
+  await open('dashpay-claim-invitation');
+
+  await type('invitation-uri-input', 'dashpay://invite?x');
+  await type('claimInvitation-identityIndex-input', '2');
+  await type('claimInvitation-nowUnix-input', '1765000000');
+  await press('claimInvitation-includeDashPayKeys-false');
+  await press('claimInvitation-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    claimInvitation: [
+      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, includeDashPayKeys: false, nowUnix: '1765000000' }],
+    ],
+  });
+});
+
+test('should offer accept and ignore for an incoming request and not for an outgoing one', async () => {
+  await open('dashpay-request', { contactId: BOB, direction: 'incoming' });
+  expect(allByTestId('acceptPrivateContactRequest-button').length).toBeGreaterThan(0);
+  expect(allByTestId('ignoreContactSender-button').length).toBeGreaterThan(0);
+  await press('back-button');
+
+  await open('dashpay-request', { contactId: BOB, direction: 'outgoing' });
+  expect(allByTestId('acceptPrivateContactRequest-button')).toHaveLength(0);
+  expect(allByTestId('ignoreContactSender-button')).toHaveLength(0);
+  expect(allByTestId('privatePairHeld-button').length).toBeGreaterThan(0);
+  expect(allByTestId('publicContactRequestUnconfirmed-button').length).toBeGreaterThan(0);
+});
+
+describe('reclaims', () => {
+  test('should join a reclaim outpoint back into the stored raw outpoint', () => {
+    const raw = `${'dc'.repeat(32)}01020000`;
+    const split = splitOutPoint(raw);
+
+    expect(split).not.toBeNull();
+    expect(joinOutPoint(split!.outPointTxid, split!.outPointVout)).toBe(raw);
+    expect(joinOutPoint('AB'.repeat(32), 4294967295)).toBe(`${'ab'.repeat(32)}ffffffff`);
+  });
+
+  test('should mark a reclaim in flight, then reclaimed when it resolves', async () => {
+    const raw = joinOutPoint('dc'.repeat(32), 1);
+    let finish: (value: string) => void = () => undefined;
+    const running = trackReclaim('dc'.repeat(32), 1, () => new Promise<string>(resolve => { finish = resolve; }));
+
+    expect(reclaimMark(raw)).toBe('inFlight');
+    finish('1');
+    await expect(running).resolves.toBe('1');
+    expect(reclaimMark(raw)).toBe('reclaimed');
+  });
+
+  test('should clear the mark only when nothing was sent', async () => {
+    const refusal = (delivery: PaymentDelivery | null) =>
+      new DashSdkError({
+        domain: 'wallet',
+        code: 6,
+        consensusCode: null,
+        consensusKind: null,
+        delivery,
+        retryable: false,
+        message: 'refused',
+      });
+
+    await expect(
+      trackReclaim('aa'.repeat(32), 0, () => Promise.reject(refusal('notSent'))),
+    ).rejects.toBeInstanceOf(DashSdkError);
+    expect(reclaimMark(joinOutPoint('aa'.repeat(32), 0))).toBeUndefined();
+
+    await expect(
+      trackReclaim('bb'.repeat(32), 0, () => Promise.reject(refusal('maybeSent'))),
+    ).rejects.toBeInstanceOf(DashSdkError);
+    expect(reclaimMark(joinOutPoint('bb'.repeat(32), 0))).toBe('inFlight');
+
+    await expect(
+      trackReclaim('cc'.repeat(32), 0, () => Promise.reject(new Error('not a native error'))),
+    ).rejects.toThrow('not a native error');
+    expect(reclaimMark(joinOutPoint('cc'.repeat(32), 0))).toBe('inFlight');
+  });
 });

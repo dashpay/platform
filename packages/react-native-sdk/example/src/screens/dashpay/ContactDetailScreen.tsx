@@ -145,7 +145,7 @@ export function ContactDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="sendDashPayPayment"
-        note="Uses managerId, walletId and identityId (fromIdentityId). On Core, from the wallet's funds. A rejection with delivery maybeSent may have been sent: do not send again."
+        note="Uses managerId, walletId and identityId (fromIdentityId). On Core, from the wallet's funds. A rejection with delivery maybeSent, or a null result (Android), may have been sent: do not send again; refresh the payments above."
         run={() =>
           sendDashPayPayment(
             managerId,

@@ -2,7 +2,9 @@
  * DashPay > Contact request (pushed from Contacts and requests): accept an
  * incoming request privately, ignore its sender, and the guards the
  * reference apps read before offering a send or an accept to the pair (held
- * for a private request, or a public one awaiting its outcome).
+ * for a private request, or a public one awaiting its outcome). Accept and
+ * ignore are not offered for an outgoing request, as in the reference apps:
+ * it waits for the contact, and there is no incoming request to accept.
  *
  * The accept the reference apps use, replying the way the request came, is
  * `acceptContactRequest` on DashPay > Contacts.
@@ -24,12 +26,17 @@ export function ContactRequestScreen({ params }: ScreenProps) {
   const { managerId, walletId, identityId } = useSession();
   const [contactId, setContactId] = useState(params.contactId ?? '');
   const [account, setAccount] = useState('0');
+  const outgoing = params.direction === 'outgoing';
 
   return (
     <>
       <Section
-        title={`Request (${params.direction ?? 'any direction'})`}
-        note="The other identity of the request. The session's identityId is ours."
+        title={`Request (${params.direction ?? 'direction unknown'})`}
+        note={
+          outgoing
+            ? "The other identity of the request. The session's identityId is ours. An outgoing request waits for the contact: there is nothing to accept or ignore."
+            : "The other identity of the request. The session's identityId is ours."
+        }
       >
         <TextField
           testID="request-contactId-input"
@@ -39,6 +46,57 @@ export function ContactRequestScreen({ params }: ScreenProps) {
         />
       </Section>
 
+      {outgoing ? null : (
+        <IncomingRequestActions
+          managerId={managerId}
+          walletId={walletId}
+          identityId={identityId}
+          contactId={contactId}
+          account={account}
+          setAccount={setAccount}
+        />
+      )}
+
+      <Section
+        title="Guards"
+        note="While either is true, the wallet refuses another request or acceptance to the pair: show it as pending and offer neither."
+      />
+
+      <Action
+        call="privatePairHeld"
+        note="Uses managerId, walletId and identityId (senderIdentityId); contactId is the recipient."
+        run={() => privatePairHeld(managerId, walletId, identityId, contactId)}
+      />
+
+      <Action
+        call="publicContactRequestUnconfirmed"
+        note="Uses managerId, walletId and identityId (senderIdentityId); contactId is the recipient. The DashPay sync settles it."
+        run={() =>
+          publicContactRequestUnconfirmed(managerId, walletId, identityId, contactId)
+        }
+      />
+    </>
+  );
+}
+
+/** Accept privately and ignore the sender: an incoming request's actions. */
+function IncomingRequestActions({
+  managerId,
+  walletId,
+  identityId,
+  contactId,
+  account,
+  setAccount,
+}: {
+  managerId: string;
+  walletId: string;
+  identityId: string;
+  contactId: string;
+  account: string;
+  setAccount: (value: string) => void;
+}) {
+  return (
+    <>
       <Action
         call="acceptPrivateContactRequest"
         note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account."
@@ -64,25 +122,6 @@ export function ContactRequestScreen({ params }: ScreenProps) {
         call="ignoreContactSender"
         note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Local only; undo on DashPay > Ignored senders."
         run={() => ignoreContactSender(managerId, walletId, identityId, contactId)}
-      />
-
-      <Section
-        title="Guards"
-        note="While either is true, the wallet refuses another request or acceptance to the pair: show it as pending and offer neither."
-      />
-
-      <Action
-        call="privatePairHeld"
-        note="Uses managerId, walletId and identityId (senderIdentityId); contactId is the recipient."
-        run={() => privatePairHeld(managerId, walletId, identityId, contactId)}
-      />
-
-      <Action
-        call="publicContactRequestUnconfirmed"
-        note="Uses managerId, walletId and identityId (senderIdentityId); contactId is the recipient. The DashPay sync settles it."
-        run={() =>
-          publicContactRequestUnconfirmed(managerId, walletId, identityId, contactId)
-        }
       />
     </>
   );
