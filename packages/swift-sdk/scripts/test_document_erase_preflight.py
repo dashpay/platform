@@ -81,15 +81,20 @@ extension Data {
     static func identifier(fromBase58 text: String) -> Data? { Data(text.utf8) }
     func toBase58String() -> String { String(decoding: self, as: UTF8.self) }
 }
+enum Network: UInt32, Sendable { case testnet = 1 }
 struct Identity {
     let identityIdBase58 = "signer"
     let identityId = Data(repeating: 1, count: 32)
     let networkRaw: UInt32 = 1
+    var network: Network { Network(rawValue: networkRaw)! }
     var wallet: WalletLink? = WalletLink()
 }
 struct WalletLink { let walletId = Data() }
 struct ModelContext { let container = 0 }
-struct KeychainSigner { init(modelContainer: Int) {} }
+struct KeychainSigner {
+    let network: Network
+    init(modelContainer: Int, network: Network) { self.network = network }
+}
 struct SDK {}
 @MainActor final class Wallet {
     let outcome: DocumentEraseOutcome
@@ -101,6 +106,7 @@ struct SDK {}
     }
     func eraseDocumentAndObserve(submittingIdentityId: Data, contractId: Data,
         documentType: String, documentId: Data, signer: KeychainSigner) async throws -> DocumentEraseOutcome {
+        precondition(signer.network == .testnet, "signer must use the erasing identity's network")
         calls += 1
         if let error { throw error }
         return outcome
