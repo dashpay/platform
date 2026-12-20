@@ -530,6 +530,13 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
     /// `prePersistIdentityKeysForRegistration(identityIndex:)` stores the new
     /// identity's keys in the Keychain, then `claimInvitation` registers
     /// exactly the keys it returned.
+    ///
+    /// The Swift SDK has no call that derives and stores the classical
+    /// DashPay pair (SwiftExampleApp's `IdentityRegistrationKeys` does it in
+    /// app code, with the DashPay contract id and the pair's key layout), so
+    /// `includeDashPayKeys` where the key set says the network takes the pair
+    /// is refused as unavailable on iOS, before anything is sent, rather than
+    /// registering an identity without it.
     @objc(claimInvitation:walletId:args:resolve:reject:)
     public func claimInvitation(
         _ managerId: Any?, walletId: Any?, args: Any?,
@@ -542,12 +549,18 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 manager: ids.manager, wallet: ids.wallet,
                 uri: try given.string("uri"),
                 index: try given.number("identityIndex"),
+                includeDashPayKeys: try DashSdkDashPayMarshal.bool(args, "includeDashPayKeys", "args"),
                 now: try DashSdkDashPayMarshal.unixSeconds(given, "nowUnix"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let wallet = try DashSdkCalls.wallet(entry, input.wallet)
             let keys = try await wallet.prePersistIdentityKeysForRegistration(identityIndex: input.index)
+            if input.includeDashPayKeys && keys.takesClassicalDashPayKeys {
+                throw DashSdkCalls.unavailableOnIOS(
+                    "claimInvitation with includeDashPayKeys on a network that takes the classical DashPay pair",
+                    "call that derives and stores that pair")
+            }
             let identity = try await wallet.claimInvitation(
                 uri: input.uri,
                 identityIndex: input.index,

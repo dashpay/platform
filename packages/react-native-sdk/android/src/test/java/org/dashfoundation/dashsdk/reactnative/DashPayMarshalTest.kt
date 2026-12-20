@@ -1,6 +1,13 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.JavaOnlyMap
+import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.identity.ContractBounds
+import org.dashfoundation.dashsdk.identity.IdentityPubkey
+import org.dashfoundation.dashsdk.identity.KeyPurpose
+import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.identity.RegistrationKeys
+import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
@@ -34,6 +41,57 @@ class DashPayMarshalTest {
             fail("$title: expected a BridgeException")
         } catch (error: BridgeException) {
             assertEquals(title, expected, error.message)
+        }
+    }
+
+    /** Two own keys, as Rust gives them, at key ids 0 and 1. */
+    private val ownRows = listOf(
+        IdentityPubkey(0, KeyType.ECDSA_SECP256K1, KeyPurpose.AUTHENTICATION, SecurityLevel.MASTER, ByteArray(33) { 0x02 }),
+        IdentityPubkey(1, KeyType.ECDSA_SECP256K1, KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH, ByteArray(33) { 0x03 }),
+    )
+
+    /** A pair key's public key for [keyId], recognisable in the rows. */
+    private fun pairKey(keyId: Int): ByteArray = ByteArray(33) { (0x40 + keyId).toByte() }
+
+    @Test
+    fun shouldAddTheClassicalDashPayPairAfterTheOwnKeysWhereAskedAndTaken() = runBlocking<Unit> {
+        val stored = mutableListOf<Int>()
+        val rows = DashPayMarshal.registrationRows(
+            ownRows = ownRows,
+            takesClassicalDashPayKeys = true,
+            includeDashPayKeys = true,
+        ) { keyId ->
+            stored += keyId
+            pairKey(keyId)
+        }
+
+        assertEquals(listOf(2, 3), stored)
+        assertEquals(listOf(0, 1, 2, 3), rows.map { it.keyId })
+        assertTrue(rows.take(2).zip(ownRows).all { (row, own) -> row.pubkeyBytes.contentEquals(own.pubkeyBytes) })
+        val bounds = ContractBounds.SingleContractDocumentType(
+            RegistrationKeys.DASHPAY_CONTRACT_ID,
+            RegistrationKeys.DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE,
+        )
+        for ((row, purpose) in rows.drop(2).zip(listOf(KeyPurpose.ENCRYPTION, KeyPurpose.DECRYPTION))) {
+            assertEquals(RegistrationKeys.DASHPAY_KEY_TYPE, row.keyType)
+            assertEquals(purpose, row.purpose)
+            assertEquals(SecurityLevel.MEDIUM, row.securityLevel)
+            assertEquals(bounds, row.contractBounds)
+            assertArrayEquals(pairKey(row.keyId), row.pubkeyBytes)
+        }
+    }
+
+    @Test
+    fun shouldRegisterTheOwnKeysOnlyWhenThePairIsNotAskedForOrNotTaken() = runBlocking<Unit> {
+        for ((takes, include) in listOf(true to false, false to true, false to false)) {
+            val rows = DashPayMarshal.registrationRows(
+                ownRows = ownRows,
+                takesClassicalDashPayKeys = takes,
+                includeDashPayKeys = include,
+            ) { fail("takes=$takes include=$include: no pair key may be derived"); ByteArray(0) }
+
+            assertEquals("takes=$takes include=$include", listOf(0, 1), rows.map { it.keyId })
+            assertTrue(rows.zip(ownRows).all { (row, own) -> row.pubkeyBytes.contentEquals(own.pubkeyBytes) })
         }
     }
 

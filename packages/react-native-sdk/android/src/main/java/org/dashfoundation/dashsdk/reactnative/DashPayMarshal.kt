@@ -2,6 +2,8 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
+import org.dashfoundation.dashsdk.identity.IdentityPubkey
+import org.dashfoundation.dashsdk.identity.RegistrationKeys
 import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
@@ -66,6 +68,35 @@ internal object DashPayMarshal {
             "remove" -> DashPayPaymentAddressUpdate.Remove
             else -> throw BridgeException("args.$key.action must be 'keep', 'set' or 'remove'")
         }
+    }
+
+    // ── Registration keys ──────────────────────────────────────────────
+
+    /**
+     * The registration rows of a new identity: [ownRows] (Rust's, from
+     * `NewIdentityKeySet.registrationRows()`) unchanged, then, only when the
+     * host asked for it ([includeDashPayKeys]) and Rust says the network
+     * takes it ([takesClassicalDashPayKeys]), the classical DashPay pair as
+     * the Kotlin SDK lays it out ([RegistrationKeys.buildRegistrationRows]).
+     * [storePairKey] derives and stores the pair key at the key id it is
+     * given, from [RegistrationKeys.dashPayFirstKeyId] on, one per key of
+     * [RegistrationKeys.DASHPAY_KEY_COUNT], and returns its public key; it is
+     * not called when the pair is not added.
+     */
+    suspend fun registrationRows(
+        ownRows: List<IdentityPubkey>,
+        takesClassicalDashPayKeys: Boolean,
+        includeDashPayKeys: Boolean,
+        storePairKey: suspend (keyId: Int) -> ByteArray,
+    ): List<IdentityPubkey> {
+        if (!includeDashPayKeys || !takesClassicalDashPayKeys) {
+            return RegistrationKeys.buildRegistrationRows(ownRows)
+        }
+        val firstKeyId = RegistrationKeys.dashPayFirstKeyId(ownRows)
+        val pairPublicKeys = (0 until RegistrationKeys.DASHPAY_KEY_COUNT).map { offset ->
+            storePairKey(firstKeyId + offset)
+        }
+        return RegistrationKeys.buildRegistrationRows(ownRows, pairPublicKeys)
     }
 
     // ── Results ────────────────────────────────────────────────────────

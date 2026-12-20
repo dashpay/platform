@@ -101,7 +101,12 @@ describe('DashSdkDashPay arguments', () => {
       },
     }));
 
-    const failure = api.claimInvitation(M, W, { uri: 'dashpay://invite', identityIndex: 1, nowUnix: '1' });
+    const failure = api.claimInvitation(M, W, {
+      uri: 'dashpay://invite',
+      identityIndex: 1,
+      includeDashPayKeys: true,
+      nowUnix: '1',
+    });
 
     await expect(failure).rejects.toBeInstanceOf(api.DashSdkError);
     await expect(failure).rejects.toMatchObject({ domain: 'wallet', code: 88, delivery: 'notSent' });

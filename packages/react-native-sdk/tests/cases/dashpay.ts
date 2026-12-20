@@ -235,10 +235,18 @@ export const cases: ForwardCase[] = [
   forward('invitations', [M, W], 'invitations', [M, W], [invitation]),
   forward(
     'claimInvitation',
-    [M, W, { uri: URI, identityIndex: 2, nowUnix: '1765000000' }],
+    [M, W, { uri: URI, identityIndex: 2, includeDashPayKeys: true, nowUnix: '1765000000' }],
     'claimInvitation',
-    [M, W, { uri: URI, identityIndex: 2, nowUnix: '1765000000' }],
+    [M, W, { uri: URI, identityIndex: 2, includeDashPayKeys: true, nowUnix: '1765000000' }],
     C,
+  ),
+  forward(
+    'claimInvitation',
+    [M, W, { uri: URI, identityIndex: 2, includeDashPayKeys: false, nowUnix: '1765000000' }],
+    'claimInvitation',
+    [M, W, { uri: URI, identityIndex: 2, includeDashPayKeys: false, nowUnix: '1765000000' }],
+    C,
+    'without the classical DashPay pair',
   ),
   forward(
     'reclaimInvitationAsTopUp',

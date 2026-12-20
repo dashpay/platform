@@ -5,6 +5,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
 import org.dashfoundation.dashsdk.identity.RegistrationKeySet
+import org.dashfoundation.dashsdk.identity.RegistrationKeys
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -365,16 +366,20 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         array(rows.filter { it.walletId.contentEquals(wallet) }.map(DashPayMarshal::invitation))
     }
 
-    /** [registrationKeys], then `identityRegistration.claimInvitation(walletHandle, uri, identityIndex, keys, signerHandle, nowUnix)`. */
+    /**
+     * [registrationKeys] with the host's `includeDashPayKeys`, then
+     * `identityRegistration.claimInvitation(walletHandle, uri, identityIndex, keys, signerHandle, nowUnix)`.
+     */
     override fun claimInvitation(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val claim = Args.of(args, "args")
             val uri = claim.string("uri")
             val identityIndex = claim.count("identityIndex")
+            val includeDashPayKeys = DashPayMarshal.bool(args, "includeDashPayKeys", "args")
             val now = claim.decimal("nowUnix")
             val entry = entry(managerId)
             val wallet = entry.wallet(walletIdBytes(walletId))
-            val keys = registrationKeys(entry, wallet, identityIndex)
+            val keys = registrationKeys(entry, wallet, identityIndex, includeDashPayKeys)
             Marshal.hex(
                 entry.manager.identityRegistration.claimInvitation(
                     walletHandle = wallet.handle,
@@ -407,7 +412,11 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
             )
         }
 
-    /** [registrationKeys], then `identityRegistration.reclaimInvitationAsNewIdentity(...)`. */
+    /**
+     * [registrationKeys] without the classical DashPay pair (a reclaim sends no
+     * contact request, as in both reference apps), then
+     * `identityRegistration.reclaimInvitationAsNewIdentity(...)`.
+     */
     override fun reclaimInvitationAsNewIdentity(
         managerId: String?,
         walletId: String?,
@@ -420,7 +429,7 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         val identityIndex = reclaim.count("identityIndex")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
-        val keys = registrationKeys(entry, wallet, identityIndex)
+        val keys = registrationKeys(entry, wallet, identityIndex, includeDashPayKeys = false)
         Marshal.hex(
             entry.manager.identityRegistration.reclaimInvitationAsNewIdentity(
                 walletHandle = wallet.handle,
@@ -441,12 +450,19 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
      * stored where the manager's signer reads it
      * (`WalletStorage.storePrivateKey(publicKeyHex, privateKey, walletId)`),
      * and closing the set zeroes them whatever happens. The rows are Rust's,
-     * unchanged; the classical DashPay pair is not added.
+     * unchanged.
+     *
+     * With [includeDashPayKeys], the classical DashPay pair follows where
+     * Rust says the network takes it ([DashPayMarshal.registrationRows]):
+     * each pair key is derived by `PlatformWalletManager.deriveIdentityKeyPair`
+     * as `RegistrationKeys.DASHPAY_KEY_TYPE` at the key id the Kotlin SDK
+     * gives it, stored the same way, and its private key zeroed.
      */
     private suspend fun registrationKeys(
         entry: ManagerEntry,
         wallet: ManagedPlatformWallet,
         identityIndex: Int,
+        includeDashPayKeys: Boolean,
     ): RegistrationKeySet = entry.manager.identityRegistration.newIdentityKeys(
         walletHandle = wallet.handle,
         mnemonicResolverHandle = entry.manager.mnemonicResolverHandle,
@@ -455,7 +471,25 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         for (key in keys.keys) {
             entry.walletStorage.storePrivateKey(key.publicKeyHex, key.privateKey, ownerWalletId = wallet.walletId)
         }
-        RegistrationKeySet(identityIndex, keys.registrationRows())
+        val rows = DashPayMarshal.registrationRows(
+            ownRows = keys.registrationRows(),
+            takesClassicalDashPayKeys = keys.takesClassicalDashPayKeys,
+            includeDashPayKeys = includeDashPayKeys,
+        ) { keyId ->
+            val (privateKey, publicKey) = entry.manager.deriveIdentityKeyPair(
+                walletId = wallet.walletId,
+                keyType = RegistrationKeys.DASHPAY_KEY_TYPE,
+                identityIndex = identityIndex,
+                keyIndex = keyId,
+            )
+            try {
+                entry.walletStorage.storePrivateKey(Marshal.hex(publicKey), privateKey, ownerWalletId = wallet.walletId)
+            } finally {
+                privateKey.fill(0)
+            }
+            publicKey
+        }
+        RegistrationKeySet(identityIndex, rows)
     }
 
     companion object {
