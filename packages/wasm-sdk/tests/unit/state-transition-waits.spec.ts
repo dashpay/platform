@@ -203,6 +203,54 @@ describe('Verified state transition waits', () => {
     });
   });
 
+  for (const method of ['waitForRawStateTransition', 'broadcastRawStateTransitionAndWait'] as const) {
+    const broadcasts = Number(method === 'broadcastRawStateTransitionAndWait');
+
+    it(`should verify an affected-state snapshot through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const raw = new sdk.RawStateTransition(transition.toBytes());
+        try {
+          const wait = await client[method](raw, 'AffectedState');
+          const { result, metadata } = wait;
+          try {
+            expect(result).to.be.instanceOf(sdk.VerifiedContractModerationListStatuses);
+            expect(wait.guarantee).to.equal('AffectedState');
+            expect(wait.executionProved).to.equal(false);
+            expect(metadata.height).to.equal(100n);
+            expect(counts).to.deep.equal({ broadcasts, waits: 1 });
+          } finally {
+            result.free();
+            metadata.free();
+            wait.free();
+          }
+        } finally {
+          raw.free();
+        }
+      });
+    });
+
+    it(`should require execution proof by default through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const raw = new sdk.RawStateTransition(transition.toBytes());
+        try {
+          const error = await client[method](raw).catch((e: unknown) => e);
+          if (!(error instanceof sdk.WasmSdkError)) {
+            throw new Error('Expected the raw wait to require execution evidence');
+          }
+          try {
+            expect(error.kind).to.equal(sdk.WasmSdkErrorKind.ExecutionNotProved);
+            expect(error.isRetriable).to.equal(false);
+            expect(counts).to.deep.equal({ broadcasts, waits: 1 });
+          } finally {
+            error.free();
+          }
+        } finally {
+          raw.free();
+        }
+      });
+    });
+  }
+
   for (const method of [
     'broadcastAndWait', 'waitForResponse', 'broadcastAndWaitForAffectedState', 'waitForAffectedState',
   ] as const) {
@@ -307,7 +355,7 @@ describe('Verified state transition waits', () => {
     }
   }
 
-  it('should return the same envelope from a signed single-item intent', async () => {
+  it('should expose retained bytes and the verified result from a signed single-item intent', async () => {
     await withFixture(async () => {
       const context = await sdk.WasmTrustedContext.prefetchLocalWithUrl(QUORUM_URL, false);
       const contract = sdk.DataContract.fromBytes(
@@ -340,6 +388,22 @@ describe('Verified state transition waits', () => {
         ownerId, balance: 1000000000000n, identityKey, signer, items: [{ type: 'documentCreate', document }],
       }, response);
       try {
+        const attempts = await intent.attempts();
+        const { transition } = intent;
+        try {
+          expect(attempts).to.have.lengthOf(1);
+          const [attempt] = attempts;
+          const bytes = transition.toBytes();
+          expect(attempt).to.be.instanceOf(sdk.RawStateTransition);
+          expect(attempt.transaction).to.deep.equal(bytes);
+          expect(attempt.witness).to.equal(undefined);
+          expect(attempt.id()).to.deep.equal(
+            new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes))),
+          );
+        } finally {
+          attempts.forEach((attempt) => attempt.free());
+          transition.free();
+        }
         const wait = await intent.wait();
         const { result, metadata } = wait;
         expect(wait).to.be.instanceOf(sdk.StateTransitionWaitResult);

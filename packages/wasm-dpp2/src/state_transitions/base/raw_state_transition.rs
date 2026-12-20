@@ -1,3 +1,4 @@
+use crate::impl_wasm_type_info;
 use dpp::state_transition::split_form::RawStateTransition;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -45,6 +46,8 @@ impl RawStateTransitionWasm {
         self.0.id().to_vec()
     }
 }
+
+impl_wasm_type_info!(RawStateTransitionWasm, RawStateTransition);
 
 #[cfg(test)]
 mod tests {

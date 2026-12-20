@@ -355,8 +355,7 @@ detail, message and item index are unverified hints.
 
 `RawStateTransition` holds a `transaction` and an optional `witness` as
 `Uint8Array` values. Its `id()` returns the Rust-computed SHA-256 of the
-transaction bytes. `StateTransition.toSplitForm(platformVersion, signingKeyType?)`
-serializes a transition already signed for split form.
+transaction bytes.
 
 `broadcastRawStateTransition(raw, settings?)` sends the stored bytes.
 `waitForRawStateTransition(raw, guarantee?, settings?)` and
@@ -373,11 +372,15 @@ authorized by one identity key. Persist the returned intent's `firstAttempt`
 before calling `submitWithBeforeFallbackSend(signer, persistAttempt)`.
 The callback receives the legacy pair if Rust needs to switch forms. Store
 that pair alongside the original and resolve the callback only after the
-write succeeds. If the callback rejects, the intent retains the same pair
-as `currentAttempt` and retries the callback on the next submission.
+write succeeds. A throw or rejection surfaces as a persistence error. The
+intent retains the same pair as `currentAttempt` and retries the callback
+on the next submission.
 For a batch, `await intent.attempts()` returns copies of all signed pairs
 retained by Rust. `WasmSdkError.isWitnessesForbidden` exposes the SDK's
-classification for raw sends.
+classification for raw sends. To let Rust handle a legacy retry for a
+transition with one identity signature, use `signIdentityTransition` and
+`submitWithBeforeFallbackSend`. Pass `0n` for `verifiedMaxWitnessBytes` only
+when the network's verified limit is zero.
 
 ### Giving up a DPNS name
 

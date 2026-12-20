@@ -552,6 +552,8 @@ impl WasmSdkError {
     }
 
     /// The Rust SDK classified the send as definitely refused because it carried a witness.
+    /// Use an identity intent to let Rust handle a legacy retry. Supply a zero witness
+    /// limit to `signIdentityTransition` only when the network limit was verified as zero.
     #[wasm_bindgen(getter = isWitnessesForbidden)]
     pub fn is_witnesses_forbidden(&self) -> bool {
         self.witnesses_forbidden

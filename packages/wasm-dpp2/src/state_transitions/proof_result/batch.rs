@@ -2,6 +2,7 @@
 //! Keep the typed cases stable across an SDK major version.
 
 use super::helpers::{action_status_to_string, doc_to_wasm};
+use crate::error::WasmDppError;
 use crate::platform_address::PlatformAddressWasm;
 use crate::state_transitions::batch::token_pricing_schedule::TokenPricingScheduleWasm;
 use crate::tokens::info::IdentityTokenInfoWasm;
@@ -31,7 +32,7 @@ impl From<StateTransitionProofGuarantee> for ProofGuaranteeWasm {
 }
 
 impl TryFrom<ProofGuaranteeWasm> for StateTransitionProofGuarantee {
-    type Error = crate::error::WasmDppError;
+    type Error = WasmDppError;
 
     fn try_from(value: ProofGuaranteeWasm) -> Result<Self, Self::Error> {
         match value {

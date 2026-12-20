@@ -48,6 +48,7 @@ impl IdentityTransitionIntentWasm {
 
     /// Submit and verify the outcome. Persist the callback's attempt before resolving
     /// its promise. A throw or rejection prevents Rust from sending that attempt.
+    /// The next submission retries the persistence callback for the retained attempt.
     /// Use the attempt passed to the callback while submission holds the intent.
     #[wasm_bindgen(js_name = submitWithBeforeFallbackSend)]
     pub async fn submit_with_before_fallback_send(
@@ -65,6 +66,7 @@ impl IdentityTransitionIntentWasm {
             .prepare_state_transition_context(&self.unsigned)
             .await?;
         let callback: Function = before_fallback_send.unchecked_into();
+        let mut persistence_failed = false;
         self.intent
             .submit_with_before_fallback_send(
                 self.sdk.as_ref(),
@@ -73,15 +75,23 @@ impl IdentityTransitionIntentWasm {
                 settings,
                 |attempt| {
                     let attempt = attempt.clone().into();
+                    let persistence_failed = &mut persistence_failed;
                     async move {
                         persist_fallback(callback, attempt)
                             .await
+                            .inspect_err(|_| *persistence_failed = true)
                             .map_err(fallback_persistence_error)
                     }
                 },
             )
             .await
-            .map_err(WasmSdkError::broadcast_and_wait)?
+            .map_err(|error| {
+                if persistence_failed {
+                    WasmSdkError::from(error)
+                } else {
+                    WasmSdkError::broadcast_and_wait(error)
+                }
+            })?
             .try_into()
     }
 }
@@ -132,5 +142,41 @@ impl WasmSdk {
             sdk: self.clone(),
             unsigned,
         })
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod tests {
+    use super::*;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    async fn persist_with_failing_callback(body: &str) -> String {
+        let callback = Function::new_with_args(
+            "attempt",
+            &format!(
+                "if (attempt.__type !== 'RawStateTransition' || attempt.transaction[0] !== 42 ||
+                     attempt.witness !== undefined) throw new Error('wrong attempt');
+                 {body}"
+            ),
+        );
+        let attempt = RawStateTransitionWasm::new(vec![42], None);
+        let error = persist_fallback(callback, attempt).await.unwrap_err();
+        WasmSdkError::from(fallback_persistence_error(error)).message()
+    }
+
+    #[wasm_bindgen_test]
+    async fn should_map_a_synchronous_callback_throw_to_a_persistence_error() {
+        assert_eq!(
+            persist_with_failing_callback("throw new Error('storage unavailable');").await,
+            "Failed to persist fallback attempt: storage unavailable"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    async fn should_map_a_rejected_callback_promise_to_a_persistence_error() {
+        assert_eq!(
+            persist_with_failing_callback("return Promise.reject('storage rejected');").await,
+            "Failed to persist fallback attempt: storage rejected"
+        );
     }
 }
