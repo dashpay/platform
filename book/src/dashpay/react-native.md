@@ -588,8 +588,11 @@ while the device is locked, and they report it in two ways:
 
 The Android exception is a device whose Keystore keeps refusing lock-bound keys after the user
 has unlocked it, a defect of some vendors' builds. Once the Kotlin SDK has seen the defect on
-a device, it moves that device's mnemonics to a key with no lock requirement, so there
-`createWallet` and reads of the mnemonic succeed while the device is locked.
+a device, it stores new mnemonics there under a key with no lock requirement, so
+`createWallet` succeeds while the device is locked and those mnemonics can be read while it
+is locked. A mnemonic stored before the defect was seen stays under the lock-bound key until
+its next successful read moves it, so until then reading it while the device is locked still
+fails.
 
 So avoid these calls while the device may be locked, from a background task for example.
 On Android under `authGated`, signing also needs the user to have authenticated within the
