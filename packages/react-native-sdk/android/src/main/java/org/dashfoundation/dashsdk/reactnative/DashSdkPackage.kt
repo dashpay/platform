@@ -22,6 +22,7 @@ class DashSdkPackage : BaseReactPackage() {
     private val modules = listOf(
         Module(NativeDashSdkSpec.NAME, DashSdkModule::class.java, ::DashSdkModule),
         Module(NativeDashSdkWalletSpec.NAME, DashSdkWalletModule::class.java, ::DashSdkWalletModule),
+        Module(NativeDashSdkSyncSpec.NAME, DashSdkSyncModule::class.java, ::DashSdkSyncModule),
     )
 
     override fun getModule(name: String, reactContext: ReactApplicationContext): NativeModule? =
