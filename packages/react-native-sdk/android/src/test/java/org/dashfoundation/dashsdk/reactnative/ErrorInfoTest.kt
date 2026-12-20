@@ -2,6 +2,11 @@ package org.dashfoundation.dashsdk.reactnative
 
 import java.security.GeneralSecurityException
 import java.security.InvalidKeyException
+import org.dashfoundation.dashsdk.batch.BatchError
+import org.dashfoundation.dashsdk.batch.BatchException
+import org.dashfoundation.dashsdk.batch.BatchIntent
+import org.dashfoundation.dashsdk.batch.BatchRefusal
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.security.DeviceLockState
@@ -205,12 +210,98 @@ class ErrorInfoTest {
         assertEquals(
             setOf(
                 "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable", "message",
+                "batchIntent", "batchMayStillExecute",
             ),
             map.keys,
         )
         assertFalse(map.values.any { it.toString().contains("abandon") })
         assertEquals("bridge", map["domain"])
         assertEquals(rollback.message, map["message"])
+    }
+
+    // ── Batch errors ───────────────────────────────────────────────────
+
+    private val intentId = "ab".repeat(32)
+    private val unresolved = BatchIntent(
+        intentId = intentId,
+        attempts = listOf(BatchIntent.Attempt(intentId, "split")),
+        state = BatchIntent.State.Unresolved,
+    )
+
+    /** `BatchException`'s constructor is internal to the Kotlin SDK; the module only ever receives one. */
+    private fun batchException(error: BatchError, underlying: DashSdkError): BatchException =
+        BatchException::class.java
+            .getDeclaredConstructor(BatchError::class.java, DashSdkError::class.java, String::class.java)
+            .newInstance(error, underlying, null)
+
+    /**
+     * A batch that may still execute crosses with its signed record and the
+     * SDK's verdict beside the fields of the error it wraps, so a host never
+     * signs it again.
+     */
+    @Test
+    fun shouldPassAFailedBatchOnWithItsSignedRecordAndWhetherItMayStillExecute() {
+        val underlying = wallet(6, "timeout", delivery = UNKNOWN, retryable = false)
+        val failure = batchException(BatchError.FailedAfterSigning("timeout", unresolved), underlying)
+
+        val info = ErrorInfo.of(failure)
+
+        assertEquals(
+            ErrorInfo(
+                "wallet", 6, null, null, null, false, "timeout",
+                batchIntent = BatchMarshal.intent(unresolved),
+                batchMayStillExecute = true,
+            ),
+            info,
+        )
+        assertEquals(true, info.toMap()["batchMayStillExecute"])
+        assertEquals(intentId, (info.toMap()["batchIntent"] as Map<*, *>)["intentId"])
+    }
+
+    /**
+     * Without a record the verdict still crosses: an outcome the SDK could
+     * not read, and a wrapped `maybeSent` error, may still execute.
+     */
+    @Test
+    fun shouldSayABatchWithoutARecordMayStillExecuteWhenTheSdkSaysSo() {
+        val unreadable = ErrorInfo.of(
+            batchException(BatchError.UnreadableOutcome("bad"), wallet(6, "bad", UNKNOWN, false)),
+        )
+        assertNull(unreadable.batchIntent)
+        assertEquals(true, unreadable.batchMayStillExecute)
+
+        val maybeSent = ErrorInfo.of(
+            batchException(BatchError.SdkError("lost"), wallet(6, "lost", MAYBE_SENT, false)),
+        )
+        assertEquals("maybeSent", maybeSent.delivery)
+        assertEquals(true, maybeSent.batchMayStillExecute)
+    }
+
+    /** A refusal a receipt settled cannot execute again; the record says so and the verdict is `false`. */
+    @Test
+    fun shouldSayASettledRefusalCannotExecute() {
+        val receipt = VerifiedTransactionReceipt(42uL, 40722u, 1200)
+        val settled = unresolved.copy(state = BatchIntent.State.Included(intentId, receipt))
+        val refusal = BatchRefusal(receipt, true, BatchRefusal.Hints(40722u, "state", "refused", 1u))
+        val underlying = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 6, "refused", 40722, 4, NOT_SENT, false),
+        )
+
+        val info = ErrorInfo.of(batchException(BatchError.Refused(refusal, settled), underlying))
+
+        assertEquals(false, info.batchMayStillExecute)
+        assertEquals(false, info.batchIntent?.get("mayStillExecute"))
+        assertEquals(40722, info.consensusCode)
+    }
+
+    /** Every other error says nothing about a batch. */
+    @Test
+    fun shouldLeaveTheBatchFieldsNullForAnyOtherError() {
+        val info = ErrorInfo.of(wallet(18, "spend unconfirmed", MAYBE_SENT, false))
+        assertNull(info.batchIntent)
+        assertNull(info.batchMayStillExecute)
+        assertTrue(info.toMap().containsKey("batchIntent"))
+        assertTrue(info.toMap().containsKey("batchMayStillExecute"))
     }
 
     private fun wallet(code: Int, message: String, delivery: Int, retryable: Boolean): DashSdkError =

@@ -75,6 +75,8 @@ enum DashSdkErrors {
             return info(
                 domain: "bridge", code: nil, consensus: nil, delivery: nil, retryable: false,
                 message: error.message)
+        case let error as BatchError:
+            return batchFields(error)
         default:
             return info(
                 domain: "bridge", code: nil, consensus: nil, delivery: nil, retryable: false,
@@ -113,6 +115,35 @@ enum DashSdkErrors {
         }
     }
 
+    /// A failed batch call (`BatchError`), with the signed batch the error
+    /// names (`batchIntent`) and its own `mayStillExecute`
+    /// (`batchMayStillExecute`). A failed resolution carries the wallet's
+    /// typed error, whose fields these are. Any other batch error keeps no
+    /// Rust code and no delivery class (`wallet`, both `null`); a refusal's
+    /// consensus code and family are the node's unproved hint, and a batch
+    /// signed and never sent says itself whether its items may be signed
+    /// again (`retryable`). The message is the batch error's own, which
+    /// says when the batch may still execute.
+    private static func batchFields(_ error: BatchError) -> [String: Any] {
+        var out: [String: Any]
+        switch error {
+        case .resolutionFailed(let walletError, _):
+            out = fields(of: walletError)
+        case .refused(let refusal, _):
+            out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false, message: "")
+            out["consensusCode"] = NSNumber(value: refusal.hint.consensusCode)
+            out["consensusKind"] = refusal.hint.consensusKind ?? NSNull()
+        case .signedNotSent(_, _, let isRetryable):
+            out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: isRetryable, message: "")
+        default:
+            out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false, message: "")
+        }
+        out["message"] = error.localizedDescription
+        out["batchIntent"] = DashSdkMarshal.orNull(error.intent.map(DashSdkBatchMarshal.intent))
+        out["batchMayStillExecute"] = error.mayStillExecute
+        return out
+    }
+
     private static func info(
         domain: String,
         code: NSNumber?,
@@ -131,6 +162,8 @@ enum DashSdkErrors {
             "heldAssetLock": DashSdkMarshal.orNull(heldAssetLock),
             "retryable": retryable,
             "message": message,
+            "batchIntent": NSNull(),
+            "batchMayStillExecute": NSNull(),
         ]
     }
 }

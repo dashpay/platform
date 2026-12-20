@@ -60,6 +60,8 @@ pub mod core {
 #[cfg(feature = "platform")]
 pub mod platform {
     #![allow(non_camel_case_types)]
+    mod tenderdash_error;
+    pub use tenderdash_error::{TenderdashErrorCode, COMMITTED_HEIGHT_HEADER};
     pub mod v0 {
         #[cfg(all(feature = "server", not(target_arch = "wasm32")))]
         include!(concat!(

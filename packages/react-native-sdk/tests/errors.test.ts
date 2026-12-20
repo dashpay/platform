@@ -6,7 +6,7 @@ beforeEach(() => {
 });
 
 describe('errors', () => {
-  it('should read a heldAssetLock missing from an error object as null', () => {
+  it('should read heldAssetLock and the batch fields missing from an error object as null', () => {
     const error = new api.DashSdkError({
       domain: 'wallet',
       code: 7,
@@ -14,10 +14,12 @@ describe('errors', () => {
       consensusKind: null,
       delivery: 'notSent',
       retryable: false,
-      message: 'built without heldAssetLock',
+      message: 'built without the optional fields',
     });
 
     expect(error.heldAssetLock).toBeNull();
+    expect(error.batchIntent).toBeNull();
+    expect(error.batchMayStillExecute).toBeNull();
   });
 
   it('should keep a null code and delivery as native sent them', async () => {
@@ -97,6 +99,69 @@ describe('errors', () => {
 
     expect(error).toBeInstanceOf(api.DashSdkError);
     expect(error).toMatchObject({ domain: 'bridge', code: null, retryable: false });
+  });
+
+  it('should copy the signed batch of a batch rejection and whether it may still execute', async () => {
+    const batchIntent = {
+      intentId: 'ab'.repeat(32),
+      attempts: [{ id: 'ab'.repeat(32), form: 'split' }],
+      state: { type: 'unresolved' },
+      mayStillExecute: true,
+      neverSent: false,
+      wallet: null,
+    };
+    nativeModuleOf('DashSdkTokens').executeBatch.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'The batch was signed, then the call failed: timeout',
+      userInfo: {
+        domain: 'wallet',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        batchIntent,
+        batchMayStillExecute: true,
+        message: 'The batch was signed, then the call failed: timeout',
+      },
+    });
+
+    const error = await api
+      .executeBatch('manager-1', 'aa'.repeat(32), {
+        identityId: 'bb'.repeat(32),
+        items: [
+          { kind: 'tokenBurn', contractId: 'cc'.repeat(32), tokenPosition: 0, amount: '1' },
+          { kind: 'tokenBurn', contractId: 'cc'.repeat(32), tokenPosition: 0, amount: '2' },
+        ],
+      })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({ batchIntent, batchMayStillExecute: true });
+  });
+
+  it('should keep a null batch intent and verdict as native sent them', async () => {
+    nativeModuleOf('DashSdkTokens').resolvePendingBatch.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'intentId must be 32 bytes of hex',
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        batchIntent: null,
+        batchMayStillExecute: null,
+        message: 'intentId must be 32 bytes of hex',
+      },
+    });
+
+    await expect(api.resolvePendingBatch('manager-1', 'aa'.repeat(32), 'bb'.repeat(32), 'ab')).rejects.toMatchObject({
+      domain: 'bridge',
+      batchIntent: null,
+      batchMayStillExecute: null,
+    });
   });
 
   it('should rethrow a rejection without the module error code unchanged', async () => {

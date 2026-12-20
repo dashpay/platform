@@ -22,6 +22,10 @@ export interface DashSdkErrorJson {
   /** Only when the error names a held asset lock (`delivery` `lockHeld`). */
   heldAssetLock?: unknown;
   retryable: unknown;
+  /** Only when the error carries a batch record. */
+  batchIntent?: unknown;
+  /** Only for a batch error. */
+  batchMayStillExecute?: unknown;
   message: string;
 }
 
@@ -55,6 +59,10 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
         ? {}
         : { heldAssetLock: error.heldAssetLock }),
       retryable: error.retryable,
+      ...(error.batchIntent === null ? {} : { batchIntent: error.batchIntent }),
+      ...(error.batchMayStillExecute === null
+        ? {}
+        : { batchMayStillExecute: error.batchMayStillExecute }),
       message: error.message,
     };
   }

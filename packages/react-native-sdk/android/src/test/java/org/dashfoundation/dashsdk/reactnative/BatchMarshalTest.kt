@@ -1,0 +1,429 @@
+package org.dashfoundation.dashsdk.reactnative
+
+import com.facebook.react.bridge.JavaOnlyArray
+import com.facebook.react.bridge.JavaOnlyMap
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import org.dashfoundation.dashsdk.batch.BatchIntent
+import org.dashfoundation.dashsdk.batch.BatchItem
+import org.dashfoundation.dashsdk.batch.BatchItemKind
+import org.dashfoundation.dashsdk.batch.BatchItemResult
+import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
+import org.dashfoundation.dashsdk.batch.BatchResult
+import org.dashfoundation.dashsdk.batch.EmergencyAction
+import org.dashfoundation.dashsdk.batch.EntryState
+import org.dashfoundation.dashsdk.batch.GasFeesPaidBy
+import org.dashfoundation.dashsdk.batch.GroupActionInfo
+import org.dashfoundation.dashsdk.batch.GroupActionStatus
+import org.dashfoundation.dashsdk.batch.ProofGuarantee
+import org.dashfoundation.dashsdk.batch.StateEntry
+import org.dashfoundation.dashsdk.batch.StateKey
+import org.dashfoundation.dashsdk.batch.StateValue
+import org.dashfoundation.dashsdk.batch.TokenDistribution
+import org.dashfoundation.dashsdk.batch.TokenPaymentInfo
+import org.dashfoundation.dashsdk.batch.TokenPriceTier
+import org.dashfoundation.dashsdk.batch.TokenPricing
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/** The batch calls' item readers and their conversions of the Kotlin SDK's batch results and records. */
+class BatchMarshalTest {
+
+    private val contractHex = "cc".repeat(32)
+    private val identityHex = "bb".repeat(32)
+    private val recipientHex = "cd".repeat(32)
+    private val actionHex = "ab".repeat(32)
+    private val contract = TokensBase58.encode(Marshal.bytes(contractHex, "id"))
+    private val identity = TokensBase58.encode(Marshal.bytes(identityHex, "id"))
+    private val recipient = TokensBase58.encode(Marshal.bytes(recipientHex, "id"))
+    private val action = TokensBase58.encode(Marshal.bytes(actionHex, "id"))
+
+    private fun item(vararg keysAndValues: Any?): BatchItem =
+        BatchMarshal.item(TokensArgs(JavaOnlyMap.of(*keysAndValues), "args.items[0]"))
+
+    private fun refused(expected: String, read: () -> Unit) {
+        try {
+            read()
+            fail("expected a BridgeException: $expected")
+        } catch (error: BridgeException) {
+            assertEquals(expected, error.message)
+        }
+    }
+
+    // ── Items ──────────────────────────────────────────────────────────
+
+    /** Every document item, its ids handed to the SDK as base58 and its properties as the SDK's JSON object. */
+    @Test
+    fun shouldReadEveryDocumentItemIntoTheSdksItem() {
+        val payment = JavaOnlyMap.of(
+            "tokenContractPosition", 1.0, "paymentTokenContractId", recipientHex, "maximumTokenCost", "10",
+            "gasFeesPaidBy", "preferContractOwner",
+        )
+        assertEquals(
+            BatchItem.DocumentCreate(
+                contractId = contract,
+                documentType = "note",
+                properties = Json.parseToJsonElement("""{"message":"hi"}""").jsonObject,
+                entropy = "ef".repeat(32),
+                contestFund = 1000uL,
+                payment = TokenPaymentInfo(1u, recipient, null, 10uL, GasFeesPaidBy.PreferContractOwner),
+            ),
+            item(
+                "kind", "documentCreate", "contractId", contractHex, "documentType", "note",
+                "properties", """{"message":"hi"}""", "entropy", "EF".repeat(32), "contestFund", "1000",
+                "payment", payment,
+            ),
+        )
+        assertEquals(
+            BatchItem.DocumentReplace(contract, "note", action, JsonObject(emptyMap()), null),
+            item(
+                "kind", "documentReplace", "contractId", contractHex, "documentType", "note",
+                "documentId", actionHex, "properties", "{}",
+            ),
+        )
+        assertEquals(
+            BatchItem.DocumentDelete(contract, "note", action, TokenPaymentInfo(0u)),
+            item(
+                "kind", "documentDelete", "contractId", contractHex, "documentType", "note",
+                "documentId", actionHex, "payment", JavaOnlyMap.of("tokenContractPosition", 0.0),
+            ),
+        )
+        assertEquals(
+            BatchItem.DocumentTransfer(contract, "note", action, recipient),
+            item(
+                "kind", "documentTransfer", "contractId", contractHex, "documentType", "note",
+                "documentId", actionHex, "recipientId", recipientHex,
+            ),
+        )
+        assertEquals(
+            BatchItem.DocumentUpdatePrice(contract, "note", action, 5uL),
+            item(
+                "kind", "documentUpdatePrice", "contractId", contractHex, "documentType", "note",
+                "documentId", actionHex, "price", "5",
+            ),
+        )
+        assertEquals(
+            BatchItem.DocumentPurchase(contract, "note", action, ULong.MAX_VALUE),
+            item(
+                "kind", "documentPurchase", "contractId", contractHex, "documentType", "note",
+                "documentId", actionHex, "price", "18446744073709551615",
+            ),
+        )
+    }
+
+    /** Every token item, with its group action and pricing as the SDK takes them. */
+    @Test
+    fun shouldReadEveryTokenItemIntoTheSdksItem() {
+        val propose = JavaOnlyMap.of("kind", "propose", "position", 2.0)
+        val confirm = JavaOnlyMap.of("kind", "confirm", "position", 2.0, "actionId", actionHex)
+        assertEquals(
+            BatchItem.TokenMint(contract, 0u, 7uL, recipient, "note", GroupActionInfo(2u, true)),
+            item(
+                "kind", "tokenMint", "contractId", contractHex, "tokenPosition", 0.0, "amount", "7",
+                "recipientId", recipientHex, "publicNote", "note", "group", propose,
+            ),
+        )
+        assertEquals(
+            BatchItem.TokenBurn(contract, 1u, 7uL, null, GroupActionInfo(2u, false, action)),
+            item("kind", "tokenBurn", "contractId", contractHex, "tokenPosition", 1.0, "amount", "7", "group", confirm),
+        )
+        assertEquals(
+            BatchItem.TokenTransfer(contract, 0u, 7uL, recipient),
+            item(
+                "kind", "tokenTransfer", "contractId", contractHex, "tokenPosition", 0.0, "amount", "7",
+                "recipientId", recipientHex,
+            ),
+        )
+        for ((kind, expected) in listOf(
+            "tokenFreeze" to BatchItem.TokenFreeze(contract, 0u, identity),
+            "tokenUnfreeze" to BatchItem.TokenUnfreeze(contract, 0u, identity),
+            "tokenDestroyFrozenFunds" to BatchItem.TokenDestroyFrozenFunds(contract, 0u, identity),
+        )) {
+            assertEquals(
+                kind,
+                expected,
+                item("kind", kind, "contractId", contractHex, "tokenPosition", 0.0, "frozenIdentityId", identityHex),
+            )
+        }
+        assertEquals(
+            BatchItem.TokenClaim(contract, 0u, TokenDistribution.OncePerIdentity),
+            item("kind", "tokenClaim", "contractId", contractHex, "tokenPosition", 0.0, "distribution", "oncePerIdentity"),
+        )
+        assertEquals(
+            BatchItem.TokenEmergencyAction(contract, 0u, EmergencyAction.Resume),
+            item("kind", "tokenEmergencyAction", "contractId", contractHex, "tokenPosition", 0.0, "action", "resume"),
+        )
+        val tiers = JavaOnlyMap.of(
+            "kind", "setPrices",
+            "tiers", JavaOnlyArray.of(JavaOnlyMap.of("minimumAmount", "1", "pricePerToken", "100")),
+        )
+        assertEquals(
+            BatchItem.TokenSetPrice(contract, 0u, TokenPricing.SetPrices(listOf(TokenPriceTier(1uL, 100uL)))),
+            item("kind", "tokenSetPrice", "contractId", contractHex, "tokenPosition", 0.0, "pricing", tiers),
+        )
+        assertEquals(
+            BatchItem.TokenSetPrice(contract, 0u, TokenPricing.SinglePrice(9uL)),
+            item(
+                "kind", "tokenSetPrice", "contractId", contractHex, "tokenPosition", 0.0,
+                "pricing", JavaOnlyMap.of("kind", "singlePrice", "price", "9"),
+            ),
+        )
+        assertEquals(
+            BatchItem.TokenSetPrice(contract, 0u, null),
+            item("kind", "tokenSetPrice", "contractId", contractHex, "tokenPosition", 0.0, "pricing", null),
+        )
+        assertEquals(
+            BatchItem.TokenDirectPurchase(contract, 0u, 10uL, 900uL),
+            item(
+                "kind", "tokenDirectPurchase", "contractId", contractHex, "tokenPosition", 0.0, "amount", "10",
+                "totalAgreedPrice", "900",
+            ),
+        )
+    }
+
+    /** Properties go to Rust as typed: a 64-bit integer keeps every digit on its way through the SDK's JSON. */
+    @Test
+    fun shouldKeepEveryDigitOfALargeIntegerInTheProperties() {
+        val create = item(
+            "kind", "documentCreate", "contractId", contractHex, "documentType", "note",
+            "properties", """{"count":18446744073709551615}""",
+        ) as BatchItem.DocumentCreate
+        assertEquals("""{"count":18446744073709551615}""", create.properties.toString())
+    }
+
+    @Test
+    fun shouldRefuseWhatDoesNotConvertNamingTheFieldButNotTheValue() {
+        refused("args.items[0].kind must be one of ${BatchMarshal.ITEM_KINDS.joinToString(", ") { "\"$it\"" }}") {
+            item("kind", "documentErase")
+        }
+        for (text in listOf("[]", "1", "{", "")) {
+            refused("args.items[0].properties must be the text of one JSON object") {
+                item(
+                    "kind", "documentReplace", "contractId", contractHex, "documentType", "note",
+                    "documentId", actionHex, "properties", text,
+                )
+            }
+        }
+        refused("args.items[0].pricing is missing (null for none)") {
+            item("kind", "tokenSetPrice", "contractId", contractHex, "tokenPosition", 0.0)
+        }
+        refused("args.items[0].group.kind must be \"propose\" or \"confirm\"") {
+            item(
+                "kind", "tokenBurn", "contractId", contractHex, "tokenPosition", 0.0, "amount", "1",
+                "group", JavaOnlyMap.of("kind", "signExisting"),
+            )
+        }
+        refused("args.items[0].action must be \"pause\" or \"resume\"") {
+            item("kind", "tokenEmergencyAction", "contractId", contractHex, "tokenPosition", 0.0, "action", "stop")
+        }
+        refused("args.items[0].contractId must be 32 bytes, got 1") {
+            item("kind", "tokenTransfer", "contractId", "ab", "tokenPosition", 0.0, "amount", "1", "recipientId", recipientHex)
+        }
+        refused("args.items must be an array") {
+            BatchMarshal.items(TokensArgs(JavaOnlyMap.of("items", "x"), "args"))
+        }
+    }
+
+    @Test
+    fun shouldReadTheItemsInTheOrderGiven() {
+        val items = BatchMarshal.items(
+            TokensArgs(
+                JavaOnlyMap.of(
+                    "items",
+                    JavaOnlyArray.of(
+                        JavaOnlyMap.of("kind", "tokenBurn", "contractId", contractHex, "tokenPosition", 0.0, "amount", "2"),
+                        JavaOnlyMap.of("kind", "tokenBurn", "contractId", contractHex, "tokenPosition", 0.0, "amount", "1"),
+                    ),
+                ),
+                "args",
+            ),
+        )
+        assertEquals(listOf(2uL, 1uL), items.map { (it as BatchItem.TokenBurn).amount })
+    }
+
+    // ── Records and results ────────────────────────────────────────────
+
+    private val unresolved = BatchIntent(
+        intentId = actionHex,
+        attempts = listOf(BatchIntent.Attempt(actionHex, "split")),
+        state = BatchIntent.State.Unresolved,
+        identityId = identity,
+        nonces = listOf(BatchIntent.NonceRange(contract, 7uL, ULong.MAX_VALUE)),
+        heldNonces = listOf(BatchIntent.NonceRange(contract, 7uL, 8uL)),
+        consumedNonces = listOf(BatchIntent.ConsumedNonce(contract, 6uL)),
+        notesSpentElsewhere = listOf("0f".repeat(32)),
+        firstContract = contract,
+    )
+
+    /** A record crosses with its ids as hex, its nonces as decimals, and the SDK's own `mayStillExecute`. */
+    @Test
+    fun shouldPassARecordOnWithIdsAsHexAndTheSdksVerdict() {
+        assertEquals(
+            mapOf(
+                "intentId" to actionHex,
+                "attempts" to listOf(mapOf("id" to actionHex, "form" to "split")),
+                "state" to mapOf("type" to "unresolved"),
+                "mayStillExecute" to true,
+                "neverSent" to null,
+                "wallet" to mapOf(
+                    "identityId" to identityHex,
+                    "firstContract" to contractHex,
+                    "nonces" to listOf(mapOf("contractId" to contractHex, "first" to "7", "last" to "18446744073709551615")),
+                    "heldNonces" to listOf(mapOf("contractId" to contractHex, "first" to "7", "last" to "8")),
+                    "consumedNonces" to listOf(mapOf("contractId" to contractHex, "nonce" to "6")),
+                    "notesSpentElsewhere" to listOf("0f".repeat(32)),
+                ),
+            ),
+            BatchMarshal.intent(unresolved),
+        )
+        val included = BatchMarshal.intent(
+            unresolved.copy(
+                state = BatchIntent.State.Included(actionHex, VerifiedTransactionReceipt(ULong.MAX_VALUE, 0u, -1)),
+            ),
+        )
+        assertEquals(false, included["mayStillExecute"])
+        assertEquals(
+            mapOf(
+                "type" to "included",
+                "attemptId" to actionHex,
+                "receipt" to mapOf("blockHeight" to "18446744073709551615", "code" to 0.0, "gasUsed" to "-1"),
+            ),
+            included["state"],
+        )
+    }
+
+    /** A state the SDK does not model still may execute, and crosses whole as JSON text. */
+    @Test
+    fun shouldPassAStateTheSdkDoesNotModelOnAsJsonText() {
+        val payload = Json.parseToJsonElement("""{"type":"later","tag":9,"height":18446744073709551615}""").jsonObject
+        val record = BatchMarshal.intent(BatchIntent(actionHex, emptyList(), BatchIntent.State.Other(9, payload)))
+        assertEquals(true, record["mayStillExecute"])
+        assertNull(record["wallet"])
+        assertEquals(mapOf("type" to "other", "tag" to 9, "json" to payload.toString()), record["state"])
+        assertTrue((record["state"] as Map<*, *>)["json"].toString().contains("18446744073709551615"))
+    }
+
+    @Test
+    fun shouldPassAResultOnInItsTwoParts() {
+        val document = Json.parseToJsonElement("""{"message":"hi"}""").jsonObject
+        val other = Json.parseToJsonElement("""{"type":"other","tag":255,"wire_tag":40}""").jsonObject
+        val result = BatchResult(
+            items = listOf(
+                BatchItemResult(
+                    0u,
+                    BatchItemKind.DocumentCreate,
+                    listOf(
+                        StateEntry(
+                            StateKey.Document(contract, "note", action, false),
+                            EntryState.Value(StateValue.Document(document)),
+                        ),
+                        StateEntry(
+                            StateKey.GroupActionSigner(contract, 2u, action, GroupActionStatus.Closed, identity),
+                            EntryState.Value(StateValue.GroupSignerPower(5u, null)),
+                        ),
+                    ),
+                ),
+                BatchItemResult(1u, BatchItemKind.Other(255, other), listOf(StateEntry(StateKey.Other(255, other), EntryState.Absent))),
+            ),
+            batchEntries = listOf(
+                StateEntry(
+                    StateKey.IdentityCreditBalance(identity),
+                    EntryState.Value(StateValue.Credits(ULong.MAX_VALUE)),
+                ),
+                StateEntry(
+                    StateKey.TokenDirectPurchasePrice(contract),
+                    EntryState.Value(StateValue.TokenPricingSchedule(TokenPricing.SetPrices(listOf(TokenPriceTier(1uL, 2uL))))),
+                ),
+            ),
+            guarantee = ProofGuarantee.AffectedState,
+            ownerBalance = null,
+            metadata = BatchResponseMetadata(42uL, 7u, 3u, 1766000000000uL, 16u, "local"),
+            receipt = null,
+            intent = unresolved,
+        )
+
+        val map = BatchMarshal.result(result)
+
+        val items = map["items"] as List<*>
+        assertEquals(
+            mapOf(
+                "itemIndex" to 0.0,
+                "kind" to mapOf("type" to "documentCreate"),
+                "entries" to listOf(
+                    mapOf(
+                        "key" to mapOf(
+                            "type" to "document", "contractId" to contractHex, "documentType" to "note",
+                            "documentId" to actionHex, "contested" to false,
+                        ),
+                        "state" to mapOf(
+                            "type" to "value",
+                            "value" to mapOf("type" to "document", "json" to """{"message":"hi"}"""),
+                        ),
+                    ),
+                    mapOf(
+                        "key" to mapOf(
+                            "type" to "groupActionSigner", "contractId" to contractHex, "groupPosition" to 2,
+                            "actionId" to actionHex, "status" to mapOf("type" to "closed"), "signerId" to identityHex,
+                        ),
+                        "state" to mapOf(
+                            "type" to "value",
+                            "value" to mapOf("type" to "groupSignerPower", "memberPower" to 5.0, "totalPower" to null),
+                        ),
+                    ),
+                ),
+            ),
+            items[0],
+        )
+        val otherJson = mapOf("type" to "other", "tag" to 255, "json" to other.toString())
+        assertEquals(
+            mapOf(
+                "itemIndex" to 1.0,
+                "kind" to otherJson,
+                "entries" to listOf(mapOf("key" to otherJson, "state" to mapOf("type" to "absent"))),
+            ),
+            items[1],
+        )
+        assertEquals(
+            listOf(
+                mapOf(
+                    "key" to mapOf("type" to "identityCreditBalance", "identityId" to identityHex),
+                    "state" to mapOf(
+                        "type" to "value",
+                        "value" to mapOf("type" to "credits", "credits" to "18446744073709551615"),
+                    ),
+                ),
+                mapOf(
+                    "key" to mapOf("type" to "tokenDirectPurchasePrice", "tokenId" to contractHex),
+                    "state" to mapOf(
+                        "type" to "value",
+                        "value" to mapOf(
+                            "type" to "tokenPricingSchedule",
+                            "pricing" to mapOf(
+                                "type" to "setPrices",
+                                "tiers" to listOf(mapOf("minimumAmount" to "1", "pricePerToken" to "2")),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            map["batchEntries"],
+        )
+        assertEquals(mapOf("type" to "affectedState"), map["guarantee"])
+        assertNull(map["ownerBalance"])
+        assertTrue(map.containsKey("receipt"))
+        assertNull(map["receipt"])
+        assertEquals(
+            mapOf(
+                "height" to "42", "coreChainLockedHeight" to 7.0, "epoch" to 3.0, "timeMs" to "1766000000000",
+                "protocolVersion" to 16.0, "chainId" to "local",
+            ),
+            map["metadata"],
+        )
+        assertEquals(BatchMarshal.intent(unresolved), map["intent"])
+    }
+}
