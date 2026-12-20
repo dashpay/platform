@@ -32,6 +32,7 @@ import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.PlatformInfoNative
+import org.dashfoundation.dashsdk.ffi.QueriesNative
 import org.dashfoundation.dashsdk.ffi.SdkNative
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
 import org.dashfoundation.dashsdk.ffi.SignerNative
@@ -328,6 +329,15 @@ class FfiSmokeTest {
         assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.identitiesTokenBalances(0L, "a", "b") }
         assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.identityTokenInfos(0L, "a", null) }
         assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.identitiesTokenInfos(0L, "a", "b") }
+        assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.groupInfos(0L, "a", false, 0, true, 0) }
+        val badPosition = assertThrows(DashSDKException::class.java) {
+            TokenGroupQueriesNative.groupInfos(0L, "a", true, 65_536, true, 0)
+        }
+        assertEquals(1, badPosition.code)
+        val badLimit = assertThrows(DashSDKException::class.java) {
+            QueriesNative.groupGetActions(0L, "a", 0, 0, null, true, 65_536)
+        }
+        assertEquals(1, badLimit.code)
     }
 
     /** The identity token sync exports bind and refuse a short id or a ragged token list (code 1). */

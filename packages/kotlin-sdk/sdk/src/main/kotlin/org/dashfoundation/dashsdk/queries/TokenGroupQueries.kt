@@ -4,11 +4,11 @@ import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.TokenGroupQueriesNative
 import org.dashfoundation.dashsdk.wallet.op
 
-// Token read queries the Swift SDK has (`FFI/PlatformQueryExtensions.swift`)
-// beside the ones in `PlatformQueries.kt`. Each calls the `rs-sdk-ffi`
-// function the Swift SDK calls and returns its JSON text unchanged (ids
-// base58, as the other `TokenQueries` calls), or `null` where the FFI
-// returned no data. Ids are base58 text, and a list crosses as the
+// Token and group read queries the Swift SDK has
+// (`FFI/PlatformQueryExtensions.swift`) beside the ones in
+// `PlatformQueries.kt`. Each calls the `rs-sdk-ffi` function the Swift SDK
+// calls and returns its JSON text unchanged (ids base58, as the other
+// `TokenQueries` calls), or `null` where the FFI returned no data. Ids are base58 text, and a list crosses as the
 // comma-separated text the FFI reads; what the FFI refuses (an empty list,
 // a malformed id) is thrown as its error.
 
@@ -53,3 +53,31 @@ suspend fun TokenQueries.identitiesTokenInfos(identityIds: List<String>, tokenId
             TokenGroupQueriesNative.identitiesTokenInfos(sdk.handle, identityIds.joinToString(","), tokenId)
         }
     }
+
+/**
+ * The groups of the data contract [contractId] (base58), read with a proof,
+ * one page at a time, as the JSON array
+ * `[{"group_contract_position": <u16>, "required_power": <u32>, "members": [{"id": "<base58>", "power": <u32>}, ...]}, ...]`
+ * in ascending position; `[]` when the page holds no group, as Swift answers.
+ *
+ * [startAtGroupContractPosition] `null` starts at the contract's first
+ * group; [startGroupContractPositionIncluded] says whether the group at the
+ * start position belongs to the page (`false` reads the page after it).
+ * [limit] 0 is Platform's default. A position or limit outside `0..65535`
+ * throws. Port of Swift
+ * `SDK.getGroupInfos(contractId:startAtGroupContractPosition:startGroupContractPositionIncluded:count:)`,
+ * over `dash_sdk_group_get_infos`.
+ */
+suspend fun Groups.infos(
+    contractId: String,
+    startAtGroupContractPosition: Int? = null,
+    startGroupContractPositionIncluded: Boolean = true,
+    limit: Int = 0,
+): String = sdk.queryGate.op {
+    mapNativeErrors {
+        TokenGroupQueriesNative.groupInfos(
+            sdk.handle, contractId, startAtGroupContractPosition != null,
+            startAtGroupContractPosition ?: 0, startGroupContractPositionIncluded, limit,
+        )
+    } ?: "[]"
+}

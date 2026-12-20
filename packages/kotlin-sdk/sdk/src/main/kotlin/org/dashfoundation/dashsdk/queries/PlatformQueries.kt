@@ -605,7 +605,8 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
 }
 
 /** Group (multi-party control) read queries — mirrors the iOS catalog. */
-class Groups internal constructor(private val sdk: Sdk) {
+// `sdk` is internal for the calls kept in `TokenGroupQueries.kt`.
+class Groups internal constructor(internal val sdk: Sdk) {
 
     /** Group info (required power + members) at a position, as JSON, or null. */
     suspend fun info(contractId: String, groupContractPosition: Int): String? =
@@ -637,7 +638,10 @@ class Groups internal constructor(private val sdk: Sdk) {
 
     /**
      * Group actions at a position filtered by [status] (u8 enum discriminant).
-     * [startAtActionId] may be null. Returns JSON, or null.
+     * [startAtActionId] may be null; [startAtActionIdIncluded] says whether
+     * that action belongs to the page (`false` reads the page after it), as
+     * Swift's `startActionIdIncluded` does. A position, status or limit that
+     * does not fit the FFI's width throws. Returns JSON, or null.
      */
     suspend fun actions(
         contractId: String,
@@ -645,10 +649,12 @@ class Groups internal constructor(private val sdk: Sdk) {
         status: Int,
         startAtActionId: String? = null,
         limit: Int = 0,
+        startAtActionIdIncluded: Boolean = true,
     ): String? = sdk.queryGate.op {
         mapNativeErrors {
             QueriesNative.groupGetActions(
-                sdk.handle, contractId, groupContractPosition, status, startAtActionId, limit,
+                sdk.handle, contractId, groupContractPosition, status, startAtActionId,
+                startAtActionIdIncluded, limit,
             )
         }
     }
@@ -862,12 +868,14 @@ class TokenQueries internal constructor(internal val sdk: Sdk) {
         }
 
     /**
-     * Pre-programmed distributions for a token, paginated. [startRecipient]
-     * (base58) may be null. Returns JSON, or null.
+     * Pre-programmed distributions for a token, paginated. [startTimeMs] is
+     * Unix milliseconds over the full `u64` range, as Swift's `UInt64`
+     * (0 is no start point). [startRecipient] (base58) may be null. Returns
+     * JSON, or null.
      */
     suspend fun preProgrammedDistributions(
         tokenId: String,
-        startTimeMs: Long = 0,
+        startTimeMs: ULong = 0u,
         startRecipient: String? = null,
         startRecipientIncluded: Boolean = true,
         limit: Int = 0,
@@ -876,7 +884,7 @@ class TokenQueries internal constructor(internal val sdk: Sdk) {
             QueriesNative.tokenGetPreProgrammedDistributions(
                 sdk.handle,
                 tokenId,
-                startTimeMs,
+                startTimeMs.toLong(),
                 startRecipient,
                 startRecipientIncluded,
                 limit,
@@ -944,8 +952,7 @@ class Contracts internal constructor(private val sdk: Sdk) {
      * to its contract JSON (the shape [fetchJson] returns), or to null when
      * Platform proved it absent. The request fails as a whole: one error
      * throws for every id. Kotlin counterpart of Swift's
-     * `SDK.dataContractGetMultiple(ids:)`, which fetches the ids one by one
-     * and leaves out the ones that fail.
+     * `SDK.dataContractGetMultiple(ids:)`, over the same C function.
      */
     suspend fun fetchMany(contractIds: List<String>): Map<String, String?> = sdk.queryGate.op {
         val json = mapNativeErrors {

@@ -22,4 +22,18 @@ internal object TokenGroupQueriesNative {
 
     /** `dash_sdk_identities_fetch_token_infos`. */
     external fun identitiesTokenInfos(sdk: Long, identityIds: String, tokenId: String): String?
+
+    /**
+     * `dash_sdk_group_get_infos`. The start position and its flag are read
+     * only when [hasStartPosition]; [limit] 0 is Platform's default.
+     */
+    @Suppress("LongParameterList")
+    external fun groupInfos(
+        sdk: Long,
+        contractId: String,
+        hasStartPosition: Boolean,
+        startGroupContractPosition: Int,
+        startGroupContractPositionIncluded: Boolean,
+        limit: Int,
+    ): String?
 }

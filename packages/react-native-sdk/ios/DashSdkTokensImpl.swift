@@ -783,6 +783,10 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
+    /// `SDK.getIdentityTokenInfos(identityId:tokenIds:limit:offset:)`, its
+    /// JSON text unchanged. Platform's query takes no page, so the Swift SDK
+    /// refuses `args.limit` or `args.offset` given (`SDKError.invalidParameter`),
+    /// as Android refuses them.
     @objc(getIdentityTokenInfos:args:resolve:reject:)
     public func getIdentityTokenInfos(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject

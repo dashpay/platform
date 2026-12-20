@@ -7,20 +7,29 @@ import DashSDKFFI
 /// and lock-free balance reads.
 ///
 /// `@unchecked Sendable`: the only instance state is an immutable
-/// `Handle` (UInt64) and an immutable 32-byte `walletId`. All mutable
-/// state lives behind the Rust-side `Arc<RwLock<WalletManager<...>>>`,
-/// which is already thread-safe. Making the class Sendable lets call
-/// sites `await` async FFI methods from `@MainActor` contexts without
-/// having to juggle `Task.detached { ... }` wrappers.
+/// `Handle` (UInt64), an immutable 32-byte `walletId` and a weak
+/// `manager` reference written once at `init` (weak loads are atomic).
+/// All mutable state lives behind the Rust-side
+/// `Arc<RwLock<WalletManager<...>>>`, which is already thread-safe. Making
+/// the class Sendable lets call sites `await` async FFI methods from
+/// `@MainActor` contexts without having to juggle `Task.detached { ... }`
+/// wrappers.
 public final class ManagedPlatformWallet: @unchecked Sendable {
     let handle: Handle
 
     /// The 32-byte wallet identifier.
     public let walletId: Data
 
-    init(handle: Handle, walletId: Data) {
+    /// The manager that made this wallet, `nil` for one made outside a
+    /// manager. Weak, so a wallet does not keep its manager alive. Handed to
+    /// `platformAddressWallet()`, whose async calls hold this manager's
+    /// native-operation admission so its `shutdown()` waits for them.
+    weak var manager: PlatformWalletManager?
+
+    init(handle: Handle, walletId: Data, manager: PlatformWalletManager? = nil) {
         self.handle = handle
         self.walletId = walletId
+        self.manager = manager
     }
 
     deinit {
@@ -169,7 +178,9 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// Get the platform address wallet for BLAST sync, transfers, and withdrawals.
     ///
     /// Each call returns a new handle (cheap clone — all Arc internals).
-    /// The caller is responsible for the returned object's lifetime.
+    /// The caller is responsible for the returned object's lifetime. The
+    /// address wallet's async calls are counted against this wallet's
+    /// manager's `shutdown()` (see `ManagedPlatformAddressWallet`).
     public func platformAddressWallet() throws -> ManagedPlatformAddressWallet {
         var platformHandle: Handle = NULL_HANDLE
 
@@ -177,7 +188,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
         try result.check()
 
-        return ManagedPlatformAddressWallet(handle: platformHandle)
+        return ManagedPlatformAddressWallet(handle: platformHandle, manager: manager)
     }
 
     /// Get the core wallet for UTXO management, addresses, and transactions.
