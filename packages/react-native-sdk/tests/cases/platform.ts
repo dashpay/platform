@@ -46,12 +46,15 @@ const statusByHash = {
   nodeHeight: null,
 };
 
-const epochs = [{ index: 1, first_block_time: 1_700_000_000_000, protocol_version: 11 }];
+// JSON text as the SDKs give it, with a 64-bit number past 2^53 that a
+// parsed value could not hold: the text must reach the caller unchanged.
+const epochs = '[{"first_block_height":18446744073709551615,"index":1,"protocol_version":11}]';
+const currentEpoch = '{"first_block_height":18446744073709551615,"index":1,"protocol_version":11}';
 
 /** The calls of `platform.ts`, over the native module `DashSdkPlatform`. */
 export const cases: ForwardCase[] = [
   // Protocol and version
-  forward('getProtocolVersionUpgradeState', [M], 'getProtocolVersionUpgradeState', [M], { upgrades: [] }),
+  forward('getProtocolVersionUpgradeState', [M], 'getProtocolVersionUpgradeState', [M], '{"upgrades":[]}'),
   forward(
     'getProtocolVersionUpgradeState',
     [M],
@@ -65,14 +68,14 @@ export const cases: ForwardCase[] = [
     [M, proTxHash, 5],
     'getProtocolVersionUpgradeVoteStatus',
     [M, proTxHash, 5],
-    [{ pro_tx_hash: proTxHash, version: 11 }],
+    `[{"pro_tx_hash":"${proTxHash}","version":11}]`,
   ),
   forward(
     'getProtocolVersionUpgradeVoteStatus',
     [M, null, null],
     'getProtocolVersionUpgradeVoteStatus',
     [M, null, null],
-    [],
+    '[]',
     'null start and count are passed as null, for the SDK defaults',
   ),
   forward('protocolVersionInfo', [M], 'protocolVersionInfo', [M], {
@@ -92,7 +95,8 @@ export const cases: ForwardCase[] = [
     epochs,
     'with a start epoch',
   ),
-  forward('getCurrentEpoch', [M], 'getCurrentEpoch', [M], epochs[0]),
+  forward('getCurrentEpoch', [M], 'getCurrentEpoch', [M], currentEpoch),
+  forward('getCurrentEpoch', [M], 'getCurrentEpoch', [M], null, 'no epoch yet, from the Kotlin SDK'),
   forward(
     'getFinalizedEpochInfos',
     [M, { ascending: true }],
@@ -105,14 +109,14 @@ export const cases: ForwardCase[] = [
     [M, 5, [proTxHash]],
     'getEvonodesProposedEpochBlocksByIds',
     [M, 5, [proTxHash]],
-    [{ pro_tx_hash: proTxHash, count: 3 }],
+    `[{"count":3,"pro_tx_hash":"${proTxHash}"}]`,
   ),
   forward(
     'getEvonodesProposedEpochBlocksByRange',
     [M, { epoch: 100, limit: 5, startAfter: proTxHash, orderAscending: true }],
     'getEvonodesProposedEpochBlocksByRange',
     [M, { epoch: 100, limit: 5, startAfter: proTxHash, orderAscending: true }],
-    [],
+    '[]',
     'the iOS fields',
   ),
   forward(
@@ -120,7 +124,7 @@ export const cases: ForwardCase[] = [
     [M, { epoch: 100, startAt: proTxHash }],
     'getEvonodesProposedEpochBlocksByRange',
     [M, { epoch: 100, startAt: proTxHash }],
-    [],
+    '[]',
     'the Android fields',
   ),
   forward('getBlocks', [M, '1', 10], 'getBlocks', [M, '1', 10], blocks),
@@ -139,18 +143,18 @@ export const cases: ForwardCase[] = [
   }),
 
   // System
-  forward('getStatus', [M], 'getStatus', [M], { version: { protocol: { drive: { current: 11 } } } }),
+  forward('getStatus', [M], 'getStatus', [M], '{"version":{"protocol":{"drive":{"current":11}}}}'),
   forward('getTotalCreditsInPlatform', [M], 'getTotalCreditsInPlatform', [M], '18446744073709551615'),
   forward('getTotalCreditsInPlatform', [M], 'getTotalCreditsInPlatform', [M], null, 'none from the Kotlin SDK'),
-  forward('getCurrentQuorumsInfo', [M], 'getCurrentQuorumsInfo', [M], { quorums: [] }),
+  forward('getCurrentQuorumsInfo', [M], 'getCurrentQuorumsInfo', [M], '{"quorums":[]}'),
   forward('getPrefundedSpecializedBalance', [M, ownerId], 'getPrefundedSpecializedBalance', [M, ownerId], '1000'),
   forward(
     'getPrefundedSpecializedBalance',
     [M, ownerId],
     'getPrefundedSpecializedBalance',
     [M, ownerId],
-    { balance: 1000 },
-    'the Kotlin SDK JSON',
+    '{"balance":18446744073709551615}',
+    'the Kotlin SDK JSON text',
   ),
   forward(
     'getRecentStateTransitionStatus',
@@ -251,7 +255,7 @@ export const cases: ForwardCase[] = [
     knownBalancesCount: 2,
     watermarkHeight: 100,
   }),
-  forward('trackedAssetLocks', [M, W], 'trackedAssetLocks', [M, W], [
+  forward('trackedAssetLocksInMemory', [M, W], 'trackedAssetLocksInMemory', [M, W], [
     {
       outpointTxid: 'aa'.repeat(32),
       outpointVout: 0,

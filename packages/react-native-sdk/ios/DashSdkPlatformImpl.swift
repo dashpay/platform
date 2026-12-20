@@ -10,7 +10,9 @@ import SwiftData
 /// main actor, on the `SDK`, the `PlatformWalletManager` or the loaded wallet
 /// of the manager `managerId` names, whichever `DashSdk` instance opened it.
 /// A call the Swift SDK cannot make rejects with
-/// `DashSdkCalls.unavailableOnIOS` once its arguments are read.
+/// `DashSdkCalls.unavailableOnIOS` once its arguments are read. An answer the
+/// Swift SDK gives as parsed JSON (`[String: Any]`, `[[String: Any]]`)
+/// resolves as JSON text (`DashSdkPlatformMarshal.jsonText`).
 @objc(DashSdkPlatformImpl)
 public final class DashSdkPlatformImpl: NSObject, Sendable {
     @objc public override init() {
@@ -88,7 +90,7 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
         _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         onManager(managerId, resolve, reject) { entry in
-            try await entry.sdk.getProtocolVersionUpgradeState()
+            try DashSdkPlatformMarshal.jsonText(try await entry.sdk.getProtocolVersionUpgradeState())
         }
     }
 
@@ -105,8 +107,9 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
             )
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.manager).sdk.getProtocolVersionUpgradeVoteStatus(
-                startProTxHash: input.start, count: input.count)
+            try DashSdkPlatformMarshal.jsonText(
+                try await DashSdkCalls.entry(input.manager).sdk.getProtocolVersionUpgradeVoteStatus(
+                    startProTxHash: input.start, count: input.count))
         }
     }
 
@@ -140,8 +143,9 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, { try epochsArgs(managerId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.manager).sdk.getEpochsInfo(
-                startEpoch: input.start, count: input.count, ascending: input.ascending)
+            try DashSdkPlatformMarshal.jsonText(
+                try await DashSdkCalls.entry(input.manager).sdk.getEpochsInfo(
+                    startEpoch: input.start, count: input.count, ascending: input.ascending))
         }
     }
 
@@ -150,7 +154,7 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
         _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         onManager(managerId, resolve, reject) { entry in
-            try await entry.sdk.getCurrentEpoch()
+            try DashSdkPlatformMarshal.jsonText(try await entry.sdk.getCurrentEpoch())
         }
     }
 
@@ -160,8 +164,9 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, { try epochsArgs(managerId, args) }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.manager).sdk.getFinalizedEpochInfos(
-                startEpoch: input.start, count: input.count, ascending: input.ascending)
+            try DashSdkPlatformMarshal.jsonText(
+                try await DashSdkCalls.entry(input.manager).sdk.getFinalizedEpochInfos(
+                    startEpoch: input.start, count: input.count, ascending: input.ascending))
         }
     }
 
@@ -178,8 +183,9 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
             )
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.manager).sdk.getEvonodesProposedEpochBlocksByIds(
-                epoch: input.epoch, ids: input.ids)
+            try DashSdkPlatformMarshal.jsonText(
+                try await DashSdkCalls.entry(input.manager).sdk.getEvonodesProposedEpochBlocksByIds(
+                    epoch: input.epoch, ids: input.ids))
         }
     }
 
@@ -202,11 +208,12 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
             )
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.manager).sdk.getEvonodesProposedEpochBlocksByRange(
-                epoch: input.epoch,
-                limit: input.limit,
-                startAfter: input.startAfter,
-                orderAscending: input.orderAscending)
+            try DashSdkPlatformMarshal.jsonText(
+                try await DashSdkCalls.entry(input.manager).sdk.getEvonodesProposedEpochBlocksByRange(
+                    epoch: input.epoch,
+                    limit: input.limit,
+                    startAfter: input.startAfter,
+                    orderAscending: input.orderAscending))
         }
     }
 
@@ -256,7 +263,7 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
         onManager(managerId, resolve, reject) { entry in
             // The asynchronous overload: the Platform status, untyped.
             let status: [String: Any] = try await entry.sdk.getStatus()
-            return status
+            return try DashSdkPlatformMarshal.jsonText(status)
         }
     }
 
@@ -274,7 +281,7 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
         _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         onManager(managerId, resolve, reject) { entry in
-            try await entry.sdk.getCurrentQuorumsInfo()
+            try DashSdkPlatformMarshal.jsonText(try await entry.sdk.getCurrentQuorumsInfo())
         }
     }
 
@@ -546,8 +553,8 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
         }
     }
 
-    @objc(trackedAssetLocks:walletId:resolve:reject:)
-    public func trackedAssetLocks(
+    @objc(trackedAssetLocksInMemory:walletId:resolve:reject:)
+    public func trackedAssetLocksInMemory(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         onWalletId(managerId, walletId, resolve, reject) { entry, walletId in

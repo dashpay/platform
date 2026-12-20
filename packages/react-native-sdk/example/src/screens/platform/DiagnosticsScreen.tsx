@@ -1,7 +1,8 @@
 /**
- * Platform queries > Diagnostics: "Run all queries" (`DiagnosticsView`,
- * `DiagnosticsScreen.kt`). Runs this area's reads one after another with the
- * reference apps' testnet inputs and lists which passed. A query one SDK
+ * Settings > Diagnostics > Run all platform queries (`DiagnosticsView`,
+ * `DiagnosticsScreen.kt`; the reference apps' "run all queries"). Runs this
+ * area's reads one after another with the reference apps' testnet inputs
+ * and lists which passed. A query one SDK
  * lacks runs only on the platform whose SDK has it, as each reference app
  * runs only its own.
  *
@@ -173,7 +174,11 @@ export function DiagnosticsScreen() {
           category: query.category,
           ok: true,
           milliseconds: Date.now() - started,
-          text: toJsonText(value ?? null).slice(0, 200),
+          // JSON text results are shown as the text itself.
+          text: (typeof value === 'string'
+            ? value
+            : toJsonText(value ?? null)
+          ).slice(0, 200),
         });
       } catch (error) {
         done.push({

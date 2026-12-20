@@ -250,9 +250,9 @@ RCT_EXPORT_MODULE(DashSdkPlatform)
   [_impl platformAddressProviderState:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
-- (void)trackedAssetLocks:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)trackedAssetLocksInMemory:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  [_impl trackedAssetLocks:managerId walletId:walletId resolve:resolve reject:reject];
+  [_impl trackedAssetLocksInMemory:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
 - (void)instantSendLockTxids:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

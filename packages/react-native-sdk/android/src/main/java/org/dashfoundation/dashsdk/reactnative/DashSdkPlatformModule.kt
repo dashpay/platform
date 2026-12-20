@@ -20,7 +20,10 @@ import org.dashfoundation.dashsdk.services.DataManager
  *
  * Each call reads every argument first, inside [ModuleCalls.run], then makes
  * one Kotlin SDK call. A call the Kotlin SDK cannot make rejects with
- * [Unavailable.onAndroid] once its arguments are read.
+ * [Unavailable.onAndroid] once its arguments are read. A result the SDK
+ * returns as JSON text resolves as that text, unchanged and unparsed:
+ * parsing it into React Native's values would turn 64-bit numbers into
+ * doubles.
  */
 class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashSdkPlatformSpec(reactContext) {
 
@@ -30,15 +33,6 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
     override fun invalidate() {
         calls.close()
         super.invalidate()
-    }
-
-    /** A result the SDK returns as JSON text, parsed into React Native's values. */
-    @Suppress("UNCHECKED_CAST")
-    private fun ModuleCalls.json(text: String?): Any? = when (val value = PlatformResults.json(text)) {
-        // PlatformResults.json builds every object with String keys.
-        is Map<*, *> -> map(value as Map<String, Any?>)
-        is List<*> -> array(value)
-        else -> value
     }
 
     private fun unavailable(call: String, sdkCall: String): Nothing =
@@ -71,7 +65,7 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
 
     /** `Sdk.system.protocolVersionUpgradeState()`. */
     override fun getProtocolVersionUpgradeState(managerId: String?, promise: Promise) = calls.run(promise) {
-        json(entry(managerId).sdk.system.protocolVersionUpgradeState())
+        entry(managerId).sdk.system.protocolVersionUpgradeState()
     }
 
     /** `Sdk.system.protocolVersionUpgradeVoteStatus(startProTxHash[, count])`. */
@@ -83,13 +77,11 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
     ) = calls.run(promise) {
         val system = entry(managerId).sdk.system
         val pageSize = count?.let { Marshal.count(it, "count") }
-        json(
-            if (pageSize == null) {
-                system.protocolVersionUpgradeVoteStatus(startProTxHash = startProTxHash)
-            } else {
-                system.protocolVersionUpgradeVoteStatus(startProTxHash = startProTxHash, count = pageSize)
-            },
-        )
+        if (pageSize == null) {
+            system.protocolVersionUpgradeVoteStatus(startProTxHash = startProTxHash)
+        } else {
+            system.protocolVersionUpgradeVoteStatus(startProTxHash = startProTxHash, count = pageSize)
+        }
     }
 
     /** Not available: the Kotlin SDK has no `protocolVersionInfo`. */
@@ -108,18 +100,16 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
         val ascending = optBoolean(Marshal.present(args, "args"), "ascending", "args")
             ?: throw BridgeException("args.ascending is missing")
         val system = entry(managerId).sdk.system
-        json(
-            if (count == null) {
-                system.epochsInfo(startEpoch = startEpoch, ascending = ascending)
-            } else {
-                system.epochsInfo(startEpoch = startEpoch, count = count, ascending = ascending)
-            },
-        )
+        if (count == null) {
+            system.epochsInfo(startEpoch = startEpoch, ascending = ascending)
+        } else {
+            system.epochsInfo(startEpoch = startEpoch, count = count, ascending = ascending)
+        }
     }
 
     /** `Sdk.system.currentEpoch()`. */
     override fun getCurrentEpoch(managerId: String?, promise: Promise) = calls.run(promise) {
-        json(entry(managerId).sdk.system.currentEpoch())
+        entry(managerId).sdk.system.currentEpoch()
     }
 
     /** Not available: the Kotlin SDK has no finalized epoch query. The arguments are still read first. */
@@ -142,7 +132,7 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
     ) = calls.run(promise) {
         val epochNumber = Marshal.count(epoch, "epoch")
         val idsJson = PlatformResults.jsonArrayOf(strings(ids, "ids"))
-        json(entry(managerId).sdk.evonodes.proposedEpochBlocksByIds(epochNumber, idsJson))
+        entry(managerId).sdk.evonodes.proposedEpochBlocksByIds(epochNumber, idsJson)
     }
 
     /** `Sdk.evonodes.proposedEpochBlocksByRange(epoch[, limit], startAfter, startAt)`. */
@@ -163,13 +153,11 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
         val startAfter = given.optString("startAfter")
         val startAt = given.optString("startAt")
         val evonodes = entry(managerId).sdk.evonodes
-        json(
-            if (limit == null) {
-                evonodes.proposedEpochBlocksByRange(epoch, startAfter = startAfter, startAt = startAt)
-            } else {
-                evonodes.proposedEpochBlocksByRange(epoch, limit, startAfter, startAt)
-            },
-        )
+        if (limit == null) {
+            evonodes.proposedEpochBlocksByRange(epoch, startAfter = startAfter, startAt = startAt)
+        } else {
+            evonodes.proposedEpochBlocksByRange(epoch, limit, startAfter, startAt)
+        }
     }
 
     /** `Sdk.blocks.getBlocks(startHeight, count)`. */
@@ -207,14 +195,14 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
 
     /** `Sdk.system.currentQuorumsInfo()`. */
     override fun getCurrentQuorumsInfo(managerId: String?, promise: Promise) = calls.run(promise) {
-        json(entry(managerId).sdk.system.currentQuorumsInfo())
+        entry(managerId).sdk.system.currentQuorumsInfo()
     }
 
     /** `Sdk.system.prefundedSpecializedBalance(id)`. */
     override fun getPrefundedSpecializedBalance(managerId: String?, id: String?, promise: Promise) =
         calls.run(promise) {
             val balanceId = Marshal.present(id, "id")
-            json(entry(managerId).sdk.system.prefundedSpecializedBalance(balanceId))
+            entry(managerId).sdk.system.prefundedSpecializedBalance(balanceId)
         }
 
     /** `Sdk.blocks.getRecentStateTransitionStatus(transitionHash)`. */
@@ -416,11 +404,12 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
             unavailable("platformAddressProviderState", "platformAddressProviderState")
         }
 
-    /** Not available: the Kotlin SDK has no `trackedAssetLocks` snapshot. */
-    override fun trackedAssetLocks(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        readWalletArguments(managerId, walletId)
-        unavailable("trackedAssetLocks", "trackedAssetLocks snapshot")
-    }
+    /** Not available: the Kotlin SDK has no in-memory `trackedAssetLocks` snapshot. */
+    override fun trackedAssetLocksInMemory(managerId: String?, walletId: String?, promise: Promise) =
+        calls.run(promise) {
+            readWalletArguments(managerId, walletId)
+            unavailable("trackedAssetLocksInMemory", "in-memory trackedAssetLocks snapshot")
+        }
 
     /** Not available: the Kotlin SDK has no `instantSendLockTxids`. */
     override fun instantSendLockTxids(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {

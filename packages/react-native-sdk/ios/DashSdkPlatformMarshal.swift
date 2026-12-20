@@ -70,6 +70,19 @@ enum DashSdkPlatformMarshal {
         DashSdkMarshal.orNull(value)
     }
 
+    /// JSON text of an answer the Swift SDK parsed from the native JSON
+    /// (`[String: Any]`, `[[String: Any]]`), keys sorted so the text is
+    /// stable. `JSONSerialization` reads a whole number into an integer
+    /// `NSNumber`, so writing it back keeps a 64-bit integer exact, which a
+    /// React Native number would not.
+    static func jsonText(_ value: Any) throws -> String {
+        guard JSONSerialization.isValidJSONObject(value) else {
+            throw DashSdkBridgeError("the Swift SDK's answer cannot be written as JSON")
+        }
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     static func quorumSource(_ source: SDK.QuorumSource) -> String {
         switch source {
         case .trusted: return "trusted"

@@ -20,7 +20,7 @@ import {
   listWalletIdsAtomic,
   platformAddressProviderState,
   platformAddressSyncConfigSnapshot,
-  trackedAssetLocks,
+  trackedAssetLocksInMemory,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section } from '../../components/fields';
@@ -87,9 +87,9 @@ export function MemoryExplorerScreen() {
         run={() => platformAddressProviderState(managerId, walletId)}
       />
       <Action
-        call="trackedAssetLocks"
-        note="iOS only."
-        run={() => trackedAssetLocks(managerId, walletId)}
+        call="trackedAssetLocksInMemory"
+        note="The asset locks the wallet holds in memory now. iOS only."
+        run={() => trackedAssetLocksInMemory(managerId, walletId)}
       />
       <Action
         call="instantSendLockTxids"

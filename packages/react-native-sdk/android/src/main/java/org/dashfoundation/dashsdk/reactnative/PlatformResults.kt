@@ -1,7 +1,6 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.queries.NodeReportedTransitionError
 import org.dashfoundation.dashsdk.queries.NodeTransitionStatus
 import org.dashfoundation.dashsdk.queries.OwnerTransactionsInBlock
@@ -12,8 +11,6 @@ import org.dashfoundation.dashsdk.queries.TransitionStatusByHash
 import org.dashfoundation.dashsdk.services.DataManager
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.json.JSONArray
-import org.json.JSONObject
-import org.json.JSONTokener
 
 /**
  * The platform area's conversions ([DashSdkPlatformModule]): its arguments
@@ -57,39 +54,6 @@ internal object PlatformResults {
     fun jsonArrayOf(values: List<String>): String = JSONArray(values).toString()
 
     // ── Results ────────────────────────────────────────────────────────
-
-    /**
-     * The JSON text the Kotlin SDK returns, parsed into plain values: a
-     * `Map` for an object, a `List` for an array, a `String`, a `Boolean`, a
-     * `Double` for every number (as React Native carries them) and `null` for
-     * JSON `null` and for no answer. A text that does not parse rejects as the
-     * SDK's own `SerializationError`, as the SDK reports an answer it cannot
-     * decode.
-     */
-    fun json(text: String?): Any? {
-        if (text == null) return null
-        val value = try {
-            JSONTokener(text).nextValue()
-        } catch (error: org.json.JSONException) {
-            throw DashSdkError.SerializationError("The Kotlin SDK returned JSON that does not parse", error)
-        }
-        return plain(value)
-    }
-
-    private fun plain(value: Any?): Any? = when (value) {
-        null, JSONObject.NULL -> null
-        is JSONObject -> {
-            val out = LinkedHashMap<String, Any?>()
-            for (key in value.keys()) {
-                out[key] = plain(value.get(key))
-            }
-            out
-        }
-        is JSONArray -> List(value.length()) { index -> plain(value.get(index)) }
-        is Number -> value.toDouble()
-        is Boolean, is String -> value
-        else -> value.toString()
-    }
 
     fun quorumSource(source: Sdk.QuorumSource): String = when (source) {
         Sdk.QuorumSource.TRUSTED -> "trusted"

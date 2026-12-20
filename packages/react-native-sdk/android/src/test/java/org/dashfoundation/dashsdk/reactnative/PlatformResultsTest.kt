@@ -1,7 +1,6 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.queries.NodeReportedTransitionError
 import org.dashfoundation.dashsdk.queries.NodeTransitionStatus
 import org.dashfoundation.dashsdk.queries.OwnerTransactionsInBlock
@@ -36,42 +35,6 @@ class PlatformResultsTest {
             fail("expected a refusal: $expected")
         } catch (error: BridgeException) {
             assertEquals(expected, error.message)
-        }
-    }
-
-    @Test
-    fun shouldParseTheSdksJsonIntoPlainValues() {
-        val parsed = PlatformResults.json(
-            """{"upgrades":[{"version":11,"votes":3}],"proved":true,"note":null,"name":"x","big":9007199254740993}""",
-        )
-        assertEquals(
-            mapOf(
-                "upgrades" to listOf(mapOf("version" to 11.0, "votes" to 3.0)),
-                "proved" to true,
-                "note" to null,
-                "name" to "x",
-                "big" to 9007199254740993.0,
-            ),
-            parsed,
-        )
-        assertEquals(listOf(1.0, "two", false, null), PlatformResults.json("""[1,"two",false,null]"""))
-        assertEquals("text", PlatformResults.json("\"text\""))
-        assertEquals(42.0, PlatformResults.json("42"))
-    }
-
-    @Test
-    fun shouldResolveNullWhenTheSdkReturnsNoJson() {
-        assertNull(PlatformResults.json(null))
-    }
-
-    @Test
-    fun shouldTreatJsonThatDoesNotParseAsTheSdksFault() {
-        try {
-            PlatformResults.json("{not json")
-            fail("expected a refusal")
-        } catch (error: DashSdkError.SerializationError) {
-            assertEquals("The Kotlin SDK returned JSON that does not parse", error.message)
-            assertEquals("sdk", ErrorInfo.of(error).domain)
         }
     }
 

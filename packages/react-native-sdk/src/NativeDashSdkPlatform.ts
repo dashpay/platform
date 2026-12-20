@@ -12,10 +12,11 @@
  * results are plain shapes, and every promise rejects with code
  * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields.
  *
- * A result the SDKs return as untyped JSON (Swift `[String: Any]`, Kotlin a
- * JSON string) is `UnsafeMixed` here: native resolves it parsed, as plain
- * objects, arrays, strings, numbers, booleans and `null`; `platform.ts`
- * types it `JsonValue`.
+ * A result the SDKs return as untyped JSON (Swift `[String: Any]` or
+ * `[[String: Any]]`, Kotlin a JSON string) is JSON text here, a `string`:
+ * iOS writes the Swift SDK's answer back as JSON, Android passes the Kotlin
+ * SDK's text on unchanged. Neither parses it into React Native values, which
+ * would turn 64-bit numbers into doubles.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -205,27 +206,27 @@ export type NativeWalletIdentityRow = {
 
 export interface Spec extends TurboModule {
   // Protocol and version
-  getProtocolVersionUpgradeState(managerId: string): Promise<CodegenTypes.UnsafeMixed>;
+  getProtocolVersionUpgradeState(managerId: string): Promise<string | null>;
   getProtocolVersionUpgradeVoteStatus(
     managerId: string,
     startProTxHash: string | null,
     count: number | null,
-  ): Promise<CodegenTypes.UnsafeMixed>;
+  ): Promise<string | null>;
   protocolVersionInfo(managerId: string): Promise<NativeProtocolVersionInfo>;
 
   // Epochs and blocks
-  getEpochsInfo(managerId: string, args: CodegenTypes.UnsafeObject): Promise<CodegenTypes.UnsafeMixed>;
-  getCurrentEpoch(managerId: string): Promise<CodegenTypes.UnsafeMixed>;
-  getFinalizedEpochInfos(managerId: string, args: CodegenTypes.UnsafeObject): Promise<CodegenTypes.UnsafeMixed>;
+  getEpochsInfo(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string | null>;
+  getCurrentEpoch(managerId: string): Promise<string | null>;
+  getFinalizedEpochInfos(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string>;
   getEvonodesProposedEpochBlocksByIds(
     managerId: string,
     epoch: number | null,
     ids: Array<string>,
-  ): Promise<CodegenTypes.UnsafeMixed>;
+  ): Promise<string | null>;
   getEvonodesProposedEpochBlocksByRange(
     managerId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<CodegenTypes.UnsafeMixed>;
+  ): Promise<string | null>;
   getBlocks(managerId: string, startHeight: string, count: number | null): Promise<NativePlatformBlocks>;
   getOwnerTransactionsInBlock(
     managerId: string,
@@ -234,10 +235,10 @@ export interface Spec extends TurboModule {
   ): Promise<NativeOwnerTransactionsInBlock>;
 
   // System
-  getStatus(managerId: string): Promise<CodegenTypes.UnsafeMixed>;
+  getStatus(managerId: string): Promise<string>;
   getTotalCreditsInPlatform(managerId: string): Promise<string | null>;
-  getCurrentQuorumsInfo(managerId: string): Promise<CodegenTypes.UnsafeMixed>;
-  getPrefundedSpecializedBalance(managerId: string, id: string): Promise<CodegenTypes.UnsafeMixed>;
+  getCurrentQuorumsInfo(managerId: string): Promise<string | null>;
+  getPrefundedSpecializedBalance(managerId: string, id: string): Promise<string | null>;
   getRecentStateTransitionStatus(managerId: string, transitionHash: string): Promise<NativeNodeTransitionStatus>;
   getStateTransitionStatusByHash(managerId: string, transitionHash: string): Promise<NativeTransitionStatusByHash>;
 
@@ -274,7 +275,7 @@ export interface Spec extends TurboModule {
     managerId: string,
     walletId: string,
   ): Promise<NativePlatformAddressProviderStateSnapshot | null>;
-  trackedAssetLocks(managerId: string, walletId: string): Promise<Array<NativeTrackedAssetLockSnapshot>>;
+  trackedAssetLocksInMemory(managerId: string, walletId: string): Promise<Array<NativeTrackedAssetLockSnapshot>>;
   instantSendLockTxids(managerId: string, walletId: string): Promise<Array<string>>;
   identityManagerOutOfWalletIds(managerId: string, walletId: string): Promise<Array<string>>;
   identityManagerWalletIdentities(managerId: string, walletId: string): Promise<Array<NativeWalletIdentityRow>>;

@@ -18,6 +18,14 @@
  *
  * Every call here reads, except `setQuorumMode`, `clearDataCategory` and
  * `clearAllData`. None signs or broadcasts.
+ *
+ * **JSON text.** A result the SDKs do not type (the Swift SDK parses the
+ * native JSON into `[String: Any]` or `[[String: Any]]`, the Kotlin SDK
+ * returns the JSON text) resolves as JSON text, a `string`, never parsed
+ * here: parsing would turn 64-bit numbers such as credits into doubles. On
+ * iOS it is the Swift SDK's answer written back as JSON with sorted keys; on
+ * Android the Kotlin SDK's text, unchanged. Each call's doc comment says what
+ * the JSON holds; it is each SDK's own, so the two can differ.
  */
 import NativePlatform from './NativeDashSdkPlatform';
 import { call } from './internal/call';
@@ -26,16 +34,6 @@ import type { Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
-
-/**
- * A JSON value, as the SDKs return the results they do not type: Swift
- * parses the JSON the native SDK writes into `[String: Any]`, Kotlin returns
- * the JSON text, and the module resolves it parsed. Its numbers are
- * JavaScript numbers, exact up to 2^53 - 1; the SDKs give no other form of
- * them. Each call's doc comment says what the JSON holds on each platform:
- * it is the SDK's own, so the two can differ.
- */
-export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
 /**
  * The protocol version the SDK has verified and uses (Swift
@@ -384,20 +382,21 @@ export interface WalletIdentityRow {
 // ---------------------------------------------------------------------------
 
 /**
- * The current protocol version upgrade window's tallies.
+ * The current protocol version upgrade window's tallies, as JSON text.
  *
- * iOS: `SDK.getProtocolVersionUpgradeState()`, which returns
- * `{ "upgrades": [...] }`. Android: `Sdk.system.protocolVersionUpgradeState()`,
- * the native JSON as is, `null` when it returns none.
+ * iOS: `SDK.getProtocolVersionUpgradeState()`, an object
+ * `{"upgrades": [...]}` (the Swift SDK wraps the native array). Android:
+ * `Sdk.system.protocolVersionUpgradeState()`, the native JSON unchanged,
+ * `null` when it returns none.
  */
-export function getProtocolVersionUpgradeState(managerId: ManagerId): Promise<JsonValue> {
-  return call(() => NativePlatform.getProtocolVersionUpgradeState(managerId) as Promise<JsonValue>);
+export function getProtocolVersionUpgradeState(managerId: ManagerId): Promise<string | null> {
+  return call(() => NativePlatform.getProtocolVersionUpgradeState(managerId));
 }
 
 /**
- * The protocol version each evonode votes for, a page at a time.
- * `startProTxHash` (hex) and `count` may be `null` for the SDK's own start
- * and page size.
+ * The protocol version each evonode votes for, a page at a time, as JSON
+ * text: an array, one entry per evonode. `startProTxHash` (hex) and `count`
+ * may be `null` for the SDK's own start and page size.
  *
  * iOS: `SDK.getProtocolVersionUpgradeVoteStatus(startProTxHash:count:)`.
  * Android: `Sdk.system.protocolVersionUpgradeVoteStatus(startProTxHash, count)`,
@@ -407,10 +406,8 @@ export function getProtocolVersionUpgradeVoteStatus(
   managerId: ManagerId,
   startProTxHash: string | null,
   count: number | null,
-): Promise<JsonValue> {
-  return call(
-    () => NativePlatform.getProtocolVersionUpgradeVoteStatus(managerId, startProTxHash, count) as Promise<JsonValue>,
-  );
+): Promise<string | null> {
+  return call(() => NativePlatform.getProtocolVersionUpgradeVoteStatus(managerId, startProTxHash, count));
 }
 
 /**
@@ -429,7 +426,7 @@ export function protocolVersionInfo(managerId: ManagerId): Promise<ProtocolVersi
 // ---------------------------------------------------------------------------
 
 /**
- * Epochs, a page at a time: an array of objects with `index`,
+ * Epochs, a page at a time, as JSON text: an array of objects with `index`,
  * `first_block_time`, `first_block_height`, `first_core_block_height`,
  * `fee_multiplier_permille` and `protocol_version`.
  *
@@ -437,35 +434,36 @@ export function protocolVersionInfo(managerId: ManagerId): Promise<ProtocolVersi
  * `Sdk.system.epochsInfo(startEpoch, count, ascending)`, `null` when it
  * returns none.
  */
-export function getEpochsInfo(managerId: ManagerId, args: EpochsInfoArgs): Promise<JsonValue> {
-  return call(() => NativePlatform.getEpochsInfo(managerId, args) as Promise<JsonValue>);
+export function getEpochsInfo(managerId: ManagerId, args: EpochsInfoArgs): Promise<string | null> {
+  return call(() => NativePlatform.getEpochsInfo(managerId, args));
 }
 
 /**
- * The current (newest started) epoch, read with proofs: one object with the
- * keys of a {@link getEpochsInfo} entry.
+ * The current (newest started) epoch, read with proofs, as JSON text: one
+ * object with the keys of a {@link getEpochsInfo} entry.
  *
  * iOS: `SDK.getCurrentEpoch()`, which throws when Platform has no epoch yet.
  * Android: `Sdk.system.currentEpoch()`, `null` when Platform has no epoch yet.
  */
-export function getCurrentEpoch(managerId: ManagerId): Promise<JsonValue> {
-  return call(() => NativePlatform.getCurrentEpoch(managerId) as Promise<JsonValue>);
+export function getCurrentEpoch(managerId: ManagerId): Promise<string | null> {
+  return call(() => NativePlatform.getCurrentEpoch(managerId));
 }
 
 /**
- * Finalized epochs. The Swift SDK reads them as {@link getEpochsInfo} does.
+ * Finalized epochs, as JSON text. The Swift SDK reads them as
+ * {@link getEpochsInfo} does, so the text is the same array.
  *
  * iOS: `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`. Android: not
  * available, as the Kotlin SDK has no finalized epoch query: once the
  * arguments are read, the call rejects with a `bridge` error.
  */
-export function getFinalizedEpochInfos(managerId: ManagerId, args: EpochsInfoArgs): Promise<JsonValue> {
-  return call(() => NativePlatform.getFinalizedEpochInfos(managerId, args) as Promise<JsonValue>);
+export function getFinalizedEpochInfos(managerId: ManagerId, args: EpochsInfoArgs): Promise<string> {
+  return call(() => NativePlatform.getFinalizedEpochInfos(managerId, args));
 }
 
 /**
  * How many blocks the evonodes `ids` (pro-tx-hashes, hex) proposed in
- * `epoch`.
+ * `epoch`, as JSON text: an array, one entry per evonode.
  *
  * iOS: `SDK.getEvonodesProposedEpochBlocksByIds(epoch:ids:)`. Android:
  * `Sdk.evonodes.proposedEpochBlocksByIds(epoch, idsJson)`, with `ids` written
@@ -475,16 +473,14 @@ export function getEvonodesProposedEpochBlocksByIds(
   managerId: ManagerId,
   epoch: number,
   ids: string[],
-): Promise<JsonValue> {
-  return call(
-    () => NativePlatform.getEvonodesProposedEpochBlocksByIds(managerId, epoch, ids) as Promise<JsonValue>,
-  );
+): Promise<string | null> {
+  return call(() => NativePlatform.getEvonodesProposedEpochBlocksByIds(managerId, epoch, ids));
 }
 
 /**
- * How many blocks each evonode proposed in an epoch, a page at a time. The
- * two SDKs take different paging fields: see
- * {@link EvonodesProposedEpochBlocksByRangeArgs}.
+ * How many blocks each evonode proposed in an epoch, a page at a time, as
+ * JSON text: an array, one entry per evonode. The two SDKs take different
+ * paging fields: see {@link EvonodesProposedEpochBlocksByRangeArgs}.
  *
  * iOS: `SDK.getEvonodesProposedEpochBlocksByRange(epoch:limit:startAfter:orderAscending:)`.
  * Android: `Sdk.evonodes.proposedEpochBlocksByRange(epoch, limit, startAfter, startAt)`,
@@ -493,10 +489,8 @@ export function getEvonodesProposedEpochBlocksByIds(
 export function getEvonodesProposedEpochBlocksByRange(
   managerId: ManagerId,
   args: EvonodesProposedEpochBlocksByRangeArgs,
-): Promise<JsonValue> {
-  return call(
-    () => NativePlatform.getEvonodesProposedEpochBlocksByRange(managerId, args) as Promise<JsonValue>,
-  );
+): Promise<string | null> {
+  return call(() => NativePlatform.getEvonodesProposedEpochBlocksByRange(managerId, args));
 }
 
 /**
@@ -535,14 +529,15 @@ export function getOwnerTransactionsInBlock(
 // ---------------------------------------------------------------------------
 
 /**
- * The status of the node that answers: versions, chain, node and time.
+ * The status of the node that answers, as JSON text: an object with its
+ * versions, chain, node and time.
  *
  * iOS: `SDK.getStatus()`, the asynchronous overload returning
  * `[String: Any]`. Android: not available, as the Kotlin SDK has no Platform
  * status query: the call rejects with a `bridge` error.
  */
-export function getStatus(managerId: ManagerId): Promise<JsonValue> {
-  return call(() => NativePlatform.getStatus(managerId) as Promise<JsonValue>);
+export function getStatus(managerId: ManagerId): Promise<string> {
+  return call(() => NativePlatform.getStatus(managerId));
 }
 
 /**
@@ -556,24 +551,25 @@ export function getTotalCreditsInPlatform(managerId: ManagerId): Promise<UInt64S
 }
 
 /**
- * The validator quorums Platform uses now.
+ * The validator quorums Platform uses now, as JSON text.
  *
  * iOS: `SDK.getCurrentQuorumsInfo()`. Android:
  * `Sdk.system.currentQuorumsInfo()`, `null` when it returns none.
  */
-export function getCurrentQuorumsInfo(managerId: ManagerId): Promise<JsonValue> {
-  return call(() => NativePlatform.getCurrentQuorumsInfo(managerId) as Promise<JsonValue>);
+export function getCurrentQuorumsInfo(managerId: ManagerId): Promise<string | null> {
+  return call(() => NativePlatform.getCurrentQuorumsInfo(managerId));
 }
 
 /**
- * The balance of a prefunded specialized account, `id` in base58.
+ * The balance of a prefunded specialized account, `id` in base58. The two
+ * SDKs give it in different forms.
  *
- * iOS: `SDK.getPrefundedSpecializedBalance(id:)`, resolved as a decimal
+ * iOS: `SDK.getPrefundedSpecializedBalance(id:)`, the credits as a decimal
  * string. Android: `Sdk.system.prefundedSpecializedBalance(id)`, the native
- * JSON (`{ "balance": <credits> }`), `null` when there is none.
+ * JSON text unchanged (`{"balance": <credits>}`), `null` when there is none.
  */
-export function getPrefundedSpecializedBalance(managerId: ManagerId, id: string): Promise<JsonValue> {
-  return call(() => NativePlatform.getPrefundedSpecializedBalance(managerId, id) as Promise<JsonValue>);
+export function getPrefundedSpecializedBalance(managerId: ManagerId, id: string): Promise<string | null> {
+  return call(() => NativePlatform.getPrefundedSpecializedBalance(managerId, id));
 }
 
 /**
@@ -911,15 +907,21 @@ export function platformAddressProviderState(
 }
 
 /**
- * The asset locks the wallet tracks in memory.
+ * The asset locks the wallet tracks in memory now, for the wallet memory
+ * explorer. Not the stored, resumable asset locks a host funds an identity
+ * from: those are the identities area's `trackedAssetLocks`.
  *
  * iOS: `PlatformWalletManager.trackedAssetLocks(for:)`. Android: not
- * available, as the Kotlin SDK has no `trackedAssetLocks` snapshot: once the
- * arguments are read, the call rejects with a `bridge` error.
+ * available, as the Kotlin SDK has no in-memory `trackedAssetLocks`
+ * snapshot: once the arguments are read, the call rejects with a `bridge`
+ * error.
  */
-export function trackedAssetLocks(managerId: ManagerId, walletId: WalletId): Promise<TrackedAssetLockSnapshot[]> {
+export function trackedAssetLocksInMemory(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<TrackedAssetLockSnapshot[]> {
   return call(
-    () => NativePlatform.trackedAssetLocks(managerId, walletId) as Promise<TrackedAssetLockSnapshot[]>,
+    () => NativePlatform.trackedAssetLocksInMemory(managerId, walletId) as Promise<TrackedAssetLockSnapshot[]>,
   );
 }
 
