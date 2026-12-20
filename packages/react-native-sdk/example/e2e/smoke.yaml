@@ -12,7 +12,9 @@
 # testID or a moved screen cannot leave this flow behind.
 #
 # The app has five bottom tabs (`tab-<tab>`); a tab's home lists its screens
-# (`open-<screen>`), a pushed screen has a back control (`back-button`), and
+# (`open-<screen>`; each area adds rows there, so the flow scrolls to a row
+# before tapping it: up for the tab's first row, which a return from a lower
+# row leaves above the view, and down for the others), a pushed screen has a back control (`back-button`), and
 # each tab keeps its pushed screens while another tab is shown.
 #
 # Each call's button is pressed once. Its `<call>-status` reads `running`
@@ -56,6 +58,12 @@ name: Example app testnet smoke
 #    headless emulator. iOS ignores the option.
 - tapOn:
     id: 'tab-wallets'
+- scrollUntilVisible:
+    element:
+      id: 'open-wallet'
+    direction: UP
+    timeout: 30000
+    centerElement: true
 - tapOn:
     id: 'open-wallet'
 - scrollUntilVisible:
@@ -146,6 +154,12 @@ name: Example app testnet smoke
 #    the identity the list gave. No testnet name is written into this flow.
 - tapOn:
     id: 'tab-identities'
+- scrollUntilVisible:
+    element:
+      id: 'open-names'
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
 - tapOn:
     id: 'open-names'
 - tapOn:
@@ -218,6 +232,12 @@ name: Example app testnet smoke
     id: 'tab-wallets'
 - tapOn:
     id: 'back-button'
+- scrollUntilVisible:
+    element:
+      id: 'open-shielded'
+    direction: DOWN
+    timeout: 30000
+    centerElement: true
 - tapOn:
     id: 'open-shielded'
 - scrollUntilVisible:
@@ -311,6 +331,12 @@ name: Example app testnet smoke
 #    take tens of seconds.
 - tapOn:
     id: 'back-button'
+- scrollUntilVisible:
+    element:
+      id: 'open-wallet'
+    direction: UP
+    timeout: 30000
+    centerElement: true
 - tapOn:
     id: 'open-wallet'
 - scrollUntilVisible:
