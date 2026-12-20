@@ -85,6 +85,17 @@ suspend fun PlatformWalletManager.resolvePendingBatch(
     }
 }
 
+/** Resend the stored signed bytes. Do not sign again while the batch remains unresolved. */
+suspend fun PlatformWalletManager.retryPendingBatch(
+    walletId: ByteArray,
+    identityId: ByteArray,
+    intentId: String,
+): BatchIntent = teardownGate.batchCall(BatchJson::resolved) { error ->
+    withBatchWallet(walletId) { handle ->
+        BatchNative.retryPendingBatch(handle, identityId, intentId.hexToByteArray(), error)
+    }
+}
+
 private inline fun <T> PlatformWalletManager.withBatchWallet(walletId: ByteArray, call: (Long) -> T): T {
     val wallet = checkNotNull(wallet(walletId)) { "Wallet is not loaded" }
     return try {

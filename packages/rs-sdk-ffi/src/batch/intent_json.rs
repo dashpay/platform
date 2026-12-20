@@ -8,7 +8,8 @@
 //! and the host must not sign the items again, together or one by one. Only a proof resolves
 //! it. `error` is null for a failure without a typed form.
 
-use dash_sdk::dpp::state_transition::split_form::StateTransitionForm;
+use crate::transition::attempt_json;
+use dash_sdk::dpp::state_transition::split_form::RawStateTransition;
 use dash_sdk::platform::transition::batch::{BatchError, BatchIntent, VerifiedTransactionReceipt};
 use serde_json::{json, Value};
 
@@ -30,12 +31,12 @@ pub enum BatchIntentState {
 }
 
 /// One signed attempt of a batch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchIntentAttempt {
     /// The transition id: the SHA-256 of the transaction bytes.
     pub id: [u8; 32],
-    /// The form it was signed in.
-    pub form: StateTransitionForm,
+    /// Exact signed bytes, including any witness.
+    pub raw: RawStateTransition,
 }
 
 /// A batch that was signed: its attempts, in signing order, and what proofs established
@@ -56,7 +57,7 @@ impl SignedBatch {
             .iter()
             .map(|attempt| BatchIntentAttempt {
                 id: attempt.id(),
-                form: attempt.raw().form(),
+                raw: attempt.raw().clone(),
             })
             .collect();
         let state = match intent.resolution() {
@@ -78,7 +79,7 @@ impl SignedBatch {
     }
 }
 
-/// The JSON of a signed batch: `{"intent_id", "attempts": [{"id", "form"}], "state"}`, with
+/// The JSON of a signed batch: `{"intent_id", "attempts": [{"id", "form", "transaction", "witness"}], "state"}`, with
 /// `state` tagged `unresolved` (0), `included` (1, with `attempt_id` and `receipt`) or
 /// `first_nonce_consumed` (2), and `form` `split` or `legacy`. The wallet adds the nonces
 /// its record holds to the same object.
@@ -103,13 +104,7 @@ pub fn signed_batch_to_json(batch: &SignedBatch) -> Value {
         "attempts": batch
             .attempts
             .iter()
-            .map(|attempt| json!({
-                "id": hex::encode(attempt.id),
-                "form": match attempt.form {
-                    StateTransitionForm::Split => "split",
-                    StateTransitionForm::Legacy => "legacy",
-                },
-            }))
+            .map(|attempt| attempt_json(&attempt.raw, attempt.id))
             .collect::<Vec<_>>(),
         "state": state,
     })

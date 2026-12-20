@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -28,6 +29,31 @@ class BatchTest {
          "held_nonces":[{"contract_id":"contract","first":4,"last":5}],
          "consumed_nonces":[],"notes_spent_elsewhere":["cc"]}
     """.trimIndent()
+
+    @Test
+    fun shouldKeepTheSignedPairAndReadOlderRecords() {
+        val json = pending.replace(""""form":"split"""", """"form":"split","transaction":"ff00","witness":"0080"""")
+        val attempts = BatchJson.resolved(json).attempts
+        assertEquals("aa", attempts.first().id)
+        assertArrayEquals(byteArrayOf(-1, 0), attempts.first().transaction)
+        assertArrayEquals(byteArrayOf(0, -128), attempts.first().witness)
+        assertNull(attempts.last().transaction)
+        assertNull(attempts.last().witness)
+        val success = BatchJson.outcome("""${result().dropLast(1)},"intent":$json}""")
+        assertEquals(attempts, success.intent?.attempts)
+    }
+
+    @Test
+    fun shouldReadTheNativeIdAndOptionalReceiptWithoutDecodingTheWitness() {
+        val pair = BatchJson.transition("""{"id":"ab","transaction":"ff00","witness":"0080","receipt":$receipt}""")
+        assertArrayEquals(byteArrayOf(-85), pair.id)
+        assertArrayEquals(byteArrayOf(-1, 0), pair.transaction)
+        assertArrayEquals(byteArrayOf(0, -128), pair.witness)
+        assertEquals(23uL, pair.receipt?.blockHeight)
+        val legacy = BatchJson.transition("""{"id":"cd","transaction":"00","witness":null}""")
+        assertNull(legacy.witness)
+        assertNull(legacy.receipt)
+    }
 
     private fun result(
         proof: String = receipt,

@@ -1,9 +1,11 @@
 package org.dashfoundation.dashsdk.batch
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.persistence.hexToByteArray
 
 /**
  * Signed attempts in signing order. An unresolved batch may still execute.
@@ -25,7 +27,16 @@ data class BatchIntent(
     val mayStillExecute: Boolean get() = state is State.Unresolved || state is State.Other
 
     @Serializable
-    data class Attempt(val id: String, val form: String)
+    data class Attempt @JvmOverloads constructor(
+        val id: String,
+        val form: String,
+        @SerialName("transaction") private val transactionHex: String? = null,
+        @SerialName("witness") private val witnessHex: String? = null,
+    ) {
+        /** Older records may have only id and form. */
+        val transaction: ByteArray? get() = transactionHex?.hexToByteArray()
+        val witness: ByteArray? get() = witnessHex?.hexToByteArray()
+    }
 
     @Serializable
     data class NonceRange(val contractId: String, val first: ULong, val last: ULong)
