@@ -748,13 +748,13 @@ Platform.getBlocks = {
   responseType: platform_pb.GetBlocksResponse
 };
 
-Platform.subscribeToStateTransitions = {
-  methodName: "subscribeToStateTransitions",
+Platform.subscribeToEvents = {
+  methodName: "subscribeToEvents",
   service: Platform,
   requestStream: false,
   responseStream: true,
-  requestType: platform_pb.SubscribeToStateTransitionsRequest,
-  responseType: platform_pb.SubscribeToStateTransitionsResponse
+  requestType: platform_pb.SubscribeToEventsRequest,
+  responseType: platform_pb.SubscribeToEventsResponse
 };
 
 exports.Platform = Platform;
@@ -3306,13 +3306,13 @@ PlatformClient.prototype.getBlocks = function getBlocks(requestMessage, metadata
   };
 };
 
-PlatformClient.prototype.subscribeToStateTransitions = function subscribeToStateTransitions(requestMessage, metadata) {
+PlatformClient.prototype.subscribeToEvents = function subscribeToEvents(requestMessage, metadata) {
   var listeners = {
     data: [],
     end: [],
     status: []
   };
-  var client = grpc.invoke(Platform.subscribeToStateTransitions, {
+  var client = grpc.invoke(Platform.subscribeToEvents, {
     request: requestMessage,
     host: this.serviceHost,
     metadata: metadata,

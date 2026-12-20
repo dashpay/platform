@@ -24,7 +24,7 @@ pub use item::{
     MAX_BATCH_JSON_DEPTH, MAX_BATCH_JSON_ITEMS, MIN_BATCH_ITEMS,
 };
 pub use result_json::{
-    batch_item_kind_to_json, batch_result_to_json, cell_state_to_json, metadata_to_json,
-    receipt_to_json, state_cell_to_json, state_key_to_json, state_value_to_json,
-    OTHER_CELL_STATE_TAG, OTHER_ITEM_KIND_TAG, OTHER_STATE_KEY_TAG, OTHER_STATE_VALUE_TAG,
+    batch_item_kind_to_json, batch_result_to_json, entry_state_to_json, metadata_to_json,
+    receipt_to_json, state_entry_to_json, state_key_to_json, state_value_to_json,
+    OTHER_ENTRY_STATE_TAG, OTHER_ITEM_KIND_TAG, OTHER_STATE_KEY_TAG, OTHER_STATE_VALUE_TAG,
 };

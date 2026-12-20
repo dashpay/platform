@@ -11,6 +11,7 @@ developers can build applications on whatever stack they prefer.
 | **JavaScript SDK** | JavaScript / TypeScript | Available now | [`js-evo-sdk`](https://github.com/dashpay/platform/tree/master/packages/js-evo-sdk) | Node.js backends, scripts, CLI tools |
 | **iOS SDK** | Swift | Coming in v3.1 | [`swift-sdk`](https://github.com/dashpay/platform/tree/master/packages/swift-sdk) | iOS and macOS applications |
 | **Android SDK** | Kotlin | Coming in v3.2 | -- | Android applications |
+| **React Native SDK** | TypeScript | In development (`v5.2-dev`) | [`react-native-sdk`](https://github.com/dashpay/platform/tree/v5.2-dev/packages/react-native-sdk) | React Native wallets on iOS and Android: DashPay names, profiles, shielded payments and contacts |
 
 ### Supporting packages
 
@@ -29,6 +30,11 @@ the Rust SDK through an FFI layer and provides native Swift types.
 
 **Building an Android app?** The **Android SDK** (v3.2+) will wrap the same
 FFI layer with native Kotlin types.
+
+**Building a React Native wallet?** The **React Native SDK**
+(`@dashevo/react-native-sdk`) is a Turbo Module over the Swift SDK on iOS and the Kotlin SDK
+on Android. It carries their DashPay calls rather than the whole SDK: see
+[React Native](dashpay/react-native.md) in the DashPay chapter.
 
 **Building for another language?** The **FFI layer** (`rs-sdk-ffi`) exposes a
 C-compatible interface that can be called from Python, C#, or any language
@@ -50,3 +56,7 @@ consistent across platforms:
 - **Name registration** -- register and resolve DPNS usernames
 - **Proof verification** -- every query response can be cryptographically
   verified against the platform state root
+
+The React Native SDK is the exception: it carries the DashPay calls of the Swift and Kotlin
+SDKs it wraps (names, profiles, shielded payments and contacts), and not identity creation,
+data contracts, documents or tokens.

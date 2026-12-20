@@ -6,6 +6,7 @@ use super::CheckTxExecutionEvent;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::types::execution_event::ExecutionEvent;
+use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionStructureKnownInStateValidationForAddressFundingFromAssetLockTransition;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
@@ -45,6 +46,7 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use drive::state_transition_action::StateTransitionAction;
 
 /// Recheck an admitted lock against Drive without fetching a chain transaction
 /// or verifying an instant lock against a different quorum set.
@@ -279,6 +281,30 @@ pub(in crate::execution) fn split_check_tx_event<'a, C: CoreRPCLike>(
         return Ok(ConsensusValidationResult::new_with_errors(result.errors));
     }
     let mut action = result.into_data()?;
+    // A principal shortfall pays a penalty without creating outputs. On success
+    // retain the original output indices, including a possible zero remainder.
+    if let (
+        Some(_),
+        StateTransition::AddressFundingFromAssetLock(funding),
+        StateTransitionAction::AddressFundingFromAssetLock(funding_action),
+    ) = (platform_version.dpp.methods.archive_fee, st, &action)
+    {
+        let result = funding
+            .validate_advanced_structure_from_state_for_address_funding_from_asset_lock_transition(
+                funding_action.clone(),
+                &mut context,
+                platform_version,
+            )?;
+        if !result.is_valid() {
+            if let Some(penalty @ StateTransitionAction::PartiallyUseAssetLockAction(_)) =
+                result.data
+            {
+                action = penalty;
+            } else {
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+            }
+        }
+    }
     if st.requires_advanced_structure_validation_with_state_on_check_tx() {
         let result = validate_advanced_structure_from_state(
             execution_input,

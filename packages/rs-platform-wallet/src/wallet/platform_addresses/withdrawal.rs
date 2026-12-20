@@ -132,6 +132,7 @@ impl PlatformAddressWallet {
                         "Withdrawal requires at least one input address".to_string(),
                     ));
                 }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .withdraw_address_funds(
                         inputs,
@@ -152,6 +153,7 @@ impl PlatformAddressWallet {
                         "Withdrawal requires at least one input address".to_string(),
                     ));
                 }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .withdraw_address_funds_with_nonce(
                         inputs,
@@ -187,6 +189,7 @@ impl PlatformAddressWallet {
                     )
                     .await
                     .map_err(PlatformWalletError::before_dispatch)?;
+                self.ensure_no_pending_spend(plan.inputs.keys())?;
                 let inputs = inputs_with_next_nonce(plan.inputs, &nonces)?;
                 self.sdk
                     .withdraw_address_funds_with_nonce(
@@ -229,6 +232,7 @@ impl PlatformAddressWallet {
     ) -> WalletResult<WithdrawalPlan> {
         self.plan_withdrawal_from_p2pkh(account_index, None, core_fee_per_byte, None)
             .await
+            .and_then(|plan| self.not_held_by_a_pending_operation(plan))
     }
 
     /// Plan the withdrawal of everything `withdraw(...)` would make with [`InputSelection::Auto`]
@@ -243,6 +247,7 @@ impl PlatformAddressWallet {
     ) -> WalletResult<WithdrawalPlan> {
         self.plan_withdrawal(account_index, None, core_fee_per_byte, address_signer, None)
             .await
+            .and_then(|plan| self.not_held_by_a_pending_operation(plan))
     }
 
     /// Plan a withdrawal of exactly `amount` credits from `account_index`
@@ -255,6 +260,7 @@ impl PlatformAddressWallet {
     ) -> WalletResult<WithdrawalPlan> {
         self.plan_withdrawal_from_p2pkh(account_index, Some(amount), core_fee_per_byte, None)
             .await
+            .and_then(|plan| self.not_held_by_a_pending_operation(plan))
     }
 
     /// Plan the withdrawal of exactly `amount` credits `withdraw(...)` would make with
@@ -278,6 +284,17 @@ impl PlatformAddressWallet {
             None,
         )
         .await
+        .and_then(|plan| self.not_held_by_a_pending_operation(plan))
+    }
+
+    /// `plan`, unless a pending operation holds one of its inputs: the withdrawal would be
+    /// refused before it is signed, so a preflight does not offer it.
+    pub(crate) fn not_held_by_a_pending_operation(
+        &self,
+        plan: WithdrawalPlan,
+    ) -> WalletResult<WithdrawalPlan> {
+        self.ensure_no_pending_spend(plan.inputs.keys())?;
+        Ok(plan)
     }
 
     pub(crate) async fn plan_withdrawal<S: Signer<PlatformAddress>>(

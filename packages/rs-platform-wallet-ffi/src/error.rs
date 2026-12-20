@@ -4,7 +4,8 @@ use dpp::consensus::ConsensusError;
 use dpp::platform_value::string_encoding::Encoding;
 use platform_wallet::changeset::PersistenceErrorKind;
 use platform_wallet::{
-    handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
+    handback_failure_payment_class, panicked_payment_class,
+    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
 };
 use rs_sdk_ffi::{
     check_resolver_passphrase, MnemonicResolveError, PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
@@ -1173,6 +1174,15 @@ pub enum PlatformWalletFFIResultCode {
     /// Numbered 107 because 101 to 106 are held by proposed codes
     /// (`ERROR_CODE_REGISTRY.md`).
     ErrorP2pqkhAddressStorageUnsupported = 107,
+
+    /// The wallet has no durable pending-batch store.
+    ErrorPendingBatchStoreUnavailable = 110,
+    /// No stored batch matches this wallet, identity and intent.
+    ErrorPendingBatchNotFound = 111,
+    /// The store could not list the identity's pending batches.
+    ErrorPendingBatchLookup = 112,
+    /// Proof lookup or nonce reconciliation failed, or the result could not be persisted.
+    ErrorPendingBatchResolution = 113,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -1440,6 +1450,15 @@ impl PlatformWalletFFIResult {
     /// ([`handback_failure_payment_class`]): `MaybeSent`, never retryable.
     pub fn handback_failure(code: PlatformWalletFFIResultCode, message: impl Into<String>) -> Self {
         Self::err(code, message).with_payment_class(handback_failure_payment_class())
+    }
+
+    /// Preserve the wallet's recovery class when a boundary rejects the request
+    /// before it can call the wallet.
+    pub fn pending_batch_recovery_failure(
+        code: PlatformWalletFFIResultCode,
+        message: impl Into<String>,
+    ) -> Self {
+        Self::err(code, message).with_payment_class(pending_batch_recovery_failure_payment_class())
     }
 
     /// A `Success`-coded result that still carries an advisory `message`.
@@ -1730,10 +1749,7 @@ impl PlatformWalletFFIResult {
             BatchError::Sdk(source) => match *source {
                 dash_sdk::Error::ExecutionNotProved(message) => Self::err(
                     PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                    format!(
-                        "proof authenticates the transition's affected state only, not its \
-                         execution: {message}"
-                    ),
+                    format!("state transition execution was not proved: {message}"),
                 ),
                 source => Self::from_wallet_error_parts(PlatformWalletError::Sdk(source)),
             },
@@ -1942,6 +1958,12 @@ impl PlatformWalletFFIResult {
             // refusal.
             PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. } => {
                 PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+            }
+            PlatformWalletError::PendingBatchResolution(_) => {
+                PlatformWalletFFIResultCode::ErrorPendingBatchResolution
+            }
+            PlatformWalletError::PendingBatchStoreUnavailable => {
+                PlatformWalletFFIResultCode::ErrorPendingBatchStoreUnavailable
             }
             PlatformWalletError::P2pqkhAddressStorageUnsupported => {
                 PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
@@ -2360,9 +2382,10 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ShieldedTreeUpdateFailed(..)
             | PlatformWalletError::ShieldedStoreError(..)
             | PlatformWalletError::PendingOperationStore(..)
+            | PlatformWalletError::PendingOperationInProgress { .. }
+            | PlatformWalletError::EarlierOperationExecuted { .. }
             | PlatformWalletError::ShieldedKeyDerivation(..)
             | PlatformWalletError::ShieldedNotBound
-            | PlatformWalletError::PendingBatchStoreUnavailable
             | PlatformWalletError::ShieldedTooManyNotes { .. }
             | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
             // Key exchanges: no C entry point writes one yet; the class

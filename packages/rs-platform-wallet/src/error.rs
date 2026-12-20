@@ -1184,6 +1184,33 @@ pub enum PlatformWalletError {
     #[error("pending operation store: {0}")]
     PendingOperationStore(String),
 
+    /// An earlier operation of this wallet was sent and its outcome is not known yet, and this
+    /// request is the same operation or spends from a resource the earlier one holds (a Platform
+    /// address whose nonce it signed). Nothing was signed or sent for this request. The wallet
+    /// looked for the earlier operation's outcome, and sent its bytes again if it may still
+    /// execute, before refusing: the request goes through once the earlier one has settled.
+    #[error(
+        "an earlier operation ({operation}) is still in progress and its outcome is not known \
+         yet; nothing was sent for this request. Try again once it has settled"
+    )]
+    PendingOperationInProgress {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
+    /// An earlier request for this same operation, whose outcome was not known, was found to
+    /// have executed. Nothing new was signed or sent: the caller asked again without knowing
+    /// the first request went through, and sending again would pay twice. The wallet's state
+    /// now shows the earlier result; the same request made again is a new operation.
+    #[error(
+        "the earlier request ({operation}) for this operation was found to have executed; \
+         nothing new was sent. Check the result before asking again"
+    )]
+    EarlierOperationExecuted {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     #[error("Platform shield capacity exceeded: available {available}, required {required}")]
@@ -1425,6 +1452,10 @@ pub enum PlatformWalletError {
          restart: bind the wallet's shielded store or attach one"
     )]
     PendingBatchStoreUnavailable,
+
+    /// A failed proof check or settlement leaves the earlier signed batch in doubt.
+    #[error("{0}")]
+    PendingBatchResolution(#[source] Box<PlatformWalletError>),
 
     /// A shielded spend would need more notes than one transition can spend while it still fits the
     /// protocol's size and action limits. Refused before anything was reserved or proved. Covering
@@ -1959,6 +1990,7 @@ impl PlatformWalletError {
         use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
 
         match self {
+            Self::PendingBatchResolution(_) => pending_batch_recovery_failure_payment_class().0,
             Self::DocumentEraseBusy
             | Self::WalletCreation(_)
             | Self::AccountNotFound(_)
@@ -2042,6 +2074,8 @@ impl PlatformWalletError {
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
             | Self::PendingOperationStore(_)
+            | Self::PendingOperationInProgress { .. }
+            | Self::EarlierOperationExecuted { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2244,6 +2278,9 @@ impl PlatformWalletError {
     /// a request another payment blocks (`NotSent`, but running it again meets the same refusal):
     /// the host waits for the earlier payment to settle.
     pub fn is_retryable(&self) -> bool {
+        if matches!(self, Self::PendingBatchResolution(_)) {
+            return pending_batch_recovery_failure_payment_class().1;
+        }
         match self.payment_delivery() {
             PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => false,
             PaymentDelivery::NotSent => match self {
@@ -2366,10 +2403,15 @@ impl PlatformWalletError {
                 // A storage backend to change.
                 | Self::P2pqkhAddressStorageUnsupported
                 | Self::PendingOperationStore(_)
+                // Another payment blocks it: running it again now meets the
+                // same refusal, or would pay twice.
+                | Self::PendingOperationInProgress { .. }
+                | Self::EarlierOperationExecuted { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
                 | Self::PendingBatchStoreUnavailable
+                | Self::PendingBatchResolution(_)
                 // An addition to plan again from the identity as it is now
                 | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)
@@ -2468,6 +2510,13 @@ pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
 /// [`PaymentDelivery::MaybeSent`] and never retryable, since a retry would pay twice. A boundary
 /// that fails to hand a payment's result back reports this class; it does not choose its own.
 pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::MaybeSent, false)
+}
+
+/// Recovery concerns an already signed batch. Even a boundary failure before the
+/// wallet is called cannot rule out execution. Callers must reconcile the original
+/// submission before signing again.
+pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
 }
 

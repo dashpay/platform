@@ -27,11 +27,11 @@ final class BatchMarshallingTests: XCTestCase {
         {
           "items": [
             {"item_index": 0, "kind": {"type": "token_mint", "tag": 9},
-             "cells": [{"key": {"type": "token_balance", "tag": 2, "token_id": "\(token)", "identity_id": "\(owner)"},
+             "entries": [{"key": {"type": "token_balance", "tag": 2, "token_id": "\(token)", "identity_id": "\(owner)"},
                         "state": {"type": "value", "tag": 0,
                                   "value": {"type": "token_amount", "tag": 2, "amount": 100}}}]},
             {"item_index": 1, "kind": {"type": "document_create", "tag": 0},
-             "cells": [
+             "entries": [
                {"key": {"type": "index_only", "tag": 1, "contract_id": "\(contract)", "document_type": "note",
                         "path": ["0102"], "key": "ff"},
                 "state": {"type": "commitment", "tag": 2, "stored": "\(hex(6))", "matches_item": false}},
@@ -39,13 +39,13 @@ final class BatchMarshallingTests: XCTestCase {
                         "document_id": "\(b58(9))", "contested": false},
                 "state": {"type": "absent", "tag": 1}}]},
             {"item_index": 2, "kind": {"type": "token_set_price_for_direct_purchase", "tag": 18},
-             "cells": [{"key": {"type": "token_direct_purchase_price", "tag": 5, "token_id": "\(token)"},
+             "entries": [{"key": {"type": "token_direct_purchase_price", "tag": 5, "token_id": "\(token)"},
                         "state": {"type": "value", "tag": 0,
                                   "value": {"type": "token_pricing_schedule", "tag": 4,
                                             "pricing": {"type": "set_prices", "tag": 1,
                                                         "prices": [{"amount": 10, "price": 1000}]}}}}]}
           ],
-          "batch_cells": [
+          "batch_entries": [
             {"key": {"type": "identity_credit_balance", "tag": 10, "identity_id": "\(owner)"},
              "state": {"type": "value", "tag": 0, "value": {"type": "credits", "tag": 1, "credits": 18446744073709551615}}}
           ],
@@ -62,6 +62,7 @@ final class BatchMarshallingTests: XCTestCase {
     private static func intentJSON(state: String, wallet: Bool = false, attempts: Int = 2) -> String {
         let walletFields = wallet ? """
         , "identity_id": "\(owner)",
+          "first_contract": "\(contract)",
           "nonces": [{"contract_id": "\(contract)", "first": 4, "last": 6}],
           "held_nonces": [{"contract_id": "\(contract)", "first": 4, "last": 6}],
           "consumed_nonces": [],
@@ -88,21 +89,21 @@ final class BatchMarshallingTests: XCTestCase {
         {
           "items": [
             {"item_index": 0, "kind": {"type": "other", "tag": 255, "wire_tag": 42},
-             "cells": [{"key": {"type": "other", "tag": 255, "path": ["aa"], "key": "bb"},
+             "entries": [{"key": {"type": "other", "tag": 255, "path": ["aa"], "key": "bb"},
                         "state": {"type": "value", "tag": 0,
                                   "value": {"type": "other", "tag": 255, "wire_tag": 7, "bytes": "cc"}}}]},
             {"item_index": 1, "kind": {"type": "future_kind", "tag": 99, "detail": {"a": [1, 2]}},
-             "cells": [{"key": {"type": "future_key", "tag": 42, "blob": "01"},
+             "entries": [{"key": {"type": "future_key", "tag": 42, "blob": "01"},
                         "state": {"type": "future_state", "tag": 3}},
                        {"key": {"type": "token_info", "tag": 3, "token_id": "\(Self.token)", "identity_id": "\(Self.owner)"},
                         "state": {"type": "value", "tag": 0, "value": {"type": "future_value", "tag": 12, "n": 5}}}]},
             {"item_index": 2, "kind": {"type": "token_mint", "tag": 77},
-             "cells": [{"key": {"type": "group_action_signer", "tag": 8, "contract_id": "\(Self.contract)",
+             "entries": [{"key": {"type": "group_action_signer", "tag": 8, "contract_id": "\(Self.contract)",
                                 "group_position": 0, "action_id": "\(Self.b58(7))",
                                 "status": {"type": "paused", "tag": 9}, "signer_id": "\(Self.owner)"},
                         "state": {"type": "other", "tag": 255, "bytes": "dd"}}]}
           ],
-          "batch_cells": [],
+          "batch_entries": [],
           "guarantee": {"type": "future_guarantee", "tag": 5},
           "owner_balance": null,
           "metadata": \(Self.metadataJSON),
@@ -113,26 +114,26 @@ final class BatchMarshallingTests: XCTestCase {
 
         // Rust's own `other` (tag 255) keeps its tag and its fields.
         XCTAssertEqual(result.items[0].kind, .other(BatchOtherValue(type: "other", tag: 255, fields: ["wire_tag": 42])))
-        XCTAssertEqual(result.items[0].cells[0].key,
+        XCTAssertEqual(result.items[0].entries[0].key,
                        .other(BatchOtherValue(type: "other", tag: 255, fields: ["path": ["aa"], "key": "bb"])))
-        XCTAssertEqual(result.items[0].cells[0].state,
+        XCTAssertEqual(result.items[0].entries[0].state,
                        .value(.other(BatchOtherValue(type: "other", tag: 255, fields: ["wire_tag": 7, "bytes": "cc"]))))
-        XCTAssertEqual(result.items[2].cells[0].state, .other(BatchOtherValue(type: "other", tag: 255, fields: ["bytes": "dd"])))
+        XCTAssertEqual(result.items[2].entries[0].state, .other(BatchOtherValue(type: "other", tag: 255, fields: ["bytes": "dd"])))
 
         // A type a newer Rust side adds arrives as `other` too, with its name,
         // tag and data, and nothing fails to decode.
         XCTAssertEqual(result.items[1].kind,
                        .other(BatchOtherValue(type: "future_kind", tag: 99, fields: ["detail": ["a": [1, 2]]])))
-        XCTAssertEqual(result.items[1].cells[0].key, .other(BatchOtherValue(type: "future_key", tag: 42, fields: ["blob": "01"])))
-        XCTAssertEqual(result.items[1].cells[0].state, .other(BatchOtherValue(type: "future_state", tag: 3, fields: [:])))
-        XCTAssertEqual(result.items[1].cells[1].state,
+        XCTAssertEqual(result.items[1].entries[0].key, .other(BatchOtherValue(type: "future_key", tag: 42, fields: ["blob": "01"])))
+        XCTAssertEqual(result.items[1].entries[0].state, .other(BatchOtherValue(type: "future_state", tag: 3, fields: [:])))
+        XCTAssertEqual(result.items[1].entries[1].state,
                        .value(.other(BatchOtherValue(type: "future_value", tag: 12, fields: ["n": 5]))))
         XCTAssertEqual(result.guarantee, .other(BatchOtherValue(type: "future_guarantee", tag: 5, fields: [:])))
 
         // A known name under a tag it never had is not that kind.
         XCTAssertEqual(result.items[2].kind, .other(BatchOtherValue(type: "token_mint", tag: 77, fields: [:])))
-        guard case .groupActionSigner(_, _, _, let status, _) = result.items[2].cells[0].key else {
-            return XCTFail("expected a group action signer key, got \(result.items[2].cells[0].key)")
+        guard case .groupActionSigner(_, _, _, let status, _) = result.items[2].entries[0].key else {
+            return XCTFail("expected a group action signer key, got \(result.items[2].entries[0].key)")
         }
         XCTAssertEqual(status, .other(BatchOtherValue(type: "paused", tag: 9, fields: [:])))
         XCTAssertNil(result.ownerBalance)
@@ -142,24 +143,24 @@ final class BatchMarshallingTests: XCTestCase {
         let proved = try BatchResult.decode(sdkJSON: Self.outcomeJSON(receipt: Self.receiptJSON))
 
         // The final state: one result per item, in wire order, each with its
-        // kind and cells; nothing split into documents and tokens.
+        // kind and entries; nothing split into documents and tokens.
         XCTAssertEqual(proved.items.map(\.itemIndex), [0, 1, 2])
         XCTAssertEqual(proved.items.map(\.kind), [.tokenMint, .documentCreate, .tokenSetPriceForDirectPurchase])
-        XCTAssertEqual(proved.items[0].cells, [StateCell(
+        XCTAssertEqual(proved.items[0].entries, [StateEntry(
             key: .tokenBalance(tokenId: Self.id(5), identityId: Self.id(1)),
             state: .value(.tokenAmount(100)))])
-        XCTAssertEqual(proved.items[1].cells, [
-            StateCell(
+        XCTAssertEqual(proved.items[1].entries, [
+            StateEntry(
                 key: .indexOnly(contractId: Self.id(3), documentType: "note", path: [Data([1, 2])], key: Data([0xff])),
                 state: .commitment(stored: Self.id(6), matchesItem: false)),
-            StateCell(
+            StateEntry(
                 key: .document(contractId: Self.id(3), documentType: "note", documentId: Self.id(9), contested: false),
                 state: .absent),
         ])
-        XCTAssertEqual(proved.items[2].cells[0].state, .value(.tokenPricingSchedule(.setPrices([
+        XCTAssertEqual(proved.items[2].entries[0].state, .value(.tokenPricingSchedule(.setPrices([
             TokenPriceTier(minimumAmount: 10, pricePerToken: 1000),
         ]))))
-        XCTAssertEqual(proved.batchCells, [StateCell(
+        XCTAssertEqual(proved.batchEntries, [StateEntry(
             key: .identityCreditBalance(identityId: Self.id(1)),
             state: .value(.credits(UInt64.max)))])
         XCTAssertEqual(proved.guarantee, .affectedState)
@@ -176,7 +177,7 @@ final class BatchMarshallingTests: XCTestCase {
         let unproved = try BatchResult.decode(sdkJSON: Self.outcomeJSON(receipt: "null"))
         XCTAssertNil(unproved.receipt)
         XCTAssertEqual(unproved.items, proved.items)
-        XCTAssertEqual(unproved.batchCells, proved.batchCells)
+        XCTAssertEqual(unproved.batchEntries, proved.batchEntries)
         XCTAssertEqual(unproved.guarantee, .affectedState)
         XCTAssertEqual(unproved.ownerBalance, proved.ownerBalance)
         XCTAssertEqual(unproved.metadata, proved.metadata)
@@ -195,6 +196,7 @@ final class BatchMarshallingTests: XCTestCase {
         XCTAssertEqual(intent.state, .included(attemptId: Self.id(2), receipt: VerifiedTransactionReceipt(blockHeight: 42, code: 0, gasUsed: 123)))
         XCTAssertFalse(intent.mayStillExecute)
         XCTAssertEqual(intent.wallet?.identityId, Self.id(1))
+        XCTAssertEqual(intent.wallet?.firstContract, Self.id(3))
         XCTAssertEqual(intent.wallet?.heldNonces, [BatchIntent.NonceRange(contractId: Self.id(3), first: 4, last: 6)])
         XCTAssertEqual(intent.wallet?.notesSpentElsewhere, [Self.id(8)])
     }
@@ -203,10 +205,12 @@ final class BatchMarshallingTests: XCTestCase {
         let outcome = Self.outcomeJSON(receipt: Self.receiptJSON)
         let withoutIdentity = Self.intentJSON(state: Self.unresolved, wallet: true)
             .replacingOccurrences(of: #""identity_id": "\#(Self.owner)","#, with: "")
+        let withoutFirstContract = Self.intentJSON(state: Self.unresolved, wallet: true)
+            .replacingOccurrences(of: #""first_contract": "\#(Self.contract)","#, with: "")
         // The wallet's success carries its record of the batch; without it, or
         // with a record missing the wallet's fields, the answer cannot be
         // reconciled and is not read as a success.
-        for intent in [nil, "null", Self.intentJSON(state: Self.unresolved), withoutIdentity] {
+        for intent in [nil, "null", Self.intentJSON(state: Self.unresolved), withoutIdentity, withoutFirstContract] {
             let json = intent.map { #"{"result": \#(outcome), "intent": \#($0)}"# } ?? #"{"result": \#(outcome)}"#
             XCTAssertThrowsError(try BatchExecution.run([], shape: .walletEnvelope) { _ in
                 BatchNativeOutput(succeeded: true, resultJSON: json, errorMessage: "", errorJSON: nil)
@@ -233,10 +237,10 @@ final class BatchMarshallingTests: XCTestCase {
         func outcome(_ value: String) -> String {
             """
             {"items": [{"item_index": 0, "kind": {"type": "document_create", "tag": 0},
-                        "cells": [{"key": {"type": "document", "tag": 0, "contract_id": "\(Self.contract)",
+                        "entries": [{"key": {"type": "document", "tag": 0, "contract_id": "\(Self.contract)",
                                            "document_type": "note", "document_id": "\(Self.b58(9))", "contested": false},
                                    "state": {"type": "value", "tag": 0, "value": \(value)}}]}],
-             "batch_cells": [], "guarantee": {"type": "affected_state", "tag": 1}, "owner_balance": null,
+             "batch_entries": [], "guarantee": {"type": "affected_state", "tag": 1}, "owner_balance": null,
              "metadata": \(Self.metadataJSON), "receipt": null}
             """
         }
@@ -257,7 +261,7 @@ final class BatchMarshallingTests: XCTestCase {
         }
 
         let stored = try BatchResult.decode(sdkJSON: outcome(#"{"type": "document", "tag": 0, "document": {"title": "a"}}"#))
-        XCTAssertEqual(stored.items[0].cells[0].state, .value(.document(["title": "a"])))
+        XCTAssertEqual(stored.items[0].entries[0].state, .value(.document(["title": "a"])))
     }
 
     // MARK: Errors and the signed batch
@@ -512,6 +516,238 @@ final class BatchMarshallingTests: XCTestCase {
                 }
                 XCTAssertTrue((error as? BatchError)?.mayStillExecute ?? false)
             }
+        }
+    }
+
+    // MARK: Stored batches
+
+    private static let includedState = """
+    {"type": "included", "tag": 1, "attempt_id": "\(hex(2))", "receipt": \(receiptJSON)}
+    """
+    private static let firstNonceConsumedState = #"{"type": "first_nonce_consumed", "tag": 2}"#
+
+    /// A result of the wallet's recovery calls with Rust's class, its message
+    /// left null.
+    private static func walletResult(
+        _ code: PlatformWalletFFIResultCode,
+        _ delivery: PlatformWalletFFIPaymentDelivery = PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN
+    ) -> PlatformWalletResult {
+        var ffi = PlatformWalletFFIResult(code: code, message: nil)
+        ffi.payment_delivery = delivery
+        return PlatformWalletResult(ffi)
+    }
+
+    private static var success: PlatformWalletResult {
+        walletResult(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NONE)
+    }
+
+    func testShouldReadEveryStoredBatchOfTheList() throws {
+        let second = Self.intentJSON(state: Self.unresolved, wallet: true, attempts: 1)
+            .replacingOccurrences(of: #""intent_id": "\#(Self.hex(2))""#, with: #""intent_id": "\#(Self.hex(7))""#)
+        let records = try BatchIntent.decode(
+            pendingJSON: "[\(Self.intentJSON(state: Self.unresolved, wallet: true)), \(second)]")
+
+        XCTAssertEqual(records.map(\.intentId), [Self.id(2), Self.id(7)], "in the order Rust lists them")
+        let first = records[0]
+        XCTAssertEqual(first.intentId.count, 32, "the hex intent id reads as the 32 bytes resolution takes")
+        XCTAssertEqual(first.state, .unresolved)
+        XCTAssertTrue(first.mayStillExecute)
+        XCTAssertFalse(first.neverSent)
+        XCTAssertEqual(first.attempts, [
+            BatchIntent.Attempt(id: Self.id(2), form: .split),
+            BatchIntent.Attempt(id: Self.id(4), form: .legacy),
+        ])
+        let range = BatchIntent.NonceRange(contractId: Self.id(3), first: 4, last: 6)
+        XCTAssertEqual(first.wallet, BatchIntent.WalletRecord(
+            identityId: Self.id(1),
+            firstContract: Self.id(3),
+            nonces: [range],
+            heldNonces: [range],
+            consumedNonces: [],
+            notesSpentElsewhere: [Self.id(8)]))
+        XCTAssertEqual(records[1].attempts, [BatchIntent.Attempt(id: Self.id(2), form: .split)])
+        XCTAssertEqual(try BatchIntent.decode(pendingJSON: "[]"), [])
+
+        // Every entry is a whole wallet record, and the list is an array.
+        let withoutFirstContract = Self.intentJSON(state: Self.unresolved, wallet: true)
+            .replacingOccurrences(of: #""first_contract": "\#(Self.contract)","#, with: "")
+        for json in ["{}", "null", "[1]", "[\(Self.intentJSON(state: Self.unresolved))]", "[\(withoutFirstContract)]"] {
+            XCTAssertThrowsError(try BatchIntent.decode(pendingJSON: json), json)
+        }
+    }
+
+    func testShouldReadEachResolutionOutcome() throws {
+        func resolve(_ state: String) throws -> BatchIntent {
+            try BatchIntent.resolved(
+                Self.success, recordJSON: Self.intentJSON(state: state, wallet: true), errorJSON: nil)
+        }
+
+        let included = try resolve(Self.includedState)
+        XCTAssertEqual(included.state, .included(
+            attemptId: Self.id(2), receipt: VerifiedTransactionReceipt(blockHeight: 42, code: 0, gasUsed: 123)))
+        XCTAssertFalse(included.mayStillExecute)
+        XCTAssertEqual(included.wallet?.firstContract, Self.id(3))
+
+        let consumed = try resolve(Self.firstNonceConsumedState)
+        XCTAssertEqual(consumed.state, .firstNonceConsumed)
+        XCTAssertFalse(consumed.mayStillExecute)
+
+        let unresolved = try resolve(Self.unresolved)
+        XCTAssertEqual(unresolved.state, .unresolved)
+        XCTAssertTrue(unresolved.mayStillExecute, "nothing proved yet: the nonces stay held")
+
+        // A success without its record, or with one the wallet cannot
+        // reconcile, may hide an execution.
+        for record in [nil, "{", Self.intentJSON(state: Self.includedState)] {
+            XCTAssertThrowsError(try BatchIntent.resolved(Self.success, recordJSON: record, errorJSON: nil)) { error in
+                guard case .unreadableOutcome = error as? BatchError else {
+                    return XCTFail("expected an unreadable outcome for \(record ?? "no record"), got \(error)")
+                }
+                XCTAssertTrue((error as? BatchError)?.mayStillExecute ?? false)
+            }
+        }
+    }
+
+    func testShouldKeepTheStoredRecordBesideAFailedResolution() throws {
+        func failure(_ state: String, _ delivery: PlatformWalletFFIPaymentDelivery) throws -> BatchError {
+            let envelope = Self.envelope(error: "null", intent: Self.intentJSON(state: state, wallet: true))
+            var thrown: Error?
+            XCTAssertThrowsError(try BatchIntent.resolved(
+                Self.walletResult(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION, delivery),
+                recordJSON: nil,
+                errorJSON: envelope)) { thrown = $0 }
+            return try XCTUnwrap(thrown as? BatchError)
+        }
+
+        // Rust classes every failed resolution as possibly sent; the stored
+        // record stays beside the wallet's typed error.
+        let error = try failure(Self.unresolved, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT)
+        guard case .resolutionFailed(.pendingBatchResolution(_, let payment), let intent?) = error else {
+            return XCTFail("expected a failed resolution with its record, got \(error)")
+        }
+        XCTAssertEqual(payment, PlatformPaymentClass(delivery: .maybeSent, isRetryable: false))
+        XCTAssertEqual(intent.intentId, Self.id(2))
+        XCTAssertEqual(intent.state, .unresolved)
+        XCTAssertEqual(intent.wallet?.firstContract, Self.id(3))
+        XCTAssertFalse(intent.neverSent)
+        XCTAssertEqual(error.intent, intent)
+        XCTAssertTrue(error.mayStillExecute)
+        XCTAssertTrue(error.localizedDescription.contains("do not sign its items again"))
+
+        // Rust's class decides over a record whose state looks settled.
+        let settled = try failure(Self.firstNonceConsumedState, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT)
+        XCTAssertEqual(settled.intent?.state, .firstNonceConsumed)
+        XCTAssertFalse(settled.intent?.mayStillExecute ?? true)
+        XCTAssertTrue(settled.mayStillExecute, "a failed resolution Rust classes as maybe sent may still execute")
+
+        // An unclassified failure is read as possibly sent too.
+        XCTAssertTrue(try failure(Self.unresolved, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN).mayStillExecute)
+    }
+
+    func testShouldReadAFailedResolutionByRustsClass() {
+        func storeUnavailable(_ e: PlatformWalletError) -> Bool { if case .pendingBatchStoreUnavailable = e { return true }; return false }
+        func notFound(_ e: PlatformWalletError) -> Bool { if case .pendingBatchNotFound = e { return true }; return false }
+        func lookup(_ e: PlatformWalletError) -> Bool { if case .pendingBatchLookup = e { return true }; return false }
+        func resolution(_ e: PlatformWalletError) -> Bool { if case .pendingBatchResolution = e { return true }; return false }
+        func walletMissing(_ e: PlatformWalletError) -> Bool { if case .notFound = e { return true }; return false }
+        let failures: [(PlatformWalletFFIResultCode, (PlatformWalletError) -> Bool)] = [
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_STORE_UNAVAILABLE, storeUnavailable),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_NOT_FOUND, notFound),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_LOOKUP, lookup),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION, resolution),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND, walletMissing),
+        ]
+        // Only Rust's own not-sent class rules execution out; it gives every
+        // failed resolution maybe-sent, and no class reads the same way.
+        let deliveries: [(PlatformWalletFFIPaymentDelivery, Bool)] = [
+            (PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT, true),
+            (PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN, true),
+            (PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NOT_SENT, false),
+        ]
+        let belowFloor = #"{"type": "insufficient_balance", "tag": 0, "required": 24000000, "found": 1}"#
+        let envelopes: [String?] = [
+            nil,
+            Self.envelope(error: "null", intent: "null"),
+            Self.envelope(error: belowFloor, intent: "null"),
+        ]
+        for (code, matches) in failures {
+            for (envelope, (delivery, mayStillExecute)) in envelopes.flatMap({ e in deliveries.map { (e, $0) } }) {
+                let error = BatchError(resolution: Self.walletResult(code, delivery), envelopeJSON: envelope)
+                guard case .resolutionFailed(let underlying, intent: nil) = error, matches(underlying) else {
+                    XCTFail("code \(code.rawValue) under \(delivery) with \(envelope ?? "no envelope") read as \(error)")
+                    continue
+                }
+                XCTAssertNil(error.intent)
+                XCTAssertEqual(error.mayStillExecute, mayStillExecute, "code \(code.rawValue) under \(delivery)")
+                XCTAssertEqual(
+                    error.localizedDescription.contains("do not sign its items again"), mayStillExecute,
+                    "code \(code.rawValue) under \(delivery)")
+            }
+        }
+
+        // An incomplete or unreadable envelope stays unreadable, as for a
+        // batch call, whatever Rust's class.
+        for json in ["{}", #"{"error": null}"#, "{"] {
+            for (delivery, _) in deliveries {
+                let error = BatchError(
+                    resolution: Self.walletResult(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION, delivery),
+                    envelopeJSON: json)
+                guard case .unreadableOutcome = error else {
+                    XCTFail("expected an unreadable outcome for \(json) under \(delivery), got \(error)")
+                    continue
+                }
+                XCTAssertTrue(error.mayStillExecute)
+            }
+        }
+    }
+
+    /// The recovery calls reach Rust only with 32-byte ids, and an id
+    /// refused in Swift has no class and reads as possibly sent. A wallet
+    /// that is not loaded answers "not found" with Rust's maybe-sent class.
+    func testShouldRejectIdsThatAreNot32BytesBeforeCallingRust() async throws {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: Data())
+        let invalid: [(Data, Data)] = [
+            (Self.id(1), Data()),
+            (Self.id(1), Data(count: 31)),
+            (Self.id(1), Data(count: 33)),
+            (Data(count: 31), Self.id(2)),
+        ]
+        for (identityId, intentId) in invalid {
+            do {
+                _ = try await wallet.resolvePendingBatch(identityId: identityId, intentId: intentId)
+                XCTFail("resolved with ids of \(identityId.count) and \(intentId.count) bytes")
+            } catch let error as BatchError {
+                guard case .resolutionFailed(.invalidParameter(let message, payment: .none), intent: .none) = error else {
+                    XCTFail("ids of \(identityId.count) and \(intentId.count) bytes read as \(error)")
+                    continue
+                }
+                XCTAssertTrue(message.contains("exactly 32 bytes"), message)
+                XCTAssertTrue(error.mayStillExecute)
+            }
+        }
+
+        do {
+            _ = try await wallet.resolvePendingBatch(identityId: Self.id(1), intentId: Self.id(2))
+            XCTFail("resolved on a wallet that is not loaded")
+        } catch let error as BatchError {
+            guard case .resolutionFailed(.notFound(_, let payment), intent: .none) = error else {
+                return XCTFail("expected a resolution without a record, got \(error)")
+            }
+            XCTAssertEqual(payment, PlatformPaymentClass(delivery: .maybeSent, isRetryable: false))
+            XCTAssertTrue(error.mayStillExecute)
+        }
+
+        do {
+            _ = try await wallet.listPendingBatches(identityId: Data(count: 31))
+            XCTFail("listed with a 31-byte identity id")
+        } catch PlatformWalletError.invalidParameter(let message, payment: .none) {
+            XCTAssertTrue(message.contains("exactly 32 bytes"), message)
+        }
+        do {
+            _ = try await wallet.listPendingBatches(identityId: Self.id(1))
+            XCTFail("listed a wallet that is not loaded")
+        } catch PlatformWalletError.notFound {
+            // Rust found no such wallet.
         }
     }
 

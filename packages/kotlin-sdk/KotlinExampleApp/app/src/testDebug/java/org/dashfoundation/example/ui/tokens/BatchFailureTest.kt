@@ -1,12 +1,17 @@
 package org.dashfoundation.example.ui.tokens
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.dashfoundation.dashsdk.batch.BatchError
+import org.dashfoundation.dashsdk.batch.BatchIntent
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,5 +60,36 @@ class BatchFailureTest {
         compose.setContent { BatchFailure(error, "   ") }
 
         compose.onNodeWithText("No further details.").assertIsDisplayed()
+    }
+
+    @Test
+    fun should_show_the_stored_record_and_resolve_only_on_tap() {
+        val record = BatchIntent(
+            "aa", listOf(BatchIntent.Attempt("bb", "legacy")), BatchIntent.State.Unresolved,
+            firstContract = "contract", heldNonces = listOf(BatchIntent.NonceRange("contract", 1u, 2u)),
+        )
+        val requests = mutableListOf<String>()
+        compose.setContent {
+            Column {
+                PendingBatchRow(record, true) { requests.add(it) }
+            }
+        }
+        compose.onNodeWithText("First contract contract").assertIsDisplayed()
+        compose.onNodeWithText("Held nonces 1–2 · contract").assertIsDisplayed()
+        compose.onNodeWithText("legacy · bb").assertIsDisplayed()
+        assertEquals(emptyList<String>(), requests)
+        compose.onNodeWithText("Resolve").performClick()
+        assertEquals(listOf("aa"), requests)
+    }
+
+    @Test
+    fun should_disable_resolution_during_submission_or_recovery() {
+        compose.setContent {
+            Column {
+                PendingBatchRow(BatchIntent("aa", emptyList(), BatchIntent.State.Unresolved), false) {}
+            }
+        }
+        compose.onNodeWithText("First contract", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Resolve").assertIsNotEnabled()
     }
 }

@@ -17,6 +17,7 @@ use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::dashpay::ProfileFields;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::Fetch;
+use dash_sdk::Sdk;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contracts::SystemDataContract;
@@ -502,23 +503,60 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .and_then(|address| validated_shielded_address(&address)))
     }
 
+    /// Fetch profiles through [`Sdk::get_profiles`](dash_sdk::Sdk::get_profiles)
+    /// ([`fetch_cacheable_profiles`]).
     async fn fetch_profiles(
         &self,
         dashpay_contract: &Arc<dpp::data_contract::DataContract>,
         owner_ids: &[Identifier],
     ) -> WalletResult<std::collections::BTreeMap<Identifier, Option<DashPayProfile>>> {
-        let docs = self
-            .core
-            .sdk
-            .get_profiles(dashpay_contract, owner_ids)
-            .await
-            .map_err(PlatformWalletError::Sdk)?;
-
-        Ok(docs
-            .into_iter()
-            .map(|(owner, doc)| (owner, cacheable_profile(doc.properties())))
-            .collect())
+        fetch_cacheable_profiles(&self.core.sdk, dashpay_contract, owner_ids).await
     }
+}
+
+/// The DashPay profile `identity_id` publishes on Platform now, fetched with
+/// proof, in the form every wallet read hands a profile over
+/// ([`cacheable_profile`]: the parsing the profile caches use, an untrusted
+/// avatar URL dropped). `None` when the identity has no profile, or its
+/// profile holds no field the wallet keeps. An identity the network does not
+/// hold has no profile, so it is `None` as well: the read does not ask
+/// whether the identity exists.
+///
+/// Needs no wallet and no key. Reads nothing from, and writes nothing to, any
+/// wallet's profile caches; a wallet's own and contact profiles keep coming
+/// from its sync.
+pub async fn fetch_dashpay_profile(
+    sdk: &Sdk,
+    identity_id: Identifier,
+) -> Result<Option<DashPayProfile>, PlatformWalletError> {
+    let dashpay_contract = super::dashpay_contract()?;
+    Ok(
+        fetch_cacheable_profiles(sdk, &dashpay_contract, &[identity_id])
+            .await?
+            .remove(&identity_id)
+            .flatten(),
+    )
+}
+
+/// Fetch profiles through [`Sdk::get_profiles`](dash_sdk::Sdk::get_profiles),
+/// returning the present profiles keyed by owner id (absent ids are simply
+/// missing), each in its cached form ([`cacheable_profile`]). The `profile`
+/// `ownerId` index is unique, so the set lookup needs no pagination (≤1
+/// profile per owner).
+async fn fetch_cacheable_profiles(
+    sdk: &Sdk,
+    dashpay_contract: &Arc<DataContract>,
+    owner_ids: &[Identifier],
+) -> WalletResult<std::collections::BTreeMap<Identifier, Option<DashPayProfile>>> {
+    let docs = sdk
+        .get_profiles(dashpay_contract, owner_ids)
+        .await
+        .map_err(PlatformWalletError::Sdk)?;
+
+    Ok(docs
+        .into_iter()
+        .map(|(owner, doc)| (owner, cacheable_profile(doc.properties())))
+        .collect())
 }
 
 fn cacheable_profile(props: &std::collections::BTreeMap<String, Value>) -> Option<DashPayProfile> {

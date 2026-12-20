@@ -809,10 +809,10 @@ impl WasmSdk {
                 .map(|item_index| BatchItemResult {
                     item_index,
                     kind: BatchItemKind::DocumentDelete,
-                    cells: vec![],
+                    entries: vec![],
                 })
                 .collect(),
-            batch_cells: vec![],
+            batch_entries: vec![],
         };
         sdk.mock()
             .expect_batch_wait(

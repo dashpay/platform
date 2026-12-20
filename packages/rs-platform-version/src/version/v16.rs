@@ -279,8 +279,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      for the full group registration, memberships and a post-quantum signature.
 ///    - A shielded transition can carry the 16 actions of `max_shielded_transition_actions`
 ///      and an identity transition the 6 keys of `max_public_keys_in_creation` of any type.
-///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
-///      stored, and each signature and each shielded action is paid per check. Where a
+///    - The archive fee charges 6,750 credits per transaction byte (note 32). Storage is
+///      charged per stored byte, and each signature and each shielded action per check. Where a
 ///      transition's processing hashes something (the signable bytes of an asset lock funded
 ///      transition, a stored document a moderator's deletion or restore hashes), it is charged
 ///      for the SHA-256 blocks of the full length (`sha256_block_count` 1,
@@ -999,10 +999,37 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// 35. **Batch signer floor and fee settlement**. Batch `identity_minimum_balance_pre_check`
 ///     2 retains the single-item sponsorship rules. For multiple items the signer must cover
-///     the unsponsored floor, including bundle and witness processing, plus the flat rewind
-///     and any archive charge. The batch settlement in `execute_event` 3 stays inactive
+///     the unsponsored floor, including bundle verification, the flat rewind and the archive
+///     charge for transaction and declared witness bytes. On success a sole sponsor covering
+///     every item can also pay shared processing and archive charges together. The signer
+///     pays any bid. The batch settlement in `execute_event` 3 stays inactive
 ///     with `max_transitions_in_documents_batch: 1` and `process_batch: None`.
 ///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
+///
+/// 36. **State before a block**. Not consensus: it selects what a node proves for a waiting
+///     client and what that client reads. `verify_state_transition_prior_state_with_proof`
+///     `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`, `None` in every earlier table) reads the
+///     state a state transition's keys held at the block before the one that executed it, for
+///     every kind whose proof names keys that can be listed: the balances a credit transfer, a
+///     top-up and a credit withdrawal move; for a batch of one document or token item each key
+///     the item names; and as entries, each key a value or absent, for every other kind. The
+///     credit balance of the transition's owner is reported beside them when the proof carries
+///     it. Not read: a batch of several items. A node proves the state before a block for the
+///     kinds the generation of the block's protocol version reads, so a node at protocol
+///     version 15 or earlier proves none, and a client reads none from it.
+///
+/// 37. **An identity's proof names its keys**. Not consensus: it selects what a node proves
+///     for a client. `prove_state_transition` 2 (`DRIVE_VERSION_V11`) proves a state transition
+///     that creates an identity (from an asset lock, from addresses or from the shielded
+///     pool), updates one or tops one up from the shielded pool as the keys the transition
+///     names, with the identity's balance and revision where the transition changes them.
+///     Generation 1 proved every key the identity holds, a proof that grew with the identity
+///     and whose keys cannot be listed. The proof then says nothing of the identity's other
+///     keys: an identity update is answered with the keys it added or disabled, and a top-up
+///     from the shielded pool with the balance and the revision
+///     (`VerifiedPartialIdentityWithShieldedNullifiers`). A client reads either layout by the
+///     producer's generation, and with the named keys the state before these kinds is read
+///     too (note 36).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,

@@ -7175,7 +7175,8 @@ async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
     )
     .expect("shielded lock fee");
     let shielded_floor = drain_lock_floor(Some(1), shielded_lock_fee);
-    let address_floor = minimum_address_funding_asset_lock_duffs(1, manager.core.sdk.version());
+    let address_floor =
+        minimum_address_funding_asset_lock_duffs(1, manager.core.sdk.version()).unwrap();
     let top_up_floor = super::min_top_up_duffs().expect("identity top-up floor");
 
     let shielded_pooled = manager

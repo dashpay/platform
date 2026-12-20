@@ -423,6 +423,11 @@ fn should_apply_the_contract_limit_to_legacy_and_split_transactions() {
             limit
         );
         at_limit.decode(None, &TEST_PLATFORM_V8).unwrap();
+        let witness = at_limit.witness.as_deref().unwrap();
+        validate_broadcast_size(&at_limit.transaction, witness, version).unwrap();
+        let mut oversized = witness.to_vec();
+        oversized.push(0);
+        assert!(validate_broadcast_size(&at_limit.transaction, &oversized, version).is_err());
 
         let too_large = at_size(limit + 1);
         assert_size_error(RawStateTransition::split(

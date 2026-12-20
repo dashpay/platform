@@ -34,7 +34,7 @@ use crate::wallet::PlatformWallet;
 /// would let the same payment be made twice and stop the reads that could
 /// still prove it. The wait ends, because a network that does not serve the
 /// lookup by hash would otherwise hold the key forever.
-pub(super) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The proved reads the resolver decides from. The production source is the
 /// SDK; the engine's tests script one.
@@ -197,14 +197,18 @@ impl Outbox {
 
         // Held across the generation check and the write it allows, so a
         // teardown cannot complete in between.
-        let _generation = wallet.core().generation_payment_guard().await;
+        let generation = wallet.core().generation_payment_guard().await;
         if !wallet.core().is_current_generation().await {
             return Ok(Resolution::NotApplied {
                 outcome,
                 error: ApplyError::WalletRemoved,
             });
         }
-        match record.kind.apply(context, &record, &outcome).await {
+        match record
+            .kind
+            .apply(context, &record, &outcome, &generation)
+            .await
+        {
             Ok(_durably_applied) => {
                 self.store()
                     .mark_applied(id, now())

@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 169;
+const VARIANT_COUNT: usize = 172;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -194,6 +194,9 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AssetLockIdentityNotLoaded { .. } => 166,
         E::PendingBatchStoreUnavailable => 167,
         E::PendingOperationStore(_) => 168,
+        E::PendingBatchResolution(_) => 169,
+        E::PendingOperationInProgress { .. } => 170,
+        E::EarlierOperationExecuted { .. } => 171,
     }
 }
 
@@ -223,6 +226,8 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
         (E::P2pqkhAddressStorageUnsupported, NotSent),
         (E::PendingOperationStore(s()), NotSent),
+        (E::PendingOperationInProgress { operation: s() }, NotSent),
+        (E::EarlierOperationExecuted { operation: s() }, NotSent),
         (
             E::IdentityUpdateKeysAlreadyHeld {
                 identity_id: Identifier::default(),
@@ -743,6 +748,10 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::ShieldedKeyDerivation(s()), NotSent),
         (E::ShieldedNotBound, NotSent),
         (E::PendingBatchStoreUnavailable, NotSent),
+        (
+            E::PendingBatchResolution(Box::new(E::PendingBatchStoreUnavailable)),
+            MaybeSent,
+        ),
         (E::DocumentEraseBusy, NotSent),
         (E::ContractNotFound { contract_id: id() }, NotSent),
         (
@@ -1207,5 +1216,13 @@ fn should_class_a_panicked_payment_as_maybe_sent_and_not_retryable() {
     assert_eq!(
         panicked_payment_class(),
         (unconfirmed.payment_delivery(), unconfirmed.is_retryable())
+    );
+}
+
+#[test]
+fn should_class_every_failed_pending_batch_recovery_as_maybe_sent() {
+    assert_eq!(
+        pending_batch_recovery_failure_payment_class(),
+        (PaymentDelivery::MaybeSent, false)
     );
 }
