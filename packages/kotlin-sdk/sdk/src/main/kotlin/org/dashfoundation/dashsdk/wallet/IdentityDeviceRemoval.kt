@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
 import kotlinx.coroutines.CancellationException
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.toBase58String
@@ -42,6 +43,12 @@ data class IdentityDeviceRemovalResult(
  * [PlatformWalletManager.removeIdentityFromDevice], and is a free function so
  * the Robolectric tests can run it without a native manager.
  *
+ * Tied to [network], the removing manager's: an identity whose stored row is
+ * on another network is refused with [IllegalArgumentException] before
+ * anything is asked or deleted, since every step below goes by the identity id
+ * alone in the database every manager of the process shares. An identity with
+ * no stored row is removed from the live wallets (which are [network]'s).
+ *
  * Order:
  *  1. Durably record the identity's key aliases, with its wallet, as pending
  *     deletes. A refusal below leaves them recorded but still named by rows,
@@ -68,6 +75,7 @@ data class IdentityDeviceRemovalResult(
  */
 internal suspend fun deleteIdentityFromDevice(
     identityId: ByteArray,
+    network: Network,
     persistenceHandler: PlatformWalletPersistenceHandler,
     database: DashDatabase,
     walletStorage: WalletStorage,
@@ -82,6 +90,7 @@ internal suspend fun deleteIdentityFromDevice(
     hostPass: suspend () -> Unit = { persistenceHandler.deleteIdentityDataLocked(identityId) },
 ): IdentityDeviceRemovalResult {
     require(identityId.size == 32) { "identityId must be 32 bytes, got ${identityId.size}" }
+    database.identityDao().getByIdentityId(identityId)?.let { requireIdentityOnNetwork(it.networkRaw, network) }
 
     // 1. Record the aliases before anything can delete their rows.
     val aliases = currentAliases(database, identityId)

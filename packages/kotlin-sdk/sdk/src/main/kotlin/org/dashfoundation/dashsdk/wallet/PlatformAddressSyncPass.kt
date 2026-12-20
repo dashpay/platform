@@ -11,10 +11,12 @@ import kotlinx.coroutines.flow.asStateFlow
  * [PlatformWalletManager.lastPlatformAddressSyncEvent] holds.
  *
  * @property syncUnixSeconds unix seconds at which the pass ended.
+ * @property passId the pass's id, as [WalletSyncEvent.PlatformAddressPassCompleted.passId].
  * @property walletResults each wallet's result, in the order Rust sent them.
  */
 data class PlatformAddressSyncPass(
     val syncUnixSeconds: Long,
+    val passId: Long,
     val walletResults: List<WalletSyncEvent.PlatformAddressResult>,
 ) {
     /** The result of [walletId] in this pass, or null when the pass did not sync it. */
@@ -48,9 +50,9 @@ internal class PlatformAddressSyncPassRecorder {
         }
     }
 
-    fun passCompleted(syncUnixSeconds: Long) {
+    fun passCompleted(syncUnixSeconds: Long, passId: Long) {
         synchronized(lock) {
-            val pass = PlatformAddressSyncPass(syncUnixSeconds, pending.toList())
+            val pass = PlatformAddressSyncPass(syncUnixSeconds, passId, pending.toList())
             pending.clear()
             if (!closed) _last.value = pass
         }

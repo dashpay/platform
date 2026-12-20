@@ -6721,6 +6721,26 @@ extension ManagedPlatformWallet {
     /// shared in the invitation link). Defaults to `false`: generic resume
     /// surfaces are refused invitation locks by the Rust funding resolver.
     /// Only the invitation reclaim flow passes `true`.
+    ///
+    /// A lock pays the registration of the identity slot it was built for,
+    /// with the keys the wallet derives at that slot. Rust refuses, before
+    /// the lock is relayed or anything is signed:
+    /// - an `identityIndex` other than the tracked registration lock's
+    ///   recorded registration index
+    ///   (`PlatformWalletError.assetLockRegistrationSlotMismatch`, code 114,
+    ///   not sent, the lock still tracked): resume it with the recorded slot.
+    ///   An invitation lock reclaimed with `consumeInvitationVoucher: true`
+    ///   registers at any slot.
+    /// - `identityPubkeys` that are not all the keys the wallet derives at
+    ///   that slot for their key ids and types
+    ///   (`PlatformWalletError.identityKeysNotDerivedAtSlot`, code 115, the
+    ///   lock named as held while a resume can still take it on): derive the
+    ///   keys at the lock's slot again and resume with them.
+    ///
+    /// Neither is retryable as it is. The rule lives in Rust; this wrapper
+    /// checks neither. For the key check Rust asks the mnemonic resolver for
+    /// the seed once, before submitting (not only after Platform accepted, as
+    /// `registerIdentityWithFunding` does).
     public func resumeIdentityWithAssetLock(
         outPointTxid: Data,
         outPointVout: UInt32,
@@ -6744,8 +6764,8 @@ extension ManagedPlatformWallet {
         // `registerIdentityWithFunding` — the credit-output private key
         // is fetched per-call from Keychain, signed, zeroed; no priv
         // key ever lives in Rust memory across operations. Rust also
-        // reads the seed through it after Platform accepted, inside the
-        // same synchronous call, to check the registered keys against it.
+        // reads the seed through it before submitting, inside the same
+        // synchronous call, to check the keys against the lock's slot.
         let coreSigner = MnemonicResolver()
         return try await Task.detached(priority: .userInitiated) {
             () -> (Identifier, ManagedIdentity) in

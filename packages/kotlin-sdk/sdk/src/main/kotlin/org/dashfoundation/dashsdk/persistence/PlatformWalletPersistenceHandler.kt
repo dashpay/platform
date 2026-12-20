@@ -3351,16 +3351,18 @@ class PlatformWalletPersistenceHandler(
             )
             db.identityDao().upsert(row)
 
-            // IdentityEntryFFI carries the complete canonical label set. Drop
-            // owned labels that are no longer present; a marketplace state
-            // callback in the same changeset re-inserts departed rows with
-            // their sold/transferred status and counterparty.
+            // IdentityEntryFFI carries the complete canonical label set of this
+            // wallet's network. Drop owned labels that are no longer present; a
+            // marketplace state callback in the same changeset re-inserts
+            // departed rows with their sold/transferred status and
+            // counterparty. Rows another network stored for the same identity
+            // are not described by this snapshot and are left alone.
             val canonicalLabels = dpnsNames
                 .asSequence()
                 .filter { it.isNotEmpty() }
                 .map(::normalizeDpnsLabel)
                 .toSet()
-            for (persisted in db.dpnsNameDao().getAllByIdentity(identityId)) {
+            for (persisted in db.dpnsNameDao().getAllByIdentityOnNetwork(identityId, networkRaw)) {
                 if (persisted.normalizedLabel in canonicalLabels) continue
                 if (persisted.documentId == null) {
                     // No marketplace history is attached, so this is only a

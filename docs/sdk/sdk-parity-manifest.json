@@ -1305,7 +1305,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
+          "reason": "Kotlin wrappers and screens now reach compiled JNI registration-resume, top-up-resume, and tracked-lock list/free bridges; JNI rejects generic invitation authority and frees list/managed handles on failure paths. Shared tests cover exact Built-transaction rebroadcast, typed consumed/untracked failures, top-up path rederivation after restart, and voucher rejection. Rust refuses a registration resume at another slot than the tracked lock's (code 114) or with keys not derived at that slot (code 115) before the lock is relayed, for both hosts; Kotlin types both and no longer checks the slot itself. Remaining release gates are Android external-function/device execution across process death plus resolver teardown and foreign-wallet error mapping."
         }
       },
       "verification": [
@@ -1336,7 +1336,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/identity/IdentityAssetLockRecoveryTest.kt",
-          "id": "registration rejects identity index that differs from tracked lock before JNI",
+          "id": "registration leaves the slot check to Rust and surfaces its refusal",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
           "covers_restart": false
         },
@@ -1377,6 +1377,22 @@
           "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build/tests.rs",
           "id": "generic_resume_refuses_invitation_voucher_locks",
           "command": "cargo test -p platform-wallet generic_resume_refuses_invitation_voucher_locks",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/funded_lock_tests.rs",
+          "id": "should_refuse_a_resume_at_another_slot_than_the_locks_before_relaying_it",
+          "command": "cargo test -p platform-wallet should_refuse_a_resume_at_another_slot_than_the_locks_before_relaying_it",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/funded_lock_tests.rs",
+          "id": "should_refuse_resume_keys_not_derived_at_the_locks_slot_before_relaying_it",
+          "command": "cargo test -p platform-wallet should_refuse_resume_keys_not_derived_at_the_locks_slot_before_relaying_it",
           "covers_restart": false
         }
       ]

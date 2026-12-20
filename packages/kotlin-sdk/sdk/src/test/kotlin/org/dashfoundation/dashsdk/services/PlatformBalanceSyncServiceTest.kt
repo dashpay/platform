@@ -70,6 +70,7 @@ class PlatformBalanceSyncServiceTest {
                 newSyncTimestamp = 1_700_000_000,
                 lastKnownRecentBlock = 90,
                 errorMessage = null,
+                passId = 1,
             ),
         )
         val state = service.state.value
@@ -92,6 +93,7 @@ class PlatformBalanceSyncServiceTest {
                 newSyncTimestamp = 0,
                 lastKnownRecentBlock = 0,
                 errorMessage = "boom",
+                passId = 1,
             ),
         )
         val state = service.state.value
@@ -112,13 +114,13 @@ class PlatformBalanceSyncServiceTest {
         // A failure then a later success settles Synced (latest wins).
         service.reduce(
             WalletSyncEvent.PlatformAddressResult(
-                walletId, false, 0, 0, 0, 0, 0, 0, "transient",
+                walletId, false, 0, 0, 0, 0, 0, 0, "transient", 1,
             ),
         )
         assertTrue(service.state.value is PlatformBalanceSyncService.PlatformSyncState.Error)
         service.reduce(
             WalletSyncEvent.PlatformAddressResult(
-                walletId, true, 3, 0, 50, 500, 1_699_000_000, 40, null,
+                walletId, true, 3, 0, 50, 500, 1_699_000_000, 40, null, 2,
             ),
         )
         val state = service.state.value

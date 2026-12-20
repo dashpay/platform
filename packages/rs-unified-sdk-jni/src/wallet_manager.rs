@@ -3658,21 +3658,37 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_p
 /// Run one platform-address (BLAST) sync pass across all registered wallets
 /// now, independent of the background loop (never starts or stops it).
 /// Blocks the calling thread for the pass; Kotlin wraps it in
-/// `Dispatchers.IO`. A no-op when a pass is already in flight. Mirrors
+/// `Dispatchers.IO`. Returns the pass's id, the one its sync events carry,
+/// or `0` when no pass ran because one was already in flight. Mirrors
 /// Swift's `PlatformWalletManager.syncPlatformAddressNow()`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_platformAddressSyncNow(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
-) {
-    guard(&mut env, (), |env| {
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let mut pass_id: u64 = 0;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_platform_address_sync_sync_now(
                 manager_handle as Handle,
+                &mut pass_id,
             )
         };
-        let _ = take_pwffi_error(env, result);
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        match jlong::try_from(pass_id) {
+            Ok(pass_id) => pass_id,
+            Err(_) => {
+                throw_sdk_exception(
+                    env,
+                    1,
+                    "the platform address sync pass id does not fit in a signed 64-bit value",
+                );
+                0
+            }
+        }
     })
 }
 

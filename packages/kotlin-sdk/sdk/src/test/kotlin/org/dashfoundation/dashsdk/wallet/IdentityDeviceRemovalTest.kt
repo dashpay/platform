@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.UInt64Value
@@ -162,6 +163,7 @@ class IdentityDeviceRemovalTest {
 
     private suspend fun remove(
         id: ByteArray = identityId,
+        network: Network = Network.TESTNET,
         hostPass: (suspend () -> Unit)? = null,
         settleKeys: suspend WalletStorage.PrivateKeyExclusion.(
             Collection<String>,
@@ -169,7 +171,7 @@ class IdentityDeviceRemovalTest {
         ) -> Unit =
             { delete, settled -> settlePendingIdentityKeyDeletes(delete, settled) },
     ) = deleteIdentityFromDevice(
-        id, handler, db, storage, liveWallets, votingKeys, settleKeys,
+        id, network, handler, db, storage, liveWallets, votingKeys, settleKeys,
         hostPass ?: { handler.deleteIdentityDataLocked(id) },
     )
 
@@ -210,6 +212,34 @@ class IdentityDeviceRemovalTest {
         assertEquals(2, db.publicKeyDao().getByIdentityId(identityId.toBase58String()).size)
         assertTrue(storage.hasPrivateKey(ownKey.hex()))
         assertTrue(storage.hasPrivateKey(votingIdentifier))
+    }
+
+    @Test
+    fun `should refuse an identity stored for another network and delete nothing`() = runBlocking {
+        var asked = false
+        liveWallets = { asked = true; true }
+
+        val refusal = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { remove(network = Network.MAINNET) }
+        }
+
+        assertTrue(refusal.message.orEmpty().contains("testnet"))
+        assertFalse(asked)
+        assertNotNull(db.identityDao().getByIdentityId(identityId))
+        assertEquals(2, db.publicKeyDao().getByIdentityId(identityId.toBase58String()).size)
+        assertTrue(storage.hasPrivateKey(ownKey.hex()))
+        assertTrue(storage.hasPrivateKey(votingIdentifier))
+    }
+
+    @Test
+    fun `should remove an identity with no stored row from the live wallets`() = runBlocking {
+        val unknown = ByteArray(32) { 0x7e }
+        var asked: ByteArray? = null
+        liveWallets = { id -> asked = id; true }
+
+        assertTrue(remove(unknown, network = Network.MAINNET).wasManaged)
+        assertTrue(unknown.contentEquals(asked))
+        assertNotNull(db.identityDao().getByIdentityId(identityId))
     }
 
     @Test

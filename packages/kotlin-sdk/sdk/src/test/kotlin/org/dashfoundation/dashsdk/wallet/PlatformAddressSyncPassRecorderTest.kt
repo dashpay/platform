@@ -23,6 +23,7 @@ class PlatformAddressSyncPassRecorderTest {
         newSyncTimestamp = 30,
         lastKnownRecentBlock = 40,
         errorMessage = if (success) null else "failed",
+        passId = 1,
     )
 
     @Test
@@ -32,50 +33,51 @@ class PlatformAddressSyncPassRecorderTest {
 
         recorder.walletResult(result(1))
         recorder.walletResult(result(2, success = false))
-        recorder.passCompleted(1_700_000_000)
+        recorder.passCompleted(1_700_000_000, 1)
 
         val pass = recorder.last.value!!
         assertEquals(1_700_000_000, pass.syncUnixSeconds)
+        assertEquals(1L, pass.passId)
         assertEquals(listOf(result(1), result(2, success = false)), pass.walletResults)
         assertEquals(result(2, success = false), pass.result(ByteArray(32) { 2 }))
         assertNull(pass.result(ByteArray(32) { 3 }))
 
         // The next pass starts empty: a wallet removed meanwhile is not carried over.
         recorder.walletResult(result(3))
-        recorder.passCompleted(1_700_000_015)
+        recorder.passCompleted(1_700_000_015, 2)
         assertEquals(listOf(result(3)), recorder.last.value!!.walletResults)
     }
 
     @Test
     fun shouldKeepAPassWithoutWallets() {
         val recorder = PlatformAddressSyncPassRecorder()
-        recorder.passCompleted(5)
-        assertEquals(PlatformAddressSyncPass(5, emptyList()), recorder.last.value)
+        recorder.passCompleted(5, 3)
+        assertEquals(PlatformAddressSyncPass(5, 3, emptyList()), recorder.last.value)
     }
 
     @Test
     fun shouldForgetThePassOnAResetAndStartTheNextOneEmpty() {
         val recorder = PlatformAddressSyncPassRecorder()
         recorder.walletResult(result(1))
-        recorder.passCompleted(5)
+        recorder.passCompleted(5, 1)
         recorder.walletResult(result(2))
         recorder.clear()
         assertNull(recorder.last.value)
 
-        recorder.passCompleted(6)
-        assertEquals(PlatformAddressSyncPass(6, emptyList()), recorder.last.value)
+        recorder.passCompleted(6, 3)
+        assertEquals(PlatformAddressSyncPass(6, 3, emptyList()), recorder.last.value)
     }
 
     @Test
     fun shouldPublishNothingOnceClosed() {
         val recorder = PlatformAddressSyncPassRecorder()
-        recorder.passCompleted(5)
+        recorder.passCompleted(5, 1)
         val flow = recorder.last
         recorder.close()
         assertNull(flow.value)
 
         recorder.walletResult(result(1))
-        recorder.passCompleted(6)
+        recorder.passCompleted(6, 2)
         assertNull(recorder.last.value)
         assertSame(flow, recorder.last)
     }

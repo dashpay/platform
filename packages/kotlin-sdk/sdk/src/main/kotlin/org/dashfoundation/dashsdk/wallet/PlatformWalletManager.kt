@@ -424,6 +424,7 @@ class PlatformWalletManager(
             newSyncTimestamp: Long,
             lastKnownRecentBlock: Long,
             errorMessage: String?,
+            passId: Long,
         ) {
             val result = WalletSyncEvent.PlatformAddressResult(
                 walletId = walletId,
@@ -435,15 +436,16 @@ class PlatformWalletManager(
                 newSyncTimestamp = newSyncTimestamp,
                 lastKnownRecentBlock = lastKnownRecentBlock,
                 errorMessage = errorMessage,
+                passId = passId,
             )
             platformAddressSyncPasses.walletResult(result)
             _syncEvents.tryEmit(result)
         }
 
-        override fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int) {
-            platformAddressSyncPasses.passCompleted(syncUnixSeconds)
+        override fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int, passId: Long) {
+            platformAddressSyncPasses.passCompleted(syncUnixSeconds, passId)
             _syncEvents.tryEmit(
-                WalletSyncEvent.PlatformAddressPassCompleted(syncUnixSeconds, walletCount),
+                WalletSyncEvent.PlatformAddressPassCompleted(syncUnixSeconds, walletCount, passId),
             )
         }
 
@@ -1591,12 +1593,17 @@ class PlatformWalletManager(
      * identity row references, or another wallet's owner index claims, is
      * kept. See [deleteIdentityFromDevice] for the order.
      *
+     * Tied to this manager's [network]: an identity whose stored row is on
+     * another network is refused with [IllegalArgumentException] and nothing
+     * is removed; remove it with that network's manager.
+     *
      * @param identityId the 32-byte identity id.
      */
     suspend fun removeIdentityFromDevice(identityId: ByteArray): IdentityDeviceRemovalResult =
         teardownGate.op {
             deleteIdentityFromDevice(
                 identityId,
+                network,
                 persistenceHandler,
                 database,
                 walletStorage,
@@ -1804,6 +1811,13 @@ class PlatformWalletManager(
      * flight. Per-wallet failures do not throw; they arrive on [syncEvents]
      * like the loop's, and the pass updates [lastPlatformAddressSyncUnixSeconds].
      *
+     * Returns the pass's id, the `passId` its [syncEvents] carry, or 0 when
+     * no pass ran (one was already in flight, or a reset or teardown was
+     * under way). Rust numbers a manager's passes from 1 in the order they
+     * start, the loop's included, and never reuses one, a reset included:
+     * after [resetPlatformAddressSyncState], drop every event whose id is
+     * below the one this returns.
+     *
      * Cancelling the caller does not interrupt a pass already started in
      * native code; it finishes in the background.
      *
@@ -1818,7 +1832,7 @@ class PlatformWalletManager(
      * @throws org.dashfoundation.dashsdk.errors.DashSdkError on a native failure
      *   (for example after [close]).
      */
-    suspend fun syncPlatformAddressNow() = withContext(Dispatchers.IO) {
+    suspend fun syncPlatformAddressNow(): Long = withContext(Dispatchers.IO) {
         mapNativeErrors { WalletManagerNative.platformAddressSyncNow(managerHandle) }
     }
 

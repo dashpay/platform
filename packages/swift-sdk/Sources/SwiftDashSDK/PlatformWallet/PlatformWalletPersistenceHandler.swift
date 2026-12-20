@@ -4277,7 +4277,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// is extended to carry the parent domain, this site's defaults
     /// become the fallback path.
     ///
-    /// The carried list is canonical for current ownership. Missing
+    /// The carried list is canonical for current ownership on the identity
+    /// row's network; rows of other networks are not touched. Missing
     /// cache-only rows are pruned. Missing marketplace-tracked rows survive as
     /// history but are marked `isOwned == false` so owned-name queries and UI
     /// selection cannot surface them. If the name moved to another identity in
@@ -4298,11 +4299,17 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         let normalizedParentDomainName = PersistentDPNSName.normalize(parentDomainName)
         let canonicalLabels = Set(names.map { PersistentDPNSName.normalize($0.label) })
         let identityId = identityRow.identityId
+        // The snapshot carries this network's names only, so the sweep reads
+        // only this network's rows: a row another network stored for the same
+        // identity row is not described by it and is left alone.
         let ownedRowsDescriptor = FetchDescriptor<PersistentDPNSName>(
-            predicate: #Predicate { $0.identity.identityId == identityId }
+            predicate: #Predicate {
+                $0.identity.identityId == identityId && $0.networkRaw == networkRaw
+            }
         )
         let previouslyAssociatedRows =
-            (try? backgroundContext.fetch(ownedRowsDescriptor)) ?? Array(identityRow.dpnsNames)
+            (try? backgroundContext.fetch(ownedRowsDescriptor))
+            ?? identityRow.dpnsNames.filter { $0.networkRaw == networkRaw }
 
         let pickedLabel = identityRow.mainDpnsName.map(PersistentDPNSName.normalize)
         for row in previouslyAssociatedRows

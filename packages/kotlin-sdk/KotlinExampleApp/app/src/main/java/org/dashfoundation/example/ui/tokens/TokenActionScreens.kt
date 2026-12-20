@@ -53,7 +53,7 @@ import org.dashfoundation.example.services.tokens.TokenActionKind
 import org.dashfoundation.example.services.tokens.TokenActionResolver
 import org.dashfoundation.example.services.tokens.TokenAmounts
 import org.dashfoundation.example.services.tokens.TokenDirectPurchasePricing
-import org.dashfoundation.example.services.tokens.TokenDistributionChangeRules
+import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
 import org.dashfoundation.example.ui.contracts.ContractDownloader
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent

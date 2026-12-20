@@ -163,7 +163,7 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         var readContext = ModelContext(container)
         var owned = try readContext.fetch(
             FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: ownerId)
+                predicate: PersistentDPNSName.predicate(identityId: ownerId, network: .testnet)
             )
         )
         XCTAssertEqual(owned.map(\.label), ["Bob"])
@@ -179,7 +179,7 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         readContext = ModelContext(container)
         owned = try readContext.fetch(
             FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: ownerId)
+                predicate: PersistentDPNSName.predicate(identityId: ownerId, network: .testnet)
             )
         )
         XCTAssertTrue(owned.isEmpty)
@@ -360,7 +360,7 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertEqual(persisted.saleStatusRaw, 0)
         XCTAssertTrue(try readContext.fetch(
             FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: ownerId)
+                predicate: PersistentDPNSName.predicate(identityId: ownerId, network: .testnet)
             )
         ).isEmpty)
     }
@@ -456,12 +456,12 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertNil(rows.first?.counterpartyIdBase58)
         XCTAssertTrue(try readContext.fetch(
             FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: ownerId)
+                predicate: PersistentDPNSName.predicate(identityId: ownerId, network: .testnet)
             )
         ).isEmpty)
         XCTAssertEqual(try readContext.fetch(
             FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: nextOwnerId)
+                predicate: PersistentDPNSName.predicate(identityId: nextOwnerId, network: .testnet)
             )
         ).map(\.label), ["Alice"])
 
@@ -524,6 +524,60 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertNil(rows.first?.documentUpdatedAtMs)
         XCTAssertNil(rows.first?.documentTransferredAtMs)
         XCTAssertEqual(rows.first?.marketplaceUpdatedAt, 0)
+    }
+
+    /// The container is shared by the managers of every network and one
+    /// identity row can carry name rows of several networks, so the
+    /// owned-name query returns only the rows of the network it is given.
+    func testOwnedNamesPredicateReturnsOnlyRowsOfTheGivenNetwork() throws {
+        let context = ModelContext(container)
+        let identity = PersistentIdentity(identityId: ownerId, isLocal: false, network: .testnet)
+        context.insert(identity)
+        let rows: [(label: String, network: Network, owned: Bool)] = [
+            ("Alice", .testnet, true),
+            ("Bob", .testnet, true),
+            ("Carol", .testnet, false),
+            ("Alice", .devnet, true),
+            ("Dave", .devnet, true),
+        ]
+        for (label, network, owned) in rows {
+            let row = PersistentDPNSName(identity: identity, label: label)
+            row.network = network
+            row.isOwned = owned
+            context.insert(row)
+        }
+        try context.save()
+
+        func ownedLabels(on network: Network) throws -> [String] {
+            try ModelContext(container).fetch(
+                FetchDescriptor<PersistentDPNSName>(
+                    predicate: PersistentDPNSName.predicate(identityId: ownerId, network: network)
+                )
+            ).map(\.label).sorted()
+        }
+        XCTAssertEqual(try ownedLabels(on: .testnet), ["Alice", "Bob"])
+        XCTAssertEqual(try ownedLabels(on: .devnet), ["Alice", "Dave"])
+        XCTAssertTrue(try ownedLabels(on: .mainnet).isEmpty)
+    }
+
+    /// A snapshot carries one network's names, so its sweep leaves alone the
+    /// rows another network stored for an identity row both networks share.
+    func testSnapshotLeavesAnotherNetworksNamesOfTheIdentityAlone() throws {
+        applyIdentitySnapshot(id: ownerId, names: [("Alice", 10)])
+        let context = ModelContext(container)
+        let identity = try XCTUnwrap(PersistentIdentity.fetch(in: context, identityId: ownerId))
+        let carol = PersistentDPNSName(identity: identity, label: "Carol", acquiredAt: 20)
+        carol.network = .devnet
+        context.insert(carol)
+        try context.save()
+
+        // The testnet snapshot omits both names; only its own network's goes.
+        applyIdentitySnapshot(id: ownerId, names: [])
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentDPNSName>())
+        XCTAssertEqual(rows.map(\.label), ["Carol"])
+        XCTAssertEqual(rows.first?.network, .devnet)
+        XCTAssertEqual(rows.first?.isOwned, true)
     }
 
     func testOptionalIdentifiersRequireExactly32Bytes() throws {
