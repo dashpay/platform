@@ -1149,7 +1149,8 @@ export default {
                       type: 'integer',
                       minimum: 0,
                       maximum: Number.MAX_SAFE_INTEGER,
-                      description: 'Minimum recent witness sidecars to keep when pruning is enabled',
+                      description: 'Number of latest blocks to keep witness sidecars for when pruning is enabled. '
+                        + 'The effective window is the larger of this count and the consensus retention window.',
                     },
                   },
                   additionalProperties: false,

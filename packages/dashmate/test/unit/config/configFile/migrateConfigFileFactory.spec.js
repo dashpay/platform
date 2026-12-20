@@ -53,6 +53,13 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
+      if (semver.lt(release, '5.2.0-dev.5')) {
+        const { tenderdash } = options.platform.drive;
+        delete tenderdash.storage;
+        delete tenderdash.witnessTrustAnchor;
+        delete tenderdash.p2p.witnessArchivePeers;
+      }
+
       if (semver.lt(release, '5.2.0-dev.4') && options.network === NETWORK_LOCAL) {
         delete options.platform.drive.tenderdash.initialProtocolVersion;
       }
@@ -145,14 +152,6 @@ describe('migrateConfigFileFactory', () => {
       expect(migratedConfig.core.tor.control.password)
         .to.match(/^[A-Za-z0-9]{12}$/);
       migratedConfig.core.tor.control.password = defaultConfig.core.tor.control.password;
-
-      // Saved configs can omit the witness settings. Rendering supplies their defaults.
-      const { tenderdash } = defaultConfig.platform.drive;
-      delete tenderdash.storage;
-      delete tenderdash.witnessTrustAnchor;
-      if (migratedConfig.platform.drive.tenderdash.p2p.witnessArchivePeers === undefined) {
-        delete tenderdash.p2p.witnessArchivePeers;
-      }
 
       expect(defaultConfig).to.be.deep.equal(
         migratedConfig,
@@ -347,6 +346,39 @@ describe('migrateConfigFileFactory', () => {
 
     const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.4');
     expect(migrated.configs.local.platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
+  });
+
+  it('should fill missing Tenderdash witness settings and preserve operator values on 5.2.0-dev.5', () => {
+    const release = '5.2.0-dev.4';
+    const configFileData = getConfigFileDataWrittenBy(release, null);
+    const { tenderdash: local } = configFileData.configs.local.platform.drive;
+    const { tenderdash: mainnet } = configFileData.configs.mainnet.platform.drive;
+    const anchor = {
+      height: 500,
+      hash: 'ab'.repeat(32),
+      partsTotal: 2,
+      partsHash: 'cd'.repeat(32),
+      stateId: 'ef'.repeat(32),
+    };
+    const peers = [{ id: 'a'.repeat(40), host: 'archive.example.org', port: 26656 }];
+    mainnet.storage = { sidecarPruning: true, sidecarRetention: 1200 };
+    mainnet.witnessTrustAnchor = anchor;
+    mainnet.p2p.witnessArchivePeers = peers;
+    local.storage = { sidecarRetention: 900 };
+
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.5');
+
+    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.5');
+    const { tenderdash: migratedTestnet } = migrated.configs.testnet.platform.drive;
+    expect(migratedTestnet.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 0 });
+    expect(migratedTestnet.witnessTrustAnchor).to.equal(null);
+    expect(migratedTestnet.p2p.witnessArchivePeers).to.deep.equal([]);
+    const { tenderdash: migratedLocal } = migrated.configs.local.platform.drive;
+    expect(migratedLocal.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 900 });
+    const { tenderdash: migratedMainnet } = migrated.configs.mainnet.platform.drive;
+    expect(migratedMainnet.storage).to.deep.equal({ sidecarPruning: true, sidecarRetention: 1200 });
+    expect(migratedMainnet.witnessTrustAnchor).to.deep.equal(anchor);
+    expect(migratedMainnet.p2p.witnessArchivePeers).to.deep.equal(peers);
   });
 
   it('should lower the mempool byte budget an earlier release wrote to the one this release ships', async () => {
