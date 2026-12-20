@@ -65,7 +65,7 @@ export function rescanReferenceTip(progress: SpvSyncProgress | null): number {
 }
 
 export function CoreSyncScreen() {
-  const { managerId, walletId, filesDirectory } = useSession();
+  const { managerId, walletId, filesDirectory, managerNetwork } = useSession();
   const [progress, setProgress] = useState<SpvSyncProgress | null>(null);
   const [tip, setTip] = useState<string | null | undefined>(undefined);
   const [running, setRunning] = useState<boolean | undefined>(undefined);
@@ -79,7 +79,10 @@ export function CoreSyncScreen() {
   const [startFromHeight, setStartFromHeight] = useState('');
   const [fromHeight, setFromHeight] = useState('');
 
-  const dataDir = editedDataDir ?? suggestedSpvDataDir(filesDirectory, network);
+  // Follows the open manager's network, else the network chosen below,
+  // until edited.
+  const dataDir =
+    editedDataDir ?? suggestedSpvDataDir(filesDirectory, managerNetwork ?? network);
 
   useManagerEvents(managerId, event => {
     if (event.type === 'spvProgress') {
@@ -161,7 +164,7 @@ export function CoreSyncScreen() {
       >
         <ChoiceField
           testID="startSpv-network"
-          label="network (of the suggested dataDir only)"
+          label="network of the suggested dataDir, when no manager was opened here"
           options={NETWORKS}
           value={network}
           onChange={setNetwork}

@@ -93,6 +93,16 @@ test('should start SPV with the suggested data folder, the peers as a list and r
   });
 });
 
+test('should suggest the SPV folder of the open manager\'s network', async () => {
+  nativeModule.openManager.mockResolvedValue('manager-main');
+  await open('wallet');
+  await press('openManager-network-mainnet');
+  await press('openManager-button');
+
+  await open('syncCore');
+  expect(inputValue('startSpv-dataDir-input')).toBe(`${FILES}/SPV/mainnet`);
+});
+
 test('should fill the Core status card from the session manager events and the reads', async () => {
   await open('syncCore');
 
