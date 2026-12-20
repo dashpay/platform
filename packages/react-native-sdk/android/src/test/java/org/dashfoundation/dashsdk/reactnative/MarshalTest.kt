@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.reactnative
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.security.KeySecurityPolicy
+import org.dashfoundation.dashsdk.wallet.MnemonicStorage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -27,6 +28,19 @@ class MarshalTest {
         // (Character.digit would read the Arabic-Indic three as 3).
         for (text in listOf("abc", "0x00", "zz", "٣٣")) {
             assertBridgeError("id") { Marshal.bytes(text, "id") }
+        }
+    }
+
+    /** An omitted `mnemonicStorage` is the SDK's default, and another word is refused by field name. */
+    @Test
+    fun shouldReadTheMnemonicStorageNames() {
+        assertEquals(MnemonicStorage.STORED, Marshal.mnemonicStorage(null, "options.mnemonicStorage"))
+        assertEquals(MnemonicStorage.STORED, Marshal.mnemonicStorage("stored", "options.mnemonicStorage"))
+        assertEquals(MnemonicStorage.HOST_HELD, Marshal.mnemonicStorage("hostHeld", "options.mnemonicStorage"))
+        for (name in listOf("", "host", "HOST_HELD", "hostheld")) {
+            assertBridgeError("options.mnemonicStorage must be 'stored' or 'hostHeld'") {
+                Marshal.mnemonicStorage(name, "options.mnemonicStorage")
+            }
         }
     }
 

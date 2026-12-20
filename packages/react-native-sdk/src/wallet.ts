@@ -374,6 +374,11 @@ export function validateMnemonic(phrase: string): Promise<boolean> {
  * SDKs do: iOS rejects with a `keystore` error (the Swift SDK's
  * `WalletStorageError.mnemonicNotFound`), Android resolves `null`.
  *
+ * A mnemonic the native module holds in memory for the wallet (a `hostHeld`
+ * wallet, or after {@link unlockWalletWithMnemonic}) is returned as well,
+ * before a stored one: it is the one the SDK reads. After {@link lockWallet}
+ * a `hostHeld` wallet has none.
+ *
  * iOS: `WalletStorage().retrieveMnemonic(for:)`.
  * Android: `WalletStorage.retrieveMnemonic(walletId)` of the manager's
  * storage, which may itself ask for authentication under the `authGated` key
@@ -388,6 +393,8 @@ export function walletMnemonic(managerId: ManagerId, walletId: WalletId): Promis
  * not. An id with a stored mnemonic but no stored wallet row (see
  * {@link storedWallets}) is an orphan the reference apps offer to recover
  * with {@link createWallet} or to delete with {@link deleteWalletMnemonic}.
+ * A `hostHeld` wallet is not in the list: the list is of stored mnemonics
+ * only, and nothing is stored for it.
  *
  * iOS: `WalletStorage().listWalletIdsWithMnemonic()`, 64-character lowercase
  * hex ids. Android: `WalletStorage.listWalletIdsWithMnemonic()`, the ids as
@@ -400,7 +407,9 @@ export function walletIdsWithMnemonic(managerId: ManagerId): Promise<WalletId[]>
 /**
  * Deletes the wallet's stored mnemonic. Nothing else of the wallet is
  * removed; use {@link deleteWallet} for a loaded wallet. A wallet without its
- * mnemonic cannot sign. Deleting an absent mnemonic succeeds.
+ * mnemonic cannot sign. Deleting an absent mnemonic succeeds. A mnemonic the
+ * native module holds in memory for the wallet is wiped too, as by
+ * {@link lockWallet}.
  *
  * iOS: `WalletStorage().deleteMnemonic(for:)`. Android:
  * `WalletStorage.deleteMnemonic(walletId)`.
@@ -558,6 +567,10 @@ export function walletBalance(managerId: ManagerId, walletId: WalletId): Promise
  * stored mnemonic (nothing to unlock), `true` once the seed verified. A seed
  * that does not belong to the wallet rejects, and {@link walletUnlockStatus}
  * then reports `seedMismatch`.
+ *
+ * A mnemonic the native module holds in memory counts as the wallet's: a
+ * `hostHeld` wallet resolves `false` until {@link unlockWalletWithMnemonic}
+ * has handed its phrase over, and that call already does this unlock.
  *
  * iOS: `PlatformWalletManager.unlockWalletFromKeychain(_:)`. Android:
  * `PlatformWalletManager.unlockWalletFromKeystore(managed)`.
