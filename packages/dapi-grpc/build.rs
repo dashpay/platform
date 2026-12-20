@@ -430,6 +430,11 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         .field_attribute("id", SERDE_WITH_BYTES)
         .field_attribute("identity_id", SERDE_WITH_BYTES)
         .field_attribute("ids", SERDE_WITH_BASE64)
+        // Keep recorded legacy broadcasts readable and their mock keys unchanged.
+        .field_attribute(
+            "BroadcastStateTransitionRequest.witness",
+            r#"#[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Vec::is_empty"))]"#,
+        )
         // Wire-format compat for mock vectors captured before the chained
         // surface existed: the field deserializes to its default when
         // absent (same pattern DocumentQuery's own serde defaults follow
