@@ -1,0 +1,272 @@
+/**
+ * Core (SPV) sync, as the Core section of the reference apps' Sync tab
+ * shows it: the progress of headers, filter headers, masternodes and
+ * filters, the tip's block time, start and stop, clearing the SPV store, and
+ * the compact-filter rescan.
+ *
+ * The status card is fed by the `spvProgress` and `spvTip` events and by the
+ * results of the reads below; nothing is read by itself on opening. "Poll
+ * running" reads `isSpvRunning` once a second, as KotlinExampleApp does,
+ * until it is switched off.
+ */
+import React, { useEffect, useState } from 'react';
+import {
+  clearSpvStorage,
+  isSpvRunning,
+  rescanSpvFilters,
+  spvSyncProgress,
+  spvTipUnixSeconds,
+  startSpv,
+  stopSpv,
+} from '@dashevo/react-native-sdk';
+import type { Network, SpvSyncProgress } from '@dashevo/react-native-sdk';
+import { Action } from '../../components/Action';
+import { Button, ChoiceField, Section, TextField } from '../../components/fields';
+import { numberArg, optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
+import { useSession } from '../../session';
+import { ago, heights, percent, StatusRow, useManagerEvents } from './syncShared';
+
+const NETWORKS = ['testnet', 'mainnet'] as const;
+const RESTRICT = ['auto', 'true', 'false'] as const;
+const POLL = ['off', 'on'] as const;
+
+/** `<files folder>/SPV/<network>`, as SwiftExampleApp stores it; empty without a files folder. */
+export function suggestedSpvDataDir(filesDirectory: string, network: Network): string {
+  return filesDirectory === '' ? '' : `${filesDirectory}/SPV/${network}`;
+}
+
+/**
+ * The comma-separated peers field as a list: empty text is no peer, each
+ * part is trimmed, empty parts are dropped (as both reference apps read
+ * their peers setting).
+ */
+export function peerList(text: string): string[] {
+  return text
+    .split(',')
+    .map(peer => peer.trim())
+    .filter(peer => peer !== '');
+}
+
+/**
+ * The height the "last N blocks" rescans count back from, as
+ * SwiftExampleApp picks it: the filters' height, else the filter headers',
+ * else the headers'.
+ */
+export function rescanReferenceTip(progress: SpvSyncProgress | null): number {
+  const filters = progress?.filters?.currentHeight ?? 0;
+  if (filters > 0) {
+    return filters;
+  }
+  const filterHeaders = progress?.filterHeaders?.currentHeight ?? 0;
+  if (filterHeaders > 0) {
+    return filterHeaders;
+  }
+  return progress?.headers?.currentHeight ?? 0;
+}
+
+export function CoreSyncScreen() {
+  const { managerId, walletId, filesDirectory } = useSession();
+  const [progress, setProgress] = useState<SpvSyncProgress | null>(null);
+  const [tip, setTip] = useState<string | null | undefined>(undefined);
+  const [running, setRunning] = useState<boolean | undefined>(undefined);
+  const [poll, setPoll] = useState<(typeof POLL)[number]>('off');
+
+  const [network, setNetwork] = useState<Network>('testnet');
+  const [editedDataDir, setEditedDataDir] = useState<string | null>(null);
+  const [peers, setPeers] = useState('');
+  const [restrict, setRestrict] = useState<(typeof RESTRICT)[number]>('auto');
+  const [userAgent, setUserAgent] = useState('');
+  const [startFromHeight, setStartFromHeight] = useState('');
+  const [fromHeight, setFromHeight] = useState('');
+
+  const dataDir = editedDataDir ?? suggestedSpvDataDir(filesDirectory, network);
+
+  useManagerEvents(managerId, event => {
+    if (event.type === 'spvProgress') {
+      setProgress({
+        overallState: event.overallState,
+        overallPercentage: event.overallPercentage,
+        headers: event.headers,
+        filterHeaders: event.filterHeaders,
+        filters: event.filters,
+        masternodes: event.masternodes,
+      });
+    } else if (event.type === 'spvTip') {
+      setTip(event.unixSeconds);
+    }
+  });
+
+  useEffect(() => {
+    if (poll === 'off') {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      isSpvRunning(managerId).then(setRunning, () => setRunning(undefined));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [poll, managerId]);
+
+  const peerValues = peerList(peers);
+  const restrictToConfiguredPeers =
+    restrict === 'auto' ? peerValues.length > 0 : restrict === 'true';
+  const tipHeight = rescanReferenceTip(progress);
+
+  return (
+    <>
+      <Section
+        title="Core sync status"
+        testID="syncCore-status"
+        note="From the spvProgress and spvTip events of this manager and the reads below."
+      >
+        <StatusRow
+          testID="syncCore-running"
+          label="State"
+          value={running === undefined ? '-' : running ? 'Running' : 'Stopped'}
+        />
+        <StatusRow
+          testID="syncCore-overall"
+          label="Overall"
+          value={progress === null ? '-' : `${progress.overallState} ${percent(progress.overallPercentage)}`}
+        />
+        <StatusRow testID="syncCore-headers" label="Headers" value={heights(progress?.headers)} />
+        <StatusRow testID="syncCore-filterHeaders" label="Filter headers" value={heights(progress?.filterHeaders)} />
+        <StatusRow testID="syncCore-masternodes" label="Masternodes" value={heights(progress?.masternodes)} />
+        <StatusRow testID="syncCore-filters" label="Filters" value={heights(progress?.filters)} />
+        <StatusRow testID="syncCore-tip" label="Block time" value={tip === null ? 'none' : ago(tip)} />
+        <ChoiceField
+          testID="syncCore-poll"
+          label="Poll isSpvRunning every second"
+          options={POLL}
+          value={poll}
+          onChange={setPoll}
+        />
+      </Section>
+
+      <Action
+        call="startSpv"
+        note="Uses managerId; the manager's network is used. Resolves once the SPV client is built."
+        run={() =>
+          startSpv(
+            managerId,
+            withoutOmitted({
+              dataDir,
+              peers: peerValues,
+              restrictToConfiguredPeers,
+              userAgent: optionalText(userAgent),
+              startFromHeight: numberArg(startFromHeight),
+            }),
+          )
+        }
+        onSuccess={() => setRunning(true)}
+      >
+        <ChoiceField
+          testID="startSpv-network"
+          label="network (of the suggested dataDir only)"
+          options={NETWORKS}
+          value={network}
+          onChange={setNetwork}
+        />
+        <TextField
+          testID="startSpv-dataDir-input"
+          label="dataDir"
+          value={dataDir}
+          onChangeText={setEditedDataDir}
+        />
+        <TextField
+          testID="startSpv-peers-input"
+          label="peers (host:port, separated by commas; empty: the network's seeds)"
+          value={peers}
+          onChangeText={setPeers}
+        />
+        <ChoiceField
+          testID="startSpv-restrictToConfiguredPeers"
+          label="restrictToConfiguredPeers (auto: true when peers are set, as the reference apps pass it)"
+          options={RESTRICT}
+          value={restrict}
+          onChange={setRestrict}
+        />
+        <TextField
+          testID="startSpv-userAgent-input"
+          label="userAgent (optional)"
+          value={userAgent}
+          onChangeText={setUserAgent}
+        />
+        <TextField
+          testID="startSpv-startFromHeight-input"
+          label="startFromHeight (optional)"
+          value={startFromHeight}
+          onChangeText={setStartFromHeight}
+        />
+      </Action>
+
+      <Action
+        call="stopSpv"
+        note="Uses managerId. Can take about half a minute."
+        run={() => stopSpv(managerId)}
+        onSuccess={() => setRunning(false)}
+      />
+
+      <Action
+        call="isSpvRunning"
+        note="Uses managerId."
+        run={() => isSpvRunning(managerId)}
+        onSuccess={setRunning}
+      />
+
+      <Action
+        call="spvSyncProgress"
+        note="Uses managerId."
+        run={() => spvSyncProgress(managerId)}
+        onSuccess={setProgress}
+      />
+
+      <Action
+        call="spvTipUnixSeconds"
+        note="Uses managerId."
+        run={() => spvTipUnixSeconds(managerId)}
+        onSuccess={setTip}
+      />
+
+      <Action
+        call="clearSpvStorage"
+        note="Uses managerId. Deletes the SPV store; stop SPV first, as the reference apps require."
+        run={() => clearSpvStorage(managerId)}
+      />
+
+      <Action
+        call="rescanSpvFilters"
+        note="Uses managerId and walletId. Rewinds the filter scan; a running client acts on it at its next step, a stopped one when it starts."
+        run={() =>
+          rescanSpvFilters(managerId, walletId, requiredNumberArg(fromHeight))
+        }
+      >
+        <TextField
+          testID="rescanSpvFilters-fromHeight-input"
+          label="fromHeight"
+          value={fromHeight}
+          onChangeText={setFromHeight}
+        />
+        <Section
+          title="Fill fromHeight"
+          note={`Counted back from height ${tipHeight.toLocaleString('en-US')}: the filters', else the filter headers', else the headers' height (as SwiftExampleApp does).`}
+        >
+          <Button
+            testID="rescanSpvFilters-last1000-button"
+            title="Last 1,000 blocks"
+            onPress={() => setFromHeight(String(Math.max(0, tipHeight - 1000)))}
+          />
+          <Button
+            testID="rescanSpvFilters-last10000-button"
+            title="Last 10,000 blocks"
+            onPress={() => setFromHeight(String(Math.max(0, tipHeight - 10000)))}
+          />
+          <Button
+            testID="rescanSpvFilters-everything-button"
+            title="Everything (from 0)"
+            onPress={() => setFromHeight('0')}
+          />
+        </Section>
+      </Action>
+    </>
+  );
+}
