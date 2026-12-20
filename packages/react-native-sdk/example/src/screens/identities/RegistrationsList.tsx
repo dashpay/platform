@@ -2,13 +2,14 @@
  * The registrations started in this session and their progress, the
  * reference apps' pending registrations list: `registering` while the call
  * runs, then `registered` with the new identity or `failed` with the error.
- * A registered identity's row opens its detail.
+ * A registered identity's row opens its detail, under the manager and
+ * wallet the registration was started with.
  */
 import React from 'react';
 import { useNavigation } from '../../navigation/Navigator';
 import { shortId } from './format';
 import { RowList } from './rows';
-import { useIdentitiesState } from './state';
+import { listedParams, useIdentitiesState } from './state';
 
 export function RegistrationsList() {
   const { push } = useNavigation();
@@ -29,8 +30,8 @@ export function RegistrationsList() {
             ? undefined
             : () =>
                 push('identity-detail', {
+                  ...listedParams(entry),
                   identityId: entry.identityId ?? undefined,
-                  walletId: entry.walletId,
                 }),
       }))}
     />

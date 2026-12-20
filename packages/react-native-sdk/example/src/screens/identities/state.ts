@@ -6,6 +6,11 @@
  * (both apps' registration coordinator), and the last rows read from the
  * SDK's stores, so a pushed screen can show them without another call.
  *
+ * Every listed row, registration and derived key keeps the manager and
+ * wallet it was read or made under (`ListedUnder`). A screen pushed from it
+ * uses those, not the session's current ones, so switching the session's
+ * manager never sends a row to a manager that did not list it.
+ *
  * It lives in memory, as long as the JavaScript bundle; nothing here is
  * stored or sent anywhere. A store of its own, outside the React tree, so a
  * value set on one screen shows on every other screen at once.
@@ -17,16 +22,39 @@ import type {
   StoredIdentityKey,
 } from '@dashevo/react-native-sdk';
 
+/** The handles a row was read, or a registration or key made, under. */
+export interface ListedUnder {
+  managerId: string;
+  walletId: string;
+  /**
+   * Whether this app had opened the manager (the session's open managers)
+   * when the row was read. A manager this app opened and has closed since
+   * is shown as closed; one typed in by hand is not checked.
+   */
+  managerOpenedHere: boolean;
+}
+
+/** A stored identity row, with what it was read under. */
+export interface ListedIdentity extends ListedUnder {
+  row: StoredIdentity;
+}
+
+/** A derived key to add, with the manager and wallet that derived it. */
+export interface StagedKey {
+  managerId: string;
+  walletId: string;
+  key: IdentityKey;
+}
+
 /** How a registration is funded. */
 export type RegistrationFunding = 'core' | 'addresses' | 'resume';
 
 /** A registration's progress, as both reference apps show it. */
 export type RegistrationPhase = 'registering' | 'registered' | 'failed';
 
-export interface Registration {
+export interface Registration extends ListedUnder {
   /** The press of the register button that started it, `<call> #<n>` order. */
   number: number;
-  walletId: string;
   identityIndex: number;
   funding: RegistrationFunding;
   phase: RegistrationPhase;
@@ -36,9 +64,9 @@ export interface Registration {
 
 export interface IdentitiesState {
   aliases: Readonly<Record<string, string>>;
-  stagedKeys: readonly IdentityKey[];
+  stagedKeys: readonly StagedKey[];
   registrations: readonly Registration[];
-  identities: readonly StoredIdentity[];
+  identities: readonly ListedIdentity[];
   keys: Readonly<Record<string, readonly StoredIdentityKey[]>>;
 }
 
@@ -88,19 +116,38 @@ export const identitiesStore = {
   },
 
   /** A key derived and stored, to be added by a registration or an update. */
-  stageKey(key: IdentityKey): void {
+  stageKey(staged: StagedKey): void {
     update(current => ({
       ...current,
-      stagedKeys: [...current.stagedKeys, key],
+      stagedKeys: [...current.stagedKeys, staged],
     }));
+  },
+
+  /**
+   * Takes out the staged keys the manager and wallet derived, and returns
+   * them; keys of any other wallet stay staged.
+   */
+  takeStagedKeys(managerId: string, walletId: string): IdentityKey[] {
+    const taken = stagedKeysOf(state.stagedKeys, managerId, walletId);
+    update(current => ({
+      ...current,
+      stagedKeys: current.stagedKeys.filter(
+        staged => staged.managerId !== managerId || staged.walletId !== walletId,
+      ),
+    }));
+    return taken;
   },
 
   clearStagedKeys(): void {
     update(current => ({ ...current, stagedKeys: [] }));
   },
 
-  setIdentities(rows: readonly StoredIdentity[]): void {
-    update(current => ({ ...current, identities: rows }));
+  /** The rows `storedIdentities` returned, kept with what they were read under. */
+  setIdentities(under: ListedUnder, rows: readonly StoredIdentity[]): void {
+    update(current => ({
+      ...current,
+      identities: rows.map(row => ({ ...under, row })),
+    }));
   },
 
   setKeys(identityId: string, rows: readonly StoredIdentityKey[]): void {
@@ -118,7 +165,7 @@ export const identitiesStore = {
    */
   track<T extends string>(
     funding: RegistrationFunding,
-    walletId: string,
+    under: ListedUnder,
     identityIndex: number,
     promise: Promise<T>,
   ): Promise<T> {
@@ -135,8 +182,8 @@ export const identitiesStore = {
       registrations: [
         ...current.registrations,
         {
+          ...under,
           number,
-          walletId,
           identityIndex,
           funding,
           phase: 'registering',
@@ -161,3 +208,47 @@ export const identitiesStore = {
     update(() => initial);
   },
 };
+
+/** The staged keys the manager and wallet derived, in the order derived. */
+export function stagedKeysOf(
+  staged: readonly StagedKey[],
+  managerId: string,
+  walletId: string,
+): IdentityKey[] {
+  return staged
+    .filter(entry => entry.managerId === managerId && entry.walletId === walletId)
+    .map(entry => entry.key);
+}
+
+/**
+ * What a row read now, or a registration started now, is under: the
+ * session's manager and wallet, and whether this app opened that manager.
+ */
+export function listedUnder(
+  managerId: string,
+  walletId: string,
+  managerNetworks: Readonly<Record<string, unknown>>,
+): ListedUnder {
+  return { managerId, walletId, managerOpenedHere: isOpenManager(managerNetworks, managerId) };
+}
+
+/** The params a screen pushed from a listed row is opened with. */
+export function listedParams(under: ListedUnder): {
+  managerId: string;
+  walletId: string;
+  managerOpenedHere: string | undefined;
+} {
+  return {
+    managerId: under.managerId,
+    walletId: under.walletId,
+    managerOpenedHere: under.managerOpenedHere ? 'true' : undefined,
+  };
+}
+
+/** Whether `managerId` is among the session's open managers (`managerNetworks`). */
+export function isOpenManager(
+  managerNetworks: Readonly<Record<string, unknown>>,
+  managerId: string,
+): boolean {
+  return Object.prototype.hasOwnProperty.call(managerNetworks, managerId);
+}

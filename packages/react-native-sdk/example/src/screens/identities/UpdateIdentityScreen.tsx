@@ -3,6 +3,9 @@
  * the reference apps' add key and disable key flows. A key to add is first
  * derived and stored on the derive screen, at the next key id after the
  * stored keys (`max + 1`, as both apps pick it), then taken in here.
+ * Opened with `managerId` and `walletId` (each missing one is the
+ * session's), it derives under those and takes in only the keys they
+ * derived, so a key of another wallet never joins this update.
  */
 import React, { useState } from 'react';
 import { updateIdentity } from '@dashevo/react-native-sdk';
@@ -13,7 +16,7 @@ import { jsonArg, numberListArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { Link } from './rows';
-import { identitiesStore, useIdentitiesState } from './state';
+import { identitiesStore, stagedKeysOf, useIdentitiesState } from './state';
 
 export function UpdateIdentityScreen({ params }: ScreenProps) {
   const session = useSession();
@@ -21,11 +24,14 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
   const walletId = params.walletId ?? session.walletId;
   const [identityId, setIdentityId] = useState(params.identityId ?? session.identityId);
   const { keys, stagedKeys, identities } = useIdentitiesState();
+  const ownStaged = stagedKeysOf(stagedKeys, managerId, walletId);
   const [addKeys, setAddKeys] = useState('[]');
   const [disableIds, setDisableIds] = useState(params.disableKeyIds ?? '');
   const stored = keys[identityId] ?? [];
   const nextKeyId = stored.length === 0 ? '' : String(Math.max(...stored.map(row => row.keyId)) + 1);
-  const identityIndex = identities.find(row => row.identityId === identityId)?.identityIndex;
+  const identityIndex = identities.find(
+    entry => entry.row.identityId === identityId && entry.managerId === managerId,
+  )?.row.identityIndex;
 
   return (
     <>
@@ -38,6 +44,8 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
           title={`Derive a key${nextKeyId === '' ? '' : ` (key id ${nextKeyId})`}`}
           screen="identity-key-derive"
           params={{
+            managerId,
+            walletId,
             identityId,
             keyId: nextKeyId,
             identityIndex: identityIndex === undefined ? undefined : String(identityIndex),
@@ -48,12 +56,13 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
         />
         <Button
           testID="identity-update-add-staged-button"
-          title={`Take in the ${stagedKeys.length} derived key(s)`}
+          title={`Take in the ${ownStaged.length} key(s) this wallet derived`}
           onPress={() => {
             const current = jsonArg(addKeys);
             const list = Array.isArray(current) ? current : [];
-            setAddKeys(JSON.stringify([...list, ...stagedKeys]));
-            identitiesStore.clearStagedKeys();
+            setAddKeys(
+              JSON.stringify([...list, ...identitiesStore.takeStagedKeys(managerId, walletId)]),
+            );
           }}
         />
       </Section>

@@ -5,6 +5,9 @@
  * asset lock, the wallet's Platform addresses, or a tracked asset lock (a
  * resumable registration, opened from the Identities list with its outpoint
  * and slot). Each registration's progress shows in the list below.
+ *
+ * Opened from a tracked lock, it uses the manager and wallet the lock was
+ * listed under (`managerId`, `walletId` params); otherwise the session's.
  */
 import React, { useState } from 'react';
 import {
@@ -23,7 +26,12 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { Link } from './rows';
 import { RegistrationsList } from './RegistrationsList';
-import { identitiesStore, useIdentitiesState } from './state';
+import {
+  identitiesStore,
+  listedUnder,
+  stagedKeysOf,
+  useIdentitiesState,
+} from './state';
 
 /** DashPay's contract and the document type its classical key pair is bound to. */
 export const DASHPAY_CONTRACT_ID =
@@ -31,8 +39,13 @@ export const DASHPAY_CONTRACT_ID =
 export const DASHPAY_DOCUMENT_TYPE = 'contactRequest';
 
 export function CreateIdentityScreen({ params }: ScreenProps) {
-  const { managerId, walletId } = useSession();
+  const session = useSession();
+  const managerId = params.managerId ?? session.managerId;
+  const walletId = params.walletId ?? session.walletId;
+  // A registration's row keeps these, and whether this app opened the manager.
+  const under = () => listedUnder(managerId, walletId, session.managerNetworks);
   const { stagedKeys } = useIdentitiesState();
+  const ownStaged = stagedKeysOf(stagedKeys, managerId, walletId);
   const [identityIndex, setIdentityIndex] = useState(params.identityIndex ?? '');
   const [includeDashPayKeys, setIncludeDashPayKeys] = useState<'true' | 'false'>('false');
   const [keysText, setKeysText] = useState('');
@@ -49,6 +62,8 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
   const keys = () => jsonArg(keysText) as IdentityKey[];
   const index = () => requiredNumberArg(identityIndex);
   const pairParams = (offset: number, purpose: string) => ({
+    managerId,
+    walletId,
     identityIndex,
     keyId: ownKeyCount === null ? '' : String(ownKeyCount + offset),
     keyType: '0',
@@ -128,12 +143,13 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
         />
         <Button
           testID="identity-create-add-staged-button"
-          title={`Add the ${stagedKeys.length} derived key(s) to the keys`}
+          title={`Add the ${ownStaged.length} key(s) this wallet derived to the keys`}
           onPress={() => {
             const current = jsonArg(keysText);
             const list = Array.isArray(current) ? current : [];
-            setKeysText(JSON.stringify([...list, ...stagedKeys]));
-            identitiesStore.clearStagedKeys();
+            setKeysText(
+              JSON.stringify([...list, ...identitiesStore.takeStagedKeys(managerId, walletId)]),
+            );
           }}
         />
       </Section>
@@ -144,7 +160,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
         run={() =>
           identitiesStore.track(
             'core',
-            walletId,
+            under(),
             index(),
             registerIdentityWithFunding(managerId, walletId, {
               amountDuffs,
@@ -176,7 +192,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
         run={() =>
           identitiesStore.track(
             'addresses',
-            walletId,
+            under(),
             index(),
             registerIdentityFromAddresses(managerId, walletId, {
               accountIndex: requiredNumberArg(accountIndex),
@@ -197,11 +213,11 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
 
       <Action
         call="resumeIdentityWithAssetLock"
-        note="Uses managerId and walletId, identityIndex and keys above (the identity's own keys only: no DashPay pair), with the slot that derived them. Opened from a resumable lock, the outpoint is filled in."
+        note="Uses managerId and walletId, identityIndex and keys above (the identity's own keys only: no DashPay pair), with the slot that derived them, which must be identityIndex (a mismatch is refused). Opened from a resumable lock, the outpoint is filled in."
         run={() =>
           identitiesStore.track(
             'resume',
-            walletId,
+            under(),
             index(),
             resumeIdentityWithAssetLock(managerId, walletId, {
               outPointTxid,

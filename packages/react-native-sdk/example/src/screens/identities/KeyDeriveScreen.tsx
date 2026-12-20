@@ -3,7 +3,10 @@
  * add: the classical DashPay pair of a registration, or a key of an identity
  * update. The derived key is kept as a key to add (its public key, with the
  * purpose, security level and bounds of the fields), which the create and
- * update screens take in. Opened from them with the slot filled in.
+ * update screens take in. Opened from them with the slot filled in, and
+ * with their `managerId` and `walletId` (each missing one is the session's):
+ * a derived key is kept with the manager and wallet that derived it, and a
+ * screen takes in only the keys of its own.
  */
 import React, { useState } from 'react';
 import { deriveAndStoreIdentityKey } from '@dashevo/react-native-sdk';
@@ -38,7 +41,9 @@ function boundsOf(kind: BoundsKind, id: string, documentTypeName: string): Contr
 }
 
 export function KeyDeriveScreen({ params }: ScreenProps) {
-  const { managerId, walletId } = useSession();
+  const session = useSession();
+  const managerId = params.managerId ?? session.managerId;
+  const walletId = params.walletId ?? session.walletId;
   const { stagedKeys } = useIdentitiesState();
   const [identityIndex, setIdentityIndex] = useState(params.identityIndex ?? '');
   const [keyId, setKeyId] = useState(params.keyId ?? '');
@@ -58,7 +63,7 @@ export function KeyDeriveScreen({ params }: ScreenProps) {
     <>
       <Action
         call="deriveAndStoreIdentityKey"
-        note="Uses managerId and walletId. The private key is stored by the SDK and never reaches JavaScript; the key is kept below as a key to add."
+        note={`Uses manager ${managerId} and wallet ${walletId}, those of the screen that opened this one. The private key is stored by the SDK and never reaches JavaScript; the key is kept below as a key to add, with that manager and wallet.`}
         run={() =>
           deriveAndStoreIdentityKey(
             managerId,
@@ -78,15 +83,19 @@ export function KeyDeriveScreen({ params }: ScreenProps) {
             return;
           }
           identitiesStore.stageKey({
-            keyId: Number(keyId),
-            keyType: Number(keyType),
-            purpose: Number(purpose),
-            securityLevel: Number(securityLevel),
-            publicKey: derived.publicKey,
-            readOnly: false,
-            contractBounds: boundsOf(boundsKind, boundsId, documentTypeName),
-            totalBudget: null,
-            expiresAt: null,
+            managerId,
+            walletId,
+            key: {
+              keyId: Number(keyId),
+              keyType: Number(keyType),
+              purpose: Number(purpose),
+              securityLevel: Number(securityLevel),
+              publicKey: derived.publicKey,
+              readOnly: false,
+              contractBounds: boundsOf(boundsKind, boundsId, documentTypeName),
+              totalBudget: null,
+              expiresAt: null,
+            },
           });
         }}
       >
@@ -151,9 +160,9 @@ export function KeyDeriveScreen({ params }: ScreenProps) {
         list="stagedKeys"
         title="Keys to add"
         empty="No key derived yet."
-        rows={stagedKeys.map(key => ({
+        rows={stagedKeys.map(({ key, ...under }) => ({
           title: `key ${key.keyId}: ${keyTypeName(key.keyType)}, ${purposeName(key.purpose)}, ${securityLevelName(key.securityLevel)}`,
-          detail: shortId(key.publicKey),
+          detail: `${shortId(key.publicKey)} · manager ${under.managerId} · wallet ${shortId(under.walletId)}`,
         }))}
       />
       <Button

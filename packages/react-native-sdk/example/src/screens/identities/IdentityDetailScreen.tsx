@@ -3,9 +3,11 @@
  * the last `storedIdentities`), its alias (kept by this app only), a refresh
  * from Platform, removal from this device, and the screens of its credits
  * and keys. Opened with `identityId`, `walletId` and `managerId` (the
- * manager its row was listed under, kept when the session's manager changes,
- * so a removal goes to the manager whose wallet holds it); each missing one
- * is the session's.
+ * manager and wallet its row was listed under, kept when the session's
+ * change, so every call and pushed screen goes to the manager whose wallet
+ * holds it); each missing one is the session's. A row whose manager this
+ * app opened and has closed since (`managerOpenedHere`, and the manager no
+ * longer among the session's open managers) says so and offers no removal.
  */
 import React, { useState } from 'react';
 import { Text } from 'react-native';
@@ -19,7 +21,7 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { monospace, usePalette } from '../../theme';
 import { Link } from './rows';
-import { identitiesStore, useIdentitiesState } from './state';
+import { identitiesStore, isOpenManager, useIdentitiesState } from './state';
 
 export function IdentityDetailScreen({ params }: ScreenProps) {
   const palette = usePalette();
@@ -28,7 +30,11 @@ export function IdentityDetailScreen({ params }: ScreenProps) {
   const identityId = params.identityId ?? session.identityId;
   const walletId = params.walletId ?? session.walletId;
   const managerId = params.managerId ?? session.managerId;
-  const row = identities.find(entry => entry.identityId === identityId);
+  const managerClosed =
+    params.managerOpenedHere === 'true' && !isOpenManager(session.managerNetworks, managerId);
+  const row = identities.find(
+    entry => entry.row.identityId === identityId && entry.managerId === managerId,
+  )?.row;
   const [alias, setAlias] = useState(aliases[identityId] ?? '');
   const linkParams = { identityId, walletId, managerId };
 
@@ -39,7 +45,7 @@ export function IdentityDetailScreen({ params }: ScreenProps) {
           {identityId}
         </Text>
         <Text testID="identity-detail-manager" selectable style={{ color: palette.muted, fontFamily: monospace }}>
-          {`manager ${managerId}`}
+          {managerClosed ? `manager ${managerId} (closed)` : `manager ${managerId}`}
         </Text>
         <Text testID="identity-detail-row" selectable style={{ color: palette.muted, fontFamily: monospace }}>
           {row === undefined ? 'No stored row read for it.' : JSON.stringify(row, null, 2)}
@@ -87,11 +93,19 @@ export function IdentityDetailScreen({ params }: ScreenProps) {
         />
       </Section>
 
-      <Action
-        call="removeIdentityFromDevice"
-        note="Uses this identity and the manager it was opened with (shown above), not the session's current one. Nothing is broadcast; the identity stays on Platform. On iOS its Keychain items stay (the Swift SDK leaves them to the host)."
-        run={() => removeIdentityFromDevice(managerId, identityId)}
-      />
+      {managerClosed ? (
+        <Section title="removeIdentityFromDevice">
+          <Text testID="identity-detail-manager-closed" style={{ color: palette.muted }}>
+            {`The manager this identity was listed under (${managerId}) has been closed, so it is not removed through another one. Open its wallet again and read the identities to remove it.`}
+          </Text>
+        </Section>
+      ) : (
+        <Action
+          call="removeIdentityFromDevice"
+          note="Uses this identity and the manager it was opened with (shown above), not the session's current one. Nothing is broadcast; the identity stays on Platform. On iOS its Keychain items stay (the Swift SDK leaves them to the host)."
+          run={() => removeIdentityFromDevice(managerId, identityId)}
+        />
+      )}
     </>
   );
 }

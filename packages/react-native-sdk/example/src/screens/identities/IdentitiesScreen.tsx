@@ -3,6 +3,10 @@
  * identities the SDK stored for the wallet (tap one for its detail), the
  * tracked asset locks a registration or top-up can resume from, and the
  * registrations started in this session with their progress.
+ *
+ * Each list keeps the manager and wallet it was read under: a row opens its
+ * screen with those, so a row read under one manager is never sent to
+ * another after the session's manager changes.
  */
 import React, { useState } from 'react';
 import {
@@ -16,14 +20,23 @@ import { useNavigation } from '../../navigation/Navigator';
 import { useSession } from '../../session';
 import { isResumable, lockLabel, shortId } from './format';
 import { Link, RowList } from './rows';
-import { identitiesStore, useIdentitiesState } from './state';
+import type { ListedUnder } from './state';
+import {
+  identitiesStore,
+  listedParams,
+  listedUnder,
+  useIdentitiesState,
+} from './state';
 import { RegistrationsList } from './RegistrationsList';
 
 export function IdentitiesScreen() {
-  const { managerId, walletId, setIdentityId } = useSession();
+  const { managerId, walletId, managerNetworks, setIdentityId } = useSession();
   const { push } = useNavigation();
   const { identities, aliases } = useIdentitiesState();
-  const [locks, setLocks] = useState<TrackedAssetLock[]>([]);
+  const [locks, setLocks] = useState<{
+    under: ListedUnder;
+    rows: TrackedAssetLock[];
+  } | null>(null);
 
   return (
     <>
@@ -51,48 +64,64 @@ export function IdentitiesScreen() {
       <Action
         call="storedIdentities"
         note="Uses managerId and walletId. The identity rows the SDK stored; tap one for its detail (it also becomes the session's identityId)."
-        run={() => storedIdentities(managerId, walletId)}
-        onSuccess={rows => identitiesStore.setIdentities(Array.isArray(rows) ? rows : [])}
+        run={() => {
+          // The rows keep the manager and wallet of this press.
+          const under = listedUnder(managerId, walletId, managerNetworks);
+          return storedIdentities(managerId, walletId).then(rows => {
+            identitiesStore.setIdentities(under, Array.isArray(rows) ? rows : []);
+            return rows;
+          });
+        }}
       />
       <RowList
         list="identities"
         title="Stored identities"
         empty="None read yet."
-        rows={identities.map(row => ({
-          title:
-            aliases[row.identityId] ??
-            row.mainDpnsName ??
-            row.dpnsName ??
-            shortId(row.identityId),
-          detail: `index ${row.identityIndex} · ${row.balance} credits · ${shortId(row.identityId)}`,
-          onPress: () => {
-            setIdentityId(row.identityId);
-            push('identity-detail', {
-              identityId: row.identityId,
-              walletId: row.walletId ?? undefined,
-              // The manager the row was listed under, kept if the session's changes.
-              managerId,
-            });
-          },
-        }))}
+        rows={identities.map(listed => {
+          const { row } = listed;
+          return {
+            title:
+              aliases[row.identityId] ??
+              row.mainDpnsName ??
+              row.dpnsName ??
+              shortId(row.identityId),
+            detail: `index ${row.identityIndex} · ${row.balance} credits · ${shortId(row.identityId)} · manager ${listed.managerId}`,
+            onPress: () => {
+              setIdentityId(row.identityId);
+              // The manager and wallet the row was read under, not the
+              // session's current ones.
+              push('identity-detail', {
+                ...listedParams(listed),
+                identityId: row.identityId,
+                walletId: row.walletId ?? listed.walletId,
+              });
+            },
+          };
+        })}
       />
 
       <Action
         call="trackedAssetLocks"
         note="Uses managerId and walletId. Tap a resumable lock to resume its registration or top-up. iOS lists every tracked lock, Android only the resumable ones."
-        run={() => trackedAssetLocks(managerId, walletId)}
-        onSuccess={rows => setLocks(Array.isArray(rows) ? rows : [])}
+        run={() => {
+          const under = listedUnder(managerId, walletId, managerNetworks);
+          return trackedAssetLocks(managerId, walletId).then(rows => {
+            setLocks({ under, rows: Array.isArray(rows) ? rows : [] });
+            return rows;
+          });
+        }}
       />
       <RowList
         list="assetLocks"
         title="Tracked asset locks"
         empty="None read yet."
-        rows={locks.map(lock => ({
+        rows={(locks?.rows ?? []).map(lock => ({
           title: lockLabel(lock),
           detail: isResumable(lock) ? 'resumable' : undefined,
-          onPress: isResumable(lock)
+          onPress: isResumable(lock) && locks !== null
             ? () =>
                 push(lock.fundingType === 0 ? 'identity-create' : 'identity-top-up', {
+                  ...listedParams(locks.under),
                   outPointTxid: lock.outPointTxid,
                   outPointVout: String(lock.outPointVout),
                   identityIndex: String(lock.registrationIndex),
