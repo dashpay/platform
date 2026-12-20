@@ -87,6 +87,50 @@ final class BatchTransactionsDecisionTests: XCTestCase {
         withExtendedLifetime((wallet, reloaded)) {}
     }
 
+    /// Choosing B and then A again before B's read ends must not reuse the
+    /// list read for A before: A's new read is still running.
+    func testShouldNotAllowSigningOnReturningToAnIdentityUntilItsNewReadEnds() {
+        let wallet = ObjectIdentifier(Wallet.self)
+        var list = BatchTransactionsUI.PendingList()
+        list.select(Self.id(1))
+        let firstA = list.read(wallet: wallet)
+        list.finish(.loaded([], for: firstA))
+        XCTAssertTrue(list.allowsSigning(for: firstA))
+
+        list.select(Self.id(9))
+        let b = list.read(wallet: wallet)
+        XCTAssertFalse(list.allowsSigning(for: b), "B's read has not ended")
+
+        list.select(Self.id(1))
+        let secondA = list.read(wallet: wallet)
+        XCTAssertNotEqual(secondA, firstA, "the new read of A is another read")
+        XCTAssertFalse(list.allowsSigning(for: secondA), "A's new read has not ended")
+        XCTAssertEqual(list.batches.shown(for: secondA), .loading)
+
+        // B's read ending late says nothing about A.
+        list.finish(.loaded([], for: b))
+        XCTAssertFalse(list.allowsSigning(for: secondA))
+
+        list.finish(.loaded([], for: secondA))
+        XCTAssertTrue(list.allowsSigning(for: secondA))
+    }
+
+    func testShouldNotAllowSigningAfterAReadAgainUntilThatReadEnds() {
+        let wallet = ObjectIdentifier(Wallet.self)
+        var list = BatchTransactionsUI.PendingList()
+        list.select(Self.id(1))
+        let first = list.read(wallet: wallet)
+        list.finish(.loaded([], for: first))
+
+        list.readAgain()
+        let again = list.read(wallet: wallet)
+        XCTAssertNotEqual(again, first)
+        XCTAssertFalse(list.allowsSigning(for: again))
+        XCTAssertFalse(list.allowsSigning(for: first), "what the earlier read left is dropped")
+        list.finish(.loaded([], for: again))
+        XCTAssertTrue(list.allowsSigning(for: again))
+    }
+
     func testShouldTellRecordRowsApartByTheirIntent() {
         XCTAssertEqual(BatchTransactionsUI.tag(Self.record(.unresolved)), String(repeating: "02", count: 8))
     }

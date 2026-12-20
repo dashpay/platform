@@ -29,7 +29,6 @@ struct BatchTransactionsView: View {
         case failed(BatchError)
     }
 
-    @State private var signerIdentityId: Data?
     @State private var builder = BatchBuilder()
     @State private var userFeeIncreaseText = ""
     @State private var showingComposer = false
@@ -38,8 +37,9 @@ struct BatchTransactionsView: View {
     /// The items went out: they executed, or were signed and may still
     /// execute. Sending them again would sign them again.
     @State private var itemsSent = false
-    @State private var pending: BatchTransactionsUI.PendingBatches = .loading
-    @State private var pendingRevision = 0
+    /// The chosen identity, the pending list read for it, and the number of
+    /// the read it needs.
+    @State private var pendingList = BatchTransactionsUI.PendingList()
     /// The intent being resolved, while its resolution runs.
     @State private var resolvingIntentId: Data?
     /// What the last resolution left to say: nothing proved yet, or why it
@@ -57,6 +57,8 @@ struct BatchTransactionsView: View {
         }
     }
 
+    private var signerIdentityId: Data? { pendingList.identityId }
+
     private var signerIdentity: PersistentIdentity? {
         identities.first { $0.identityId == signerIdentityId }
     }
@@ -66,14 +68,10 @@ struct BatchTransactionsView: View {
         signerIdentity?.wallet.flatMap { walletManager.wallet(for: $0.walletId) }
     }
 
-    /// The read of the pending list the screen needs now: a change of
-    /// identity, of the loaded wallet or of `pendingRevision` asks for
-    /// another one.
+    /// The read of the pending list the screen needs now: another identity,
+    /// another loaded wallet or a new read asks for another one.
     private var pendingRead: BatchTransactionsUI.PendingRead {
-        BatchTransactionsUI.PendingRead(
-            identityId: signerIdentityId,
-            wallet: signerWallet.map(ObjectIdentifier.init),
-            revision: pendingRevision)
+        pendingList.read(wallet: signerWallet.map(ObjectIdentifier.init))
     }
 
     private var userFeeIncrease: UInt16? {
@@ -89,7 +87,7 @@ struct BatchTransactionsView: View {
     /// A new batch may be signed only once the pending list was read for
     /// the identity, wallet and read shown now.
     private var canSign: Bool {
-        pending.allowsSigning(for: pendingRead)
+        pendingList.allowsSigning(for: pendingRead)
     }
 
     /// The record a resolution settled for `intent`, if any.
@@ -131,7 +129,10 @@ struct BatchTransactionsView: View {
 
     private var signerSection: some View {
         Section {
-            Picker("Identity", selection: $signerIdentityId) {
+            Picker("Identity", selection: Binding(
+                get: { pendingList.identityId },
+                set: { pendingList.select($0) }
+            )) {
                 Text("Choose an identity").tag(Data?.none)
                 ForEach(identities, id: \.identityId) { identity in
                     Text(identity.displayName).tag(Data?.some(identity.identityId))
@@ -152,7 +153,7 @@ struct BatchTransactionsView: View {
     @ViewBuilder
     private var pendingSections: some View {
         if signerIdentity != nil {
-            let shown = pending.shown(for: pendingRead)
+            let shown = pendingList.batches.shown(for: pendingRead)
             Section {
                 if case .failed(let message, _) = shown {
                     Text("Pending batches unavailable, so nothing new is signed. \(message)")
@@ -175,7 +176,7 @@ struct BatchTransactionsView: View {
                         .foregroundColor(.orange)
                         .accessibilityIdentifier("batch.pending.recoveryMessage")
                 }
-                Button("Refresh") { pendingRevision += 1 }
+                Button("Refresh") { pendingList.readAgain() }
                     .disabled(isWorking)
                     .accessibilityIdentifier("batch.pending.refresh")
             } header: {
@@ -280,17 +281,17 @@ struct BatchTransactionsView: View {
     private func loadPendingBatches(for read: BatchTransactionsUI.PendingRead) async {
         guard read.identityId != nil else { return }
         guard let identity = signerIdentity, let wallet = signerWallet else {
-            pending = .failed("The wallet that holds this identity is not loaded.", for: read)
+            pendingList.finish(.failed("The wallet that holds this identity is not loaded.", for: read))
             return
         }
         do {
             let records = try await wallet.listPendingBatches(identityId: identity.identityId)
             // Another identity, wallet or read replaced this one.
             guard !Task.isCancelled else { return }
-            pending = .loaded(records, for: read)
+            pendingList.finish(.loaded(records, for: read))
         } catch {
             guard !Task.isCancelled else { return }
-            pending = .failed(error.localizedDescription, for: read)
+            pendingList.finish(.failed(error.localizedDescription, for: read))
         }
     }
 
@@ -302,7 +303,7 @@ struct BatchTransactionsView: View {
         recoveryMessage = nil
         defer {
             resolvingIntentId = nil
-            pendingRevision += 1
+            pendingList.readAgain()
         }
         do {
             let updated = try await wallet.resolvePendingBatch(
@@ -338,7 +339,7 @@ struct BatchTransactionsView: View {
         defer {
             isSubmitting = false
             // A signed batch the call kept is listed with the others.
-            pendingRevision += 1
+            pendingList.readAgain()
         }
         let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         do {
@@ -381,6 +382,48 @@ enum BatchTransactionsUI {
         let identityId: Data?
         let wallet: ObjectIdentifier?
         let revision: Int
+    }
+
+    /// The chosen identity, the pending list as the screen last read it,
+    /// and the number the next read takes.
+    struct PendingList: Equatable {
+        private(set) var identityId: Data?
+        private(set) var batches: PendingBatches = .loading
+        private(set) var revision = 0
+
+        /// The read for the chosen identity, held by `wallet`, under the
+        /// current number.
+        func read(wallet: ObjectIdentifier?) -> PendingRead {
+            PendingRead(identityId: identityId, wallet: wallet, revision: revision)
+        }
+
+        /// Whether a new batch may be signed under `read`.
+        func allowsSigning(for read: PendingRead) -> Bool {
+            batches.allowsSigning(for: read)
+        }
+
+        /// Another identity was chosen. It needs a read of its own: one that
+        /// ended for it before (choosing B, then A again) belongs to an
+        /// earlier read, so a new batch is not signed for it until the new
+        /// read ends.
+        mutating func select(_ identityId: Data?) {
+            guard identityId != self.identityId else { return }
+            self.identityId = identityId
+            readAgain()
+        }
+
+        /// The list must be read again: a refresh, or a submit or a
+        /// resolution that may have changed it. The next read takes a number
+        /// no earlier read had, and what earlier reads left is dropped.
+        mutating func readAgain() {
+            revision += 1
+            batches = .loading
+        }
+
+        /// A read ended with `result`.
+        mutating func finish(_ result: PendingBatches) {
+            batches = result
+        }
     }
 
     /// The pending list as the screen last read it, with the read it
@@ -780,7 +823,7 @@ private extension BatchIntent.State {
         switch self {
         case .unresolved: return "unresolved"
         case let .included(_, receipt): return "included in block \(receipt.blockHeight), code \(receipt.code)"
-        case .firstNonceConsumed: return "first nonce consumed elsewhere"
+        case .firstNonceConsumed: return "first nonce consumed; past execution unknown"
         case .other(let other): return other.displayText
         }
     }
