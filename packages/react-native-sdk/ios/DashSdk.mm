@@ -114,6 +114,23 @@ RCT_EXPORT_MODULE(DashSdk)
   [_impl deleteWallet:managerId walletId:walletId resolve:resolve reject:reject];
 }
 
+- (void)unlockWalletWithMnemonic:(NSString *)managerId
+                        walletId:(NSString *)walletId
+                        mnemonic:(NSString *)mnemonic
+                         resolve:(RCTPromiseResolveBlock)resolve
+                          reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl unlockWalletWithMnemonic:managerId walletId:walletId mnemonic:mnemonic resolve:resolve reject:reject];
+}
+
+- (void)lockWallet:(NSString *)managerId
+          walletId:(NSString *)walletId
+           resolve:(RCTPromiseResolveBlock)resolve
+            reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl lockWallet:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
 - (void)walletIdentityIds:(NSString *)managerId
                  walletId:(NSString *)walletId
                   resolve:(RCTPromiseResolveBlock)resolve

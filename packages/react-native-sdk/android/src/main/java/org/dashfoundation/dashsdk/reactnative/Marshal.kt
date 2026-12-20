@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.wallet.MnemonicStorage
+
 /**
  * A value from JavaScript that the glue cannot convert to the type the Kotlin
  * SDK takes, or a handle the glue does not hold. It reaches JavaScript as a
@@ -126,6 +128,16 @@ internal object Marshal {
 
     /** [count] of a required top-level number, which React Native passes as a nullable `Double`. */
     fun count(value: Double?, field: String): Int = count(present(value, field), field)
+
+    /**
+     * The contract's `MnemonicStorage`; omitted is `stored`, the Kotlin SDK's
+     * default. A refusal names the field, not the value.
+     */
+    fun mnemonicStorage(name: String?, field: String): MnemonicStorage = when (name) {
+        null, "stored" -> MnemonicStorage.STORED
+        "hostHeld" -> MnemonicStorage.HOST_HELD
+        else -> throw BridgeException("$field must be 'stored' or 'hostHeld'")
+    }
 
     /** The JavaScript number [value] as a `UInt`: a whole number from 0 to 2^32 - 1. */
     fun uint(value: Double, field: String): UInt {
