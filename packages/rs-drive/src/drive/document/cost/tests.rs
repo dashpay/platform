@@ -21,6 +21,12 @@ use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::{platform_value, Identifier};
+use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, DocumentCreateTransition,
+};
+use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::StateTransition;
 use std::borrow::Cow;
 
 /// The elements inserting `document` writes.
@@ -474,6 +480,59 @@ fn note_document(contract: &DataContract) -> Document {
     document.set("code", Value::Text("n-1".to_string()));
     document.set("text", Value::Text("a note about a trip".to_string()));
     document
+}
+
+#[test]
+fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let document = note_document(&contract);
+    let quote_archive = |key_type, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.signature_key_type = key_type;
+        let cost = document_create_cost(&contract, note, &document, &assumptions, platform_version)
+            .expect("document create quote");
+        let total = cost.total_credits();
+        let processing = cost.processing_credits();
+        let new_values = total.new_values - cost.storage_credits.new_values - processing.new_values;
+        let known_values =
+            total.known_values - cost.storage_credits.known_values - processing.known_values;
+        assert_eq!(new_values, known_values);
+        assert_eq!(cost.archive_credits, Some(new_values));
+        new_values
+    };
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(quote_archive(KeyType::ECDSA_SECP256K1, version_15), 0);
+
+    let latest = PlatformVersion::latest();
+    let create = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        None,
+        1,
+        latest,
+        None,
+        None,
+    )
+    .expect("document create transition");
+    for (key_type, signature_bytes) in [
+        (KeyType::ECDSA_SECP256K1, 65),
+        (KeyType::ML_DSA_65, 3309),
+        (KeyType::ML_DSA_65_HASH256, 3309 + 1952),
+        (KeyType::SLH_DSA_SHA2_128S, 7856),
+    ] {
+        let signed: StateTransition = BatchTransitionV1 {
+            owner_id: document.owner_id(),
+            transitions: vec![BatchedTransition::Document(create.clone().into())],
+            signature: vec![1; signature_bytes].into(),
+            ..Default::default()
+        }
+        .into();
+        let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
+        assert_eq!(quote_archive(key_type, latest), bytes.len() as u64 * 6_750);
+    }
 }
 
 /// A key type that does not exist at the version priced signs nothing there, so its signature
@@ -1176,7 +1235,10 @@ fn should_add_the_contract_charges() {
         .storage_credits
         .new_values
         .saturating_add(cost.processing_credits().new_values);
-    assert_eq!(cost.total_credits().new_values, fees_and_storage + 1500);
+    assert_eq!(
+        cost.total_credits().new_values,
+        fees_and_storage + cost.archive_credits.expect("archive fee estimate") + 1500
+    );
 
     // A DPNS name may be contested: its create shows the vote fund.
     let dpns = dpp::system_data_contracts::load_system_data_contract(

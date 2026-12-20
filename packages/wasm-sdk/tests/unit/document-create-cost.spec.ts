@@ -5,32 +5,10 @@
  * this checks the binding, its options and the shape JS receives.
  */
 import { expect } from './helpers/chai.ts';
+import type { DocumentCreateCost, DocumentCreateCostOptions } from '../../dist/sdk.js';
 import init, * as sdk from '../../dist/sdk.compressed.js';
 
 const ownerId = '11111111111111111111111111111111';
-
-type Scenarios = { newValues: number; knownValues: number };
-type Cost = {
-  documentType: string;
-  documentBytes: number;
-  creditsPerByte: number;
-  creditsPerDash: number;
-  storage: { bytes: Scenarios; credits: Scenarios; primaryBytes: Scenarios; preallocatedBytes: Scenarios };
-  indexes: Array<{ name: string; sharedWith: string[]; sharedBytes: Scenarios; ownBytes: Scenarios }>;
-  processing: Array<{ code: string; credits: Scenarios; exact: boolean }>;
-  processingCredits: Scenarios;
-  contractCharges: Array<{ kind: string; charged?: { owner: number; moderators: number } }>;
-  refund: { sameEpoch: Scenarios; afterOneYear: Scenarios };
-  totalCredits: Scenarios;
-  fields: Array<{
-    path: string;
-    kind: string;
-    optional: boolean;
-    present: boolean;
-    length?: number;
-    maxLength?: number;
-  }>;
-};
 
 const schemas = {
   note: {
@@ -80,13 +58,13 @@ describe('documentCreateCost()', () => {
     });
   });
 
-  function cost(options?: unknown, documentType = 'note'): Cost {
+  function cost(options?: unknown, documentType = 'note', platformVersion = 14): DocumentCreateCost {
     return sdk.documentCreateCost(
       contract,
       documentType,
-      options as sdk.DocumentCreateCostOptions,
-      new sdk.PlatformVersion(14),
-    ) as unknown as Cost;
+      options as DocumentCreateCostOptions,
+      new sdk.PlatformVersion(platformVersion),
+    );
   }
 
   it('should price a document of middle sizes in credits, as numbers', () => {
@@ -140,6 +118,20 @@ describe('documentCreateCost()', () => {
     expect(memo.creditsPerByte).to.be.lessThan(cost().creditsPerByte);
     expect(memo.refund.sameEpoch.newValues).to.equal(0);
     expect(memo.processing.map((p) => p.code)).to.include('ttlCleanup');
+  });
+
+  it('should expose the archive fee and include it in both totals when enabled', () => {
+    expect(cost(undefined, 'note', 15).archiveCredits).to.equal(0);
+
+    const result = cost(undefined, 'note', 16);
+    expect(result.archiveCredits).to.be.greaterThan(0);
+    for (const scenario of ['newValues', 'knownValues'] as const) {
+      expect(result.totalCredits[scenario]).to.equal(
+        result.storage.credits[scenario] + result.processingCredits[scenario]
+          + 1500 + (result.archiveCredits ?? 0),
+      );
+    }
+    expect(cost({ signatureKeyType: 'BIP13_SCRIPT_HASH' }, 'note', 16).archiveCredits).to.equal(undefined);
   });
 
   it('should refuse an unknown field or option', () => {

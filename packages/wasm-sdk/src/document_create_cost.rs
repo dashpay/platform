@@ -100,6 +100,12 @@ export interface DocumentCreateCost {
   /** The processing fee, part by part; `exact: false` parts are estimated from the assumptions. */
   processing: Array<{ code: string; text: string; credits: DocumentCostScenarios; exact: boolean }>;
   processingCredits: DocumentCostScenarios;
+  /**
+   * Estimated archive fee for one signed legacy batch with one create, using the first
+   * contract nonce and key ID. It assumes required token payments use the identity balance.
+   * Zero when archive fees are disabled; undefined if the key type cannot sign.
+   */
+  archiveCredits?: number;
   contractCharges: Array<
     | { kind: 'actionFee'; pricing: 'feeMultiplier' | 'fixed'; declared: { owner: number; moderators: number }; charged: { owner: number; moderators: number } }
     | { kind: 'tokenCost'; tokenPosition: number; amount: number; effect: 'transferToContractOwner' | 'burn'; gasFeesPaidBy: string; optional: boolean; tokenContractId?: string }
@@ -108,7 +114,7 @@ export interface DocumentCreateCost {
   >;
   /** The storage fee a delete refunds, in the same epoch and a year later (nothing for a ttl type). */
   refund: { sameEpoch: DocumentCostScenarios; afterOneYear: DocumentCostScenarios };
-  /** Storage, processing and action fees; not a token cost or a contest fund. */
+  /** Storage, processing, any estimated archive fee, and action fees. */
   totalCredits: DocumentCostScenarios;
   /** How each field of the priced document was filled; a length only for a variable-size field. */
   fields: Array<{
@@ -194,8 +200,8 @@ fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
 /// costs: the storage every element it writes adds (exact, split by index
 /// into the layers an index shares with others and its own), the processing
 /// (the fixed charges of a signed batch, exact, and the writes' work,
-/// estimated), what the contract adds (action fees, a token cost, a
-/// contest's vote fund) and what a delete refunds.
+/// estimated), the signed batch's archive fee, what the contract adds (action
+/// fees, a token cost, a contest's vote fund) and what a delete refunds.
 ///
 /// The document is built from sizes, not values: each variable-size field
 /// at its middle size and each optional field present, unless `options`

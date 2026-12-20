@@ -3,8 +3,9 @@
 //! formulas), split by index into the layers an index shares with others
 //! and the layers only it uses; the processing (the fixed charges of a
 //! signed batch, exact, and the work of the writes, estimated for a given
-//! number of stored documents); what the contract adds (action fees, a
-//! token cost, a contest's vote fund); and what a delete refunds.
+//! number of stored documents); the archive fee for a signed legacy batch;
+//! what the contract adds (action fees, a token cost, a contest's vote fund);
+//! and what a delete refunds.
 //!
 //! Two scenarios bound the storage: every index value new (the first
 //! document with these values creates their trees) and every value already
@@ -13,6 +14,7 @@
 //!
 //! The storage is held to real inserts by `tests::should_price_what_drive_charges`.
 
+mod archive;
 mod document;
 mod grove_costs;
 mod writes;
@@ -21,6 +23,7 @@ mod writes;
 pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
 
+use crate::drive::document::cost::archive::document_create_archive_credits;
 use crate::drive::document::cost::grove_costs::{new_element_bytes, NodeKind, PricedElement};
 use crate::drive::document::cost::writes::{document_writes, Write};
 use crate::drive::document::expiration::pricing::{
@@ -224,6 +227,9 @@ pub struct DocumentCreateCost {
     pub storage_credits: Scenarios,
     /// The processing fee, part by part (the fee increase included).
     pub processing: Vec<ProcessingCost>,
+    /// The estimated archive fee for a signed single-item legacy batch. Zero when disabled
+    /// and absent when enabled for a key type with no supported identity signature.
+    pub archive_credits: Option<Credits>,
     /// What the contract adds.
     pub contract_charges: Vec<ContractCharge>,
     /// The storage fee a delete in the same epoch refunds (with the
@@ -247,11 +253,16 @@ impl DocumentCreateCost {
         total
     }
 
-    /// The credits the create costs in fees and action fees, without a
-    /// token cost or a contest fund.
+    /// Storage, processing, any estimated archive fee, and action fees.
+    /// Token costs and contest funds are reported separately.
     pub fn total_credits(&self) -> Scenarios {
         let mut total = self.storage_credits;
         total.add(self.processing_credits());
+        let archive_credits = self.archive_credits.unwrap_or_default();
+        total.add(Scenarios {
+            new_values: archive_credits,
+            known_values: archive_credits,
+        });
         for charge in &self.contract_charges {
             if let ContractCharge::ActionFee { charged, .. } = charge {
                 let credits = charged.owner.saturating_add(charged.moderators);
@@ -369,6 +380,13 @@ pub fn document_create_cost(
     )?;
     let contract_charges =
         contract_charges(contract, document_type, assumptions, platform_version)?;
+    let archive_credits = document_create_archive_credits(
+        document_type,
+        document,
+        assumptions,
+        &contract_charges,
+        platform_version,
+    )?;
 
     // A document with a `ttl` carries no flags: nothing of it is refunded.
     let refundable = if document_type.documents_ttl_seconds().is_some() {
@@ -405,6 +423,7 @@ pub fn document_create_cost(
         storage_bytes,
         storage_credits,
         processing,
+        archive_credits,
         contract_charges,
         refund_same_epoch,
         refund_after_one_year,
@@ -1141,7 +1160,7 @@ impl DocumentCreateCost {
     /// when it has no value:
     /// `{ documentType, assumptions, documentBytes, creditsPerByte,
     /// creditsPerDash, storage: { bytes, credits, primaryBytes }, indexes,
-    /// elements, processing, processingCredits, contractCharges,
+    /// elements, processing, processingCredits, archiveCredits, contractCharges,
     /// refund: { sameEpoch, afterOneYear }, totalCredits }`; every amount
     /// that depends on the scenario is `{ newValues, knownValues }`.
     pub fn to_value(&self) -> Value {
@@ -1260,6 +1279,10 @@ impl DocumentCreateCost {
                 ),
             ),
             ("processingCredits", scenarios(self.processing_credits())),
+            (
+                "archiveCredits",
+                self.archive_credits.map(number).unwrap_or(Value::Null),
+            ),
             (
                 "contractCharges",
                 Value::Array(

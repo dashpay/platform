@@ -279,8 +279,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      for the full group registration, memberships and a post-quantum signature.
 ///    - A shielded transition can carry the 16 actions of `max_shielded_transition_actions`
 ///      and an identity transition the 6 keys of `max_public_keys_in_creation` of any type.
-///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
-///      stored, and each signature and each shielded action is paid per check. Where a
+///    - The archive fee charges 6,750 credits per transaction byte (note 32). Storage is
+///      charged per stored byte, and each signature and each shielded action per check. Where a
 ///      transition's processing hashes something (the signable bytes of an asset lock funded
 ///      transition, a stored document a moderator's deletion or restore hashes), it is charged
 ///      for the SHA-256 blocks of the full length (`sha256_block_count` 1,
