@@ -34,8 +34,10 @@ import type {
   TokenHistoryKindIndexes,
   TokenHistoryPage,
 } from '../src/tokens';
+import * as api from '../src/index';
 import { readSpec } from './helpers/specs';
 import { shape } from './helpers/shapes';
+import { nativeModuleOf, resetNativeModule } from './react-native-mock';
 
 describe('native shapes of DashSdkTokens', () => {
   it('should keep every public result type within its plain native shape, field for field', () => {
@@ -69,5 +71,36 @@ describe('the DashSdkTokens spec', () => {
     expect(spec.methods).toEqual(
       expect.arrayContaining(['tokenTransfer', 'tokenUpdateConfig', 'registerIdentityForTokenSync', 'getTokenTotalSupply']),
     );
+  });
+});
+
+describe('the start time of getTokenPreProgrammedDistributions', () => {
+  beforeEach(() => {
+    resetNativeModule();
+  });
+
+  it("should reject with Android's bridge error naming the 2^63 - 1 limit, unchanged", async () => {
+    const message =
+      'args.startTimeMs must be at most 9223372036854775807 on Android: the Kotlin SDK takes it as a signed 64-bit Long';
+    nativeModuleOf('DashSdkTokens').getTokenPreProgrammedDistributions.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message,
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        message,
+      },
+    });
+
+    const error = await api
+      .getTokenPreProgrammedDistributions('manager-1', { tokenId: 'ee'.repeat(32), startTimeMs: '9223372036854775808' })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({ domain: 'bridge', code: null, retryable: false, message });
   });
 });

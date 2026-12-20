@@ -2,6 +2,9 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReadableArray
+import com.facebook.react.bridge.ReadableMap
+import kotlinx.coroutines.flow.first
 import org.dashfoundation.dashsdk.keywallet.Mnemonic
 
 /**
@@ -15,6 +18,11 @@ import org.dashfoundation.dashsdk.keywallet.Mnemonic
  * `calls.eventGate { emitOnEvent(it) }` and closes that gate first in
  * [invalidate], as [DashSdkModule] does. A call that starts something per
  * manager cancels it in [ManagerEntry.onClose].
+ *
+ * The stored-row reads (`storedWallets`, `walletAccounts`, ...) take the
+ * current value of the SDK's Room DAOs on the manager entry's `database` and
+ * copy the rows out ([WalletResults]); nothing is ever written there. The
+ * area's object and array arguments are read with [WalletArgs].
  */
 class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdkWalletSpec(reactContext) {
 
@@ -37,6 +45,256 @@ class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdk
     override fun validateMnemonic(phrase: String?, promise: Promise) = calls.run(promise) {
         Marshal.present(phrase, "phrase")
         throw BridgeException(Unavailable.onAndroid("validateMnemonic", "Mnemonic.validate"))
+    }
+
+    // ── Secure storage ─────────────────────────────────────────────────
+
+    /** `WalletStorage.retrieveMnemonic(walletId)` of the manager's storage; `null` when none is stored. */
+    override fun walletMnemonic(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val entry = entry(managerId)
+        entry.walletStorage.retrieveMnemonic(walletIdBytes(walletId))
+    }
+
+    /** `WalletStorage.listWalletIdsWithMnemonic()`, the ids as its entry names hold them. */
+    override fun walletIdsWithMnemonic(managerId: String?, promise: Promise) = calls.run(promise) {
+        array(entry(managerId).walletStorage.listWalletIdsWithMnemonic())
+    }
+
+    /** `WalletStorage.deleteMnemonic(walletId)`. */
+    override fun deleteWalletMnemonic(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val entry = entry(managerId)
+        entry.walletStorage.deleteMnemonic(walletIdBytes(walletId))
+        null
+    }
+
+    /** Not available: the Kotlin SDK keeps no wallet metadata. The arguments are still read first, as on iOS. */
+    override fun walletKeychainMetadata(managerId: String?, walletId: String?, promise: Promise) =
+        calls.run(promise) {
+            Marshal.present(managerId, "managerId")
+            walletIdBytes(walletId)
+            throw BridgeException(Unavailable.onAndroid("walletKeychainMetadata", "WalletStorage.metadata"))
+        }
+
+    /** Not available: the Kotlin SDK keeps no wallet metadata. */
+    override fun setWalletKeychainMetadata(
+        managerId: String?,
+        walletId: String?,
+        metadata: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        Marshal.present(managerId, "managerId")
+        walletIdBytes(walletId)
+        WalletArgs.keychainMetadata(metadata)
+        throw BridgeException(Unavailable.onAndroid("setWalletKeychainMetadata", "WalletStorage.setMetadata"))
+    }
+
+    /** Not available: the Kotlin SDK keeps no wallet metadata. */
+    override fun deleteWalletKeychainMetadata(managerId: String?, walletId: String?, promise: Promise) =
+        calls.run(promise) {
+            Marshal.present(managerId, "managerId")
+            walletIdBytes(walletId)
+            throw BridgeException(Unavailable.onAndroid("deleteWalletKeychainMetadata", "WalletStorage.deleteMetadata"))
+        }
+
+    // ── Stored rows ────────────────────────────────────────────────────
+
+    /** `walletDao().observeAll()`, its current value. */
+    override fun storedWallets(managerId: String?, promise: Promise) = calls.run(promise) {
+        val rows = entry(managerId).database.walletDao().observeAll().first()
+        array(rows.map(WalletResults::storedWallet))
+    }
+
+    /** `accountDao().observeByWallet(walletId)`, its current value. */
+    override fun walletAccounts(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val rows = entry(managerId).database.accountDao().observeByWallet(walletIdBytes(walletId)).first()
+        array(rows.map(WalletResults::storedAccount))
+    }
+
+    /** `coreAddressDao().observeByAccount(accountId)` of each `accountDao().observeByWallet(walletId)` row. */
+    override fun walletCoreAddresses(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val database = entry(managerId).database
+        val accounts = database.accountDao().observeByWallet(walletIdBytes(walletId)).first()
+        array(
+            accounts.flatMap { account ->
+                database.coreAddressDao().observeByAccount(account.id).first()
+                    .map { WalletResults.storedCoreAddress(it, account) }
+            },
+        )
+    }
+
+    /** `txoDao().observeByWallet(walletId)`, its current value. */
+    override fun walletTxos(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val rows = entry(managerId).database.txoDao().observeByWallet(walletIdBytes(walletId)).first()
+        array(rows.map(WalletResults::storedTxo))
+    }
+
+    /**
+     * `transactionDao().getByTxids(txids)`, one read per batch of
+     * [WalletArgs.ID_CHUNK] distinct txids (the DAO's callers chunk it: the
+     * framework SQLite of API 29 binds at most 999 variables).
+     */
+    override fun storedTransactions(managerId: String?, txids: ReadableArray?, promise: Promise) =
+        calls.run(promise) {
+            val database = entry(managerId).database
+            val ids = WalletArgs.hexList(txids, "txids")
+            val rows = WalletArgs.distinctChunks(ids).flatMap { database.transactionDao().getByTxids(it) }
+            array(rows.map(WalletResults::storedTransaction))
+        }
+
+    /** `identityDao().observeByWallet(walletId)`, then `publicKeyDao().getByIdentityId(base58 id)` of each. */
+    override fun walletIdentityKeys(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val database = entry(managerId).database
+        val identities = database.identityDao().observeByWallet(walletIdBytes(walletId)).first()
+        array(
+            identities.flatMap { identity ->
+                database.publicKeyDao().getByIdentityId(Base58.encode(identity.identityId))
+                    .map { WalletResults.storedIdentityKey(it, identity) }
+            },
+        )
+    }
+
+    // ── Balances and unlock ────────────────────────────────────────────
+
+    /** `PlatformWalletManager.accountBalances(walletId)`, its JSON array; an empty list when it answers none. */
+    override fun accountBalances(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val json = manager(managerId).accountBalances(walletIdBytes(walletId))
+            ?: throw BridgeException("accountBalances returned no result")
+        array(WalletResults.accountBalances(json))
+    }
+
+    /** `ManagedPlatformWallet.balance()`. */
+    override fun walletBalance(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        map(WalletResults.walletBalance(wallet(managerId, walletId).balance()))
+    }
+
+    /** `PlatformWalletManager.unlockWalletFromKeystore(managed)`. */
+    override fun unlockWallet(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val entry = entry(managerId)
+        entry.manager.unlockWalletFromKeystore(entry.wallet(walletIdBytes(walletId)))
+    }
+
+    /** `PlatformWalletManager.dashPayUnlockStatus.value[walletIdHex]`; `null` when none is published. */
+    override fun walletUnlockStatus(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
+        val key = Marshal.hex(walletIdBytes(walletId))
+        manager(managerId).dashPayUnlockStatus.value[key]?.let { map(WalletResults.unlockStatus(it)) }
+    }
+
+    // ── Keys ───────────────────────────────────────────────────────────
+
+    /** Not available: the Kotlin SDK has no extended public key conversion. */
+    override fun accountExtendedPublicKey(extendedPublicKeyBytes: String?, promise: Promise) = calls.run(promise) {
+        Marshal.bytes(Marshal.present(extendedPublicKeyBytes, "extendedPublicKeyBytes"), "extendedPublicKeyBytes")
+        throw BridgeException(
+            Unavailable.onAndroid("accountExtendedPublicKey", "PlatformWalletManager.accountExtendedPubKeyString"),
+        )
+    }
+
+    /** Not available: the Kotlin SDK has no provider key derivation. */
+    override fun providerKey(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            Marshal.present(managerId, "managerId")
+            walletIdBytes(walletId)
+            WalletArgs.providerKey(args)
+            throw BridgeException(Unavailable.onAndroid("providerKey", "ManagedPlatformWallet.providerKeyAtIndex"))
+        }
+
+    /** `PlatformWalletManager.coreAddressPrivateKey(walletId, address)`; the key is cleared once copied. */
+    override fun coreAddressPrivateKey(managerId: String?, walletId: String?, address: String?, promise: Promise) =
+        calls.run(promise) {
+            val manager = manager(managerId)
+            val key = manager.coreAddressPrivateKey(walletIdBytes(walletId), Marshal.present(address, "address"))
+            try {
+                map(mapOf("hex" to String(key.hex), "wif" to String(key.wif)))
+            } finally {
+                key.clear()
+            }
+        }
+
+    // ── Core payments ──────────────────────────────────────────────────
+
+    /**
+     * `ManagedPlatformWallet.sendToAddresses(recipients, network,
+     * mnemonicResolverHandle[, accountType][, accountIndex])`. The Kotlin SDK
+     * rejects a refused broadcast, so only `accepted` resolves.
+     */
+    override fun sendCoreTransaction(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val entry = entry(managerId)
+            val wallet = entry.wallet(walletIdBytes(walletId))
+            val send = WalletArgs.send(args)
+            val resolver = entry.manager.mnemonicResolverHandle
+            // Only what the host passed is passed: an omitted option keeps
+            // the Kotlin SDK's default.
+            val txid = when {
+                send.accountType != null && send.accountIndex != null -> wallet.sendToAddresses(
+                    send.recipients, entry.network, resolver,
+                    accountType = send.accountType, accountIndex = send.accountIndex,
+                )
+                send.accountType != null ->
+                    wallet.sendToAddresses(send.recipients, entry.network, resolver, accountType = send.accountType)
+                send.accountIndex != null ->
+                    wallet.sendToAddresses(send.recipients, entry.network, resolver, accountIndex = send.accountIndex)
+                else -> wallet.sendToAddresses(send.recipients, entry.network, resolver)
+            }
+            map(mapOf("kind" to "accepted", "txid" to txid))
+        }
+
+    /** Not available: the Kotlin SDK has no address validation. */
+    override fun validateCoreAddress(address: String?, network: String?, promise: Promise) = calls.run(promise) {
+        Marshal.present(address, "address")
+        OpenOptions.network(Marshal.present(network, "network"), "network")
+        throw BridgeException(Unavailable.onAndroid("validateCoreAddress", "Address.validate"))
+    }
+
+    /** Not available: the Kotlin SDK has no faucet client. */
+    override fun requestTestnetFaucet(address: String?, promise: Promise) = calls.run(promise) {
+        Marshal.present(address, "address")
+        throw BridgeException(Unavailable.onAndroid("requestTestnetFaucet", "TestnetFaucet"))
+    }
+
+    // ── Key health ─────────────────────────────────────────────────────
+
+    /** Not available: the Kotlin SDK has no identity key derivation at a slot. */
+    override fun deriveIdentityKeyAtSlot(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            Marshal.present(managerId, "managerId")
+            walletIdBytes(walletId)
+            WalletArgs.deriveAtSlot(args)
+            throw BridgeException(
+                Unavailable.onAndroid("deriveIdentityKeyAtSlot", "ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot"),
+            )
+        }
+
+    /** `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])` of the manager's storage. */
+    override fun probeIdentityKeyRecoverability(
+        managerId: String?,
+        publicKeyData: String?,
+        keyType: Double?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val storage = entry(managerId).walletStorage
+        val pubkeyHex = Marshal.hex(Marshal.bytes(Marshal.present(publicKeyData, "publicKeyData"), "publicKeyData"))
+        val type = keyType?.let { Marshal.count(it, "keyType") }
+        if (type == null) {
+            storage.probeIdentityKeyRecoverability(pubkeyHex)
+        } else {
+            storage.probeIdentityKeyRecoverability(pubkeyHex, type)
+        }
+    }
+
+    /** `PlatformWalletManager.repairIdentityKey(walletId, identityId, keyId)`. */
+    override fun repairIdentityKey(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        keyId: Double?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        manager(managerId).repairIdentityKey(
+            walletIdBytes(walletId),
+            identityIdBytes(identityId, "identityId"),
+            Marshal.count(keyId, "keyId"),
+        )
     }
 
     companion object {

@@ -11,6 +11,320 @@
  */
 import NativeDashSdkWallet from './NativeDashSdkWallet';
 import { call } from './internal/call';
+import type { Hex, IdentityId, ManagerId, Network, PaymentDelivery, UInt64String, WalletId } from './types';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/**
+ * The wallet metadata the Swift SDK keeps in the Keychain beside a wallet's
+ * mnemonic (`WalletKeychainMetadata`), so a wallet recovered after a
+ * reinstall gets its name, networks and birth height back. iOS only: the
+ * Kotlin SDK keeps no such record.
+ */
+export interface WalletKeychainMetadata {
+  /** The name the user gave the wallet. */
+  name: string | null;
+  /** A free-form description (`walletDescription` in Swift). */
+  description: string | null;
+  /** The networks the wallet was enabled on, as the SDK writes them (`mainnet`, `testnet`, `devnet`, `regtest`). */
+  networks: string[] | null;
+  /** The chain height the wallet was created at. */
+  birthHeight: number | null;
+}
+
+/** What {@link setWalletKeychainMetadata} writes; an omitted or `null` field is written as absent. */
+export interface WalletKeychainMetadataInput {
+  name?: string | null;
+  description?: string | null;
+  networks?: string[] | null;
+  birthHeight?: number | null;
+}
+
+/**
+ * One stored wallet row: SwiftData `PersistentWallet` on iOS, Room
+ * `WalletEntity` on Android. Fields are copied as stored.
+ */
+export interface StoredWallet {
+  walletId: WalletId;
+  /** The id of the group of wallets made from one mnemonic on several networks; `null` when the row has none. */
+  walletGroupId: Hex | null;
+  /** The SDKs' raw network number as stored (0 mainnet, 1 testnet, 2 devnet, 3 regtest); `null` for an old row without one. */
+  networkRaw: number | null;
+  name: string | null;
+  description: string | null;
+  birthHeight: number;
+  syncedHeight: number;
+  /** When the wallet last synced, in Unix seconds. */
+  lastSynced: UInt64String;
+  isImported: boolean;
+  createdAtMs: UInt64String;
+  lastUpdatedMs: UInt64String;
+}
+
+/** The fields that tell one account of a wallet from another. */
+export interface StoredAccountKey {
+  /** The SDKs' account type tag (`AccountTypeTagFFI`: 0 standard, 1 CoinJoin, ... 14 Platform payment, 15 and 16 identity authentication). */
+  accountType: number;
+  accountIndex: number;
+  /** For a standard account: 0 BIP44, 1 BIP32. */
+  standardTag: number;
+  /** For an identity top-up account: its registration index. */
+  registrationIndex: number;
+  /** For a Platform payment account: its key class. */
+  keyClass: number;
+  /** For a DashPay account: the user's identity id; `null` when empty. */
+  userIdentityId: IdentityId | null;
+  /** For a DashPay account: the contact's identity id; `null` when empty. */
+  friendIdentityId: IdentityId | null;
+}
+
+/** One stored account row: `PersistentAccount` on iOS, `AccountEntity` on Android. */
+export interface StoredAccount extends StoredAccountKey {
+  accountTypeName: string;
+  balanceConfirmed: UInt64String;
+  balanceUnconfirmed: UInt64String;
+  /** Highest used external (receive) address index; -1 when none. */
+  externalHighestUsed: number;
+  /** Highest used internal (change) address index; -1 when none. */
+  internalHighestUsed: number;
+  /** The account's encoded extended public key as stored; `null` when the row has none. See {@link accountExtendedPublicKey}. */
+  extendedPublicKeyBytes: Hex | null;
+  createdAtMs: UInt64String;
+  lastUpdatedMs: UInt64String;
+}
+
+/** One stored Core address row: `PersistentCoreAddress` on iOS, `CoreAddressEntity` on Android. */
+export interface StoredCoreAddress {
+  address: string;
+  /** The account the address belongs to. */
+  account: StoredAccountKey;
+  /** The address's public key; `null` when the row stores none. */
+  publicKey: Hex | null;
+  /** The curve of `publicKey` (0 ECDSA, 1 BLS, 2 EdDSA); `null` on Android, whose rows have no such field. */
+  keyType: number | null;
+  /** The address pool: 0 external (receive), 1 internal (change), 2 and 3 a single pool (plain and hardened). */
+  poolTypeTag: number;
+  addressIndex: number;
+  derivationPath: string;
+  isUsed: boolean;
+  firstSeenHeight: number;
+  lastSeenHeight: number;
+  balance: UInt64String;
+  createdAtMs: UInt64String;
+  lastUpdatedMs: UInt64String;
+}
+
+/**
+ * One stored transaction output: `PersistentTxo` on iOS, `TxoEntity` on
+ * Android. Transaction ids are the stored bytes, in wire order: a block
+ * explorer shows them reversed.
+ */
+export interface StoredTxo {
+  /** The 36-byte outpoint as stored: txid (wire order) then the output index. */
+  outpoint: Hex;
+  /** The txid of the transaction that created the output; `null` on Android when the row has none. */
+  txid: Hex | null;
+  vout: number;
+  amount: UInt64String;
+  address: string;
+  height: number;
+  isCoinbase: boolean;
+  isConfirmed: boolean;
+  isInstantLocked: boolean;
+  isLocked: boolean;
+  isSpent: boolean;
+  /** The txid of the transaction that spent the output; `null` while unspent or unknown. */
+  spendingTxid: Hex | null;
+  createdAtMs: UInt64String;
+  lastUpdatedMs: UInt64String;
+}
+
+/**
+ * One stored transaction: `PersistentTransaction` on iOS,
+ * `TransactionEntity` on Android. `txid` is in wire order, as stored.
+ */
+export interface StoredTransaction {
+  txid: Hex;
+  /** The consensus-serialized transaction. */
+  transactionData: Hex;
+  /** 0 mempool, 1 InstantSend, 2 in block, 3 chain locked. */
+  context: number;
+  blockHeight: number;
+  blockHash: Hex | null;
+  blockTimestamp: number;
+  /** The position in its block; `null` when the row has none. */
+  blockPosition: number | null;
+  /** 0 incoming, 1 outgoing, 2 internal, 3 CoinJoin. */
+  direction: number;
+  transactionType: string;
+  /** The special transaction kind tag; 255 when not yet known. */
+  transactionTypeKind: number;
+  /** The wallet's net change in duffs: a signed decimal string, negative for an outgoing payment. */
+  netAmount: string;
+  fee: UInt64String | null;
+  label: string;
+  firstSeen: UInt64String;
+  createdAtMs: UInt64String;
+  lastUpdatedMs: UInt64String;
+}
+
+/** One stored public key of an identity the wallet holds, as the key-health check reads it. */
+export interface WalletIdentityKey {
+  identityId: IdentityId;
+  /** The identity's registration index in the wallet. */
+  identityIndex: number;
+  keyId: number;
+  /** As stored (the SDKs store the number as text). */
+  purpose: string;
+  securityLevel: string;
+  keyType: string;
+  publicKeyData: Hex;
+  readOnly: boolean;
+  disabledAt: UInt64String | null;
+  /** Whether the row names a stored private key. */
+  hasPrivateKeyIdentifier: boolean;
+}
+
+/** One account's balance from the wallet manager's memory (`AccountBalance` in Swift). */
+export interface AccountBalance {
+  typeTag: number;
+  standardTag: number;
+  index: number;
+  registrationIndex: number;
+  keyClass: number;
+  /** All zero when the account has none. */
+  userIdentityId: Hex;
+  /** All zero when the account has none. */
+  friendIdentityId: Hex;
+  confirmed: UInt64String;
+  unconfirmed: UInt64String;
+  immature: UInt64String;
+  locked: UInt64String;
+  keysUsed: number;
+  keysTotal: number;
+}
+
+/**
+ * The wallet's Core balance in duffs, from memory. `confirmed` is what the
+ * Swift SDK calls `spendable`; both SDKs read the same Rust value, which
+ * counts the wallet's own unconfirmed change, so it is not what a payment
+ * can spend now.
+ */
+export interface WalletBalance {
+  confirmed: UInt64String;
+  unconfirmed: UInt64String;
+  immature: UInt64String;
+  locked: UInt64String;
+}
+
+/** `DashPayUnlockStatus` of both SDKs. */
+export interface WalletUnlockStatus {
+  /** Deferred account-build operations waiting for an unlock. */
+  pendingAccountBuilds: number;
+  /** The stored seed does not bind to this wallet: signing that needs it stays disabled. */
+  seedMismatch: boolean;
+  /** A drain of deferred contact crypto is running. */
+  draining: boolean;
+}
+
+/** A Core address's private key. A secret: never log it. */
+export interface CoreAddressPrivateKey {
+  /** The 32-byte secret as hex. */
+  hex: string;
+  /** The compressed, network-aware WIF. */
+  wif: string;
+}
+
+/** The provider key families of `ManagedPlatformWallet.ProviderKeyKind` (Swift). */
+export type ProviderKeyKind = 'operatorBLS' | 'platformNodeEdDSA' | 'votingECDSA' | 'ownerECDSA';
+
+/** The arguments of {@link providerKey}. */
+export interface ProviderKeyArgs {
+  kind: ProviderKeyKind;
+  index: number;
+  /** Also return the private key. */
+  includePrivate: boolean;
+}
+
+/** One provider key (`ProviderDerivedKey` in Swift). The private fields are secrets. */
+export interface ProviderKey {
+  index: number;
+  publicKey: Hex;
+  /** The BLS legacy serialization; `null` for other families. */
+  legacyPublicKey: Hex | null;
+  /** The platform node id; `null` for other families. */
+  nodeId: Hex | null;
+  /** Present only when asked for. */
+  privateKey: Hex | null;
+  /** The P2PKH address, for the secp256k1 families. */
+  address: string | null;
+  /** Present only when asked for, for the secp256k1 families. */
+  privateKeyWif: string | null;
+}
+
+/** The funding account types of a Core payment. `coinJoin` is iOS only. */
+export type CoreAccountType = 'bip44' | 'bip32' | 'coinJoin' | 'allSpendable';
+
+/** One output of a Core payment. */
+export interface CoreRecipient {
+  address: string;
+  /** Duffs. */
+  amount: UInt64String;
+}
+
+/** The arguments of {@link sendCoreTransaction}. */
+export interface SendCoreTransactionArgs {
+  recipients: CoreRecipient[];
+  /** Omitted: the SDK's default, `allSpendable` on both. */
+  accountType?: CoreAccountType;
+  /** Omitted: the SDK's default, 0. */
+  accountIndex?: number;
+}
+
+/**
+ * What the network said about a Core payment. On Android only `accepted`
+ * occurs: the Kotlin SDK rejects the promise for a refused or unconfirmed
+ * broadcast instead.
+ */
+export type CoreSendOutcome =
+  | { kind: 'accepted'; txid: string }
+  | {
+      kind: 'rejected' | 'unknown';
+      txid: string;
+      reason: string;
+      /** Rust's payment class of the result; `null` when it gave none. */
+      delivery: PaymentDelivery | null;
+      /** `null` when Rust gave no class. */
+      retryable: boolean | null;
+    };
+
+/** The outcome of a testnet faucet request (`TestnetFaucetOutcome` in Swift). */
+export type TestnetFaucetOutcome =
+  | { kind: 'sent'; txid: string; amount: number }
+  | { kind: 'rateLimited'; message: string }
+  | { kind: 'failed'; reason: string };
+
+/** The arguments of {@link deriveIdentityKeyAtSlot}. */
+export interface DeriveIdentityKeyAtSlotArgs {
+  identityIndex: number;
+  keyId: number;
+  /** The key type number (0 ECDSA secp256k1, 2 ECDSA HASH160, ...); omitted: the SDK's default, 0. */
+  keyType?: number;
+  /** When given, Rust refuses a derived key whose data is not this. */
+  expectedPublicKeyData?: Hex;
+}
+
+/** The public half of the Swift SDK's `ManagedPlatformWallet.DerivedIdentityKey`; the private key is not returned. */
+export interface IdentityKeyAtSlot {
+  keyType: number;
+  identityIndex: number;
+  keyIndex: number;
+  derivationPath: string;
+  publicKeyData: Hex;
+  publicKeyHash: Hex;
+}
 
 // ---------------------------------------------------------------------------
 // Mnemonics
@@ -42,4 +356,390 @@ export function generateMnemonic(wordCount: number): Promise<string> {
  */
 export function validateMnemonic(phrase: string): Promise<boolean> {
   return call(() => NativeDashSdkWallet.validateMnemonic(phrase));
+}
+
+// ---------------------------------------------------------------------------
+// Secure storage: mnemonics and wallet metadata
+// ---------------------------------------------------------------------------
+
+/**
+ * The wallet's stored mnemonic, for a seed backup or reveal screen only.
+ *
+ * The phrase is the wallet's secret. Call this only after the host has
+ * authenticated the device owner (the reference apps ask for Face ID, Touch
+ * ID or the device passcode first), show it only to that user, hide it again
+ * when the screen goes away, and never log it or send it anywhere.
+ *
+ * When no mnemonic is stored for the wallet the platforms differ, as their
+ * SDKs do: iOS rejects with a `keystore` error (the Swift SDK's
+ * `WalletStorageError.mnemonicNotFound`), Android resolves `null`.
+ *
+ * iOS: `WalletStorage().retrieveMnemonic(for:)`.
+ * Android: `WalletStorage.retrieveMnemonic(walletId)` of the manager's
+ * storage, which may itself ask for authentication under the `authGated` key
+ * policy.
+ */
+export function walletMnemonic(managerId: ManagerId, walletId: WalletId): Promise<string | null> {
+  return call(() => NativeDashSdkWallet.walletMnemonic(managerId, walletId));
+}
+
+/**
+ * The ids of every wallet whose mnemonic is stored on this device, loaded or
+ * not. An id with a stored mnemonic but no stored wallet row (see
+ * {@link storedWallets}) is an orphan the reference apps offer to recover
+ * with {@link createWallet} or to delete with {@link deleteWalletMnemonic}.
+ *
+ * iOS: `WalletStorage().listWalletIdsWithMnemonic()`, 64-character lowercase
+ * hex ids. Android: `WalletStorage.listWalletIdsWithMnemonic()`, the ids as
+ * the storage's entry names hold them.
+ */
+export function walletIdsWithMnemonic(managerId: ManagerId): Promise<WalletId[]> {
+  return call(() => NativeDashSdkWallet.walletIdsWithMnemonic(managerId));
+}
+
+/**
+ * Deletes the wallet's stored mnemonic. Nothing else of the wallet is
+ * removed; use {@link deleteWallet} for a loaded wallet. A wallet without its
+ * mnemonic cannot sign. Deleting an absent mnemonic succeeds.
+ *
+ * iOS: `WalletStorage().deleteMnemonic(for:)`. Android:
+ * `WalletStorage.deleteMnemonic(walletId)`.
+ */
+export function deleteWalletMnemonic(managerId: ManagerId, walletId: WalletId): Promise<void> {
+  return call(() => NativeDashSdkWallet.deleteWalletMnemonic(managerId, walletId));
+}
+
+/**
+ * The wallet's Keychain metadata (name, description, networks, birth
+ * height), or `null` when none is stored.
+ *
+ * iOS: `WalletStorage().metadata(for:)`. Android: not available, the Kotlin
+ * SDK has no wallet metadata store: the call rejects with a `bridge` error.
+ */
+export function walletKeychainMetadata(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<WalletKeychainMetadata | null> {
+  return call(() => NativeDashSdkWallet.walletKeychainMetadata(managerId, walletId));
+}
+
+/**
+ * Writes (replaces) the wallet's Keychain metadata. The Swift app writes it
+ * when it creates, renames or adds a wallet to another network, so that an
+ * orphan recovery restores the name and network. It does not rename the
+ * stored wallet row ({@link storedWallets}).
+ *
+ * iOS: `WalletStorage().setMetadata(_:for:)`. Android: not available, the
+ * Kotlin SDK has no wallet metadata store: the call rejects with a `bridge`
+ * error.
+ */
+export function setWalletKeychainMetadata(
+  managerId: ManagerId,
+  walletId: WalletId,
+  metadata: WalletKeychainMetadataInput,
+): Promise<void> {
+  return call(() => NativeDashSdkWallet.setWalletKeychainMetadata(managerId, walletId, metadata));
+}
+
+/**
+ * Deletes the wallet's Keychain metadata. Deleting absent metadata succeeds.
+ *
+ * iOS: `WalletStorage().deleteMetadata(for:)`. Android: not available, the
+ * Kotlin SDK has no wallet metadata store: the call rejects with a `bridge`
+ * error.
+ */
+export function deleteWalletKeychainMetadata(managerId: ManagerId, walletId: WalletId): Promise<void> {
+  return call(() => NativeDashSdkWallet.deleteWalletKeychainMetadata(managerId, walletId));
+}
+
+// ---------------------------------------------------------------------------
+// Stored rows
+// ---------------------------------------------------------------------------
+
+/**
+ * Every stored wallet row in the manager's store, of every network, in the
+ * order the store returns them.
+ *
+ * iOS: the `PersistentWallet` rows of the manager's SwiftData container.
+ * Android: `DashDatabase.walletDao().observeAll()`, its current value.
+ */
+export function storedWallets(managerId: ManagerId): Promise<StoredWallet[]> {
+  return call(() => NativeDashSdkWallet.storedWallets(managerId));
+}
+
+/**
+ * The wallet's stored account rows.
+ *
+ * iOS: the `PersistentAccount` rows whose wallet is `walletId`. Android:
+ * `accountDao().observeByWallet(walletId)`, its current value.
+ */
+export function walletAccounts(managerId: ManagerId, walletId: WalletId): Promise<StoredAccount[]> {
+  return call(() => NativeDashSdkWallet.walletAccounts(managerId, walletId));
+}
+
+/**
+ * The stored Core address rows of every account of the wallet, account by
+ * account in {@link walletAccounts} order, each with its account's key.
+ *
+ * iOS: each `PersistentAccount`'s `coreAddresses`. Android:
+ * `coreAddressDao().observeByAccount(accountId)` of each account row, its
+ * current value.
+ */
+export function walletCoreAddresses(managerId: ManagerId, walletId: WalletId): Promise<StoredCoreAddress[]> {
+  return call(() => NativeDashSdkWallet.walletCoreAddresses(managerId, walletId));
+}
+
+/**
+ * The wallet's stored transaction outputs, spent and unspent.
+ *
+ * iOS: the `PersistentTxo` rows whose `walletId` is `walletId`. Android:
+ * `txoDao().observeByWallet(walletId)`, its current value.
+ */
+export function walletTxos(managerId: ManagerId, walletId: WalletId): Promise<StoredTxo[]> {
+  return call(() => NativeDashSdkWallet.walletTxos(managerId, walletId));
+}
+
+/**
+ * The stored transaction rows of the given txids (wire order, as
+ * {@link StoredTxo} carries them). A txid without a row is left out. The
+ * reference apps list a wallet's transactions this way: the txids that
+ * created or spent its outputs.
+ *
+ * iOS: the `PersistentTransaction` row of each txid. Android:
+ * `transactionDao().getByTxids(txids)`.
+ */
+export function storedTransactions(managerId: ManagerId, txids: Hex[]): Promise<StoredTransaction[]> {
+  return call(() => NativeDashSdkWallet.storedTransactions(managerId, txids));
+}
+
+/**
+ * The stored public keys of every identity the wallet holds, identity by
+ * identity, for the key-health check.
+ *
+ * iOS: each `PersistentIdentity` of the wallet and its `publicKeys`.
+ * Android: `identityDao().observeByWallet(walletId)`, then
+ * `publicKeyDao().getByIdentityId(base58 id)` of each.
+ */
+export function walletIdentityKeys(managerId: ManagerId, walletId: WalletId): Promise<WalletIdentityKey[]> {
+  return call(() => NativeDashSdkWallet.walletIdentityKeys(managerId, walletId));
+}
+
+// ---------------------------------------------------------------------------
+// Balances and unlock
+// ---------------------------------------------------------------------------
+
+/**
+ * Every account's balance and key counts from the wallet manager's memory,
+ * as SPV keeps them; no stored row is read. The reference apps use it for
+ * the account list and for DashPay's "received from contacts" balance.
+ *
+ * iOS: `PlatformWalletManager.accountBalances(for:)`, which answers an empty
+ * list for an unknown wallet or a failed read. Android:
+ * `PlatformWalletManager.accountBalances(walletId)`, its JSON array.
+ */
+export function accountBalances(managerId: ManagerId, walletId: WalletId): Promise<AccountBalance[]> {
+  return call(() => NativeDashSdkWallet.accountBalances(managerId, walletId));
+}
+
+/**
+ * The wallet's Core balance from memory.
+ *
+ * iOS: `ManagedPlatformWallet.balance()`. Android:
+ * `ManagedPlatformWallet.balance()`.
+ */
+export function walletBalance(managerId: ManagerId, walletId: WalletId): Promise<WalletBalance> {
+  return call(() => NativeDashSdkWallet.walletBalance(managerId, walletId));
+}
+
+/**
+ * Unlocks a restored wallet: verifies that the stored seed belongs to it,
+ * then lets the SDK finish the DashPay work it deferred while the seed was
+ * not verified (in the background). Resolves `false` for a wallet with no
+ * stored mnemonic (nothing to unlock), `true` once the seed verified. A seed
+ * that does not belong to the wallet rejects, and {@link walletUnlockStatus}
+ * then reports `seedMismatch`.
+ *
+ * iOS: `PlatformWalletManager.unlockWalletFromKeychain(_:)`. Android:
+ * `PlatformWalletManager.unlockWalletFromKeystore(managed)`.
+ */
+export function unlockWallet(managerId: ManagerId, walletId: WalletId): Promise<boolean> {
+  return call(() => NativeDashSdkWallet.unlockWallet(managerId, walletId));
+}
+
+/**
+ * The wallet's unlock status, or `null` when the SDK has published none for
+ * it. The reference apps show an unlock banner from it.
+ *
+ * iOS: `PlatformWalletManager.dashPayUnlockStatus[walletId]`. Android:
+ * `PlatformWalletManager.dashPayUnlockStatus.value[walletIdHex]`.
+ */
+export function walletUnlockStatus(managerId: ManagerId, walletId: WalletId): Promise<WalletUnlockStatus | null> {
+  return call(() => NativeDashSdkWallet.walletUnlockStatus(managerId, walletId));
+}
+
+// ---------------------------------------------------------------------------
+// Keys
+// ---------------------------------------------------------------------------
+
+/**
+ * An account's extended public key as an `xpub...` or `tpub...` string, from
+ * {@link StoredAccount.extendedPublicKeyBytes}; `null` when the bytes do not
+ * decode.
+ *
+ * iOS: `PlatformWalletManager.accountExtendedPubKeyString(bytes:)`. Android:
+ * not available, the Kotlin SDK has no such conversion: the call rejects
+ * with a `bridge` error.
+ */
+export function accountExtendedPublicKey(extendedPublicKeyBytes: Hex): Promise<string | null> {
+  return call(() => NativeDashSdkWallet.accountExtendedPublicKey(extendedPublicKeyBytes));
+}
+
+/**
+ * Derives the wallet's provider (masternode) key of a family at an index.
+ * With `includePrivate` the private key is returned too: a secret, for a
+ * reveal the host gates behind authentication; never log it.
+ *
+ * iOS: `ManagedPlatformWallet.providerKeyAtIndex(kind:index:includePrivate:)`.
+ * Android: not available, the Kotlin SDK has no provider key derivation: the
+ * call rejects with a `bridge` error.
+ */
+export function providerKey(managerId: ManagerId, walletId: WalletId, args: ProviderKeyArgs): Promise<ProviderKey> {
+  return call(() => NativeDashSdkWallet.providerKey(managerId, walletId, args));
+}
+
+/**
+ * The private key of one of the wallet's Core addresses. A secret: call it
+ * only after the host has authenticated the device owner, show it only on a
+ * reveal, and never log it.
+ *
+ * iOS: `ManagedPlatformWallet.coreAddressPrivateKey(address:)`. Android:
+ * `PlatformWalletManager.coreAddressPrivateKey(walletId, address)`, whose
+ * result the module clears once copied.
+ */
+export function coreAddressPrivateKey(
+  managerId: ManagerId,
+  walletId: WalletId,
+  address: string,
+): Promise<CoreAddressPrivateKey> {
+  return call(() => NativeDashSdkWallet.coreAddressPrivateKey(managerId, walletId, address));
+}
+
+// ---------------------------------------------------------------------------
+// Core payments
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds, signs and broadcasts one Core payment to one or more recipients,
+ * funded from the wallet. The SDK selects and reserves the inputs, signs
+ * with the stored mnemonic, and validates the addresses for the manager's
+ * network.
+ *
+ * Both SDKs broadcast through the manager's SPV client, which this call does
+ * not start: start it first (`startSpv` of the sync module) and let it sync,
+ * or the SDK refuses the broadcast (and has no current outputs to fund the
+ * payment from).
+ *
+ * iOS: `CoreTransactionBuilder(network:)`, `addOutput(address:amountDuffs:)`
+ * per recipient, `finalizeAtomic(wallet:accountType:accountIndex:)`, then
+ * `ManagedPlatformWallet.coreWallet().broadcastTransactionWithOutcome(_:)`,
+ * whose outcome is returned: a refused (`rejected`) or unconfirmed
+ * (`unknown`) broadcast resolves, it does not reject. Do not retry an
+ * `unknown` one automatically: the network may have taken it.
+ * Android: `ManagedPlatformWallet.sendToAddresses(recipients, network,
+ * coreSignerHandle, accountType, accountIndex)`, which rejects for a refused
+ * broadcast, so only `accepted` resolves; `coinJoin` is not one of its
+ * account types and is refused with a `bridge` error.
+ */
+export function sendCoreTransaction(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: SendCoreTransactionArgs,
+): Promise<CoreSendOutcome> {
+  return call(
+    () => NativeDashSdkWallet.sendCoreTransaction(managerId, walletId, args) as Promise<CoreSendOutcome>,
+  );
+}
+
+/**
+ * Whether `address` is a valid Core address on `network`.
+ *
+ * iOS: `Address.validate(_:network:)`. Android: not available, the Kotlin
+ * SDK has no address validation (its send call validates the addresses
+ * itself): the call rejects with a `bridge` error.
+ */
+export function validateCoreAddress(address: string, network: Network): Promise<boolean> {
+  return call(() => NativeDashSdkWallet.validateCoreAddress(address, network));
+}
+
+/**
+ * Asks the public testnet faucet to send test Dash to `address`. A
+ * development tool: it solves the faucet's proof-of-work captcha on the
+ * device and never throws for a refusal, which comes back as `rateLimited`
+ * or `failed`.
+ *
+ * iOS: `TestnetFaucet().requestCoreDash(address:)`. Android: not available,
+ * the Kotlin SDK has no faucet client (KotlinExampleApp has its own): the
+ * call rejects with a `bridge` error.
+ */
+export function requestTestnetFaucet(address: string): Promise<TestnetFaucetOutcome> {
+  return call(() => NativeDashSdkWallet.requestTestnetFaucet(address) as Promise<TestnetFaucetOutcome>);
+}
+
+// ---------------------------------------------------------------------------
+// Key health
+// ---------------------------------------------------------------------------
+
+/**
+ * Derives an identity key of the wallet at its slot (identity index, key
+ * id) and returns its public half: the check SwiftExampleApp's key-health
+ * sheet makes to tell whether a stored key can be derived again. With
+ * `expectedPublicKeyData`, Rust refuses a derived key whose data differs.
+ * The private key the SDK derives is not returned.
+ *
+ * iOS: `ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot(identityIndex:keyId:keyType:expectedPublicKeyData:network:)`
+ * with the manager's network. Android: not available, the Kotlin SDK has no
+ * such derivation (it repairs with {@link repairIdentityKey}): the call
+ * rejects with a `bridge` error.
+ */
+export function deriveIdentityKeyAtSlot(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: DeriveIdentityKeyAtSlotArgs,
+): Promise<IdentityKeyAtSlot> {
+  return call(() => NativeDashSdkWallet.deriveIdentityKeyAtSlot(managerId, walletId, args));
+}
+
+/**
+ * Whether the stored private key of the identity key with this public key
+ * data opens on this device (a real decrypt, no prompt). With `keyType`,
+ * only a refusal recorded for that key type counts.
+ *
+ * iOS: not available, the Swift SDK has no such probe: the call rejects with
+ * a `bridge` error. Android:
+ * `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])`.
+ */
+export function probeIdentityKeyRecoverability(
+  managerId: ManagerId,
+  publicKeyData: Hex,
+  keyType?: number,
+): Promise<boolean> {
+  return call(() => NativeDashSdkWallet.probeIdentityKeyRecoverability(managerId, publicKeyData, keyType ?? null));
+}
+
+/**
+ * Derives the identity key again from the wallet's mnemonic and stores its
+ * private key, after Rust checked that it is the key the stored row holds.
+ * Resolves the storage identifier the SDK recorded.
+ *
+ * iOS: not available, the Swift SDK has no repair call (SwiftExampleApp
+ * repairs in its own code): the call rejects with a `bridge` error.
+ * Android: `PlatformWalletManager.repairIdentityKey(walletId, identityId, keyId)`.
+ */
+export function repairIdentityKey(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  keyId: number,
+): Promise<string | null> {
+  return call(() => NativeDashSdkWallet.repairIdentityKey(managerId, walletId, identityId, keyId));
 }
