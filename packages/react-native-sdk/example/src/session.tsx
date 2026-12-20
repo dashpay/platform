@@ -11,6 +11,7 @@ import React, {
   useMemo,
   useState,
 } from 'react';
+import type { Network } from '@dashevo/react-native-sdk';
 
 export interface Session {
   managerId: string;
@@ -19,6 +20,14 @@ export interface Session {
   setManagerId: (value: string) => void;
   setWalletId: (value: string) => void;
   setIdentityId: (value: string) => void;
+  /**
+   * The network the last `openManager` that resolved opened, `null` before
+   * one did or after `closeManager`. Kept here, not on a screen, so a path
+   * suggested for the open manager follows its network after the screen is
+   * left and opened again.
+   */
+  managerNetwork: Network | null;
+  setManagerNetwork: (value: Network | null) => void;
   /**
    * The app's own files folder, from the native side at launch: the iOS
    * Documents directory, Android's `Context.getFilesDir()`. Only used to
@@ -39,6 +48,7 @@ export function SessionProvider({
   const [managerId, setManagerId] = useState('');
   const [walletId, setWalletId] = useState('');
   const [identityId, setIdentityId] = useState('');
+  const [managerNetwork, setManagerNetwork] = useState<Network | null>(null);
   const session = useMemo(
     () => ({
       managerId,
@@ -47,9 +57,11 @@ export function SessionProvider({
       setManagerId,
       setWalletId,
       setIdentityId,
+      managerNetwork,
+      setManagerNetwork,
       filesDirectory,
     }),
-    [managerId, walletId, identityId, filesDirectory],
+    [managerId, walletId, identityId, managerNetwork, filesDirectory],
   );
   return (
     <SessionContext.Provider value={session}>

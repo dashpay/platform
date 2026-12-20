@@ -3,7 +3,7 @@
  * mnemonics, wallets and their identities. The native event stream is on the
  * Sync tab's home.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   closeManager,
   configureShielded,
@@ -59,6 +59,8 @@ export function WalletScreen() {
     setManagerId,
     setWalletId,
     setIdentityId,
+    managerNetwork,
+    setManagerNetwork,
     filesDirectory,
   } = session;
 
@@ -69,9 +71,17 @@ export function WalletScreen() {
     useState<(typeof CONTEXT_PROVIDERS)[number]>('omitted');
   const [iosStorePath, setIosStorePath] = useState('');
 
-  // Follows the network chosen for openManager until edited.
+  // Follows the open manager's network (the session keeps it across
+  // visits), else the network chosen for openManager, until edited.
   const [editedDbPath, setEditedDbPath] = useState<string | null>(null);
-  const dbPath = editedDbPath ?? suggestedShieldedPath(filesDirectory, network);
+  const dbPath =
+    editedDbPath ??
+    suggestedShieldedPath(filesDirectory, managerNetwork ?? network);
+  // The network of the openManager press in flight, read when it resolves.
+  const openingNetwork = useRef<Network>(network);
+  // Bumped when createWallet succeeds: generateMnemonic's output drops the
+  // phrase, as the mnemonic field does.
+  const [generatedClears, setGeneratedClears] = useState(0);
 
   const [wordCount, setWordCount] = useState('');
   const [phrase, setPhrase] = useState('');
@@ -87,8 +97,9 @@ export function WalletScreen() {
       <Action
         call="openManager"
         note="Fills managerId."
-        run={() =>
-          openManager(
+        run={() => {
+          openingNetwork.current = network;
+          return openManager(
             withoutOmitted<OpenManagerOptions>({
               network,
               androidKeySecurityPolicy:
@@ -96,9 +107,12 @@ export function WalletScreen() {
               contextProvider: chosen<ContextProvider>(contextProvider),
               iosStorePath: optionalText(iosStorePath),
             }),
-          )
-        }
-        onSuccess={setManagerId}
+          );
+        }}
+        onSuccess={id => {
+          setManagerId(id);
+          setManagerNetwork(openingNetwork.current);
+        }}
       >
         <ChoiceField
           testID="openManager-network"
@@ -134,6 +148,7 @@ export function WalletScreen() {
         call="closeManager"
         note="Uses managerId."
         run={() => closeManager(managerId)}
+        onSuccess={() => setManagerNetwork(null)}
       />
 
       <Action
@@ -164,6 +179,7 @@ export function WalletScreen() {
         call="generateMnemonic"
         note="Fills createWallet's mnemonic. The phrase is a secret: its output is masked until revealed."
         secret
+        clearKey={generatedClears}
         run={() => generateMnemonic(requiredNumberArg(wordCount))}
         onSuccess={setMnemonic}
       >
@@ -208,6 +224,7 @@ export function WalletScreen() {
           // screen as soon as the wallet exists. A failed call keeps it, to
           // try again.
           setMnemonic('');
+          setGeneratedClears(count => count + 1);
         }}
       >
         <TextField
