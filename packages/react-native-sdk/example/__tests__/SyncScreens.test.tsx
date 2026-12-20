@@ -267,14 +267,14 @@ test('should list only the wallets of the last Platform address pass, not those 
   expect(shownTestIds().has(`syncPlatform-wallet-${removed}`)).toBe(false);
   expect(shownTestIds().has(`syncPlatform-wallet-${kept}`)).toBe(true);
 
-  // A reset drops the pass that was running too.
+  // A reset drops the pass that was running too, with its completion time.
   await settle(() =>
     emitNativeEvent(walletResult('m', removed, 'timeout'), SYNC),
   );
   nativeModule.resetPlatformAddressSyncState.mockResolvedValue(null);
   await press('resetPlatformAddressSyncState-button');
   await settle(() => emitNativeEvent(passCompleted('m', 0), SYNC));
-  expect(text('syncPlatform-state')).toBe('Synced');
+  expect(text('syncPlatform-state')).toBe('Not synced yet');
   expect(shownTestIds().has(`syncPlatform-wallet-${removed}`)).toBe(false);
 
   // Another manager starts over.
@@ -299,7 +299,15 @@ test('should drop the results of a Platform address pass that ends after Clear',
   expect(shownTestIds().has(`syncPlatform-wallet-${before}`)).toBe(false);
   expect(shownTestIds().has(`syncPlatform-wallet-${after}`)).toBe(false);
 
-  // The next pass is shown as usual.
+  expect(text('syncPlatform-lastSync')).toBe('never');
+
+  // A pass that ended with no result yet before Clear is dropped too.
+  await settle(() => emitNativeEvent(passCompleted('m', 3), SYNC));
+  expect(text('syncPlatform-lastSync')).toBe('never');
+
+  // A pass asked for after Clear is shown as usual.
+  nativeModule.syncPlatformAddressNow.mockResolvedValue(null);
+  await press('syncPlatformAddressNow-button');
   await settle(() => emitNativeEvent(walletResult('m', after, null), SYNC));
   await settle(() => emitNativeEvent(passCompleted('m', 1), SYNC));
   expect(shownTestIds().has(`syncPlatform-wallet-${after}`)).toBe(true);
@@ -558,6 +566,39 @@ test('should drop the not-confirmed warning of one masternode when another is en
   expect(shownTestIds().has('masternodeDetail-unconfirmed')).toBe(true);
 
   await type('masternodeDetail-proTxHash-input', '56'.repeat(32));
+  expect(shownTestIds().has('masternodeDetail-unconfirmed')).toBe(false);
+});
+
+test('should raise no not-confirmed warning for a withdrawal that ends after another masternode was entered', async () => {
+  let rejectWithdraw: (error: unknown) => void = () => undefined;
+  nativeModule.masternodeWithdraw.mockReturnValueOnce(
+    new Promise((_resolve, reject) => {
+      rejectWithdraw = reject;
+    }),
+  );
+  await open('masternodeDetail');
+  await type('masternodeDetail-proTxHash-input', '12'.repeat(32));
+  await type('masternodeWithdraw-amount-input', '100');
+  await press('masternodeWithdraw-button');
+  await type('masternodeDetail-proTxHash-input', '56'.repeat(32));
+
+  await settle(() =>
+    rejectWithdraw(
+      Object.assign(new Error('timed out'), {
+        code: NATIVE_ERROR_CODE,
+        userInfo: {
+          domain: 'wallet',
+          code: 7,
+          consensusCode: null,
+          consensusKind: null,
+          delivery: 'maybeSent',
+          retryable: false,
+          message: 'timed out',
+        },
+      }),
+    ),
+  );
+
   expect(shownTestIds().has('masternodeDetail-unconfirmed')).toBe(false);
 });
 

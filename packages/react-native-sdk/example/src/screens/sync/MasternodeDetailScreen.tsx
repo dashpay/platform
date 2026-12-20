@@ -16,7 +16,7 @@
  * ends: a claim never carries what was loaded or typed for another
  * masternode.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   isDashSdkError,
   masternodeProTxHashes,
@@ -70,6 +70,9 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
   const selection = [managerId, walletId, proTxHash, hint].join('\n');
   const [selectedFor, setSelectedFor] = useState(selection);
   const [generation, setGeneration] = useState(0);
+  // The selection as of the last render, read when a withdrawal settles.
+  const currentSelection = useRef(selection);
+  currentSelection.current = selection;
   if (selectedFor !== selection) {
     setSelectedFor(selection);
     // A maybe-sent warning belongs to the masternode it was raised for.
@@ -272,8 +275,9 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
       <Action
         call="masternodeWithdraw"
         note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Pays: the destination is sent only with the transfer key, as SwiftExampleApp does; left empty, the SDK pays the registered payout address."
-        run={() =>
-          masternodeWithdraw(managerId, walletId, proTxHash, {
+        run={() => {
+          const sentFor = selection;
+          return masternodeWithdraw(managerId, walletId, proTxHash, {
             amount,
             ...(signingKey === 'omitted' ? {} : { signingKey }),
             ...(signingKey === 'transfer' && destination !== ''
@@ -283,12 +287,18 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
             // Without a key the native module refuses the call (`bridge`),
             // which is what this app is meant to show.
           } as MasternodeWithdrawArgs).catch((error: unknown) => {
-            if (isDashSdkError(error) && error.delivery === 'maybeSent') {
+            // Only for the masternode still selected: a warning raised for
+            // another one would describe the wrong withdrawal.
+            if (
+              isDashSdkError(error) &&
+              error.delivery === 'maybeSent' &&
+              currentSelection.current === sentFor
+            ) {
               setUnconfirmed(true);
             }
             throw error;
-          })
-        }
+          });
+        }}
         onSuccess={() => setUnconfirmed(false)}
       >
         <TextField

@@ -83,9 +83,10 @@ export function PlatformSyncScreen() {
     undefined,
   );
   const [passes, setPasses] = useManagerState<Passes>(NO_PASSES);
-  // Set by Clear while a pass may be running: that pass's wallet results and
-  // its completion describe the state before the reset, so they are dropped
-  // and the card stays empty until the next pass.
+  // Set by Clear, which stops the recurring sync: a pass that ends after it
+  // started before it, so its wallet results and completion describe the
+  // state before the reset and are dropped, with its completion time. Lifted
+  // when a new pass is asked for here (Sync now or Start).
   const dropRunningPass = useRef(false);
   useEffect(() => {
     dropRunningPass.current = false;
@@ -116,10 +117,7 @@ export function PlatformSyncScreen() {
       }));
     } else if (event.type === 'platformAddressSyncCompleted') {
       if (dropRunningPass.current) {
-        dropRunningPass.current = false;
         setPasses(current => ({ shown: current.shown, pending: {} }));
-        setLastSeconds(event.syncUnixSeconds);
-        setSyncing(false);
         return;
       }
       setPasses(current => ({ shown: current.pending, pending: {} }));
@@ -181,6 +179,7 @@ export function PlatformSyncScreen() {
         call="syncPlatformAddressNow"
         note="Uses managerId. One pass over every wallet; resolves when it ends."
         run={() => {
+          dropRunningPass.current = false;
           setSyncing(true);
           return syncPlatformAddressNow(managerId).finally(() =>
             setSyncing(false),
@@ -193,10 +192,7 @@ export function PlatformSyncScreen() {
         note="Uses managerId. The reference apps' Clear: stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
         run={() => resetPlatformAddressSyncState(managerId)}
         onSuccess={() => {
-          // A pass still running, or one whose results already arrived, ends
-          // after this reset with what it found before it.
-          dropRunningPass.current =
-            syncing === true || Object.keys(passes.pending).length > 0;
+          dropRunningPass.current = true;
           setPasses(NO_PASSES);
           setLastSeconds('0');
           setRunning(false);
@@ -206,7 +202,10 @@ export function PlatformSyncScreen() {
       <Action
         call="startPlatformAddressSync"
         note="Uses managerId. The recurring sync, with the SDK's interval; the reference apps start it at launch."
-        run={() => startPlatformAddressSync(managerId)}
+        run={() => {
+          dropRunningPass.current = false;
+          return startPlatformAddressSync(managerId);
+        }}
         onSuccess={() => setRunning(true)}
       />
 
