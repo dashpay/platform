@@ -81,11 +81,11 @@ extension Data {
     static func identifier(fromBase58 text: String) -> Data? { Data(text.utf8) }
     func toBase58String() -> String { String(decoding: self, as: UTF8.self) }
 }
-enum Network: UInt32, Sendable { case testnet = 1 }
+enum Network: UInt32, Sendable { case mainnet = 0, testnet = 1 }
 struct Identity {
     let identityIdBase58 = "signer"
     let identityId = Data(repeating: 1, count: 32)
-    let networkRaw: UInt32 = 1
+    var networkRaw: UInt32 = 1
     var network: Network { Network(rawValue: networkRaw)! }
     var wallet: WalletLink? = WalletLink()
 }
@@ -99,14 +99,16 @@ struct SDK {}
 @MainActor final class Wallet {
     let outcome: DocumentEraseOutcome
     let error: Error?
+    let expectedNetwork: Network
     var calls = 0
-    init(_ outcome: DocumentEraseOutcome, error: Error? = nil) {
+    init(_ outcome: DocumentEraseOutcome, error: Error? = nil, network: Network) {
         self.outcome = outcome
         self.error = error
+        self.expectedNetwork = network
     }
     func eraseDocumentAndObserve(submittingIdentityId: Data, contractId: Data,
         documentType: String, documentId: Data, signer: KeychainSigner) async throws -> DocumentEraseOutcome {
-        precondition(signer.network == .testnet, "signer must use the erasing identity's network")
+        precondition(signer.network == expectedNetwork, "signer must use the erasing identity's network")
         calls += 1
         if let error { throw error }
         return outcome
@@ -137,7 +139,7 @@ struct SDK {}
 ''' + source[start:end] + r'''
 }
 @main struct Main {
-    @MainActor static func main() async throws {
+    @MainActor static func exercise(network: Network) async throws {
         let erasing = DocumentHistoryLifecycle(state: .erasing, remainingRevisions: 50)
         let deleted = DocumentHistoryLifecycle(state: .deleted, remainingRevisions: 50)
         let absent = DocumentHistoryLifecycle(state: .absent, remainingRevisions: 0)
@@ -152,8 +154,8 @@ struct SDK {}
         ]
         for outcome in outcomes {
             DocumentPersistence.removed = []
-            let wallet = Wallet(outcome)
-            let route = SettingsRoute(identities: [Identity()], walletManager: .init(loaded: wallet))
+            let wallet = Wallet(outcome, network: network)
+            let route = SettingsRoute(identities: [Identity(networkRaw: network.rawValue)], walletManager: .init(loaded: wallet))
             let result = try await route.run()
             precondition(wallet.calls == 1, "host must call the single Rust operation")
             let message = result["message"] as! String
@@ -166,7 +168,7 @@ struct SDK {}
             var submitted = false
             if case .submitted = outcome { submitted = true }
             if submitted && observed?.state == .absent {
-                precondition(DocumentPersistence.removed == ["1/contract/note/doc"],
+                precondition(DocumentPersistence.removed == ["\(network.rawValue)/contract/note/doc"],
                     "an ABSENT observation after a submission must drop the local copy on the erasing identity's network")
             } else {
                 precondition(DocumentPersistence.removed.isEmpty,
@@ -212,8 +214,8 @@ struct SDK {}
         for (payment, holdsSubmission) in failures {
             DocumentPersistence.removed = []
             let wallet = Wallet(.submitted(before: erasing, after: absent),
-                error: PlatformWalletError.walletOperation("original failure", payment: payment))
-            let route = SettingsRoute(identities: [Identity()], walletManager: .init(loaded: wallet))
+                error: PlatformWalletError.walletOperation("original failure", payment: payment), network: network)
+            let route = SettingsRoute(identities: [Identity(networkRaw: network.rawValue)], walletManager: .init(loaded: wallet))
             do {
                 _ = try await route.run()
                 fatalError("a failed erase must not report success")
@@ -228,8 +230,8 @@ struct SDK {}
             precondition(wallet.calls == 1, "an unknown outcome must not trigger another submission")
             precondition(DocumentPersistence.removed.isEmpty, "a failed erase keeps its local copy")
         }
-        let wallet = Wallet(outcomes[0])
-        var unlinked = Identity(); unlinked.wallet = nil
+        let wallet = Wallet(outcomes[0], network: network)
+        var unlinked = Identity(networkRaw: network.rawValue); unlinked.wallet = nil
         do {
             _ = try await SettingsRoute(identities: [unlinked], walletManager: .init(loaded: wallet)).run()
             fatalError("orphaned identity must not reach Rust")
@@ -237,7 +239,12 @@ struct SDK {}
             precondition(message == "Identity has no wallet linkage; cannot erase document history")
         }
         precondition(wallet.calls == 0)
-        print("Seven typed outcomes, five payment failures, local-copy rules and wallet-linkage control passed")
+    }
+    @MainActor static func main() async throws {
+        for network in [Network.testnet, .mainnet] {
+            try await exercise(network: network)
+        }
+        print("Seven typed outcomes, five payment failures, local-copy rules and wallet-linkage control passed on two networks")
     }
 }
 '''
