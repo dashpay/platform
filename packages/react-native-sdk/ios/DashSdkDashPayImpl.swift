@@ -542,7 +542,7 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 manager: ids.manager, wallet: ids.wallet,
                 uri: try given.string("uri"),
                 index: try given.number("identityIndex"),
-                keys: try DashSdkDashPayMarshal.identityKeys(args, "keys", "args"),
+                keys: try DashSdkDashPayMarshal.claimKeys(args),
                 now: try DashSdkDashPayMarshal.unixSeconds(given, "nowUnix"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
@@ -598,7 +598,7 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
                 txid: try given.id("outPointTxid"),
                 vout: try given.number("outPointVout"),
                 index: try given.number("identityIndex"),
-                keys: try DashSdkDashPayMarshal.identityKeys(args, "keys", "args"))
+                keys: try DashSdkDashPayMarshal.claimKeys(args))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)

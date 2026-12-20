@@ -2,11 +2,7 @@ package org.dashfoundation.dashsdk.reactnative
 
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
-import org.dashfoundation.dashsdk.identity.ContractBounds
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
-import org.dashfoundation.dashsdk.identity.KeyPurpose
-import org.dashfoundation.dashsdk.identity.KeyType
-import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.entities.DashpayContactRequestEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayIgnoredSenderEntity
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
@@ -76,62 +72,13 @@ internal object DashPayMarshal {
     // ── Registration keys ──────────────────────────────────────────────
 
     /**
-     * The required `IdentityKey[]` field [key] of the object
-     * argument [map], named [name], as the Kotlin SDK's [IdentityPubkey]
-     * rows: each element converted field by field, in the order given, none
-     * added, dropped or reordered.
+     * The `keys` field of a claim's or reclaim's object argument [args]: the
+     * identities area's `IdentityKey` rows, read by its own reader
+     * ([IdentityArgs.identityKeys]), so a row the identities calls return
+     * converts here exactly as it does there. Each row is converted field by
+     * field, in the order given, none added, dropped or reordered.
      */
-    fun identityKeys(map: ReadableMap?, key: String, name: String): List<IdentityPubkey> {
-        if (!given(map, key)) throw BridgeException("$name.$key is missing")
-        val fields = Marshal.present(map, name)
-        if (fields.getType(key) != ReadableType.Array) throw BridgeException("$name.$key must be an array")
-        val rows = fields.getArray(key) ?: throw BridgeException("$name.$key is missing")
-        return (0 until rows.size()).map { index ->
-            val path = "$name.$key[$index]"
-            if (rows.getType(index) != ReadableType.Map) throw BridgeException("$path must be an object")
-            identityKey(rows.getMap(index) ?: throw BridgeException("$path is missing"), path)
-        }
-    }
-
-    /** One `IdentityKey` object, named [path]. */
-    fun identityKey(row: ReadableMap, path: String): IdentityPubkey {
-        val key = Args(row, path)
-        val keyType = key.count("keyType")
-        val purpose = key.count("purpose")
-        val securityLevel = key.count("securityLevel")
-        return IdentityPubkey(
-            keyId = key.count("keyId"),
-            keyType = KeyType.entries.firstOrNull { it.ffiValue == keyType }
-                ?: throw BridgeException("$path.keyType is not a key type the Kotlin SDK knows"),
-            purpose = KeyPurpose.entries.firstOrNull { it.ffiValue == purpose }
-                ?: throw BridgeException("$path.purpose is not a key purpose the Kotlin SDK knows"),
-            securityLevel = SecurityLevel.entries.firstOrNull { it.ffiValue == securityLevel }
-                ?: throw BridgeException("$path.securityLevel is not a security level the Kotlin SDK knows"),
-            pubkeyBytes = Marshal.bytes(key.string("publicKey"), "$path.publicKey"),
-            readOnly = bool(row, "readOnly", path),
-            contractBounds = if (given(row, "contractBounds")) {
-                contractBounds(key.obj("contractBounds"), "$path.contractBounds")
-            } else {
-                null
-            },
-            totalBudget = key.optString("totalBudget")?.let { Marshal.long(it, "$path.totalBudget") },
-            expiresAt = key.optString("expiresAt")?.let { Marshal.long(it, "$path.expiresAt") },
-        )
-    }
-
-    /** A `ContractBounds` object, named [path]. */
-    private fun contractBounds(bounds: Args, path: String): ContractBounds {
-        val id = bounds.hex("id", ByteLength.IDENTITY_ID)
-        return when (bounds.string("kind")) {
-            "singleContract" -> ContractBounds.SingleContract(id)
-            "singleContractDocumentType" ->
-                ContractBounds.SingleContractDocumentType(id, bounds.string("documentTypeName"))
-            "contractGroup" -> ContractBounds.ContractGroup(id)
-            else -> throw BridgeException(
-                "$path.kind must be singleContract, singleContractDocumentType or contractGroup",
-            )
-        }
-    }
+    fun claimKeys(args: ReadableMap?): List<IdentityPubkey> = IdentityArgs.of(args, "args").identityKeys("keys")
 
     // ── Results ────────────────────────────────────────────────────────
 

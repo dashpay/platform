@@ -3,6 +3,8 @@
  * result types against the plain shapes of `NativeDashSdkDashPay.ts`, and the
  * argument objects passed through unchanged.
  */
+import { readdirSync, readFileSync } from 'fs';
+import path from 'path';
 import * as api from '../src/index';
 import type {
   NativeDashPayPayment,
@@ -110,5 +112,38 @@ describe('DashSdkDashPay arguments', () => {
 
     await expect(failure).rejects.toBeInstanceOf(api.DashSdkError);
     await expect(failure).rejects.toMatchObject({ domain: 'wallet', code: 88, delivery: 'notSent' });
+  });
+});
+
+describe('native key rows of the DashPay claim calls', () => {
+  const ROOT = path.join(__dirname, '..');
+  const KOTLIN = path.join(ROOT, 'android', 'src', 'main', 'java', 'org', 'dashfoundation', 'dashsdk', 'reactnative');
+  const IOS = path.join(ROOT, 'ios');
+  const sources = (dir: string, extension: string) => readdirSync(dir)
+    .filter((file) => file.endsWith(extension))
+    .map((file) => ({ file, text: readFileSync(path.join(dir, file), 'utf8') }));
+
+  // `claimInvitation` and `reclaimInvitationAsNewIdentity` take the identities
+  // area's `IdentityKey` rows: one decoder per platform, so a row the
+  // identities calls return cannot convert differently in a claim.
+  it('should decode IdentityKey rows only in the identities marshal on each platform', () => {
+    const decoders = (dir: string, extension: string, pattern: RegExp) => sources(dir, extension)
+      .filter(({ text }) => pattern.test(text))
+      .map(({ file }) => file);
+
+    expect(decoders(IOS, '.swift', /KeyType\(rawValue:|IdentityPubkey\(/)).toStrictEqual(['DashSdkIdentitiesMarshal.swift']);
+    expect(decoders(KOTLIN, '.kt', /KeyType\.entries|IdentityPubkey\(/)).toStrictEqual(['IdentitiesMarshal.kt']);
+  });
+
+  it('should read the claim keys through the identities reader on both platforms', () => {
+    const ios = readFileSync(path.join(IOS, 'DashSdkDashPayMarshal.swift'), 'utf8');
+    const android = readFileSync(path.join(KOTLIN, 'DashPayMarshal.kt'), 'utf8');
+
+    expect(ios).toContain('DashSdkIdentitiesArguments.Object(args, "args").identityKeys("keys")');
+    expect(android).toContain('IdentityArgs.of(args, "args").identityKeys("keys")');
+    expect(readFileSync(path.join(IOS, 'DashSdkDashPayImpl.swift'), 'utf8').match(/DashSdkDashPayMarshal\.claimKeys\(args\)/g))
+      .toHaveLength(2);
+    expect(readFileSync(path.join(KOTLIN, 'DashSdkDashPayModule.kt'), 'utf8').match(/DashPayMarshal\.claimKeys\(args\)/g))
+      .toHaveLength(2);
   });
 });

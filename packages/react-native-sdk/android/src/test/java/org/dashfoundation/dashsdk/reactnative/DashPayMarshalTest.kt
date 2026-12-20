@@ -97,7 +97,23 @@ class DashPayMarshalTest {
                     pubkeyBytes = ByteArray(33) { 0x02 },
                 ),
             ),
-            DashPayMarshal.identityKeys(args, "keys", "args"),
+            DashPayMarshal.claimKeys(args),
+        )
+    }
+
+    @Test
+    fun shouldReadAClaimsKeyRowsWithTheIdentitiesReader() {
+        val rows = JavaOnlyArray.of(
+            keyRow(0, "02".repeat(33)),
+            keyRow(1, "03".repeat(33)).apply {
+                putMap("contractBounds", JavaOnlyMap.of("kind", "singleContract", "id", "55".repeat(32)))
+                putString("totalBudget", "7")
+            },
+        )
+
+        assertEquals(
+            IdentitiesMarshal.identityKeys(rows, "args.keys"),
+            DashPayMarshal.claimKeys(JavaOnlyMap.of("keys", rows)),
         )
     }
 
@@ -110,20 +126,20 @@ class DashPayMarshalTest {
             JavaOnlyMap.of("kind", "contractGroup", "id", id) to ContractBounds.ContractGroup(expected),
         )) {
             val row = keyRow(0, "02".repeat(33)).apply { putMap("contractBounds", bounds) }
-            val keys = DashPayMarshal.identityKeys(JavaOnlyMap.of("keys", JavaOnlyArray.of(row)), "keys", "args")
+            val keys = DashPayMarshal.claimKeys(JavaOnlyMap.of("keys", JavaOnlyArray.of(row)))
             assertEquals(kind, keys.single().contractBounds)
         }
     }
 
     @Test
     fun shouldPassAnEmptyKeyListOnForTheSdkToJudge() {
-        assertTrue(DashPayMarshal.identityKeys(JavaOnlyMap.of("keys", JavaOnlyArray.of()), "keys", "args").isEmpty())
+        assertTrue(DashPayMarshal.claimKeys(JavaOnlyMap.of("keys", JavaOnlyArray.of())).isEmpty())
     }
 
     @Test
     fun shouldRefuseAKeyRowThatDoesNotConvertNamingTheField() {
         fun refused(title: String, expected: String, args: JavaOnlyMap) =
-            assertRefused(title, expected) { DashPayMarshal.identityKeys(args, "keys", "args") }
+            assertRefused(title, expected) { DashPayMarshal.claimKeys(args) }
         fun withRow(row: JavaOnlyMap) = JavaOnlyMap.of("keys", JavaOnlyArray.of(row))
 
         refused("missing", "args.keys is missing", JavaOnlyMap.of())
