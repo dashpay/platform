@@ -29,6 +29,7 @@ export * from './sync';
 export * from './addresses';
 export * from './identities';
 export * from './names';
+export * from './voting';
 export * from './dashpay';
 export * from './shielded';
 export * from './contracts';

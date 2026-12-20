@@ -1,5 +1,5 @@
 /**
- * Every screen of the app, read from the ten area registries
+ * Every screen of the app, read from the area registries
  * (`screens/<area>/index.ts`). An area adds a screen to its own registry
  * only; nothing here changes.
  *
@@ -12,6 +12,7 @@ import { screens as contracts } from '../screens/contracts';
 import { screens as dashpay } from '../screens/dashpay';
 import { screens as identities } from '../screens/identities';
 import { screens as names } from '../screens/names';
+import { screens as voting } from '../screens/voting';
 import { screens as platform } from '../screens/platform';
 import { screens as shielded } from '../screens/shielded';
 import { screens as sync } from '../screens/sync';
@@ -26,6 +27,7 @@ export const SCREENS: readonly ScreenEntry[] = [
   ...addresses,
   ...identities,
   ...names,
+  ...voting,
   ...dashpay,
   ...contracts,
   ...tokens,

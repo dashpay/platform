@@ -71,6 +71,7 @@
         "DashSdkPlatform": "DashSdkPlatform",
         "DashSdkShielded": "DashSdkShielded",
         "DashSdkTokens": "DashSdkTokens",
+        "DashSdkVoting": "DashSdkVoting",
         "DashSdkWallet": "DashSdkWallet"
       }
     }
