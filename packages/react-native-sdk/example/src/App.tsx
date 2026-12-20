@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { SessionBar } from './components/SessionBar';
+import { InFlightProvider } from './inflight';
 import { SCREENS } from './screens';
 import { SessionProvider } from './session';
 import { usePalette } from './theme';
@@ -101,7 +102,9 @@ export default function App({ filesDirectory = '' }: AppProps) {
     <SafeAreaProvider>
       <StatusBar barStyle={isDarkMode ? 'light-content' : 'dark-content'} />
       <SessionProvider filesDirectory={filesDirectory}>
-        <Screens />
+        <InFlightProvider>
+          <Screens />
+        </InFlightProvider>
       </SessionProvider>
     </SafeAreaProvider>
   );

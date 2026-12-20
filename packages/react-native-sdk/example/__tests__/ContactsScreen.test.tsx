@@ -1,0 +1,185 @@
+/**
+ * The Contacts tab: each press makes one native call with the form's raw
+ * values, the session's identityId as our own identity, and the optional
+ * fields left out when empty.
+ *
+ * @format
+ */
+
+import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
+import {
+  output,
+  press,
+  renderApp,
+  text,
+  type,
+  unmountApp,
+} from '../jest/harness';
+import {
+  nativeCalls,
+  nativeModule,
+  resetNativeModule,
+} from '../jest/nativeDashSdkMock';
+
+jest.mock('../../src/NativeDashSdk', () => ({
+  __esModule: true,
+  default: require('../jest/nativeDashSdkMock').nativeModule,
+}));
+
+beforeEach(async () => {
+  resetNativeModule();
+  await renderApp();
+  await type('session-managerId-input', 'm');
+  await type('session-walletId-input', 'w');
+  await type('session-identityId-input', 'i');
+});
+
+afterEach(unmountApp);
+
+test('contact requests send the session identity as the sender and leave out empty optional fields', async () => {
+  await type('sendContactRequest-recipientId-input', 'r');
+  await press('sendContactRequest-button');
+  await type('sendContactRequest-accountLabel-input', 'Main');
+  await type('sendContactRequest-autoAcceptProof-input', 'ZZ');
+  await press('sendContactRequest-button');
+
+  await type('sendPrivateContactRequest-recipientId-input', 'r');
+  await press('sendPrivateContactRequest-button');
+  await type('sendPrivateContactRequest-account-input', '0');
+  await type('sendPrivateContactRequest-accountLabel-input', '');
+  await type('sendPrivateContactRequest-autoAcceptProof-input', '00');
+  await press('sendPrivateContactRequest-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    sendContactRequest: [
+      ['m', 'w', { senderId: 'i', recipientId: 'r' }],
+      [
+        'm',
+        'w',
+        {
+          senderId: 'i',
+          recipientId: 'r',
+          accountLabel: 'Main',
+          autoAcceptProof: 'ZZ',
+        },
+      ],
+    ],
+    sendPrivateContactRequest: [
+      ['m', 'w', { senderId: 'i', recipientId: 'r' }],
+      [
+        'm',
+        'w',
+        { account: 0, senderId: 'i', recipientId: 'r', autoAcceptProof: '00' },
+      ],
+    ],
+  });
+});
+
+test('the syncs pass the wallet, and maxPages only when typed', async () => {
+  const report = {
+    requestCount: 0,
+    pagesRead: 1,
+    rejectedCount: 0,
+    nextPosition: '0',
+    complete: true,
+    unpersistedIdentityCount: 0,
+  };
+  nativeModule.syncPrivateContactRequests.mockResolvedValue(report);
+
+  await press('syncContactRequests-button');
+  await press('syncPrivateContactRequests-button');
+  await type('syncPrivateContactRequests-maxPages-input', '3');
+  await press('syncPrivateContactRequests-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    syncContactRequests: [['m', 'w']],
+    syncPrivateContactRequests: [
+      ['m', 'w', null],
+      ['m', 'w', 3],
+    ],
+  });
+  expect(output('syncPrivateContactRequests')).toStrictEqual({
+    call: 2,
+    ok: true,
+    value: report,
+  });
+});
+
+test('contact reads, accept and the payment address use the session identity as ours', async () => {
+  const lists = { incoming: ['s'], outgoing: [], established: [] };
+  nativeModule.contactLists.mockResolvedValue(lists);
+  nativeModule.privateContact.mockResolvedValue(null);
+  nativeModule.reserveContactPaymentAddress.mockResolvedValue('yTestAddress');
+
+  await press('contactLists-button');
+  await type('acceptContactRequest-senderIdentityId-input', 's');
+  await type('acceptContactRequest-account-input', '2');
+  await press('acceptContactRequest-button');
+  await type('acceptContactRequest-account-input', '');
+  await press('acceptContactRequest-button');
+  await type('privateContact-contactIdentityId-input', 'c');
+  await press('privateContact-button');
+  await type('reserveContactPaymentAddress-toContactIdentityId-input', 't');
+  await press('reserveContactPaymentAddress-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    contactLists: [['m', 'w', 'i']],
+    acceptContactRequest: [
+      ['m', 'w', 'i', 's', 2],
+      ['m', 'w', 'i', 's', undefined],
+    ],
+    privateContact: [['m', 'w', 'i', 'c']],
+    reserveContactPaymentAddress: [['m', 'w', 'i', 't']],
+  });
+  expect(output('contactLists')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: lists,
+  });
+  expect(output('privateContact')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: null,
+  });
+  expect(output('reserveContactPaymentAddress')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: 'yTestAddress',
+  });
+});
+
+test('accepting a request the wallet does not hold shows the bridge error raw', async () => {
+  nativeModule.acceptContactRequest.mockRejectedValue(
+    Object.assign(new Error('no incoming contact request from s'), {
+      code: NATIVE_ERROR_CODE,
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        message: 'no incoming contact request from s',
+      },
+    }),
+  );
+
+  await type('acceptContactRequest-senderIdentityId-input', 's');
+  await press('acceptContactRequest-button');
+
+  expect(text('acceptContactRequest-status')).toBe('error');
+  expect(output('acceptContactRequest')).toStrictEqual({
+    call: 1,
+    ok: false,
+    error: {
+      kind: 'DashSdkError',
+      domain: 'bridge',
+      code: null,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: null,
+      retryable: false,
+      message: 'no incoming contact request from s',
+    },
+  });
+});
