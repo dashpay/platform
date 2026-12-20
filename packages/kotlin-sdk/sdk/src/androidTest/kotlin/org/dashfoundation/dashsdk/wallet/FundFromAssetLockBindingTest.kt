@@ -63,11 +63,11 @@ class FundFromAssetLockBindingTest {
     ): DashSDKException = assertThrows(DashSDKException::class.java) {
         if (external) {
             WalletManagerNative.walletFundFromAssetLockExternal(
-                0L, amountDuffs, accountIndex, platformAccountIndex, blob, 0L, 0L, noopBridge,
+                0L, amountDuffs, false, 0L, accountIndex, platformAccountIndex, blob, 0L, 0L, noopBridge,
             )
         } else {
             WalletManagerNative.walletFundFromAssetLock(
-                0L, amountDuffs, accountIndex, platformAccountIndex, blob, 0L, 0L,
+                0L, amountDuffs, false, 0L, accountIndex, platformAccountIndex, blob, 0L, 0L,
             )
         }
     }
@@ -172,7 +172,7 @@ class FundFromAssetLockBindingTest {
     fun shouldAcceptANullBuiltBridge() {
         val e = assertThrows(DashSDKException::class.java) {
             WalletManagerNative.walletFundFromAssetLockExternal(
-                0L, 100_000L, 0, 0, validBlob, 0L, 0L, null,
+                0L, 100_000L, false, 0L, 0, 0, validBlob, 0L, 0L, null,
             )
         }
         assertReachedFfi(e)

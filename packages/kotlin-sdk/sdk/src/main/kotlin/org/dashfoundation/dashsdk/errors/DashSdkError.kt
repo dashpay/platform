@@ -1102,6 +1102,18 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorWithdrawalAmountOutOfRange` (native code 92). A withdrawal of
+         * a requested amount from Platform addresses asks for less than the
+         * protocol minimum at its Core fee rate, or for more than the
+         * account's addresses can withdraw in one transition. Raised while
+         * the withdrawal is planned, before anything is signed or broadcast:
+         * another amount fits, and the amount preflight reports the range.
+         * ← Swift `PlatformWalletError.withdrawalAmountOutOfRange`.
+         */
+        class WithdrawalAmountOutOfRange(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorNetworkProtocolVersionUnsupported` (native code 81). The
          * network runs a protocol version this SDK has no tables for, so a
          * shielded transfer, unshield, withdrawal or identity top-up from the
@@ -1549,6 +1561,7 @@ sealed class DashSdkError(
             61 -> PlatformWallet.AssetLockRecipientMismatch(message, cause) // ErrorAssetLockRecipientMismatch
             89 -> PlatformWallet.AssetLockRecipientUnknown(message, cause) // ErrorAssetLockRecipientUnknown
             90 -> PlatformWallet.AssetLockConsumptionUnknown(message, cause) // ErrorAssetLockConsumptionUnknown
+            92 -> PlatformWallet.WithdrawalAmountOutOfRange(message, cause) // ErrorWithdrawalAmountOutOfRange
             93 -> PlatformWallet.AssetLockAbandonedBeforeSend(message, cause) // ErrorAssetLockAbandonedBeforeSend
             94 -> parseErrorDetail(message)?.let { detail ->
                 runCatching {

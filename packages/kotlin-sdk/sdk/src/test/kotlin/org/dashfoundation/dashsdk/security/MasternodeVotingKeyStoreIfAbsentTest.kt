@@ -1,0 +1,262 @@
+package org.dashfoundation.dashsdk.security
+
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
+import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.voting.MasternodeIdentityType
+import org.dashfoundation.dashsdk.voting.MasternodeLoadedIdentityStore
+import org.dashfoundation.dashsdk.voting.MasternodeRecordedVotingKey
+import org.dashfoundation.dashsdk.voting.MasternodeRecordedVotingKeyUse
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyAddress
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyCheck
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyCheckOutcome
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRules
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeySlot
+import org.dashfoundation.dashsdk.voting.MasternodeVotingLoadedIdentity
+import org.dashfoundation.dashsdk.voting.storeLoadedIdentity
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.security.MessageDigest
+import javax.crypto.BadPaddingException
+
+/**
+ * [MasternodeVotingKeyStore.storeIfAbsent] (Swift `KeychainManager.storeSpecialKeyIfAbsent`
+ * with `.voting`) and [storeLoadedIdentity]: a stored key is never replaced, and a loaded
+ * masternode identity is stored with its voting key. The voting address of a key is its first
+ * 20 bytes here ([MasternodeVotingKeyStore.forTesting]); Rust's key rules are a fixed answer.
+ */
+@RunWith(RobolectricTestRunner::class)
+class MasternodeVotingKeyStoreIfAbsentTest {
+
+    private lateinit var storage: WalletStorage
+    private lateinit var db: DashDatabase
+    private lateinit var keys: MasternodeVotingKeyStore
+
+    private val identityId = ByteArray(32) { (it + 1).toByte() }
+    private val proTxHash = ByteArray(32) { 9 }
+    private val testnet = 1
+    private val devnet = 2
+
+    /** Stores a key unless the check is [MasternodeVotingKeyCheck.Invalid]; records nothing. */
+    private val rules = object : MasternodeVotingKeyRules {
+        override fun outcome(
+            check: MasternodeVotingKeyCheck,
+            votingAddress: MasternodeVotingKeyAddress,
+            slot: MasternodeVotingKeySlot,
+        ) = MasternodeVotingKeyCheckOutcome(storeKey = check !is MasternodeVotingKeyCheck.Invalid, record = null)
+
+        override fun use(recorded: MasternodeRecordedVotingKey?, storedVotingAddress: MasternodeVotingKeyAddress?) =
+            MasternodeRecordedVotingKeyUse(canVote = true, checkBeforeUse = false)
+
+        override fun siblingRecord(
+            loaded: MasternodeVotingKeyCheck,
+            loadedAddress: MasternodeVotingKeyAddress,
+            sibling: MasternodeRecordedVotingKey?,
+        ): MasternodeRecordedVotingKey? = null
+    }
+
+    @Before
+    fun setUp() = runBlocking {
+        storage = WalletStorage(ApplicationProvider.getApplicationContext(), ReadableKeysKeystore())
+        storage.deleteAll()
+        keys = MasternodeVotingKeyStore.forTesting(storage) { key -> key.copyOf(20) }
+        db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        MasternodeVotingKeyStore.resetPendingForTesting()
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    private fun key(byte: Int) = ByteArray(32) { byte.toByte() }
+
+    private fun identifierOf(byte: Int) = MasternodeVotingKeyStore.identifierFor(identityId, ByteArray(20) { byte.toByte() })
+
+    private suspend fun insertRow(votingIdentifier: String?, networkRaw: Int = testnet) {
+        db.identityDao().upsert(
+            IdentityEntity(
+                identityId = identityId,
+                identityType = "Masternode",
+                votingPrivateKeyIdentifier = votingIdentifier,
+                networkRaw = networkRaw,
+            ),
+        )
+    }
+
+    private fun loaded(check: MasternodeVotingKeyCheck?) = MasternodeVotingLoadedIdentity(
+        role = MasternodeVotingLoadedIdentity.Role.OWNER,
+        identityId = identityId,
+        identityJson = """{"id":"x","balance":1234}""",
+        votingKeyCheck = check,
+    )
+
+    @Test
+    fun shouldStoreAndRecordAKeyInAnEmptySlot() = runBlocking<Unit> {
+        insertRow(votingIdentifier = null)
+
+        val outcome = keys.storeIfAbsent(db, identityId, testnet, key(2))
+
+        assertEquals(MasternodeKeyStoreOutcome.Stored(identifierOf(2)), outcome)
+        assertEquals(identifierOf(2), db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
+        assertArrayEquals(key(2), storage.retrievePrivateKey(identifierOf(2)))
+    }
+
+    @Test
+    fun shouldReportTheSameStoredKeyAsAlreadyStoredWithoutWriting() = runBlocking<Unit> {
+        insertRow(votingIdentifier = identifierOf(2))
+        storage.storePrivateKey(identifierOf(2), key(2))
+
+        assertEquals(
+            MasternodeKeyStoreOutcome.AlreadyStored(identifierOf(2)),
+            keys.storeIfAbsent(db, identityId, testnet, key(2)),
+        )
+    }
+
+    @Test
+    fun shouldKeepADifferentStoredKeyAndReportItsDigest() = runBlocking<Unit> {
+        insertRow(votingIdentifier = identifierOf(1))
+        storage.storePrivateKey(identifierOf(1), key(1))
+
+        val outcome = keys.storeIfAbsent(db, identityId, testnet, key(2))
+
+        assertEquals(
+            MasternodeKeyStoreOutcome.Conflicting(MessageDigest.getInstance("SHA-256").digest(key(1))),
+            outcome,
+        )
+        assertEquals(identifierOf(1), db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
+        assertFalse(storage.hasPrivateKey(identifierOf(2)))
+    }
+
+    @Test
+    fun shouldFailWhenTheKeptKeyCannotBeRead() = runBlocking<Unit> {
+        insertRow(votingIdentifier = identifierOf(1))
+
+        assertEquals(MasternodeKeyStoreOutcome.Failed, keys.storeIfAbsent(db, identityId, testnet, key(2)))
+        assertEquals(identifierOf(1), db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
+    }
+
+    @Test
+    fun shouldRefuseAnIdentityWithNoRowOnTheNetwork() = runBlocking<Unit> {
+        insertRow(votingIdentifier = null, networkRaw = devnet)
+
+        assertThrows(MasternodeIdentityNotStoredException::class.java) {
+            runBlocking { keys.storeIfAbsent(db, identityId, testnet, key(2)) }
+        }
+        assertFalse(storage.hasPrivateKey(identifierOf(2)))
+    }
+
+    @Test
+    fun shouldStoreALoadedIdentityWithItsVotingKey() = runBlocking<Unit> {
+        val result = keys.storeLoadedIdentity(
+            db, loaded(check = null), proTxHash, MasternodeIdentityType.EVONODE, testnet, key(2),
+            alias = "node", rules = rules,
+        )
+
+        assertEquals(MasternodeLoadedIdentityStore.Saved(MasternodeKeyStoreOutcome.Stored(identifierOf(2))), result)
+        val row = db.identityDao().getByIdentityId(identityId)!!
+        assertEquals("Evonode", row.identityType)
+        assertEquals(testnet, row.networkRaw)
+        assertEquals("node", row.alias)
+        assertEquals(1234L, row.balance)
+        assertTrue(row.isLocal)
+        assertArrayEquals(proTxHash, row.masternodeProTxHash)
+        assertEquals("owner", row.masternodeRoleRaw)
+        assertEquals(identifierOf(2), row.votingPrivateKeyIdentifier)
+        assertTrue(db.identityDao().existsByVotingPrivateKeyIdentifier(identifierOf(2)))
+    }
+
+    @Test
+    fun shouldStoreNothingWhenTheRulesRefuseTheCheckedKey() = runBlocking<Unit> {
+        val result = keys.storeLoadedIdentity(
+            db, loaded(MasternodeVotingKeyCheck.Invalid("not its key")), proTxHash,
+            MasternodeIdentityType.MASTERNODE, testnet, key(2), rules = rules,
+        )
+
+        assertEquals(MasternodeLoadedIdentityStore.KeyRefused("not its key"), result)
+        assertNull(db.identityDao().getByIdentityId(identityId))
+        assertFalse(storage.hasPrivateKey(identifierOf(2)))
+    }
+
+    @Test
+    fun shouldKeepAnotherStoredKeyOfALoadedIdentity() = runBlocking<Unit> {
+        insertRow(votingIdentifier = identifierOf(1))
+        storage.storePrivateKey(identifierOf(1), key(1))
+
+        val result = keys.storeLoadedIdentity(
+            db, loaded(MasternodeVotingKeyCheck.Valid), proTxHash, MasternodeIdentityType.MASTERNODE,
+            testnet, key(2), rules = rules,
+        )
+
+        assertEquals(
+            MasternodeLoadedIdentityStore.Saved(
+                MasternodeKeyStoreOutcome.Conflicting(MessageDigest.getInstance("SHA-256").digest(key(1))),
+            ),
+            result,
+        )
+        assertEquals(identifierOf(1), db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
+    }
+
+    @Test
+    fun shouldRefuseALoadedIdentityStoredForAnotherNetwork() = runBlocking<Unit> {
+        insertRow(votingIdentifier = null, networkRaw = devnet)
+
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                keys.storeLoadedIdentity(
+                    db, loaded(check = null), proTxHash, MasternodeIdentityType.MASTERNODE, testnet, key(2),
+                    rules = rules,
+                )
+            }
+        }
+        assertEquals(devnet, db.identityDao().getByIdentityId(identityId)?.networkRaw)
+    }
+}
+
+/**
+ * A [KeystoreManager] whose identity-key "encryption" keeps the bytes and can read them back
+ * under the one alias it writes, so a JVM test can compare a stored key (the conflict digest)
+ * without an AndroidKeyStore.
+ */
+private class ReadableKeysKeystore : KeystoreManager(KeySecurityPolicy.AUTH_GATED) {
+    private val fingerprint = "readable-test"
+
+    override val keysAlias: String get() = KEYS_ALIAS_AUTH_GATED
+
+    override fun effectiveKeySecurityPolicy(): KeySecurityPolicy = KeySecurityPolicy.AUTH_GATED
+
+    override fun keysAliasFingerprint(alias: String): String = fingerprint
+
+    override fun keysAliasFingerprintOrNull(alias: String): String? =
+        fingerprint.takeIf { alias == KEYS_ALIAS_AUTH_GATED }
+
+    override fun hasIdentityKeysKey(alias: String): Boolean = alias == KEYS_ALIAS_AUTH_GATED
+
+    /** An RSA-sized blob (the shape `isKeysBlobDecryptable` checks): the length, then the bytes. */
+    override fun encryptForIdentityKeys(plaintext: ByteArray): KeysAliasEncryptedBlob {
+        // `KeystoreManager` keys are 2048-bit RSA, so its blobs are 256 bytes.
+        val ciphertext = ByteArray(2048 / 8)
+        ciphertext[0] = plaintext.size.toByte()
+        plaintext.copyInto(ciphertext, 1)
+        return KeysAliasEncryptedBlob(
+            EncryptedBlob(iv = ByteArray(0), ciphertext = ciphertext),
+            keyFingerprint = fingerprint,
+            alias = KEYS_ALIAS_AUTH_GATED,
+        )
+    }
+
+    override fun decrypt(blob: EncryptedBlob, alias: String): ByteArray {
+        if (alias != KEYS_ALIAS_AUTH_GATED) throw BadPaddingException("wrong key for $alias")
+        return blob.ciphertext.copyOfRange(1, 1 + (blob.ciphertext[0].toInt() and 0xFF))
+    }
+}

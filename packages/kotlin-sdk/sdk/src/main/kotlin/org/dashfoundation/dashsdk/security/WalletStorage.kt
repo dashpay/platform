@@ -42,6 +42,8 @@ private val Context.secretsStore: DataStore<Preferences> by preferencesDataStore
  *   `mnemonicalias.<walletIdHex>` once the false-locked degradation has
  *   moved writes to [KeystoreManager.MASTER_ALIAS_UNBOUND] — see
  *   [storeMnemonic])
+ * - `metadata.<walletIdHex>` — the wallet's [WalletMetadata] (name,
+ *   description, networks, birth height) as JSON, not encrypted ([setMetadata])
  * - `privkey.<pubkeyHex>` — identity private keys (the [keystore]'s
  *   [KeystoreManager.keysAlias]: RSA public-key encrypt / private-key
  *   decrypt that is auth-gated or not per the keystore's
@@ -926,6 +928,34 @@ class WalletStorage(
             .map { it.name }
             .filter { it.startsWith(MNEMONIC_PREFIX) }
             .map { it.removePrefix(MNEMONIC_PREFIX) }
+
+    // ── Wallet metadata ───────────────────────────────────────────────
+
+    /**
+     * Write (or replace) the metadata of [walletId] (`metadata.<walletIdHex>`):
+     * port of Swift `WalletStorage.setMetadata(_:for:)`. Kept beside the
+     * mnemonic so orphan-mnemonic recovery can restore the wallet's name,
+     * networks and birth height after the database is gone. Stored as JSON,
+     * not encrypted: it holds only what the user typed and a block height,
+     * and a recovery must read it without a device unlock.
+     */
+    suspend fun setMetadata(metadata: WalletMetadata, walletId: ByteArray) {
+        val text = WalletMetadata.encode(metadata)
+        store.edit { it[metadataKey(walletId)] = text }
+    }
+
+    /**
+     * The metadata of [walletId], or null when none is stored or the stored
+     * blob does not decode (read as "no metadata", as the Swift SDK does):
+     * port of Swift `WalletStorage.metadata(for:)`.
+     */
+    suspend fun metadata(walletId: ByteArray): WalletMetadata? =
+        store.data.first()[metadataKey(walletId)]?.let(WalletMetadata::decodeOrNull)
+
+    /** Delete the metadata of [walletId]. Idempotent. Port of Swift `WalletStorage.deleteMetadata(for:)`. */
+    suspend fun deleteMetadata(walletId: ByteArray) {
+        store.edit { it.remove(metadataKey(walletId)) }
+    }
 
     // ── Identity private keys ─────────────────────────────────────────
 
@@ -2179,6 +2209,9 @@ class WalletStorage(
     private fun mnemonicKey(walletId: ByteArray) =
         stringPreferencesKey(MNEMONIC_PREFIX + walletId.toHex())
 
+    private fun metadataKey(walletId: ByteArray) =
+        stringPreferencesKey(METADATA_PREFIX + walletId.toHex())
+
     private fun mnemonicAliasKey(walletId: ByteArray) =
         stringPreferencesKey(MNEMONIC_ALIAS_PREFIX + walletId.toHex())
 
@@ -2227,6 +2260,9 @@ class WalletStorage(
          * to mnemonics.
          */
         const val MNEMONIC_ALIAS_PREFIX = "mnemonicalias."
+
+        /** Per-wallet [WalletMetadata] JSON (`metadata.<walletIdHex>`), the Swift `wallet.metadata.` item. */
+        const val METADATA_PREFIX = "metadata."
         const val PRIVKEY_PREFIX = "privkey."
 
         /** Per-alias [KeystoreManager.keysAliasFingerprint] snapshot, taken at write time. */

@@ -239,6 +239,13 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
                     System.currentTimeMillis(),
                 )
                 database.platformAddressDao().deleteSyncStatesByNetwork(network.ffiValue)
+                // The reset reaches no persistence callback: the stored
+                // P2PQKH addresses keep their rows and used markers and
+                // forget what they held (Swift `clearProvenState()`).
+                database.platformP2pqkhAddressDao().clearProvenState(
+                    walletIdsOnNetwork,
+                    System.currentTimeMillis(),
+                )
             }
         } catch (e: Exception) {
             _state.value = PlatformSyncState.Error(

@@ -2200,7 +2200,7 @@ enum FundRecipientScope {
 /// destroys the handle. The FFI error (if any) is thrown; a destroy error is
 /// thrown only when nothing was thrown before it. Returns null when an
 /// exception is pending.
-fn run_address_funding<F>(env: &mut JNIEnv, wallet_handle: jlong, fund: F) -> jbyteArray
+pub(crate) fn run_address_funding<F>(env: &mut JNIEnv, wallet_handle: jlong, fund: F) -> jbyteArray
 where
     F: FnOnce(
         Handle,
@@ -2521,6 +2521,8 @@ fn fund_from_asset_lock(
     scope: FundRecipientScope,
     wallet_handle: jlong,
     amount_duffs: jlong,
+    has_max_fee_duffs: jboolean,
+    max_fee_duffs: jlong,
     account_index: jni::sys::jint,
     platform_account_index: jni::sys::jint,
     rows: RecipientRows,
@@ -2535,6 +2537,20 @@ fn fund_from_asset_lock(
         throw_sdk_exception(env, 1, "amountDuffs must be positive");
         return ptr::null_mut();
     }
+    // The fee ceiling as the FFI takes it: `u64::MAX` when Kotlin passes
+    // none, the ceiling itself otherwise. A negative ceiling is refused, not
+    // read as a huge one.
+    let max_fee_duffs = if has_max_fee_duffs == 0 {
+        u64::MAX
+    } else {
+        match u64::try_from(max_fee_duffs) {
+            Ok(ceiling) => ceiling,
+            Err(_) => {
+                throw_sdk_exception(env, 1, "maxFeeDuffs must be non-negative");
+                return ptr::null_mut();
+            }
+        }
+    };
     if account_index < 0 {
         throw_sdk_exception(env, 1, "accountIndex must be non-negative");
         return ptr::null_mut();
@@ -2577,8 +2593,7 @@ fn fund_from_asset_lock(
                 ffi(
                     addr_handle,
                     amount_duffs as u64,
-                    // No fee ceiling: Kotlin hosts do not pass one.
-                    u64::MAX,
+                    max_fee_duffs,
                     account_index as u32,
                     platform_account_index as u32,
                     entries.as_ptr(),
@@ -2602,8 +2617,7 @@ fn fund_from_asset_lock(
                 ffi(
                     addr_handle,
                     amount_duffs as u64,
-                    // No fee ceiling: Kotlin hosts do not pass one.
-                    u64::MAX,
+                    max_fee_duffs,
                     account_index as u32,
                     platform_account_index as u32,
                     entries.as_ptr(),
@@ -2738,6 +2752,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     _class: JClass,
     wallet_handle: jlong,
     amount_duffs: jlong,
+    has_max_fee_duffs: jboolean,
+    max_fee_duffs: jlong,
     account_index: jni::sys::jint,
     platform_account_index: jni::sys::jint,
     recipients_blob: JByteArray,
@@ -2750,6 +2766,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             FundRecipientScope::Owned,
             wallet_handle,
             amount_duffs,
+            has_max_fee_duffs,
+            max_fee_duffs,
             account_index,
             platform_account_index,
             RecipientRows::Fixed,
@@ -2819,6 +2837,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     _class: JClass,
     wallet_handle: jlong,
     amount_duffs: jlong,
+    has_max_fee_duffs: jboolean,
+    max_fee_duffs: jlong,
     account_index: jni::sys::jint,
     platform_account_index: jni::sys::jint,
     recipients_blob: JByteArray,
@@ -2832,6 +2852,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             FundRecipientScope::External,
             wallet_handle,
             amount_duffs,
+            has_max_fee_duffs,
+            max_fee_duffs,
             account_index,
             platform_account_index,
             RecipientRows::Fixed,
@@ -2895,6 +2917,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     _class: JClass,
     wallet_handle: jlong,
     amount_duffs: jlong,
+    has_max_fee_duffs: jboolean,
+    max_fee_duffs: jlong,
     account_index: jni::sys::jint,
     platform_account_index: jni::sys::jint,
     recipients_blob: JByteArray,
@@ -2907,6 +2931,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             FundRecipientScope::Owned,
             wallet_handle,
             amount_duffs,
+            has_max_fee_duffs,
+            max_fee_duffs,
             account_index,
             platform_account_index,
             RecipientRows::Typed,
@@ -2961,6 +2987,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     _class: JClass,
     wallet_handle: jlong,
     amount_duffs: jlong,
+    has_max_fee_duffs: jboolean,
+    max_fee_duffs: jlong,
     account_index: jni::sys::jint,
     platform_account_index: jni::sys::jint,
     recipients_blob: JByteArray,
@@ -2974,6 +3002,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             FundRecipientScope::External,
             wallet_handle,
             amount_duffs,
+            has_max_fee_duffs,
+            max_fee_duffs,
             account_index,
             platform_account_index,
             RecipientRows::Typed,

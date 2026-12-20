@@ -176,6 +176,13 @@ class PlatformWalletPersistenceHandler(
      * Robolectric.
      */
     private val canonicalTokenIds: CanonicalTokenIds = NativeCanonicalTokenIds,
+    /**
+     * Whether this store keeps the wallets' own post-quantum (P2PQKH)
+     * Platform addresses, declaring [CAPABILITY_PLATFORM_P2PQKH_ADDRESSES].
+     * Off by default, as Swift's `storesP2pqkhAddresses`: declaring it is
+     * what makes a wallet hold such addresses at all.
+     */
+    private val storesP2pqkhAddresses: Boolean = false,
 ) : NativePersistenceBridge(), AutoCloseable {
 
     override fun persistenceCapabilitiesVersion(): Int = PERSISTENCE_CAPABILITIES_VERSION
@@ -194,7 +201,8 @@ class PlatformWalletPersistenceHandler(
             CAPABILITY_ASSET_LOCK_OPERATION_IDS or
             CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS or
             CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE or
-            CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+            CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS or
+            (if (storesP2pqkhAddresses) CAPABILITY_PLATFORM_P2PQKH_ADDRESSES else 0L)
 
     /**
      * The single-thread executor created when no [dispatcher] is injected.
@@ -1165,6 +1173,34 @@ class PlatformWalletPersistenceHandler(
             runBlockingResult {
                 database.privateContactScanStateDao().walletIdsWithPositions()
                     .fold(ByteArray(0)) { packed, id -> packed + id }
+            }
+        }
+
+    /**
+     * Port of `PlatformWalletPersistenceHandler.swift`'s
+     * `persistP2pqkhAddresses`: staged into the round (Rust fires it only
+     * inside one, and an address must commit with the round that derived
+     * it), applied by [applyP2pqkhAddresses].
+     */
+    override fun onPersistP2pqkhAddresses(walletId: ByteArray, entries: ByteArray): Int = guarded {
+        if (openRound(walletId) == null) {
+            Log.e(TAG, "P2PQKH addresses arrived outside a changeset round")
+            return@guarded 1
+        }
+        val rows = P2pqkhAddressRows.unpack(entries)
+        stage(walletId) { db ->
+            // Drop stale post-deletion callbacks (can't resurrect a wallet).
+            db.walletDao().getByWalletId(walletId) ?: return@stage
+            applyP2pqkhAddresses(db.platformP2pqkhAddressDao(), walletId, rows, System.currentTimeMillis())
+        }
+        0
+    }
+
+    /** Every P2PQKH address stored for [walletId], packed as stored. */
+    override fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray =
+        loadOrThrow {
+            runBlockingResult {
+                P2pqkhAddressRows.pack(database.platformP2pqkhAddressDao().byWallet(walletId))
             }
         }
 
@@ -5772,6 +5808,7 @@ class PlatformWalletPersistenceHandler(
             // identity it names.
             database.privateContactScanStateDao().deleteUnmarkedPositionsByWallet(walletId)
             database.privateContactScanStateDao().deleteAddressesByWallet(walletId)
+            database.platformP2pqkhAddressDao().deleteByWallet(walletId)
 
             // The wallet row itself — cascades accounts → core / platform
             // addresses.

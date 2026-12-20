@@ -10,7 +10,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.UInt64Value
+import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.PlaintextIdentityKeysKeystore
 import org.dashfoundation.dashsdk.security.VotingKeyAssignment
@@ -210,5 +213,20 @@ class DataManagerTest {
 
         assertTrue(storage.hasPrivateKey(votingIdentifier))
         assertEquals(votingIdentifier, db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
+    }
+
+    @Test
+    fun shouldCountTheRowsSwiftDataStatisticsReports() = runBlocking {
+        db.dataContractDao().upsert(
+            DataContractEntity(id = ByteArray(32) { 9 }, name = "c", serializedContract = ByteArray(1), networkRaw = 1),
+        )
+        db.tokenDao().insertBalance(
+            TokenBalanceEntity(tokenId = "t", identityId = identityId, balance = UInt64Value(1u), networkRaw = 1),
+        )
+
+        assertEquals(
+            DataManager.DataStatistics(identities = 1, documents = 0, contracts = 1, tokenBalances = 1),
+            manager.getDataStatistics(),
+        )
     }
 }

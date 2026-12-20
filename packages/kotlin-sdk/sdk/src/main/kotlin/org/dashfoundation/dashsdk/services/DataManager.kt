@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.services
 import androidx.room.withTransaction
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
@@ -61,6 +62,29 @@ class DataManager internal constructor(
             Category.SHIELDED -> c.countShieldedNotes()
             Category.ASSET_LOCKS -> c.countAssetLocks()
         }
+    }
+
+    /**
+     * The stored row counts Swift `DataManager.getDataStatistics()` reports:
+     * identities, documents, data contracts and token balances, each the
+     * current count of its table.
+     */
+    data class DataStatistics(
+        val identities: Long,
+        val documents: Long,
+        val contracts: Long,
+        val tokenBalances: Long,
+    )
+
+    /** Port of Swift `DataManager.getDataStatistics()`: the current [DataStatistics]. */
+    suspend fun getDataStatistics(): DataStatistics {
+        val c = db.storageCountsDao()
+        return DataStatistics(
+            identities = c.countIdentities().first(),
+            documents = c.countDocuments().first(),
+            contracts = c.countDataContracts().first(),
+            tokenBalances = c.countTokenBalances().first(),
+        )
     }
 
     suspend fun clear(category: Category) = withContext(NonCancellable) {
