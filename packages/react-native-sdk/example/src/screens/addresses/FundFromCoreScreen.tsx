@@ -63,7 +63,7 @@ export function FundFromCoreScreen({ params }: ScreenProps) {
         />
         <TextField
           testID="fundPlatformAddresses-maxFeeDuffs-input"
-          label="maxFeeDuffs (iOS only; empty: no ceiling)"
+          label="maxFeeDuffs (empty: no ceiling)"
           value={maxFeeDuffs}
           onChangeText={setMaxFeeDuffs}
         />

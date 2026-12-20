@@ -4,6 +4,7 @@ import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.ReadableType
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.P2pqkhAddress
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationFunding
@@ -101,6 +102,22 @@ internal object AddressesArgs {
                 credits = row.fundingCredits("credits"),
             )
         }
+
+    /**
+     * `PostQuantumAddress[]` as the Kotlin SDK's `P2pqkhAddress`es, copied
+     * field for field from what this module returned.
+     */
+    fun postQuantumAddresses(array: ReadableArray?, name: String): List<P2pqkhAddress> =
+        rows(array, name).map { row ->
+            P2pqkhAddress(
+                hash = row.hash("hash", P2PQKH_HASH_LENGTH),
+                destination = PlatformAddressDestination(row.bytes("destination")),
+                bech32m = row.args.string("bech32m"),
+            )
+        }
+
+    /** A P2PQKH address hash. */
+    private const val P2PQKH_HASH_LENGTH = 32
 
     /** `PlatformAddressDestinationFunding[]`, the array field [key] of [map]. */
     fun destinationFundings(map: ReadableMap?, name: String, key: String): List<PlatformAddressDestinationFunding> =

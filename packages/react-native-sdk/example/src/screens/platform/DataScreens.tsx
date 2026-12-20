@@ -186,7 +186,7 @@ export function DataManagementScreen() {
     <>
       <Action
         call="getDataStatistics"
-        note="iOS: identities, documents, contracts and token balances stored, on every network."
+        note="Identities, documents, contracts and token balances stored, on every network."
         run={() => getDataStatistics(managerId)}
       />
       <Action

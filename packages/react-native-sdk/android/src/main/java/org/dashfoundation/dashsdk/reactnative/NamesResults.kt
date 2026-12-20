@@ -1,6 +1,5 @@
 package org.dashfoundation.dashsdk.reactnative
 
-import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.dpns.DpnsManagerSyncSummary
 import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceName
 import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceSyncSummary
@@ -19,9 +18,9 @@ import org.json.JSONObject
 /**
  * The DPNS names area's conversions: the Kotlin SDK's DPNS results as the
  * plain shapes of `src/NativeDashSdkNames.ts`, and its own argument kinds.
- * Every field is copied; nothing is sorted or defaulted, and only stored rows
- * of another network are left out ([storedNames]). A Kotlin `Long` holding a
- * Rust `u64` is written unsigned ([Marshal.decimal]).
+ * Every field is copied; nothing is filtered, sorted or defaulted (the
+ * Kotlin SDK's stored-name query selects the manager's network itself). A
+ * Kotlin `Long` holding a Rust `u64` is written unsigned ([Marshal.decimal]).
  */
 internal object NamesResults {
     // ── Arguments ──────────────────────────────────────────────────────
@@ -105,15 +104,6 @@ internal object NamesResults {
             "counterpartyId" to row.counterpartyIdentityId?.let(Marshal::hex),
         )
     }
-
-    /**
-     * The stored name rows of [network], each as [storedName], in the order
-     * given. The Room database is shared by the managers of every network,
-     * and an identity's rows are read by its id alone, so rows another
-     * network stored are left out.
-     */
-    fun storedNames(rows: List<DpnsNameEntity>, network: Network): List<Map<String, Any?>> =
-        rows.filter { it.networkRaw == network.ffiValue }.map(::storedName)
 
     fun contested(snapshot: IdentityRegistration.ContestedDpnsSnapshot): Map<String, Any?> = mapOf(
         "labels" to snapshot.labels,
@@ -238,6 +228,72 @@ internal object NamesResults {
 
     /** The base58 `identityId` of `Sdk.dpns.resolve`'s JSON. */
     fun resolvedIdentityId(json: String): String = JSONObject(json).getString("identityId")
+
+    /**
+     * `NativeDpnsContestedVoteState` from `Sdk.dpns.contestedVoteState`'s
+     * JSON, the object Rust writes (`dash_sdk_dpns_get_contested_vote_state`):
+     * the shape iOS gives from the same object. `blockInfo` and `winner` are
+     * present once the contest ended; a block height and time are `u64`s,
+     * written as decimal strings.
+     */
+    fun contestedVoteState(json: String): Map<String, Any?> {
+        val obj = JSONObject(json)
+        val contenders = obj.getJSONArray("contenders")
+        return mapOf(
+            "winner" to optString(obj, "winner"),
+            "blockInfo" to optObject(obj, "blockInfo")?.let { info ->
+                mapOf(
+                    "height" to Marshal.decimal(unsignedLong(info, "height")),
+                    "coreHeight" to u32(info, "coreHeight"),
+                    "timeMs" to Marshal.decimal(unsignedLong(info, "timeMs")),
+                )
+            },
+            "contenders" to (0 until contenders.length()).map { index ->
+                val contender = contenders.getJSONObject(index)
+                mapOf(
+                    "identifier" to string(contender, "identifier"),
+                    "votes" to string(contender, "votes"),
+                    "voteCount" to optU32(contender, "voteCount"),
+                )
+            },
+            "abstainVotes" to optU32(obj, "abstainVotes"),
+            "lockVotes" to optU32(obj, "lockVotes"),
+        )
+    }
+
+    /** `NativeDpnsContestedVoter[]` from `Sdk.dpns.contestedVotersForIdentity`'s `[{"voter_id": base58}]`. */
+    fun voters(json: String): List<Map<String, Any?>> {
+        val array = JSONArray(json)
+        return (0 until array.length()).map { index ->
+            mapOf("voterId" to string(array.getJSONObject(index), "voter_id"))
+        }
+    }
+
+    /** A required JSON string; org.json's `getString` would turn a number into text. */
+    private fun string(obj: JSONObject, key: String): String =
+        obj.get(key) as? String ?: throw BridgeException("the SDK's $key is not a string")
+
+    private fun optObject(obj: JSONObject, key: String): JSONObject? =
+        if (obj.has(key) && !obj.isNull(key)) obj.getJSONObject(key) else null
+
+    /** A `u64` JSON integer, as the `Long` [Marshal.decimal] writes unsigned. */
+    private fun unsignedLong(obj: JSONObject, key: String): Long = when (val value = obj.get(key)) {
+        is Int -> value.toLong().takeIf { it >= 0 }
+        is Long -> value.takeIf { it >= 0 }
+        is java.math.BigInteger -> value.takeIf { it.signum() >= 0 && it.bitLength() <= 64 }?.toLong()
+        else -> null
+    } ?: throw BridgeException("the SDK's $key is not an unsigned 64-bit integer")
+
+    /** A `u32` JSON integer, as a number React Native carries exactly. */
+    private fun u32(obj: JSONObject, key: String): Double = when (val value = obj.get(key)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }?.takeIf { it in 0..UInt.MAX_VALUE.toLong() }?.toDouble()
+        ?: throw BridgeException("the SDK's $key is not an unsigned 32-bit integer")
+
+    private fun optU32(obj: JSONObject, key: String): Double? =
+        if (obj.has(key) && !obj.isNull(key)) u32(obj, key) else null
 
     private fun optString(obj: JSONObject, key: String): String? =
         if (obj.has(key) && !obj.isNull(key)) obj.getString(key) else null

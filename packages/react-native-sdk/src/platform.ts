@@ -414,8 +414,7 @@ export function getProtocolVersionUpgradeVoteStatus(
  * The protocol version the SDK has cached from a proved read. Makes no
  * request.
  *
- * iOS: `SDK.protocolVersionInfo()`. Android: not available, as the Kotlin SDK
- * has no `protocolVersionInfo`: the call rejects with a `bridge` error.
+ * iOS: `SDK.protocolVersionInfo()`. Android: `Sdk.protocolVersionInfo()`.
  */
 export function protocolVersionInfo(managerId: ManagerId): Promise<ProtocolVersionInfo> {
   return call(() => NativePlatform.protocolVersionInfo(managerId) as Promise<ProtocolVersionInfo>);
@@ -450,12 +449,12 @@ export function getCurrentEpoch(managerId: ManagerId): Promise<string | null> {
 }
 
 /**
- * Finalized epochs, as JSON text. The Swift SDK reads them as
+ * Finalized epochs, as JSON text. Both SDKs read them as
  * {@link getEpochsInfo} does, so the text is the same array.
  *
- * iOS: `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`. Android: not
- * available, as the Kotlin SDK has no finalized epoch query: once the
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`. Android:
+ * `Sdk.finalizedEpochInfos(startEpoch, count, ascending)`. Both answer `[]`
+ * when there are none.
  */
 export function getFinalizedEpochInfos(managerId: ManagerId, args: EpochsInfoArgs): Promise<string> {
   return call(() => NativePlatform.getFinalizedEpochInfos(managerId, args));
@@ -529,12 +528,14 @@ export function getOwnerTransactionsInBlock(
 // ---------------------------------------------------------------------------
 
 /**
- * The status of the node that answers, as JSON text: an object with its
- * versions, chain, node and time.
+ * The Platform status, read with proofs, as JSON text: an object with
+ * `version` (the newest epoch's protocol version), `network`, `blockHeight`
+ * and `coreHeight` (the heights of that epoch's first block), as Rust's
+ * `dash_sdk_get_platform_status` writes it.
  *
  * iOS: `SDK.getStatus()`, the asynchronous overload returning
- * `[String: Any]`. Android: not available, as the Kotlin SDK has no Platform
- * status query: the call rejects with a `bridge` error.
+ * `[String: Any]`, written back as text. Android: `Sdk.platformStatus()`,
+ * Rust's text unchanged.
  */
 export function getStatus(managerId: ManagerId): Promise<string> {
   return call(() => NativePlatform.getStatus(managerId));
@@ -561,12 +562,12 @@ export function getCurrentQuorumsInfo(managerId: ManagerId): Promise<string | nu
 }
 
 /**
- * The balance of a prefunded specialized account, `id` in base58. The two
- * SDKs give it in different forms.
+ * The balance of a prefunded specialized account, `id` in base58: the
+ * credits as a decimal string, `null` when there is none.
  *
- * iOS: `SDK.getPrefundedSpecializedBalance(id:)`, the credits as a decimal
- * string. Android: `Sdk.system.prefundedSpecializedBalance(id)`, the native
- * JSON text unchanged (`{"balance": <credits>}`), `null` when there is none.
+ * iOS: `SDK.getPrefundedSpecializedBalance(id:)`. Android:
+ * `Sdk.system.prefundedSpecializedBalance(id)`, whose
+ * `{"balance": <credits>}` text the module reads.
  */
 export function getPrefundedSpecializedBalance(managerId: ManagerId, id: string): Promise<string | null> {
   return call(() => NativePlatform.getPrefundedSpecializedBalance(managerId, id));
@@ -718,9 +719,7 @@ export function listWalletStorageEntryNames(managerId: ManagerId): Promise<strin
  * stored, on every network.
  *
  * iOS: `DataManager(modelContext:).getDataStatistics()`, over the manager's
- * store. Android: not available, as the Kotlin SDK has no
- * `getDataStatistics` (see {@link countDataCategory}): the call rejects with
- * a `bridge` error.
+ * store. Android: `DataManager(database, walletStorage).getDataStatistics()`.
  */
 export function getDataStatistics(managerId: ManagerId): Promise<DataStatistics> {
   return call(() => NativePlatform.getDataStatistics(managerId) as Promise<DataStatistics>);
@@ -831,9 +830,8 @@ export function inMemoryIdentityStates(managerId: ManagerId, walletId: WalletId)
 /**
  * Every wallet id registered in the Rust manager now, read in one step.
  *
- * iOS: `PlatformWalletManager.listWalletIdsAtomic()`. Android: not
- * available, as the Kotlin SDK has no `listWalletIdsAtomic`: the call
- * rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.listWalletIdsAtomic()`. Android:
+ * `PlatformWalletManager.listWalletIdsAtomic()`.
  */
 export function listWalletIdsAtomic(managerId: ManagerId): Promise<WalletId[]> {
   return call(() => NativePlatform.listWalletIdsAtomic(managerId));
@@ -844,8 +842,7 @@ export function listWalletIdsAtomic(managerId: ManagerId): Promise<WalletId[]> {
  * none.
  *
  * iOS: `PlatformWalletManager.platformAddressSyncConfigSnapshot()`. Android:
- * not available, as the Kotlin SDK has no `platformAddressSyncConfigSnapshot`:
- * the call rejects with a `bridge` error.
+ * `PlatformWalletManager.platformAddressSyncConfigSnapshot()`.
  */
 export function platformAddressSyncConfigSnapshot(
   managerId: ManagerId,
@@ -856,9 +853,8 @@ export function platformAddressSyncConfigSnapshot(
 /**
  * The manager's identity sync settings; `null` when the SDK reads none.
  *
- * iOS: `PlatformWalletManager.identitySyncConfigSnapshot()`. Android: not
- * available, as the Kotlin SDK has no `identitySyncConfigSnapshot`: the call
- * rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.identitySyncConfigSnapshot()`. Android:
+ * `PlatformWalletManager.identitySyncConfigSnapshot()`.
  */
 export function identitySyncConfigSnapshot(managerId: ManagerId): Promise<IdentitySyncConfigSnapshot | null> {
   return call(() => NativePlatform.identitySyncConfigSnapshot(managerId));
@@ -868,9 +864,8 @@ export function identitySyncConfigSnapshot(managerId: ManagerId): Promise<Identi
  * The wallet's Core chain position in memory; `null` when the SDK reads
  * none.
  *
- * iOS: `PlatformWalletManager.coreWalletState(for:)`. Android: not
- * available, as the Kotlin SDK has no `coreWalletState`: once the arguments
- * are read, the call rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.coreWalletState(for:)`. Android:
+ * `PlatformWalletManager.coreWalletState(walletId)`.
  */
 export function coreWalletState(managerId: ManagerId, walletId: WalletId): Promise<CoreWalletStateSnapshot | null> {
   return call(() => NativePlatform.coreWalletState(managerId, walletId));
@@ -880,9 +875,8 @@ export function coreWalletState(managerId: ManagerId, walletId: WalletId): Promi
  * The wallet's identity scan position in memory; `null` when the SDK reads
  * none.
  *
- * iOS: `PlatformWalletManager.identityWalletState(for:)`. Android: not
- * available, as the Kotlin SDK has no `identityWalletState`: once the
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.identityWalletState(for:)`. Android:
+ * `PlatformWalletManager.identityWalletState(walletId)`.
  */
 export function identityWalletState(
   managerId: ManagerId,
@@ -896,8 +890,7 @@ export function identityWalletState(
  * reads none.
  *
  * iOS: `PlatformWalletManager.platformAddressProviderState(for:)`. Android:
- * not available, as the Kotlin SDK has no `platformAddressProviderState`:
- * once the arguments are read, the call rejects with a `bridge` error.
+ * `PlatformWalletManager.platformAddressProviderState(walletId)`.
  */
 export function platformAddressProviderState(
   managerId: ManagerId,
@@ -911,10 +904,9 @@ export function platformAddressProviderState(
  * explorer. Not the stored, resumable asset locks a host funds an identity
  * from: those are the identities area's `trackedAssetLocks`.
  *
- * iOS: `PlatformWalletManager.trackedAssetLocks(for:)`. Android: not
- * available, as the Kotlin SDK has no in-memory `trackedAssetLocks`
- * snapshot: once the arguments are read, the call rejects with a `bridge`
- * error.
+ * iOS: `PlatformWalletManager.trackedAssetLocks(for:)`. Android:
+ * `PlatformWalletManager.trackedAssetLocksSnapshot(walletId)`. On both, a
+ * read that fails rejects with the SDK's error.
  */
 export function trackedAssetLocksInMemory(
   managerId: ManagerId,
@@ -929,9 +921,8 @@ export function trackedAssetLocksInMemory(
  * The transaction ids the wallet holds an InstantSend lock for, 32 bytes as
  * the SDK holds them, hex.
  *
- * iOS: `PlatformWalletManager.instantSendLockTxids(for:)`. Android: not
- * available, as the Kotlin SDK has no `instantSendLockTxids`: once the
- * arguments are read, the call rejects with a `bridge` error.
+ * iOS: `PlatformWalletManager.instantSendLockTxids(for:)`. Android:
+ * `PlatformWalletManager.instantSendLockTxids(walletId)`.
  */
 export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): Promise<Hex[]> {
   return call(() => NativePlatform.instantSendLockTxids(managerId, walletId));
@@ -942,8 +933,7 @@ export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): 
  * wallet's own.
  *
  * iOS: `PlatformWalletManager.identityManagerOutOfWalletIds(for:)`. Android:
- * not available, as the Kotlin SDK has no `identityManagerOutOfWalletIds`:
- * once the arguments are read, the call rejects with a `bridge` error.
+ * `PlatformWalletManager.identityManagerOutOfWalletIds(walletId)`.
  */
 export function identityManagerOutOfWalletIds(managerId: ManagerId, walletId: WalletId): Promise<IdentityId[]> {
   return call(() => NativePlatform.identityManagerOutOfWalletIds(managerId, walletId));
@@ -954,9 +944,8 @@ export function identityManagerOutOfWalletIds(managerId: ManagerId, walletId: Wa
  * index.
  *
  * iOS: `PlatformWalletManager.identityManagerWalletIdentities(for:)`.
- * Android: not available, as the Kotlin SDK has no
- * `identityManagerWalletIdentities`: once the arguments are read, the call
- * rejects with a `bridge` error.
+ * Android:
+ * `PlatformWalletManager.identityManagerWalletIdentities(walletId)`.
  */
 export function identityManagerWalletIdentities(
   managerId: ManagerId,

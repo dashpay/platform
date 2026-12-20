@@ -405,9 +405,17 @@ export const cases: ForwardCase[] = [
     'getTokenPreProgrammedDistributions',
     [M, lateStart],
     '[]',
-    'a start time above 2^63 - 1 is passed unchanged; Android refuses it natively',
+    'a start time above 2^63 - 1 is passed unchanged; both SDKs take the full unsigned 64-bit range',
   ),
   forward('getGroupInfo', [M, C, 0], 'getGroupInfo', [M, C, 0], '{"members":{}}'),
+  forward(
+    'getGroupInfo',
+    [M, C, 70000],
+    'getGroupInfo',
+    [M, C, 70000],
+    '{"members":{}}',
+    'a position above 65535 is passed unchanged; the SDK refuses it',
+  ),
   forward(
     'getGroupInfos',
     [M, { contractId: C, startGroupContractPositionIncluded: true }],

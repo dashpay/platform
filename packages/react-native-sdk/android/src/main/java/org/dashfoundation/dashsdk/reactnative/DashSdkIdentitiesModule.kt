@@ -174,7 +174,9 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
      * The lock of the outpoint in `trackedIdentityRecoveryAssetLocks(walletId)`, then
      * `identityRegistration.resumeWithExistingAssetLock(walletHandle, lock, keySet.identityIndex,
      * RegistrationKeySet(keySet.identityIndex, keySet.keys), signerHandle, mnemonicResolverHandle)`:
-     * the call's one slot goes to both parameters, and the Kotlin SDK checks it against the lock's.
+     * the call's one slot goes to both parameters. This module checks nothing: the wallet refuses
+     * a slot that is not the lock's (code 114) and keys not derived at it (code 115) before the
+     * lock is used, for every host.
      */
     override fun resumeIdentityWithAssetLock(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
@@ -265,8 +267,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /**
      * `PlatformWalletManager.removeIdentityFromDevice(identityId)` of the manager named. The
-     * Kotlin SDK deletes the identity's rows and keys by its id, in the database every manager
-     * shares, even when none of this manager's wallets held it.
+     * Kotlin SDK refuses an identity stored for another network than the manager's.
      */
     override fun removeIdentityFromDevice(managerId: String?, identityId: String?, promise: Promise) = calls.run(promise) {
         val id = identityIdBytes(identityId, "identityId")

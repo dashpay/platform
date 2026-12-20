@@ -18,8 +18,10 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   addressBanInfo: [
     { address: 'https://192.0.2.5:443', banned: true, banCount: 2, bannedUntilMs: '1766000000000', reason: 'timeout' },
   ],
+  syncPlatformAddressNow: '1',
   lastPlatformAddressSyncEvent: {
     syncUnixSeconds: '1766000000',
+    passId: '1',
     walletResults: [
       {
         walletId: 'ab'.repeat(32),

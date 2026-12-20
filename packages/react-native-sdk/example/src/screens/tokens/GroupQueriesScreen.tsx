@@ -25,7 +25,7 @@ export function GroupQueriesScreen() {
   const [position, setPosition] = useState('');
   const [status, setStatus] = useState<TokenGroupActionStatus>('active');
   const [startAt, setStartAt] = useState('');
-  // Both SDKs always include the start; `false` shows the bridge's refusal.
+  // `false` reads the page after the start.
   const [included, setIncluded] = useState<'true' | 'false'>('true');
   const [count, setCount] = useState('');
   const [actionId, setActionId] = useState('');
@@ -65,7 +65,7 @@ export function GroupQueriesScreen() {
         />
         <ChoiceField
           testID="groupQueries-startIncluded"
-          label="start included (false: refused, the SDKs always include it)"
+          label="start included (false: the page after the start)"
           options={['true', 'false'] as const}
           value={included}
           onChange={setIncluded}

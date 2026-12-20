@@ -17,13 +17,20 @@ internal data class OpenOptions(
     val contextProvider: Sdk.ContextProviderKind?,
     /** `null`: the SDK's own default, `WalletStorage(context)`. */
     val keySecurityPolicy: KeySecurityPolicy?,
+    /** `null`: the Kotlin SDK's own default, which stores no post-quantum address. */
+    val storesPostQuantumAddresses: Boolean? = null,
 ) {
     companion object {
         /**
          * Reads the strings of `NativeOpenManagerOptions`; `iosStorePath` is
          * iOS only and not passed. A refusal names the field, not the value.
          */
-        fun of(network: String, contextProvider: String?, androidKeySecurityPolicy: String?): OpenOptions =
+        fun of(
+            network: String,
+            contextProvider: String?,
+            androidKeySecurityPolicy: String?,
+            storesPostQuantumAddresses: Boolean? = null,
+        ): OpenOptions =
             OpenOptions(
                 network = network(network, "options.network"),
                 contextProvider = when (contextProvider) {
@@ -40,6 +47,7 @@ internal data class OpenOptions(
                         "options.androidKeySecurityPolicy must be 'authGated' or 'deviceBound'",
                     )
                 },
+                storesPostQuantumAddresses = storesPostQuantumAddresses,
             )
 
         /** The contract's `Network`: the networks this version supports. */

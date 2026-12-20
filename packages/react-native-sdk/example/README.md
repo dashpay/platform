@@ -37,9 +37,9 @@ of screens. The screens so far, by tab:
   Top up from Core (`fundPlatformAddressesFromAssetLock`,
   `fundPlatformAddressesFromAssetLockToDestinations`), Asset-lock top-ups
   (`walletAssetLocks`, each resumable lock opening Resume top-up with the two
-  `resumeFundPlatformAddresses…` calls), Post-quantum addresses (iOS only,
-  the seven `postQuantum…` calls; open the manager with
-  `iosStoresPostQuantumAddresses: true`). Run the Sync tab's Platform address
+  `resumeFundPlatformAddresses…` calls), Post-quantum addresses (the
+  seven `postQuantum…` calls; open the manager with
+  `storesPostQuantumAddresses: true`). Run the Sync tab's Platform address
   sync before reading balances, and start SPV before a top-up.
 - **Settings > Platform queries** (`addresses`): Address info
   (`platformAddressStorageBytes`, `getAddressInfo`, `getAddressInfos`,

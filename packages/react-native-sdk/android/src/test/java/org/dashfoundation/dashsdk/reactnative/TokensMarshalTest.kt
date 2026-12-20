@@ -4,18 +4,32 @@ import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import java.util.Date
 import org.dashfoundation.dashsdk.persistence.UInt64Value
-import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenHistoryEventEntity
 import org.dashfoundation.dashsdk.queries.ContractGroupInfo
 import org.dashfoundation.dashsdk.queries.ContractWithSerialization
 import org.dashfoundation.dashsdk.tokens.GroupAction
+import org.dashfoundation.dashsdk.tokens.TokenActionTakers
+import org.dashfoundation.dashsdk.tokens.TokenConfigChange
+import org.dashfoundation.dashsdk.tokens.TokenConfigRuleItem
 import org.dashfoundation.dashsdk.tokens.TokenConfigUpdateOutcome
+import org.dashfoundation.dashsdk.tokens.TokenConventions
 import org.dashfoundation.dashsdk.tokens.TokenDistributionType
+import org.dashfoundation.dashsdk.tokens.TokenHistoryEmergencyAction
+import org.dashfoundation.dashsdk.tokens.TokenHistoryEntry
+import org.dashfoundation.dashsdk.tokens.TokenHistoryEvent
+import org.dashfoundation.dashsdk.tokens.TokenHistoryKind
+import org.dashfoundation.dashsdk.tokens.TokenHistoryPage
+import org.dashfoundation.dashsdk.tokens.TokenHistoryPriceSchedule
+import org.dashfoundation.dashsdk.tokens.TokenHistoryRole
+import org.dashfoundation.dashsdk.tokens.TokenNameLocalization
+import org.dashfoundation.dashsdk.tokens.TokenPriceTier
+import org.dashfoundation.dashsdk.tokens.TokenTradeMode
+import org.dashfoundation.dashsdk.wallet.IdentityTokenSyncRow
+import org.dashfoundation.dashsdk.wallet.IdentityTokenSyncSnapshot
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -91,23 +105,13 @@ class TokensMarshalTest {
     }
 
     @Test
-    fun shouldReadAStartTimeUpToTwoToTheSixtyThreeMinusOneAndRefuseALargerOneNamingTheLimit() {
-        assertEquals(Long.MAX_VALUE, args("startTimeMs", "9223372036854775807").optLong("startTimeMs"))
-        assertEquals(0L, args("startTimeMs", "0").optLong("startTimeMs"))
-        assertNull(args().optLong("startTimeMs"))
-        refused(
-            "args.startTimeMs must be at most 9223372036854775807 on Android: " +
-                "the Kotlin SDK takes it as a signed 64-bit Long",
-        ) { args("startTimeMs", "9223372036854775808").optLong("startTimeMs") }
-        refused(
-            "args.startTimeMs must be at most 9223372036854775807 on Android: " +
-                "the Kotlin SDK takes it as a signed 64-bit Long",
-        ) { args("startTimeMs", "18446744073709551615").optLong("startTimeMs") }
+    fun shouldReadAStartTimeOverTheFullUnsignedRangeTheKotlinSdkNowTakes() {
+        assertEquals(ULong.MAX_VALUE, args("startTimeMs", "18446744073709551615").optULong("startTimeMs"))
+        assertEquals(9223372036854775808uL, args("startTimeMs", "9223372036854775808").optULong("startTimeMs"))
+        assertNull(args().optULong("startTimeMs"))
         refused("args.startTimeMs does not fit in an unsigned 64-bit integer") {
-            args("startTimeMs", "18446744073709551616").optLong("startTimeMs")
+            args("startTimeMs", "18446744073709551616").optULong("startTimeMs")
         }
-        refused("args.startTimeMs is not an unsigned decimal string") { args("startTimeMs", "-1").optLong("startTimeMs") }
-        refused("args.startTimeMs must be a string") { args("startTimeMs", 5.0).optLong("startTimeMs") }
     }
 
     @Test
@@ -132,7 +136,8 @@ class TokensMarshalTest {
         assertEquals(5000uL, args("maxSupply", "5000").nullableULong("maxSupply"))
         refused("args.maxSupply is missing (null to remove)") { args().nullableULong("maxSupply") }
         refused("args.identityId is missing (null to remove)") { args().nullableId("identityId") }
-        refused("args.position is missing (null to remove)") { args().nullableUInt16("position") }
+        refused("args.position is missing (null to remove)") { args().nullableCount("position") }
+        assertNull(args("position", null).nullableCount("position"))
     }
 
     @Test
@@ -172,66 +177,76 @@ class TokensMarshalTest {
     }
 
     @Test
-    fun shouldRefuseGroupPositionsAndPageSizesAbove65535RatherThanLetJniNarrowThem() {
-        assertEquals(65535, TokensMarshal.uint16(65535.0, "groupContractPosition"))
-        refused("groupContractPosition must be a whole number from 0 to 65535") {
-            TokensMarshal.uint16(100000.0, "groupContractPosition")
-        }
-        refused("groupContractPosition is missing") { TokensMarshal.uint16(null as Double?, "groupContractPosition") }
-        assertEquals(65535, args("count", 65535.0).optUInt16("count"))
-        assertNull(args("count", null).optUInt16("count"))
-        refused("args.count must be a whole number from 0 to 65535") { args("count", 65536.0).optUInt16("count") }
-        refused("args.groupContractPosition must be a whole number from 0 to 65535") {
-            args("groupContractPosition", 100000.0).uint16("groupContractPosition")
-        }
+    fun shouldReadGroupPositionsAndPageSizesAsTheKotlinSdksIntAndLeaveTheRangeToTheSdk() {
+        // The Kotlin SDK refuses a position or page size Platform cannot hold.
+        assertEquals(100000, args("groupContractPosition", 100000.0).count("groupContractPosition"))
+        assertEquals(65536, args("count", 65536.0).optCount("count"))
+        assertNull(args("count", null).optCount("count"))
+        assertEquals(GroupAction.Propose(70000), TokensMarshal.groupAction(args("kind", "propose", "position", 70000.0)))
+        refused("args.count must be a whole number from 0 to 2147483647") { args("count", -1.0).optCount("count") }
+        refused("args.count must be a whole number from 0 to 2147483647") { args("count", 1.5).optCount("count") }
     }
 
     @Test
-    fun shouldReadATrueStartInclusionAndRefuseFalseAsNotAvailableOnAndroid() {
-        TokensMarshal.startAlwaysIncluded(args("startActionIdIncluded", true), "startActionIdIncluded", "getGroupActions", "gap")
-        refused(
-            "getGroupActions with args.startActionIdIncluded false is not available on Android: the Kotlin SDK has no gap",
-        ) {
-            TokensMarshal.startAlwaysIncluded(
-                args("startActionIdIncluded", false), "startActionIdIncluded", "getGroupActions", "gap",
-            )
-        }
-        refused("args.startActionIdIncluded is missing") {
-            TokensMarshal.startAlwaysIncluded(args(), "startActionIdIncluded", "getGroupActions", "gap")
-        }
-        refused("args.startActionIdIncluded must be a boolean") {
-            TokensMarshal.startAlwaysIncluded(
-                args("startActionIdIncluded", "true"), "startActionIdIncluded", "getGroupActions", "gap",
-            )
-        }
-    }
-
-    @Test
-    fun shouldCheckTokenHistoryNamesAgainstTheSwiftCaseNamesWithTheSameRefusalAsIos() {
-        assertEquals("destroyFrozenFunds", TokensMarshal.namedCase("destroyFrozenFunds", "args.kind", TokensMarshal.HISTORY_KINDS))
-        assertEquals("subject", TokensMarshal.namedCase("subject", "args.role", TokensMarshal.HISTORY_ROLES))
-        assertEquals("resume", TokensMarshal.namedCase("resume", "args.action", TokensMarshal.HISTORY_EMERGENCY_ACTIONS))
-        assertEquals(11, TokensMarshal.HISTORY_KINDS.size)
-        refused("args.role must be one of \"actor\", \"subject\"") {
-            TokensMarshal.namedCase("owner", "args.role", TokensMarshal.HISTORY_ROLES)
-        }
-        refused("args.action must be one of \"pause\", \"resume\"") {
-            TokensMarshal.namedCase("Pause", "args.action", TokensMarshal.HISTORY_EMERGENCY_ACTIONS)
-        }
+    fun shouldNameTokenHistoryCasesAsSwiftDoesWithTheSameRefusalAsIos() {
+        assertEquals(TokenHistoryKind.DESTROY_FROZEN_FUNDS, TokensMarshal.historyKind("destroyFrozenFunds", "args.kind"))
+        assertEquals(TokenHistoryKind.DIRECT_PRICING, TokensMarshal.historyKind("directPricing", "args.kind"))
+        assertEquals(TokenHistoryRole.SUBJECT, TokensMarshal.historyRole("subject", "args.role"))
+        assertEquals(TokenHistoryEmergencyAction.RESUME, TokensMarshal.emergencyAction("resume", "args.action"))
+        refused("args.role must be one of \"actor\", \"subject\"") { TokensMarshal.historyRole("owner", "args.role") }
+        refused("args.action must be one of \"pause\", \"resume\"") { TokensMarshal.emergencyAction("Pause", "args.action") }
         refused(
             "kind must be one of \"mint\", \"burn\", \"transfer\", \"claim\", \"directPricing\", \"directPurchase\", " +
                 "\"freeze\", \"unfreeze\", \"destroyFrozenFunds\", \"emergencyAction\", \"configUpdate\"",
         ) {
-            TokensMarshal.namedCase("mints", "kind", TokensMarshal.HISTORY_KINDS)
+            TokensMarshal.historyKind("mints", "kind")
         }
     }
 
     @Test
-    fun shouldReadEveryConfigChangeKindButPassOnlyMaxSupply() {
-        assertEquals("maxSupply" to 5000uL, TokensMarshal.configChange(args("kind", "maxSupply", "maxSupply", "5000")))
-        assertEquals("maxSupply" to null, TokensMarshal.configChange(args("kind", "maxSupply", "maxSupply", null)))
+    fun shouldReadEveryConfigChangeKindIntoTheKotlinSdksChange() {
+        val id = Marshal.bytes(identityHex, "id")
+        assertEquals(TokenConfigChange.MaxSupply(5000uL), TokensMarshal.configChange(args("kind", "maxSupply", "maxSupply", "5000")))
+        assertEquals(TokenConfigChange.MaxSupply(null), TokensMarshal.configChange(args("kind", "maxSupply", "maxSupply", null)))
         assertEquals(
-            "conventions" to null,
+            TokenConfigChange.MarketplaceTradeMode(TokenTradeMode.TRADEABLE),
+            TokensMarshal.configChange(args("kind", "marketplaceTradeMode", "tradeMode", "Tradeable")),
+        )
+        assertEquals(
+            TokenConfigChange.NewTokensDestinationIdentity(id),
+            TokensMarshal.configChange(args("kind", "newTokensDestinationIdentity", "identityId", identityHex)),
+        )
+        assertEquals(
+            TokenConfigChange.MintingAllowChoosingDestination(true),
+            TokensMarshal.configChange(args("kind", "mintingAllowChoosingDestination", "allow", true)),
+        )
+        assertEquals(
+            TokenConfigChange.MainControlGroup(null),
+            TokensMarshal.configChange(args("kind", "mainControlGroup", "position", null)),
+        )
+        assertEquals(
+            TokenConfigChange.MinimumPoolNotesForOutgoing(ULong.MAX_VALUE),
+            TokensMarshal.configChange(args("kind", "minimumPoolNotesForOutgoing", "minimumPoolNotes", "18446744073709551615")),
+        )
+        assertEquals(
+            TokenConfigChange.ActionTakers(TokenConfigRuleItem.MANUAL_MINTING, TokenActionTakers.Group(0)),
+            TokensMarshal.configChange(
+                args("kind", "actionTakers", "item", "manualMinting", "takers", JavaOnlyMap.of("kind", "group", "position", 0.0)),
+            ),
+        )
+        assertEquals(
+            TokenConfigChange.ActionTakers(TokenConfigRuleItem.FREEZE_ADMIN_GROUP, TokenActionTakers.Identity(id)),
+            TokensMarshal.configChange(
+                args(
+                    "kind", "actionTakers", "item", "freezeAdminGroup",
+                    "takers", JavaOnlyMap.of("kind", "identity", "identityId", identityHex),
+                ),
+            ),
+        )
+        assertEquals(
+            TokenConfigChange.Conventions(
+                TokenConventions(mapOf("en" to TokenNameLocalization(true, "coin", "coins")), decimals = 2),
+            ),
             TokensMarshal.configChange(
                 args(
                     "kind", "conventions", "decimals", 2.0,
@@ -240,15 +255,6 @@ class TokensMarshalTest {
                 ),
             ),
         )
-        assertEquals(
-            "actionTakers" to null,
-            TokensMarshal.configChange(
-                args("kind", "actionTakers", "item", "manualMinting", "takers", JavaOnlyMap.of("kind", "group", "position", 0.0)),
-            ),
-        )
-        refused("args.item must name a token configuration rule item") {
-            TokensMarshal.configChange(args("kind", "actionTakers", "item", "mint", "takers", JavaOnlyMap.of("kind", "noOne")))
-        }
         refused("args.tradeMode must be \"Tradeable\" or \"NotTradeable\"") {
             TokensMarshal.configChange(args("kind", "marketplaceTradeMode", "tradeMode", "tradeable"))
         }
@@ -262,6 +268,12 @@ class TokensMarshalTest {
         }
         refused("args.decimals must be a whole number from 0 to 255") {
             TokensMarshal.configChange(args("kind", "conventions", "decimals", 256.0, "localizations", JavaOnlyMap()))
+        }
+        try {
+            TokensMarshal.configChange(args("kind", "actionTakers", "item", "mint", "takers", JavaOnlyMap.of("kind", "noOne")))
+            fail("an unknown rule item must be refused")
+        } catch (error: BridgeException) {
+            assertTrue(error.message!!.startsWith("args.item must be one of \"conventionsControlGroup\", "))
         }
     }
 
@@ -408,24 +420,70 @@ class TokensMarshalTest {
     }
 
     @Test
-    fun shouldPutAStoredTokenRowOnTheNetworkOfItsContractRowOnly() {
-        val contractId = Marshal.bytes(actionHex, "id")
-        val token = TokenEntity(
-            id = contractId + byteArrayOf(0, 0, 0, 0),
-            contractId = contractId,
-            position = 0,
-            name = "coin",
-            baseSupply = "100",
-            decimals = 0,
+    fun shouldGiveSyncRowsWithHexIdsAndDecimalAmounts() {
+        val row = IdentityTokenSyncRow(
+            Marshal.bytes(identityHex, "id"), Marshal.bytes(recipientHex, "id"), ByteArray(32), ULong.MAX_VALUE, 3uL,
         )
-        fun contract(id: ByteArray, networkRaw: Int) =
-            DataContractEntity(id = id, name = "c", serializedContract = ByteArray(0), networkRaw = networkRaw)
+        val snapshot = TokensMarshal.syncSnapshot(IdentityTokenSyncSnapshot(listOf(row), 1700000000uL))
+        assertEquals("1700000000", snapshot["lastSyncUnixSeconds"])
+        @Suppress("UNCHECKED_CAST")
+        val first = (snapshot["rows"] as List<Map<String, Any?>>).single()
+        assertEquals(identityHex, first["identityId"])
+        assertEquals(recipientHex, first["tokenId"])
+        assertEquals("00".repeat(32), first["contractId"])
+        assertEquals("18446744073709551615", first["balance"])
+        assertEquals("3", first["identityContractNonce"])
+    }
 
-        assertTrue(TokensMarshal.storedTokenOnNetwork(token, contract(contractId, 1), 1))
-        assertFalse(TokensMarshal.storedTokenOnNetwork(token, contract(contractId, 0), 1))
-        assertFalse(TokensMarshal.storedTokenOnNetwork(token, null, 1))
-        assertFalse(TokensMarshal.storedTokenOnNetwork(null, contract(contractId, 1), 1))
-        assertFalse(TokensMarshal.storedTokenOnNetwork(token, contract(Marshal.bytes(recipientHex, "id"), 1), 1))
+    @Test
+    fun shouldGiveAHistoryPageAsTheIosModuleWritesIt() {
+        val id = Marshal.bytes(identityHex, "id")
+        val other = Marshal.bytes(recipientHex, "id")
+        val page = TokenHistoryPage(
+            entries = listOf(
+                TokenHistoryEntry(id, other, 1700000000000uL, ULong.MAX_VALUE, TokenHistoryEvent.Mint(5uL, other, null)),
+                TokenHistoryEntry(
+                    id, other, 1uL, 2uL,
+                    TokenHistoryEvent.DirectPricing(
+                        TokenHistoryPriceSchedule.SetPrices(listOf(TokenPriceTier(1uL, 10uL))), "n",
+                    ),
+                ),
+                TokenHistoryEntry(
+                    id, other, 1uL, 2uL, TokenHistoryEvent.EmergencyAction(TokenHistoryEmergencyAction.PAUSE, null),
+                ),
+                TokenHistoryEntry(id, other, 1uL, 2uL, TokenHistoryEvent.ConfigUpdate(4, "Max Supply: 5", null)),
+            ),
+            nextStartAfter = other,
+        )
+        val marshalled = TokensMarshal.historyPage(page)
+        assertEquals(recipientHex, marshalled["nextStartAfter"])
+        @Suppress("UNCHECKED_CAST")
+        val entries = marshalled["entries"] as List<Map<String, Any?>>
+        assertEquals(identityHex, entries[0]["documentId"])
+        assertEquals(recipientHex, entries[0]["actorId"])
+        assertEquals("1700000000000", entries[0]["createdAtMs"])
+        assertEquals("18446744073709551615", entries[0]["blockHeight"])
+        assertEquals(
+            mapOf("kind" to "mint", "amount" to "5", "recipientId" to recipientHex, "note" to null),
+            entries[0]["event"],
+        )
+        assertEquals(
+            mapOf(
+                "kind" to "directPricing",
+                "priceSchedule" to mapOf(
+                    "kind" to "setPrices",
+                    "tiers" to listOf(mapOf("minimumAmount" to "1", "pricePerToken" to "10")),
+                ),
+                "note" to "n",
+            ),
+            entries[1]["event"],
+        )
+        assertEquals(mapOf("kind" to "emergencyAction", "action" to "pause", "note" to null), entries[2]["event"])
+        assertEquals(
+            mapOf("kind" to "configUpdate", "changeItemType" to 4.0, "description" to "Max Supply: 5", "note" to null),
+            entries[3]["event"],
+        )
+        assertNull(TokensMarshal.historyPage(TokenHistoryPage(emptyList(), null))["nextStartAfter"])
     }
 
     @Test

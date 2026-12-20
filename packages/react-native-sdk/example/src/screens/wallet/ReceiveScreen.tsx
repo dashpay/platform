@@ -10,11 +10,9 @@
  * most once per withdrawal sheet for that reason), so reading it on every
  * visit would hand out a new address each time. Stored rows can lag the
  * wallet: with no unused row the screen says to sync, as the apps do. The
- * faucet: on iOS
- * the Swift SDK's `TestnetFaucet` (`requestTestnetFaucet`); the Kotlin SDK
- * has none (KotlinExampleApp has its own client), so on Android the screen
- * opens the faucet's web page, the fallback both apps use when a request
- * fails.
+ * faucet: each SDK's `TestnetFaucet` (`requestTestnetFaucet`); on Android
+ * the screen also opens the faucet's web page, the fallback both apps use
+ * when a request fails.
  *
  * testIDs: the flow `walletReceive-load`, `walletReceive-address`,
  * `walletReceive-path`, `walletReceive-qr`, `walletReceive-openFaucet-button`.
@@ -102,7 +100,7 @@ export function ReceiveScreen({ params }: ScreenProps) {
 
       <Action
         call="requestTestnetFaucet"
-        note="iOS: asks the testnet faucet for test Dash (solves its captcha on the device). Android rejects: use the web page below."
+        note="Asks the testnet faucet for test Dash (solves its captcha on the device)."
         run={() => requestTestnetFaucet(faucetAddress ?? address)}
       >
         <TextField
