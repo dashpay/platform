@@ -1,0 +1,137 @@
+package org.dashfoundation.dashsdk.reactnative
+
+import com.facebook.react.bridge.JavaOnlyArray
+import com.facebook.react.bridge.JavaOnlyMap
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * The wallet area's argument readers: every refusal is a BridgeException
+ * naming the argument and field by path, never the value.
+ */
+class WalletArgsTest {
+
+    private val address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r"
+
+    private fun assertRefused(title: String, expected: String, block: () -> Unit) {
+        try {
+            block()
+            fail("$title: not refused")
+        } catch (error: BridgeException) {
+            assertTrue("$title: ${error.message}", error.message!!.startsWith(expected))
+            assertTrue("$title: the message repeats the value", !error.message!!.contains(address))
+        }
+    }
+
+    private fun recipient(amount: Any?) = JavaOnlyMap.of("address", address, "amount", amount)
+
+    @Test
+    fun shouldReadThePaymentRecipientsAndOmitWhatWasNotGiven() {
+        val send = WalletArgs.send(
+            JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("100000"), recipient("250000"))),
+        )
+        assertEquals(listOf(address to 100_000L, address to 250_000L), send.recipients)
+        assertNull(send.accountType)
+        assertNull(send.accountIndex)
+
+        val chosen = WalletArgs.send(
+            JavaOnlyMap.of(
+                "recipients", JavaOnlyArray.of(recipient("1")),
+                "accountType", "bip32",
+                "accountIndex", 2.0,
+            ),
+        )
+        assertEquals(ManagedPlatformWallet.AccountType.BIP32, chosen.accountType)
+        assertEquals(2, chosen.accountIndex)
+        assertEquals(
+            ManagedPlatformWallet.AccountType.ALL_SPENDABLE,
+            WalletArgs.send(
+                JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1")), "accountType", "allSpendable"),
+            ).accountType,
+        )
+    }
+
+    @Test
+    fun shouldRefuseEveryBadPaymentArgumentByName() {
+        assertRefused("no args", "args is missing") { WalletArgs.send(null) }
+        assertRefused("no recipients", "args.recipients is missing") { WalletArgs.send(JavaOnlyMap.of()) }
+        assertRefused("recipients not an array", "args.recipients must be an array") {
+            WalletArgs.send(JavaOnlyMap.of("recipients", recipient("1")))
+        }
+        assertRefused("a recipient not an object", "args.recipients[0] must be an object") {
+            WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(address)))
+        }
+        assertRefused("an amount as a number", "args.recipients[1].amount must be a string") {
+            WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1"), recipient(5.0))))
+        }
+        assertRefused("a negative amount", "args.recipients[0].amount is not an unsigned decimal string") {
+            WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("-5"))))
+        }
+        assertRefused("CoinJoin", "args.accountType 'coinJoin' is not available on Android") {
+            WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1")), "accountType", "coinJoin"))
+        }
+        assertRefused("an unknown account type", "args.accountType must be") {
+            WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1")), "accountType", "savings"))
+        }
+        assertRefused("a fractional account index", "args.accountIndex must be a whole number") {
+            WalletArgs.send(JavaOnlyMap.of("recipients", JavaOnlyArray.of(recipient("1")), "accountIndex", 0.5))
+        }
+    }
+
+    @Test
+    fun shouldReadAListOfHexAndRefuseAnythingElse() {
+        val list = WalletArgs.hexList(JavaOnlyArray.of("0aff", "BB"), "txids")
+        assertArrayEquals(byteArrayOf(0x0a, 0xff.toByte()), list[0])
+        assertArrayEquals(byteArrayOf(0xbb.toByte()), list[1])
+        assertEquals(0, WalletArgs.hexList(JavaOnlyArray.of(), "txids").size)
+        assertRefused("missing", "txids is missing") { WalletArgs.hexList(null, "txids") }
+        assertRefused("a number", "txids[1] must be a string") { WalletArgs.hexList(JavaOnlyArray.of("00", 1.0), "txids") }
+        assertRefused("not hex", "txids[0] is not hex") { WalletArgs.hexList(JavaOnlyArray.of("zz"), "txids") }
+    }
+
+    @Test
+    fun shouldTypeCheckTheArgumentsOfCallsTheKotlinSdkLacks() {
+        WalletArgs.providerKey(JavaOnlyMap.of("kind", "votingECDSA", "index", 0.0, "includePrivate", false))
+        assertRefused("an unknown kind", "args.kind must be") {
+            WalletArgs.providerKey(JavaOnlyMap.of("kind", "voting", "index", 0.0, "includePrivate", false))
+        }
+        assertRefused("includePrivate as a string", "args.includePrivate must be a boolean") {
+            WalletArgs.providerKey(JavaOnlyMap.of("kind", "ownerECDSA", "index", 0.0, "includePrivate", "yes"))
+        }
+        assertRefused("no includePrivate", "args.includePrivate is missing") {
+            WalletArgs.providerKey(JavaOnlyMap.of("kind", "ownerECDSA", "index", 0.0))
+        }
+
+        WalletArgs.deriveAtSlot(JavaOnlyMap.of("identityIndex", 0.0, "keyId", 1.0))
+        assertRefused("no keyId", "args.keyId is missing") {
+            WalletArgs.deriveAtSlot(JavaOnlyMap.of("identityIndex", 0.0))
+        }
+        assertRefused("expected data not hex", "args.expectedPublicKeyData is not hex") {
+            WalletArgs.deriveAtSlot(JavaOnlyMap.of("identityIndex", 0.0, "keyId", 1.0, "expectedPublicKeyData", "xy"))
+        }
+
+        WalletArgs.keychainMetadata(JavaOnlyMap.of("name", "Main", "networks", JavaOnlyArray.of("testnet")))
+        WalletArgs.keychainMetadata(JavaOnlyMap.of())
+        assertRefused("networks of numbers", "metadata.networks[0] must be a string") {
+            WalletArgs.keychainMetadata(JavaOnlyMap.of("networks", JavaOnlyArray.of(1.0)))
+        }
+        assertRefused("a negative birth height", "metadata.birthHeight must be a whole number") {
+            WalletArgs.keychainMetadata(JavaOnlyMap.of("birthHeight", -1.0))
+        }
+    }
+
+    /** The SDK keys an identity's public key rows by this text. */
+    @Test
+    fun shouldEncodeBase58AsTheSdkStoresIdentityIds() {
+        assertEquals("", Base58.encode(ByteArray(0)))
+        assertEquals("2NEpo7TZRRrLZSi2U", Base58.encode("Hello World!".toByteArray()))
+        assertEquals("11", Base58.encode(byteArrayOf(0, 0)))
+        assertEquals("1112", Base58.encode(byteArrayOf(0, 0, 0, 1)))
+        assertEquals("11111111111111111111111111111111", Base58.encode(ByteArray(32)))
+    }
+}
