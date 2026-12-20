@@ -19,7 +19,8 @@ export interface DashSdkErrorJson {
   consensusCode: unknown;
   consensusKind: unknown;
   delivery: unknown;
-  heldAssetLock: unknown;
+  /** Only when the error names a held asset lock (`delivery` `lockHeld`). */
+  heldAssetLock?: unknown;
   retryable: unknown;
   message: string;
 }
@@ -50,7 +51,9 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
       consensusCode: error.consensusCode,
       consensusKind: error.consensusKind,
       delivery: error.delivery,
-      heldAssetLock: error.heldAssetLock,
+      ...(error.heldAssetLock === null
+        ? {}
+        : { heldAssetLock: error.heldAssetLock }),
       retryable: error.retryable,
       message: error.message,
     };
