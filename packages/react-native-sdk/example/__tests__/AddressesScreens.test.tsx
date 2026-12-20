@@ -23,6 +23,7 @@ import {
   nativeModule,
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
+import type { AssetLockRow } from '@dashevo/react-native-sdk';
 import { RESULTS } from '../jest/results/addresses';
 import {
   fibonacciFeeRates,
@@ -166,9 +167,8 @@ describe('the address screens', () => {
   });
 
   test('should offer a built top-up lock for resume', async () => {
-    nativeModule.walletAssetLocks.mockResolvedValue([
-      { ...RESULTS.walletAssetLocks[0], statusRaw: 0 },
-    ]);
+    const [lock] = RESULTS.walletAssetLocks as AssetLockRow[];
+    nativeModule.walletAssetLocks.mockResolvedValue([{ ...lock, statusRaw: 0 }]);
     await open('walletAssetLocks');
 
     await press('walletAssetLocks-button');
