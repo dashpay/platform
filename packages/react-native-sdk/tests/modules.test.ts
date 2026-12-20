@@ -28,8 +28,10 @@ describe('modules', () => {
     expect(new Set(specs.map((spec) => spec.module)).size).toBe(specs.length);
   });
 
+  // Emitters are left out: every module that sends events declares its own
+  // `onEvent`, and `internal/events.ts` fans them in.
   it('should not declare one method name in two specs', () => {
-    const names = specs.flatMap((spec) => [...spec.methods, ...spec.emitters]);
+    const names = specs.flatMap((spec) => spec.methods);
     const repeated = names.filter((name, index) => names.indexOf(name) !== index);
 
     expect(repeated).toStrictEqual([]);
