@@ -178,6 +178,9 @@ struct StorageExplorerView: View {
             modelRow("Pending Operations", icon: "clock.arrow.circlepath", type: PersistentPendingOperation.self) {
                 PendingOperationStorageListView(network: network)
             }
+            modelRow("Pending Operation Gates", icon: "lock.rectangle", type: PersistentPendingOperationGate.self) {
+                PendingOperationGateStorageListView(network: network)
+            }
             modelRow("Masternodes", icon: "server.rack", type: PersistentMasternode.self) {
                 MasternodeStorageListView(network: network)
             }
@@ -338,6 +341,7 @@ struct StorageExplorerView: View {
         // SwiftData's predicate compiler can't follow optional
         // chains into these without crashing, so we count in memory.
         filteredCount(PersistentToken.self) { $0.dataContract?.networkRaw == raw }
+        filteredCount(PersistentPendingOperationGate.self) { $0.operation?.networkRaw == raw }
         filteredCount(PersistentTokenHistoryEvent.self) {
             $0.token?.dataContract?.networkRaw == raw
         }
