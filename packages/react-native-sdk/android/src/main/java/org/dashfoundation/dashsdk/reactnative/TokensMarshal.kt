@@ -83,6 +83,43 @@ internal object TokensMarshal {
         else -> throw BridgeException("$field must be \"active\" or \"closed\"")
     }
 
+    /**
+     * Reads a start-inclusion flag the Kotlin group query [call] cannot pass
+     * on: `true`, what the query always does, is read; `false` is refused as
+     * not available on Android, [sdkGap] saying why, so a page is never
+     * silently different from the one asked for.
+     */
+    fun startAlwaysIncluded(args: TokensArgs, key: String, call: String, sdkGap: String) {
+        if (!args.bool(key)) {
+            throw BridgeException(Unavailable.onAndroid("$call with ${args.path}.$key false", sdkGap))
+        }
+    }
+
+    /** The case names of Swift `TokenHistoryKind`, as `src/tokens.ts` spells them. */
+    val HISTORY_KINDS = listOf(
+        "mint", "burn", "transfer", "claim", "directPricing", "directPurchase",
+        "freeze", "unfreeze", "destroyFrozenFunds", "emergencyAction", "configUpdate",
+    )
+
+    /** The case names of Swift `TokenHistoryRole`. */
+    val HISTORY_ROLES = listOf("actor", "subject")
+
+    /** The case names of Swift `TokenHistoryEmergencyAction`. */
+    val HISTORY_EMERGENCY_ACTIONS = listOf("pause", "resume")
+
+    /**
+     * [text] when it is one of [names], refused as iOS refuses an unknown
+     * case name otherwise. The token history calls check their names this
+     * way on Android too before rejecting as unavailable, so a misspelled
+     * name is the same `bridge` error on both platforms.
+     */
+    fun namedCase(text: String, field: String, names: List<String>): String {
+        if (text !in names) {
+            throw BridgeException("$field must be one of ${names.joinToString(", ") { "\"$it\"" }}")
+        }
+        return text
+    }
+
     /** The names of `TokenConfigRuleItem`, the items whose value is who may do something. */
     val RULE_ITEMS = setOf(
         "conventionsControlGroup", "conventionsAdminGroup",

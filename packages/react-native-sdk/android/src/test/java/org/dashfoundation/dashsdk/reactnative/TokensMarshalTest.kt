@@ -150,6 +150,61 @@ class TokensMarshalTest {
     }
 
     @Test
+    fun shouldRefuseGroupPositionsAndPageSizesAbove65535RatherThanLetJniNarrowThem() {
+        assertEquals(65535, TokensMarshal.uint16(65535.0, "groupContractPosition"))
+        refused("groupContractPosition must be a whole number from 0 to 65535") {
+            TokensMarshal.uint16(100000.0, "groupContractPosition")
+        }
+        refused("groupContractPosition is missing") { TokensMarshal.uint16(null as Double?, "groupContractPosition") }
+        assertEquals(65535, args("count", 65535.0).optUInt16("count"))
+        assertNull(args("count", null).optUInt16("count"))
+        refused("args.count must be a whole number from 0 to 65535") { args("count", 65536.0).optUInt16("count") }
+        refused("args.groupContractPosition must be a whole number from 0 to 65535") {
+            args("groupContractPosition", 100000.0).uint16("groupContractPosition")
+        }
+    }
+
+    @Test
+    fun shouldReadATrueStartInclusionAndRefuseFalseAsNotAvailableOnAndroid() {
+        TokensMarshal.startAlwaysIncluded(args("startActionIdIncluded", true), "startActionIdIncluded", "getGroupActions", "gap")
+        refused(
+            "getGroupActions with args.startActionIdIncluded false is not available on Android: the Kotlin SDK has no gap",
+        ) {
+            TokensMarshal.startAlwaysIncluded(
+                args("startActionIdIncluded", false), "startActionIdIncluded", "getGroupActions", "gap",
+            )
+        }
+        refused("args.startActionIdIncluded is missing") {
+            TokensMarshal.startAlwaysIncluded(args(), "startActionIdIncluded", "getGroupActions", "gap")
+        }
+        refused("args.startActionIdIncluded must be a boolean") {
+            TokensMarshal.startAlwaysIncluded(
+                args("startActionIdIncluded", "true"), "startActionIdIncluded", "getGroupActions", "gap",
+            )
+        }
+    }
+
+    @Test
+    fun shouldCheckTokenHistoryNamesAgainstTheSwiftCaseNamesWithTheSameRefusalAsIos() {
+        assertEquals("destroyFrozenFunds", TokensMarshal.namedCase("destroyFrozenFunds", "args.kind", TokensMarshal.HISTORY_KINDS))
+        assertEquals("subject", TokensMarshal.namedCase("subject", "args.role", TokensMarshal.HISTORY_ROLES))
+        assertEquals("resume", TokensMarshal.namedCase("resume", "args.action", TokensMarshal.HISTORY_EMERGENCY_ACTIONS))
+        assertEquals(11, TokensMarshal.HISTORY_KINDS.size)
+        refused("args.role must be one of \"actor\", \"subject\"") {
+            TokensMarshal.namedCase("owner", "args.role", TokensMarshal.HISTORY_ROLES)
+        }
+        refused("args.action must be one of \"pause\", \"resume\"") {
+            TokensMarshal.namedCase("Pause", "args.action", TokensMarshal.HISTORY_EMERGENCY_ACTIONS)
+        }
+        refused(
+            "kind must be one of \"mint\", \"burn\", \"transfer\", \"claim\", \"directPricing\", \"directPurchase\", " +
+                "\"freeze\", \"unfreeze\", \"destroyFrozenFunds\", \"emergencyAction\", \"configUpdate\"",
+        ) {
+            TokensMarshal.namedCase("mints", "kind", TokensMarshal.HISTORY_KINDS)
+        }
+    }
+
+    @Test
     fun shouldReadEveryConfigChangeKindButPassOnlyMaxSupply() {
         assertEquals("maxSupply" to 5000uL, TokensMarshal.configChange(args("kind", "maxSupply", "maxSupply", "5000")))
         assertEquals("maxSupply" to null, TokensMarshal.configChange(args("kind", "maxSupply", "maxSupply", null)))

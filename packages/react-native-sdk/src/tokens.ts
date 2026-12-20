@@ -617,7 +617,12 @@ export interface GetTokenPreProgrammedDistributionsArgs {
 /** Arguments of {@link getGroupInfos}. */
 export interface GetGroupInfosArgs {
   contractId: Hex;
+  /** A whole number from 0 to 65535 (a `bridge` error otherwise). */
   startAtGroupContractPosition?: number | null;
+  /**
+   * Must be `true`; `false` is a `bridge` error. The Swift SDK takes the flag
+   * and does not pass it on, so it cannot leave the start group out.
+   */
   startGroupContractPositionIncluded: boolean;
   count?: number | null;
 }
@@ -625,18 +630,27 @@ export interface GetGroupInfosArgs {
 /** Arguments of {@link getGroupActions}. */
 export interface GetGroupActionsArgs {
   contractId: Hex;
+  /** A whole number from 0 to 65535 (a `bridge` error otherwise). */
   groupContractPosition: number;
   status: TokenGroupActionStatus;
   startActionId?: Hex | null;
-  /** iOS passes it to the Swift SDK; Android reads it and does not use it (the Kotlin call has none). */
+  /**
+   * Must be `true`; `false` is a `bridge` error. Both SDKs always include
+   * `startActionId` in the page: the Swift SDK takes the flag and does not
+   * pass it on, and the Kotlin call has none.
+   */
   startActionIdIncluded: boolean;
-  /** Omitted: each SDK's own default (100 in Swift, 0 in Kotlin, which is Rust's own). */
+  /**
+   * A whole number from 0 to 65535 (a `bridge` error otherwise). Omitted:
+   * each SDK's own default (100 in Swift, 0 in Kotlin, which is Rust's own).
+   */
   count?: number | null;
 }
 
 /** Arguments of {@link getGroupActionSigners}. */
 export interface GetGroupActionSignersArgs {
   contractId: Hex;
+  /** A whole number from 0 to 65535 (a `bridge` error otherwise). */
   groupContractPosition: number;
   status: TokenGroupActionStatus;
   actionId: Hex;
@@ -1265,7 +1279,8 @@ export function getTokenPreProgrammedDistributions(
 
 /**
  * The group at `groupContractPosition` of the contract (required power and
- * members), as JSON text.
+ * members), as JSON text. `groupContractPosition` is a whole number from 0
+ * to 65535 (a `bridge` error otherwise).
  *
  * iOS: `SDK.getGroupInfo(contractId:groupContractPosition:)`. Android:
  * `Sdk.groups.info(contractId, groupContractPosition)`.
@@ -1281,8 +1296,9 @@ export function getGroupInfo(
 /**
  * The contract's groups, as JSON text.
  *
- * iOS: `SDK.getGroupInfos(...)`. Android: not available, as the Kotlin SDK
- * has none.
+ * iOS: `SDK.getGroupInfos(...)`, which today always answers `[]`: its FFI
+ * call `dash_sdk_group_get_infos` takes no contract id and returns no
+ * groups. Android: not available, as the Kotlin SDK has none.
  */
 export function getGroupInfos(managerId: ManagerId, args: GetGroupInfosArgs): Promise<string | null> {
   return call(() => NativeDashSdkTokens.getGroupInfos(managerId, args));

@@ -133,6 +133,33 @@ test('a max supply change sends null when the value is empty, which removes the 
   ]);
 });
 
+test('should ask the group queries for an included start by default, which both SDKs always make, and send false when chosen', async () => {
+  nativeModule.getGroupActions.mockResolvedValue('[]');
+  nativeModule.getGroupInfos.mockResolvedValue('[]');
+  await open('group-queries');
+  await type('groupQueries-contractId-input', STORED_TOKEN.contractId);
+  await type('groupQueries-groupContractPosition-input', '0');
+
+  await press('getGroupActions-button');
+  await press('getGroupInfos-button');
+  await press('groupQueries-startIncluded-false');
+  await press('getGroupActions-button');
+
+  const calls = nativeCalls();
+  expect(
+    calls.getGroupActions.map(
+      call => (call[1] as { startActionIdIncluded: boolean }).startActionIdIncluded,
+    ),
+  ).toStrictEqual([true, false]);
+  expect(
+    calls.getGroupInfos.map(
+      call =>
+        (call[1] as { startGroupContractPositionIncluded: boolean })
+          .startGroupContractPositionIncluded,
+    ),
+  ).toStrictEqual([true]);
+});
+
 test('a paused token offers resume and refuses the rule-gated actions', () => {
   const offered = tokenPermissions({ ...STORED_TOKEN, isPaused: true, hasEmergencyActions: true });
 

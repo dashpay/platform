@@ -25,7 +25,8 @@ export function GroupQueriesScreen() {
   const [position, setPosition] = useState('');
   const [status, setStatus] = useState<TokenGroupActionStatus>('active');
   const [startAt, setStartAt] = useState('');
-  const [included, setIncluded] = useState<'true' | 'false'>('false');
+  // Both SDKs always include the start; `false` shows the bridge's refusal.
+  const [included, setIncluded] = useState<'true' | 'false'>('true');
   const [count, setCount] = useState('');
   const [actionId, setActionId] = useState('');
   const [groupId, setGroupId] = useState('');
@@ -62,6 +63,13 @@ export function GroupQueriesScreen() {
           value={count}
           onChangeText={setCount}
         />
+        <ChoiceField
+          testID="groupQueries-startIncluded"
+          label="start included (false: refused, the SDKs always include it)"
+          options={['true', 'false'] as const}
+          value={included}
+          onChange={setIncluded}
+        />
       </Section>
 
       <Action
@@ -70,7 +78,7 @@ export function GroupQueriesScreen() {
       />
       <Action
         call="getGroupInfos"
-        note="iOS only. Starts at the position above when one is typed."
+        note="iOS only, and the Swift SDK answers [] today. Starts at the position above when one is typed."
         run={() =>
           getGroupInfos(managerId, {
             contractId,
@@ -79,18 +87,9 @@ export function GroupQueriesScreen() {
             count: numberArg(count),
           })
         }
-      >
-        <ChoiceField
-          testID="getGroupInfos-startGroupContractPositionIncluded"
-          label="startGroupContractPositionIncluded"
-          options={['false', 'true'] as const}
-          value={included}
-          onChange={setIncluded}
-        />
-      </Action>
+      />
       <Action
         call="getGroupActions"
-        note="startActionIdIncluded is used on iOS only."
         run={() =>
           getGroupActions(managerId, {
             contractId,

@@ -495,24 +495,29 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
         return given
     }
 
+    /** The history kind, checked against the names iOS knows, as iOS checks it. */
+    private fun historyKind(given: TokensArgs) =
+        TokensMarshal.namedCase(given.string("kind"), "args.kind", TokensMarshal.HISTORY_KINDS)
+
     override fun tokenHistory(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            historyArgs(managerId, walletId, args).string("kind")
+            historyKind(historyArgs(managerId, walletId, args))
             unavailable("tokenHistory", "token history")
         }
 
     override fun tokenHistoryByIdentity(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = historyArgs(managerId, walletId, args)
-            given.string("kind")
-            given.string("role")
+            historyKind(given)
+            TokensMarshal.namedCase(given.string("role"), "args.role", TokensMarshal.HISTORY_ROLES)
             given.id("identityId")
             unavailable("tokenHistoryByIdentity", "token history")
         }
 
     override fun tokenEmergencyActionHistory(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
-            historyArgs(managerId, walletId, args).string("action")
+            val given = historyArgs(managerId, walletId, args)
+            TokensMarshal.namedCase(given.string("action"), "args.action", TokensMarshal.HISTORY_EMERGENCY_ACTIONS)
             unavailable("tokenEmergencyActionHistory", "token history")
         }
 
@@ -523,7 +528,7 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
         }
 
     override fun tokenHistoryKindIndexes(kind: String?, promise: Promise) = calls.run(promise) {
-        Marshal.present(kind, "kind")
+        TokensMarshal.namedCase(Marshal.present(kind, "kind"), "kind", TokensMarshal.HISTORY_KINDS)
         unavailable("tokenHistoryKindIndexes", "token history")
     }
 
@@ -621,11 +626,16 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             )
         }
 
+    // Group positions and the group action page size are read as whole
+    // numbers from 0 to 65535: the Kotlin SDK takes them as `Int` and its
+    // JNI layer narrows them to `u16`, so a larger number would silently ask
+    // for a different group or page.
+
     /** `Sdk.groups.info(contractId, groupContractPosition)`, its JSON text unchanged. */
     override fun getGroupInfo(managerId: String?, contractId: String?, groupContractPosition: Double?, promise: Promise) =
         calls.run(promise) {
             val contract = Marshal.bytes(Marshal.present(contractId, "contractId"), "contractId", TokensMarshal.ID_LENGTH)
-            val position = Marshal.count(groupContractPosition, "groupContractPosition")
+            val position = TokensMarshal.uint16(groupContractPosition, "groupContractPosition")
             entry(managerId).sdk.groups.info(TokensMarshal.base58(contract), position)
         }
 
@@ -633,7 +643,7 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
         Marshal.present(managerId, "managerId")
         val given = TokensArgs.of(args, "args")
         given.id("contractId")
-        given.optCount("startAtGroupContractPosition")
+        given.optUInt16("startAtGroupContractPosition")
         given.bool("startGroupContractPositionIncluded")
         given.optCount("count")
         unavailable("getGroupInfos", "group infos query")
@@ -641,17 +651,21 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
 
     /**
      * `groups.actions(...)`, its JSON text unchanged. `startActionIdIncluded`
-     * is read and not used: the Kotlin call has none. An omitted count is the
-     * SDK's own default, 0.
+     * must be `true`: the Kotlin call has no such parameter and always
+     * includes the start action, so `false` is refused. An omitted count is
+     * the SDK's own default, 0.
      */
     override fun getGroupActions(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
         val given = TokensArgs.of(args, "args")
         val contract = given.id("contractId")
-        val position = given.count("groupContractPosition")
+        val position = given.uint16("groupContractPosition")
         val status = TokensMarshal.groupStatus(given.string("status"), "args.status")
         val start = given.optId("startActionId")
-        given.bool("startActionIdIncluded")
-        val count = given.optCount("count") ?: 0
+        val count = given.optUInt16("count") ?: 0
+        TokensMarshal.startAlwaysIncluded(
+            given, "startActionIdIncluded", "getGroupActions",
+            "paging that leaves the start action out (groups.actions always includes startAtActionId)",
+        )
         entry(managerId).sdk.groups.actions(
             contractId = TokensMarshal.base58(contract),
             groupContractPosition = position,
@@ -665,7 +679,7 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
     override fun getGroupActionSigners(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
         val given = TokensArgs.of(args, "args")
         val contract = given.id("contractId")
-        val position = given.count("groupContractPosition")
+        val position = given.uint16("groupContractPosition")
         val status = TokensMarshal.groupStatus(given.string("status"), "args.status")
         val action = given.id("actionId")
         entry(managerId).sdk.groups.actionSigners(
