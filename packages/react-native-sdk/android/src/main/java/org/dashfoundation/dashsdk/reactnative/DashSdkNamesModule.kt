@@ -93,7 +93,7 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
     ) = calls.run(promise) {
         val identity = identityIdBytes(identityId, "identityId")
         val label = Marshal.present(name, "name")
-        val fund = maxContestFund?.let { Marshal.long(it, "maxContestFund") }
+        val fund = maxContestFund?.let(NamesResults::maxContestFund)
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         entry.manager.identityRegistration.registerDpnsName(
@@ -107,11 +107,15 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
 
     // ── An identity's names ────────────────────────────────────────────
 
-    /** `DashDatabase.dpnsNameDao().observeByIdentity(identityId)`, its current value. */
+    /**
+     * `DashDatabase.dpnsNameDao().observeByIdentity(identityId)`, its current
+     * value: the rows of the manager's network ([NamesResults.storedNames]).
+     */
     override fun identityDpnsNames(managerId: String?, identityId: String?, promise: Promise) = calls.run(promise) {
         val identity = identityIdBytes(identityId, "identityId")
-        val rows = entry(managerId).database.dpnsNameDao().observeByIdentity(identity).first()
-        array(rows.map(NamesResults::storedName))
+        val entry = entry(managerId)
+        val rows = entry.database.dpnsNameDao().observeByIdentity(identity).first()
+        array(NamesResults.storedNames(rows, entry.network))
     }
 
     /**
@@ -253,7 +257,7 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
     ) = calls.run(promise) {
         val owner = identityIdBytes(ownerIdentityId, "ownerIdentityId")
         val label = Marshal.present(name, "name")
-        val price = Marshal.long(Marshal.present(priceCredits, "priceCredits"), "priceCredits").toULong()
+        val price = NamesResults.credits(Marshal.present(priceCredits, "priceCredits"), "priceCredits")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         val state = entry.manager.dpnsMarketplace.setPrice(
@@ -309,10 +313,10 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
     ) = calls.run(promise) {
         val purchaser = identityIdBytes(purchaserIdentityId, "purchaserIdentityId")
         val label = Marshal.present(name, "name")
-        val price = Marshal.long(
+        val price = NamesResults.credits(
             Marshal.present(expectedPriceCredits, "expectedPriceCredits"),
             "expectedPriceCredits",
-        ).toULong()
+        )
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         val state = entry.manager.dpnsMarketplace.purchase(
@@ -372,6 +376,7 @@ class DashSdkNamesModule(reactContext: ReactApplicationContext) : NativeDashSdkN
     ) = calls.run(promise) {
         Marshal.present(managerId, "managerId")
         Marshal.count(limit, "limit")
+        startAfter?.let { Marshal.present(it, "startAfter") }
         throw BridgeException(Unavailable.onAndroid("dpnsGetAllContestedUsernames", "dpnsGetAllContestedUsernames"))
     }
 

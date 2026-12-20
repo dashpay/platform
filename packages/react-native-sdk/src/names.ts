@@ -1,8 +1,13 @@
 /**
- * Names: DPNS name registration, an identity's names and contested names,
- * the background DPNS sync, giving a name up, the username marketplace, and
- * the DPNS queries. The first two name calls, `resolveName` and
- * `searchNames`, stay in `core.ts`. Contests and votes are the voting area's.
+ * Names: DPNS names only. Registration, an identity's names and the
+ * contested names it is in, the background DPNS sync, giving a name up, the
+ * username marketplace, and the DPNS queries. The first two name calls,
+ * `resolveName` and `searchNames`, stay in `core.ts`. Contest detail and
+ * masternode voting are another module's (`DashSdkVoting`).
+ *
+ * On iOS a text argument that reaches Rust as a C string (a name, a prefix,
+ * a base58 id) is refused when it holds a NUL character (a `bridge` error):
+ * the C string would end there, naming something other than what was passed.
  *
  * Every call goes over the native module `DashSdkNames`
  * (`NativeDashSdkNames.ts`); `index.ts` re-exports this file. See "Package
@@ -359,7 +364,9 @@ export function dpnsContestFundToJoin(managerId: ManagerId, name: string): Promi
  *
  * `maxContestFund` is the most the identity pays into the contest a
  * contested name joins; omitted, the SDK states the current fund, read just
- * before signing. A name that joins no contest ignores it.
+ * before signing. A name that joins no contest ignores it. `"0"` is refused
+ * (a `bridge` error): both SDKs pass 0 to Rust for no cap, so it would pay
+ * the current fund rather than nothing.
  *
  * iOS: `ManagedPlatformWallet.registerDpnsName(identityId:name:signer:maxContestFund:)`
  * with the manager's `KeychainSigner`. Android:
@@ -385,7 +392,9 @@ export function registerDpnsName(
  * The DPNS names the SDK has stored for an identity that still owns them, in
  * no particular order; empty when none are stored. A local read: the SDK
  * stores names when it registers one, refreshes the identity or syncs the
- * marketplace, and on iOS with {@link syncDpnsNames}.
+ * marketplace, and on iOS with {@link syncDpnsNames}. Both stores are shared
+ * by the managers of every network, so only the rows of the manager's
+ * network are returned.
  * iOS: the identity's `PersistentDPNSName` rows (`PersistentDPNSName.predicate(identityId:)`).
  * Android: `DashDatabase.dpnsNameDao().observeByIdentity(identityId)`, its current value.
  */

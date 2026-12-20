@@ -7,6 +7,39 @@ import Foundation
 enum DashSdkNamesMarshal {
     // MARK: - Arguments
 
+    /// A required text argument the Swift SDK hands to Rust as a C string
+    /// (`withCString`). A C string ends at its first NUL, so a value holding
+    /// one would reach Rust cut short, naming something other than what was
+    /// passed: it is refused before any call.
+    static func text(_ value: Any?, _ name: String) throws -> String {
+        try noNul(try DashSdkArguments.string(value, name), name)
+    }
+
+    /// ``text(_:_:)`` of an optional argument; `nil` when it is not given.
+    static func optionalText(_ value: Any?, _ name: String) throws -> String? {
+        try DashSdkArguments.optionalString(value, name).map { try noNul($0, name) }
+    }
+
+    /// `text` unchanged, or refused when it holds a NUL (see ``text(_:_:)``).
+    static func noNul(_ text: String, _ name: String) throws -> String {
+        guard !text.utf8.contains(0) else {
+            throw DashSdkBridgeError("\(name) contains a NUL character, where the SDK's C call would cut it short")
+        }
+        return text
+    }
+
+    /// A stated contest-fund cap. The Swift SDK passes `0` to Rust for no
+    /// cap (the current fund, read just before signing), so a stated `0`
+    /// would pay that fund rather than nothing: it is refused. Omitting the
+    /// cap asks for the current fund.
+    static func maxContestFund(_ value: UInt64) throws -> UInt64 {
+        guard value != 0 else {
+            throw DashSdkBridgeError(
+                "maxContestFund cannot be \"0\": the SDK reads 0 as no cap and pays the current fund; omit it for that")
+        }
+        return value
+    }
+
     /// `DpnsNameGiveUpMethod` from `'delete'` or `'tombstone'`.
     static func giveUpMethod(_ text: String, _ name: String) throws -> DpnsNameGiveUpMethod {
         switch text {

@@ -107,7 +107,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         _ managerId: Any?, name: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (manager: try Self.manager(managerId), name: try DashSdkArguments.string(name, "name"))
+            (manager: try Self.manager(managerId), name: try DashSdkNamesMarshal.text(name, "name"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let available = try await DashSdkCalls.entry(input.manager).sdk.dpnsCheckAvailability(name: input.name)
@@ -120,7 +120,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         _ managerId: Any?, name: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (manager: try Self.manager(managerId), name: try DashSdkArguments.string(name, "name"))
+            (manager: try Self.manager(managerId), name: try DashSdkNamesMarshal.text(name, "name"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let fund = try await DashSdkCalls.entry(input.manager).sdk.dpnsContestFundToJoin(name: input.name)
@@ -138,9 +138,9 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 identity: try DashSdkCalls.id(identityId, "identityId"),
-                name: try DashSdkArguments.string(name, "name"),
+                name: try DashSdkNamesMarshal.text(name, "name"),
                 maxContestFund: try DashSdkArguments.optionalString(maxContestFund, "maxContestFund")
-                    .map { try DashSdkArguments.uint64($0, "maxContestFund") })
+                    .map { try DashSdkNamesMarshal.maxContestFund(try DashSdkArguments.uint64($0, "maxContestFund")) })
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -158,7 +158,9 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
     /// The identity's `PersistentDPNSName` rows the SDK's own predicate
     /// selects (names it still owns), read from the manager's SwiftData
     /// container through the model's public members, in the order the
-    /// store gives them.
+    /// store gives them. The container is shared by the managers of every
+    /// network, so only the rows of this manager's network (`networkRaw`)
+    /// are returned.
     @objc(identityDpnsNames:identityId:resolve:reject:)
     public func identityDpnsNames(
         _ managerId: Any?, identityId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -167,10 +169,13 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             (manager: try Self.manager(managerId), identity: try DashSdkCalls.id(identityId, "identityId"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            let context = ModelContext(try DashSdkCalls.entry(input.manager).modelContainer)
+            let entry = try DashSdkCalls.entry(input.manager)
+            let context = ModelContext(entry.modelContainer)
             let rows = try context.fetch(FetchDescriptor<PersistentDPNSName>(
                 predicate: PersistentDPNSName.predicate(identityId: input.identity)))
-            return rows.map(DashSdkNamesMarshal.storedName)
+            return rows
+                .filter { $0.networkRaw == entry.network.rawValue }
+                .map(DashSdkNamesMarshal.storedName)
         }
     }
 
@@ -220,7 +225,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                name: try DashSdkArguments.string(name, "name"))
+                name: try DashSdkNamesMarshal.text(name, "name"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
@@ -240,7 +245,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 owner: try given.id("ownerIdentityId"),
-                name: try given.string("name"),
+                name: try DashSdkNamesMarshal.noNul(try given.string("name"), "args.name"),
                 document: try given.id("expectedDocumentId"),
                 method: try DashSdkNamesMarshal.giveUpMethod(try given.string("method"), "args.method"))
         }) else { return }
@@ -305,7 +310,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
                 manager: ids.manager, wallet: ids.wallet,
-                prefix: try DashSdkArguments.string(prefix, "prefix"),
+                prefix: try DashSdkNamesMarshal.text(prefix, "prefix"),
                 limit: try DashSdkArguments.optionalNumber(limit, "limit"),
                 startAfter: try DashSdkArguments.optionalString(startAfter, "startAfter")
                     .map { try DashSdkArguments.id($0, "startAfter") })
@@ -332,7 +337,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            return (manager: ids.manager, wallet: ids.wallet, name: try DashSdkArguments.string(name, "name"))
+            return (manager: ids.manager, wallet: ids.wallet, name: try DashSdkNamesMarshal.text(name, "name"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
@@ -348,7 +353,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
-            return (manager: ids.manager, wallet: ids.wallet, name: try DashSdkArguments.string(name, "name"))
+            return (manager: ids.manager, wallet: ids.wallet, name: try DashSdkNamesMarshal.text(name, "name"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let wallet = try DashSdkCalls.wallet(try DashSdkCalls.entry(input.manager), input.wallet)
@@ -366,7 +371,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                name: try DashSdkArguments.string(name, "name"),
+                name: try DashSdkNamesMarshal.text(name, "name"),
                 price: try DashSdkArguments.uint64(
                     try DashSdkArguments.string(priceCredits, "priceCredits"), "priceCredits"))
         }) else { return }
@@ -390,7 +395,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                name: try DashSdkArguments.string(name, "name"))
+                name: try DashSdkNamesMarshal.text(name, "name"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
@@ -411,7 +416,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
-                name: try DashSdkArguments.string(name, "name"),
+                name: try DashSdkNamesMarshal.text(name, "name"),
                 recipient: try DashSdkCalls.id(recipientIdentityId, "recipientIdentityId"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
@@ -434,7 +439,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 purchaser: try DashSdkCalls.id(purchaserIdentityId, "purchaserIdentityId"),
-                name: try DashSdkArguments.string(name, "name"),
+                name: try DashSdkNamesMarshal.text(name, "name"),
                 price: try DashSdkArguments.uint64(
                     try DashSdkArguments.string(expectedPriceCredits, "expectedPriceCredits"),
                     "expectedPriceCredits"))
@@ -471,7 +476,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try Self.manager(managerId),
-             identity: try DashSdkArguments.string(identityId, "identityId"),
+             identity: try DashSdkNamesMarshal.text(identityId, "identityId"),
              limit: try DashSdkArguments.optionalNumber(limit, "limit"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
@@ -487,7 +492,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         _ managerId: Any?, name: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
-            (manager: try Self.manager(managerId), name: try DashSdkArguments.string(name, "name"))
+            (manager: try Self.manager(managerId), name: try DashSdkNamesMarshal.text(name, "name"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let hex = try await DashSdkCalls.entry(input.manager).sdk.dpnsResolve(name: input.name)
@@ -507,7 +512,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try Self.manager(managerId),
-             prefix: try DashSdkArguments.string(prefix, "prefix"),
+             prefix: try DashSdkNamesMarshal.text(prefix, "prefix"),
              limit: try DashSdkArguments.optionalNumber(limit, "limit"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
@@ -525,7 +530,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try Self.manager(managerId),
              limit: try DashSdkArguments.number(limit, "limit"),
-             startAfter: try DashSdkArguments.optionalString(startAfter, "startAfter"))
+             startAfter: try DashSdkNamesMarshal.optionalText(startAfter, "startAfter"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             try await DashSdkCalls.entry(input.manager).sdk.dpnsGetAllContestedUsernames(
@@ -540,7 +545,7 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try Self.manager(managerId),
-             name: try DashSdkArguments.string(name, "name"),
+             name: try DashSdkNamesMarshal.text(name, "name"),
              limit: try DashSdkArguments.optionalNumber(limit, "limit"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
@@ -564,8 +569,8 @@ public final class DashSdkNamesImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try Self.manager(managerId),
-             name: try DashSdkArguments.string(name, "name"),
-             contestant: try DashSdkArguments.string(contestantId, "contestantId"),
+             name: try DashSdkNamesMarshal.text(name, "name"),
+             contestant: try DashSdkNamesMarshal.text(contestantId, "contestantId"),
              limit: try DashSdkArguments.optionalNumber(limit, "limit"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {

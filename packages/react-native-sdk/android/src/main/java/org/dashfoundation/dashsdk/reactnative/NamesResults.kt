@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.dpns.DpnsManagerSyncSummary
 import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceName
 import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceSyncSummary
@@ -18,8 +19,9 @@ import org.json.JSONObject
 /**
  * The DPNS names area's conversions: the Kotlin SDK's DPNS results as the
  * plain shapes of `src/NativeDashSdkNames.ts`, and its own argument kinds.
- * Every field is copied; nothing is filtered, sorted or defaulted. A Kotlin
- * `Long` holding a Rust `u64` is written unsigned ([Marshal.decimal]).
+ * Every field is copied; nothing is sorted or defaulted, and only stored rows
+ * of another network are left out ([storedNames]). A Kotlin `Long` holding a
+ * Rust `u64` is written unsigned ([Marshal.decimal]).
  */
 internal object NamesResults {
     // ── Arguments ──────────────────────────────────────────────────────
@@ -29,6 +31,35 @@ internal object NamesResults {
         "delete" -> DpnsNameGiveUpMethod.DELETE
         "tombstone" -> DpnsNameGiveUpMethod.TOMBSTONE
         else -> throw BridgeException("$field must be 'delete' or 'tombstone'")
+    }
+
+    /**
+     * A credits amount the Kotlin SDK takes as a `ULong`, from its unsigned
+     * decimal string: ASCII digits only, up to 2^64 - 1. [Marshal.long] stops
+     * at `Long.MAX_VALUE`, the most the SDK's `Long` parameters carry; a
+     * `ULong` parameter takes the whole unsigned range.
+     */
+    fun credits(text: String, field: String): ULong {
+        if (text.isEmpty() || text.any { it !in '0'..'9' }) {
+            throw BridgeException("$field is not an unsigned decimal string")
+        }
+        return text.toULongOrNull() ?: throw BridgeException("$field does not fit an unsigned 64-bit number")
+    }
+
+    /**
+     * A stated contest-fund cap ([Marshal.long]). The Kotlin SDK passes `0`
+     * to Rust for no cap (the current fund, read just before signing), so a
+     * stated `"0"` would pay that fund rather than nothing: it is refused.
+     * Omitting the cap asks for the current fund.
+     */
+    fun maxContestFund(text: String): Long {
+        val value = Marshal.long(text, "maxContestFund")
+        if (value == 0L) {
+            throw BridgeException(
+                "maxContestFund cannot be \"0\": the SDK reads 0 as no cap and pays the current fund; omit it for that",
+            )
+        }
+        return value
     }
 
     // ── Typed results ──────────────────────────────────────────────────
@@ -74,6 +105,15 @@ internal object NamesResults {
             "counterpartyId" to row.counterpartyIdentityId?.let(Marshal::hex),
         )
     }
+
+    /**
+     * The stored name rows of [network], each as [storedName], in the order
+     * given. The Room database is shared by the managers of every network,
+     * and an identity's rows are read by its id alone, so rows another
+     * network stored are left out.
+     */
+    fun storedNames(rows: List<DpnsNameEntity>, network: Network): List<Map<String, Any?>> =
+        rows.filter { it.networkRaw == network.ffiValue }.map(::storedName)
 
     fun contested(snapshot: IdentityRegistration.ContestedDpnsSnapshot): Map<String, Any?> = mapOf(
         "labels" to snapshot.labels,

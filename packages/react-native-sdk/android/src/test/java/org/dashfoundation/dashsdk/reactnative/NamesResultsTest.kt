@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.reactnative
 
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.dpns.DpnsManagerSyncSummary
 import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceName
 import org.dashfoundation.dashsdk.dpns.DpnsMarketplaceSyncSummary
@@ -31,6 +32,55 @@ class NamesResultsTest {
         assertEquals(DpnsNameGiveUpMethod.TOMBSTONE, NamesResults.giveUpMethod("tombstone", "args.method"))
         val error = assertThrows(BridgeException::class.java) { NamesResults.giveUpMethod("Delete", "args.method") }
         assertEquals("args.method must be 'delete' or 'tombstone'", error.message)
+    }
+
+    /** A `ULong` price takes the whole unsigned range, above `Long.MAX_VALUE` too, and nothing but digits. */
+    @Test
+    fun shouldReadCreditsAcrossTheWholeUnsignedRange() {
+        assertEquals(0uL, NamesResults.credits("0", "priceCredits"))
+        assertEquals(9_223_372_036_854_775_808uL, NamesResults.credits("9223372036854775808", "priceCredits"))
+        assertEquals(ULong.MAX_VALUE, NamesResults.credits("18446744073709551615", "priceCredits"))
+        val tooBig = assertThrows(BridgeException::class.java) {
+            NamesResults.credits("18446744073709551616", "priceCredits")
+        }
+        assertEquals("priceCredits does not fit an unsigned 64-bit number", tooBig.message)
+        for (text in listOf("", "-1", "+1", "1.5", " 1", "1e3")) {
+            val error = assertThrows(BridgeException::class.java) { NamesResults.credits(text, "expectedPriceCredits") }
+            assertEquals("expectedPriceCredits is not an unsigned decimal string", error.message)
+        }
+    }
+
+    /** The SDK reads a cap of 0 as no cap, so a stated "0" is refused rather than paying the current fund. */
+    @Test
+    fun shouldRefuseAStatedZeroContestFundCap() {
+        assertEquals(1L, NamesResults.maxContestFund("1"))
+        assertEquals(Long.MAX_VALUE, NamesResults.maxContestFund("9223372036854775807"))
+        for (zero in listOf("0", "00")) {
+            val error = assertThrows(BridgeException::class.java) { NamesResults.maxContestFund(zero) }
+            assertEquals(
+                "maxContestFund cannot be \"0\": the SDK reads 0 as no cap and pays the current fund; omit it for that",
+                error.message,
+            )
+        }
+        val negative = assertThrows(BridgeException::class.java) { NamesResults.maxContestFund("-1") }
+        assertEquals("maxContestFund is not an unsigned decimal string", negative.message)
+    }
+
+    /** The Room database is shared by every network's manager: an identity's rows of another network are left out. */
+    @Test
+    fun shouldKeepOnlyTheStoredNamesOfTheManagersNetwork() {
+        fun row(network: Network, label: String) = DpnsNameEntity(
+            networkRaw = network.ffiValue,
+            label = label,
+            normalizedLabel = label.lowercase(),
+            identityId = owner,
+        )
+        val rows = listOf(row(Network.TESTNET, "Bob"), row(Network.MAINNET, "Carol"), row(Network.TESTNET, "Alice"))
+        assertEquals(
+            listOf("Bob", "Alice"),
+            NamesResults.storedNames(rows, Network.TESTNET).map { it["label"] },
+        )
+        assertEquals(listOf("Carol"), NamesResults.storedNames(rows, Network.MAINNET).map { it["label"] })
     }
 
     @Test
