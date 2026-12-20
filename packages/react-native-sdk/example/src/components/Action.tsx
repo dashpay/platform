@@ -21,7 +21,10 @@
  * A screen drops a shown result for good by changing `clearKey`: the output
  * empties and the status returns to `idle`, and a press still in flight then
  * is dropped when it ends (no output, no `onSuccess`), so a late result
- * cannot bring a cleared secret back.
+ * cannot bring a cleared secret back. `clearKey` takes effect when the
+ * Action renders again; a screen that clears from a promise callback also
+ * passes `clearEpoch`, a ref it bumps in that same callback, so a press that
+ * settles before that render is dropped too.
  */
 import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -39,6 +42,7 @@ export function Action<T>({
   onSuccess,
   secret = false,
   clearKey,
+  clearEpoch,
   children,
 }: {
   /** The SDK function this section calls; the prefix of its testIDs. */
@@ -52,6 +56,11 @@ export function Action<T>({
   onSuccess?: (value: T) => void;
   /** Each change clears the last result and hides it again. */
   clearKey?: number;
+  /**
+   * Read when a press starts and when it settles: a press during which it
+   * changed is dropped. The screen bumps it at the moment it clears.
+   */
+  clearEpoch?: { readonly current: number };
   children?: ReactNode;
 }) {
   const palette = usePalette();
@@ -83,7 +92,9 @@ export function Action<T>({
     setInFlight(count => count + 1);
     const settled = track(`${call} #${number}`);
     const clearsAtPress = clears.current;
-    const cleared = () => clears.current !== clearsAtPress;
+    const epochAtPress = clearEpoch?.current;
+    const cleared = () =>
+      clears.current !== clearsAtPress || clearEpoch?.current !== epochAtPress;
     let promise: Promise<T>;
     try {
       promise = run();
