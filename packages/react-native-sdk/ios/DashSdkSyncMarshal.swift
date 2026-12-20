@@ -3,8 +3,9 @@ import Foundation
 
 /// The sync area's argument readers, for the values `DashSdkArguments` has
 /// no reader for: booleans and lists of strings inside an object argument,
-/// and the area's enums. Same rules as `DashSdkArguments`: a refusal is a
-/// `bridge` error naming the argument and field, never the value.
+/// strings the Swift SDK passes on as C strings, and the area's enums. Same
+/// rules as `DashSdkArguments`: a refusal is a `bridge` error naming the
+/// argument and field, never the value.
 enum DashSdkSyncArguments {
     /// The fields of an object argument: an `NSDictionary`, required.
     static func fields(_ value: Any?, _ name: String) throws -> NSDictionary {
@@ -28,7 +29,8 @@ enum DashSdkSyncArguments {
         return number.boolValue
     }
 
-    /// A required array whose elements are all strings.
+    /// A required array whose elements are all strings the Swift SDK passes
+    /// on as C strings (see `cString`).
     static func strings(_ value: Any?, _ name: String) throws -> [String] {
         guard let given = DashSdkArguments.given(value) else {
             throw DashSdkBridgeError("\(name) is required")
@@ -37,8 +39,24 @@ enum DashSdkSyncArguments {
             throw DashSdkBridgeError("\(name) must be an array")
         }
         return try elements.enumerated().map { index, element in
-            try DashSdkArguments.string(element, "\(name)[\(index)]")
+            let elementName = "\(name)[\(index)]"
+            return try cString(try DashSdkArguments.string(element, elementName), elementName)
         }
+    }
+
+    /// A string the Swift SDK passes on to Rust as a C string, which ends at
+    /// the first NUL character: one that contains a NUL would reach Rust cut
+    /// short, as another value than the one given, so it is refused.
+    static func cString(_ text: String, _ name: String) throws -> String {
+        if text.utf8.contains(0) {
+            throw DashSdkBridgeError("\(name) must not contain a NUL character")
+        }
+        return text
+    }
+
+    /// `cString` for an optional string; `nil` (omitted) passes.
+    static func cString(_ text: String?, _ name: String) throws -> String? {
+        try text.map { (given: String) in try cString(given, name) }
     }
 
     /// `MasternodeWithdrawalSigningKey` from its contract name.
@@ -193,6 +211,17 @@ enum DashSdkSyncMarshal {
             "ownerKeyIndex": DashSdkMarshal.orNull(keys.ownerKeyIndex.map { NSNumber(value: $0) }),
             "transferKeyInWallet": keys.transferKeyInWallet,
             "payoutAddress": DashSdkMarshal.orNull(keys.payoutAddress),
+            "canWithdraw": keys.canWithdraw,
+            "canChooseDestination": keys.canChooseDestination,
+            "preferredSigningKey": DashSdkMarshal.orNull(keys.preferredSigningKey.map(signingKeyName)),
         ]
+    }
+
+    /// The `MasternodeWithdrawalSigningKey` name `masternodeWithdraw` reads back.
+    static func signingKeyName(_ key: MasternodeWithdrawalSigningKey) -> String {
+        switch key {
+        case .owner: return "owner"
+        case .transfer: return "transfer"
+        }
     }
 }

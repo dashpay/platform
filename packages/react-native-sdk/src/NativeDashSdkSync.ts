@@ -102,6 +102,9 @@ export type NativeMasternodeWithdrawalKeys = {
   ownerKeyIndex: number | null;
   transferKeyInWallet: boolean;
   payoutAddress: string | null;
+  canWithdraw: boolean;
+  canChooseDestination: boolean;
+  preferredSigningKey: string | null;
 };
 
 /**

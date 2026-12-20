@@ -44,6 +44,12 @@ registerEmitter((handler) => NativeDashSdkSync.onEvent(handler));
  * arguments of `startSpv` on Android. The manager's network is used; devnet
  * settings are left out, as this version supports mainnet and testnet only.
  */
+/**
+ * The SPV client's settings, as {@link startSpv} takes them. On iOS a
+ * string here that contains a NUL character is refused with a `bridge`
+ * error: the Swift SDK passes these to Rust as C strings, which end at the
+ * first NUL.
+ */
 export interface StartSpvConfig {
   /**
    * The folder the SPV client stores headers, filters and its state in.
@@ -202,6 +208,19 @@ export interface MasternodeWithdrawalKeys {
   transferKeyInWallet: boolean;
   /** The registered payout address, or `null` when it cannot be encoded. */
   payoutAddress: string | null;
+  /** Whether a key the wallet holds can sign a withdrawal: the SDK's `canWithdraw`. */
+  canWithdraw: boolean;
+  /**
+   * Whether the destination may differ from the payout address: the SDK's
+   * `canChooseDestination`.
+   */
+  canChooseDestination: boolean;
+  /**
+   * The key the SDK says a claim should sign with (`preferredSigningKey`):
+   * `transfer` when the wallet holds it, else `owner`; `null` when the
+   * wallet holds neither.
+   */
+  preferredSigningKey: MasternodeWithdrawalSigningKey | null;
 }
 
 /**
@@ -219,7 +238,9 @@ export interface MasternodeWithdrawArgs {
   signingKey: MasternodeWithdrawalSigningKey;
   /**
    * A Core address of the wallet's network. Only with `transfer`; omitted:
-   * the registered payout address. The SDK refuses it with `owner`.
+   * the registered payout address. The SDK refuses it with `owner`. One that
+   * contains a NUL character is refused with a `bridge` error, as the Swift
+   * SDK passes it to Rust as a C string, which ends at the first NUL.
    */
   destinationAddress?: string;
   /** The owner key index the host already knows; the SDK checks it before using it. */
@@ -236,7 +257,10 @@ export interface MasternodeWithdrawArgs {
  *   from the first {@link startSpv} on, and which it sets to the empty
  *   progress when SPV stops.
  * - `spvTip`: the block time of the SPV client's header tip changed;
- *   `unixSeconds` is `null` when there is none. Read with the progress.
+ *   `unixSeconds` is `null` when there is none. Read with the progress. On
+ *   Android the Kotlin SDK updates its tip only while SPV runs and keeps the
+ *   last one when SPV stops, so no `null` follows a stop there: read
+ *   {@link spvTipUnixSeconds} after {@link stopSpv}, which gives `null`.
  * - `platformAddressSyncWalletResult`: one wallet's result of a Platform
  *   address sync pass, sent before the pass's `platformAddressSyncCompleted`.
  * - `platformAddressSyncCompleted`: a Platform address sync pass over every
@@ -321,7 +345,12 @@ export function spvTipUnixSeconds(managerId: ManagerId): Promise<UInt64String | 
  * Deletes everything the SPV client stored: headers, filters and its state.
  * Stop SPV first (both reference apps offer it only while SPV is stopped).
  * iOS refuses it while a start or a stop is running.
- * `clearSpvStorage()` in both SDKs.
+ *
+ * iOS: `PlatformWalletManager.clearSpvStorage()`, which the Swift SDK only
+ * has as a blocking call on the main actor: the app's main thread waits
+ * until the store is deleted (and a running client stopped), as it does in
+ * SwiftExampleApp. Android: `clearSpvStorage()`, which the Kotlin SDK runs
+ * on an I/O thread.
  */
 export function clearSpvStorage(managerId: ManagerId): Promise<void> {
   return call(() => NativeDashSdkSync.clearSpvStorage(managerId));
@@ -541,8 +570,10 @@ export function masternodes(managerId: ManagerId, walletId: WalletId): Promise<M
 
 /**
  * Which withdrawal keys the wallet holds for the masternode `proTxHash`
- * (32 bytes, wire order, as {@link masternodes} gives it), and its payout
- * address. Local; no network and no seed. `ownerKeyIndexHint` is an owner
+ * (32 bytes, wire order, as {@link masternodes} gives it), its payout
+ * address, and the SDK's own reading of them: whether a claim is possible,
+ * whether its destination may be chosen, and which key it should sign with.
+ * Local; no network and no seed. `ownerKeyIndexHint` is an owner
  * key index the host already knows, which the SDK checks before using it;
  * omitted when not known.
  *
@@ -556,9 +587,12 @@ export function masternodeWithdrawalKeys(
   proTxHash: Hex,
   ownerKeyIndexHint?: number,
 ): Promise<MasternodeWithdrawalKeys> {
-  return call(
-    () => NativeDashSdkSync.masternodeWithdrawalKeys(managerId, walletId, proTxHash, ownerKeyIndexHint ?? null),
-  );
+  return call(() => NativeDashSdkSync.masternodeWithdrawalKeys(
+    managerId,
+    walletId,
+    proTxHash,
+    ownerKeyIndexHint ?? null,
+  ) as Promise<MasternodeWithdrawalKeys>);
 }
 
 /**

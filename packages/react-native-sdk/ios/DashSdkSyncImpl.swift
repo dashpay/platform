@@ -52,11 +52,12 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
             let given = DashSdkObject(name: "config", fields: fields)
             return (
                 manager: try DashSdkArguments.string(managerId, "managerId"),
-                dataDir: try given.string("dataDir"),
+                dataDir: try DashSdkSyncArguments.cString(try given.string("dataDir"), "config.dataDir"),
                 peers: try DashSdkSyncArguments.strings(fields["peers"], "config.peers"),
                 restrict: try DashSdkSyncArguments.bool(
                     fields["restrictToConfiguredPeers"], "config.restrictToConfiguredPeers"),
-                userAgent: try given.optionalString("userAgent"),
+                userAgent: try DashSdkSyncArguments.cString(
+                    try given.optionalString("userAgent"), "config.userAgent"),
                 startFromHeight: try given.optionalNumber("startFromHeight"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
@@ -352,7 +353,8 @@ public final class DashSdkSyncImpl: NSObject, Sendable {
                 proTxHash: try DashSdkCalls.id(proTxHash, "proTxHash"),
                 amount: try given.uint64("amount"),
                 signingKey: try DashSdkSyncArguments.signingKey(try given.string("signingKey"), "args.signingKey"),
-                destination: try given.optionalString("destinationAddress"),
+                destination: try DashSdkSyncArguments.cString(
+                    try given.optionalString("destinationAddress"), "args.destinationAddress"),
                 hint: try given.optionalNumber("ownerKeyIndexHint"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
