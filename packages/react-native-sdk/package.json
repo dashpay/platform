@@ -66,6 +66,7 @@
       "modulesProvider": {
         "DashSdk": "DashSdk",
         "DashSdkAddresses": "DashSdkAddresses",
+        "DashSdkNames": "DashSdkNames",
         "DashSdkPlatform": "DashSdkPlatform",
         "DashSdkTokens": "DashSdkTokens",
         "DashSdkWallet": "DashSdkWallet"
