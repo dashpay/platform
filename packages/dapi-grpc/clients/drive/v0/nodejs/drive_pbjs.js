@@ -5024,46 +5024,63 @@ $root.org = (function() {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
                             var end = length === undefined ? reader.len : reader.pos + length;
-                            message = message || new $root.org.dash.platform.dapi.v0.Proof();
-                            while (reader.pos < end) {
-                                var tag = reader.uint32();
-                                switch (tag >>> 3) {
-                                case 1:
-                                    if ((tag & 7) !== 2)
-                                        throw Error("invalid wire type for Proof field 1");
-                                    message.grovedbProof = reader.bytes();
-                                    break;
-                                case 2:
-                                    if ((tag & 7) !== 2)
-                                        throw Error("invalid wire type for Proof field 2");
-                                    message.quorumHash = reader.bytes();
-                                    break;
-                                case 3:
-                                    if ((tag & 7) !== 2)
-                                        throw Error("invalid wire type for Proof field 3");
-                                    message.signature = reader.bytes();
-                                    break;
-                                case 4:
-                                    if ((tag & 7) !== 0)
-                                        throw Error("invalid wire type for Proof field 4");
-                                    message.round = reader.uint32();
-                                    break;
-                                case 5:
-                                    if ((tag & 7) !== 2)
-                                        throw Error("invalid wire type for Proof field 5");
-                                    message.blockIdHash = reader.bytes();
-                                    break;
-                                case 6:
-                                    if ((tag & 7) !== 0)
-                                        throw Error("invalid wire type for Proof field 6");
-                                    message.quorumType = reader.uint32();
-                                    break;
-                                default:
-                                    reader.skipType(tag & 7);
-                                    break;
+                            if (!Number.isSafeInteger(end) || end < reader.pos || end > reader.len)
+                                throw RangeError("invalid message length");
+                            var previousLength = reader.len;
+                            reader.len = end;
+                            try {
+                                message = message || new $root.org.dash.platform.dapi.v0.Proof();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    if ((tag & 7) === 2) {
+                                        var fieldStart = reader.pos;
+                                        var fieldLength = reader.uint32();
+                                        if (reader.pos > end || fieldLength > end - reader.pos)
+                                            throw RangeError("field exceeds message length");
+                                        reader.pos = fieldStart;
+                                    }
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for Proof field 1");
+                                        message.grovedbProof = reader.bytes();
+                                        break;
+                                    case 2:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for Proof field 2");
+                                        message.quorumHash = reader.bytes();
+                                        break;
+                                    case 3:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for Proof field 3");
+                                        message.signature = reader.bytes();
+                                        break;
+                                    case 4:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for Proof field 4");
+                                        message.round = reader.uint32();
+                                        break;
+                                    case 5:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for Proof field 5");
+                                        message.blockIdHash = reader.bytes();
+                                        break;
+                                    case 6:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for Proof field 6");
+                                        message.quorumType = reader.uint32();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
                                 }
+                                if (reader.pos !== end)
+                                    throw RangeError("read exceeds message length");
+                                return message;
+                            } finally {
+                                reader.len = previousLength;
                             }
-                            return message;
                         };
 
                         /**
@@ -5371,46 +5388,63 @@ $root.org = (function() {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
                             var end = length === undefined ? reader.len : reader.pos + length;
-                            message = message || new $root.org.dash.platform.dapi.v0.ResponseMetadata();
-                            while (reader.pos < end) {
-                                var tag = reader.uint32();
-                                switch (tag >>> 3) {
-                                case 1:
-                                    if ((tag & 7) !== 0)
-                                        throw Error("invalid wire type for ResponseMetadata field 1");
-                                    message.height = reader.uint64();
-                                    break;
-                                case 2:
-                                    if ((tag & 7) !== 0)
-                                        throw Error("invalid wire type for ResponseMetadata field 2");
-                                    message.coreChainLockedHeight = reader.uint32();
-                                    break;
-                                case 3:
-                                    if ((tag & 7) !== 0)
-                                        throw Error("invalid wire type for ResponseMetadata field 3");
-                                    message.epoch = reader.uint32();
-                                    break;
-                                case 4:
-                                    if ((tag & 7) !== 0)
-                                        throw Error("invalid wire type for ResponseMetadata field 4");
-                                    message.timeMs = reader.uint64();
-                                    break;
-                                case 5:
-                                    if ((tag & 7) !== 0)
-                                        throw Error("invalid wire type for ResponseMetadata field 5");
-                                    message.protocolVersion = reader.uint32();
-                                    break;
-                                case 6:
-                                    if ((tag & 7) !== 2)
-                                        throw Error("invalid wire type for ResponseMetadata field 6");
-                                    message.chainId = reader.string();
-                                    break;
-                                default:
-                                    reader.skipType(tag & 7);
-                                    break;
+                            if (!Number.isSafeInteger(end) || end < reader.pos || end > reader.len)
+                                throw RangeError("invalid message length");
+                            var previousLength = reader.len;
+                            reader.len = end;
+                            try {
+                                message = message || new $root.org.dash.platform.dapi.v0.ResponseMetadata();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    if ((tag & 7) === 2) {
+                                        var fieldStart = reader.pos;
+                                        var fieldLength = reader.uint32();
+                                        if (reader.pos > end || fieldLength > end - reader.pos)
+                                            throw RangeError("field exceeds message length");
+                                        reader.pos = fieldStart;
+                                    }
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for ResponseMetadata field 1");
+                                        message.height = reader.uint64();
+                                        break;
+                                    case 2:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for ResponseMetadata field 2");
+                                        message.coreChainLockedHeight = reader.uint32();
+                                        break;
+                                    case 3:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for ResponseMetadata field 3");
+                                        message.epoch = reader.uint32();
+                                        break;
+                                    case 4:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for ResponseMetadata field 4");
+                                        message.timeMs = reader.uint64();
+                                        break;
+                                    case 5:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for ResponseMetadata field 5");
+                                        message.protocolVersion = reader.uint32();
+                                        break;
+                                    case 6:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for ResponseMetadata field 6");
+                                        message.chainId = reader.string();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
                                 }
+                                if (reader.pos !== end)
+                                    throw RangeError("read exceeds message length");
+                                return message;
+                            } finally {
+                                reader.len = previousLength;
                             }
-                            return message;
                         };
 
                         /**
@@ -24360,21 +24394,38 @@ $root.org = (function() {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
                             var end = length === undefined ? reader.len : reader.pos + length;
-                            message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest();
-                            while (reader.pos < end) {
-                                var tag = reader.uint32();
-                                switch (tag >>> 3) {
-                                case 1:
-                                    if ((tag & 7) !== 2)
-                                        throw Error("invalid wire type for GetAssetLockOutpointInfoRequest field 1");
-                                    message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.decode(reader, reader.uint32(), message.v0);
-                                    break;
-                                default:
-                                    reader.skipType(tag & 7);
-                                    break;
+                            if (!Number.isSafeInteger(end) || end < reader.pos || end > reader.len)
+                                throw RangeError("invalid message length");
+                            var previousLength = reader.len;
+                            reader.len = end;
+                            try {
+                                message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    if ((tag & 7) === 2) {
+                                        var fieldStart = reader.pos;
+                                        var fieldLength = reader.uint32();
+                                        if (reader.pos > end || fieldLength > end - reader.pos)
+                                            throw RangeError("field exceeds message length");
+                                        reader.pos = fieldStart;
+                                    }
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for GetAssetLockOutpointInfoRequest field 1");
+                                        message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.decode(reader, reader.uint32(), message.v0);
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
                                 }
+                                if (reader.pos !== end)
+                                    throw RangeError("read exceeds message length");
+                                return message;
+                            } finally {
+                                reader.len = previousLength;
                             }
-                            return message;
                         };
 
                         /**
@@ -24568,26 +24619,43 @@ $root.org = (function() {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
                                 var end = length === undefined ? reader.len : reader.pos + length;
-                                message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0();
-                                while (reader.pos < end) {
-                                    var tag = reader.uint32();
-                                    switch (tag >>> 3) {
-                                    case 1:
-                                        if ((tag & 7) !== 2)
-                                            throw Error("invalid wire type for GetAssetLockOutpointInfoRequestV0 field 1");
-                                        message.outpoint = reader.bytes();
-                                        break;
-                                    case 2:
-                                        if ((tag & 7) !== 0)
-                                            throw Error("invalid wire type for GetAssetLockOutpointInfoRequestV0 field 2");
-                                        message.prove = reader.bool();
-                                        break;
-                                    default:
-                                        reader.skipType(tag & 7);
-                                        break;
+                                if (!Number.isSafeInteger(end) || end < reader.pos || end > reader.len)
+                                    throw RangeError("invalid message length");
+                                var previousLength = reader.len;
+                                reader.len = end;
+                                try {
+                                    message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        if ((tag & 7) === 2) {
+                                            var fieldStart = reader.pos;
+                                            var fieldLength = reader.uint32();
+                                            if (reader.pos > end || fieldLength > end - reader.pos)
+                                                throw RangeError("field exceeds message length");
+                                            reader.pos = fieldStart;
+                                        }
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if ((tag & 7) !== 2)
+                                                throw Error("invalid wire type for GetAssetLockOutpointInfoRequestV0 field 1");
+                                            message.outpoint = reader.bytes();
+                                            break;
+                                        case 2:
+                                            if ((tag & 7) !== 0)
+                                                throw Error("invalid wire type for GetAssetLockOutpointInfoRequestV0 field 2");
+                                            message.prove = reader.bool();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
                                     }
+                                    if (reader.pos !== end)
+                                        throw RangeError("read exceeds message length");
+                                    return message;
+                                } finally {
+                                    reader.len = previousLength;
                                 }
-                                return message;
                             };
 
                             /**
@@ -24798,21 +24866,38 @@ $root.org = (function() {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
                             var end = length === undefined ? reader.len : reader.pos + length;
-                            message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse();
-                            while (reader.pos < end) {
-                                var tag = reader.uint32();
-                                switch (tag >>> 3) {
-                                case 1:
-                                    if ((tag & 7) !== 2)
-                                        throw Error("invalid wire type for GetAssetLockOutpointInfoResponse field 1");
-                                    message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.decode(reader, reader.uint32(), message.v0);
-                                    break;
-                                default:
-                                    reader.skipType(tag & 7);
-                                    break;
+                            if (!Number.isSafeInteger(end) || end < reader.pos || end > reader.len)
+                                throw RangeError("invalid message length");
+                            var previousLength = reader.len;
+                            reader.len = end;
+                            try {
+                                message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    if ((tag & 7) === 2) {
+                                        var fieldStart = reader.pos;
+                                        var fieldLength = reader.uint32();
+                                        if (reader.pos > end || fieldLength > end - reader.pos)
+                                            throw RangeError("field exceeds message length");
+                                        reader.pos = fieldStart;
+                                    }
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for GetAssetLockOutpointInfoResponse field 1");
+                                        message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.decode(reader, reader.uint32(), message.v0);
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
                                 }
+                                if (reader.pos !== end)
+                                    throw RangeError("read exceeds message length");
+                                return message;
+                            } finally {
+                                reader.len = previousLength;
                             }
-                            return message;
                         };
 
                         /**
@@ -25024,26 +25109,43 @@ $root.org = (function() {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
                                 var end = length === undefined ? reader.len : reader.pos + length;
-                                message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo();
-                                while (reader.pos < end) {
-                                    var tag = reader.uint32();
-                                    switch (tag >>> 3) {
-                                    case 1:
-                                        if ((tag & 7) !== 0)
-                                            throw Error("invalid wire type for AssetLockOutpointInfo field 1");
-                                        message.status = reader.int32();
-                                        break;
-                                    case 2:
-                                        if ((tag & 7) !== 0)
-                                            throw Error("invalid wire type for AssetLockOutpointInfo field 2");
-                                        message.remainingCredits = reader.uint64();
-                                        break;
-                                    default:
-                                        reader.skipType(tag & 7);
-                                        break;
+                                if (!Number.isSafeInteger(end) || end < reader.pos || end > reader.len)
+                                    throw RangeError("invalid message length");
+                                var previousLength = reader.len;
+                                reader.len = end;
+                                try {
+                                    message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        if ((tag & 7) === 2) {
+                                            var fieldStart = reader.pos;
+                                            var fieldLength = reader.uint32();
+                                            if (reader.pos > end || fieldLength > end - reader.pos)
+                                                throw RangeError("field exceeds message length");
+                                            reader.pos = fieldStart;
+                                        }
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if ((tag & 7) !== 0)
+                                                throw Error("invalid wire type for AssetLockOutpointInfo field 1");
+                                            message.status = reader.int32();
+                                            break;
+                                        case 2:
+                                            if ((tag & 7) !== 0)
+                                                throw Error("invalid wire type for AssetLockOutpointInfo field 2");
+                                            message.remainingCredits = reader.uint64();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
                                     }
+                                    if (reader.pos !== end)
+                                        throw RangeError("read exceeds message length");
+                                    return message;
+                                } finally {
+                                    reader.len = previousLength;
                                 }
-                                return message;
                             };
 
                             /**
@@ -25293,33 +25395,50 @@ $root.org = (function() {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
                                 var end = length === undefined ? reader.len : reader.pos + length;
-                                message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0();
-                                while (reader.pos < end) {
-                                    var tag = reader.uint32();
-                                    switch (tag >>> 3) {
-                                    case 1:
-                                        if ((tag & 7) !== 2)
-                                            throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 1");
-                                        delete message.proof;
-                                        message.assetLockOutpointInfo = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.decode(reader, reader.uint32(), message.assetLockOutpointInfo);
-                                        break;
-                                    case 2:
-                                        if ((tag & 7) !== 2)
-                                            throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 2");
-                                        delete message.assetLockOutpointInfo;
-                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32(), message.proof);
-                                        break;
-                                    case 3:
-                                        if ((tag & 7) !== 2)
-                                            throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 3");
-                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32(), message.metadata);
-                                        break;
-                                    default:
-                                        reader.skipType(tag & 7);
-                                        break;
+                                if (!Number.isSafeInteger(end) || end < reader.pos || end > reader.len)
+                                    throw RangeError("invalid message length");
+                                var previousLength = reader.len;
+                                reader.len = end;
+                                try {
+                                    message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        if ((tag & 7) === 2) {
+                                            var fieldStart = reader.pos;
+                                            var fieldLength = reader.uint32();
+                                            if (reader.pos > end || fieldLength > end - reader.pos)
+                                                throw RangeError("field exceeds message length");
+                                            reader.pos = fieldStart;
+                                        }
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if ((tag & 7) !== 2)
+                                                throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 1");
+                                            delete message.proof;
+                                            message.assetLockOutpointInfo = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.decode(reader, reader.uint32(), message.assetLockOutpointInfo);
+                                            break;
+                                        case 2:
+                                            if ((tag & 7) !== 2)
+                                                throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 2");
+                                            delete message.assetLockOutpointInfo;
+                                            message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32(), message.proof);
+                                            break;
+                                        case 3:
+                                            if ((tag & 7) !== 2)
+                                                throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 3");
+                                            message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32(), message.metadata);
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
                                     }
+                                    if (reader.pos !== end)
+                                        throw RangeError("read exceeds message length");
+                                    return message;
+                                } finally {
+                                    reader.len = previousLength;
                                 }
-                                return message;
                             };
 
                             /**

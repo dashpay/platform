@@ -224,6 +224,60 @@ Info.toObject(Info.create(), { defaults: true, enums: String }).status,
       assert.throws(() => rpc.requestDeserialize(Buffer.from([0x0a, 2, 0x12, 0])), /wire type/);
     });
 
+    it('should preserve reader limits across bounded and sequential messages', () => {
+      [[Request, { v0: { outpoint: Buffer.alloc(36), prove: true } }],
+        [Request.GetAssetLockOutpointInfoRequestV0, { outpoint: Buffer.alloc(36), prove: true }],
+        [Response, { v0: { assetLockOutpointInfo: { status: 3 }, metadata: { chainId: 'test' } } }],
+        [V0, { proof: { signature: [1, 2] }, metadata: { height: 11 } }],
+        [Info, { status: 2, remainingCredits: 25 }],
+        [messages.Proof, { signature: [1, 2] }],
+        [messages.ResponseMetadata, { height: 11, chainId: 'test' }]]
+        .forEach(([Type, value]) => {
+          const bytes = Buffer.from(Type.encode(value).finish());
+          const reader = protobuf.Reader.create(Buffer.concat([bytes, bytes]));
+          const limit = reader.len;
+          for (let index = 1; index <= 2; index += 1) {
+            const decoded = Type.decode(reader, bytes.length);
+            assert.deepEqual(Buffer.from(Type.encode(decoded).finish()), bytes);
+            assert.equal(reader.pos, index * bytes.length);
+            assert.equal(reader.len, limit);
+          }
+          assert.throws(() => Type.decode(reader, bytes.length), RangeError);
+          assert.equal(reader.len, limit);
+
+          const failingReader = protobuf.Reader.create(Buffer.concat([bytes, bytes]));
+          const failure = new Error('reader failure');
+          failingReader.uint32 = () => { throw failure; };
+          assert.throws(() => Type.decode(failingReader, bytes.length), failure);
+          assert.equal(failingReader.len, limit);
+        });
+    });
+
+    it('should decode and merge valid responses through the static service', async () => {
+      const wire = responseWire(
+        { proof: { grovedbProof: [1, 2] }, metadata: { height: '11' } },
+        { proof: { signature: [3, 4] }, metadata: { timeMs: '22' } },
+      );
+      const service = messages.Platform.create((method, request, callback) => {
+        if (!method) {
+          return; // Service.end() closes the local transport.
+        }
+        assert.equal(method.name, 'getAssetLockOutpointInfo');
+        assert.equal(Request.decode(request).v0.prove, true);
+        callback(null, wire);
+      });
+      try {
+        const response = await service.getAssetLockOutpointInfo({
+          v0: { outpoint: Buffer.alloc(36), prove: true },
+        });
+        assert.deepEqual(Buffer.from(response.v0.proof.signature), Buffer.from([3, 4]));
+        assert.equal(response.v0.metadata.height.toString(), '11');
+        assert.equal(response.v0.metadata.timeMs.toString(), '22');
+      } finally {
+        service.end();
+      }
+    });
+
     it('should merge repeated request versions and respect explicitly encoded false', () => {
       const outpoint = Buffer.alloc(36, 7);
       [[{ outpoint }, { prove: true }], [{ prove: true }, { outpoint }]]

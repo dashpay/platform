@@ -173,6 +173,9 @@ hand-edit the generated clients. Optional-field, enum, credit conversion and one
 patches are scoped to the asset-lock API. The shared PBJS `Proof` and
 `ResponseMetadata` decoders accept existing-message merge targets (used by the
 asset-lock API) and check known-field wire types for **all** RPCs that call them.
+These decoders and the asset-lock request/response decoders enforce each enclosing
+message's reader limit, validate length-delimited fields before reading them, and
+restore the caller's reader limit on success or failure.
 The same locked protobufjs loader emits a schema descriptor during staging:
 field numbers and wire kinds come from that descriptor, and the patch validates
 the complete field set and each generated reader operation before adding checks.

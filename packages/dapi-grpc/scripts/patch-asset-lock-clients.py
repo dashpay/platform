@@ -109,6 +109,44 @@ def merge_decoder(source, name, types):
             rf'\1        throw Error("invalid wire type for {name} field {field}");', block)
         if count != 1:
             raise ValueError(f'expected one {name} field {field} decode branch')
+    # Every decoder, including shared proof/metadata decoders, is bounded by its
+    # caller's message, not merely the transport buffer. Restore the reader limit
+    # even on failure so nested decoders and sequential messages compose safely.
+    indent = re.search(r'(?m)^([ \t]*)message = message \|\| new ', block).group(1)
+    body_start = block.index(indent + 'message = message || new ')
+    body_end = block.rindex('\n')
+    body = block[body_start:body_end]
+    # BufferReader.string can clamp a too-long string instead of throwing. Check
+    # every length-delimited field (including unknown ones) before its reader runs.
+    tag_read = indent + '    var tag = reader.uint32();'
+    bounds_check = [
+        '    if ((tag & 7) === 2) {',
+        '        var fieldStart = reader.pos;',
+        '        var fieldLength = reader.uint32();',
+        '        if (reader.pos > end || fieldLength > end - reader.pos)',
+        '            throw RangeError("field exceeds message length");',
+        '        reader.pos = fieldStart;',
+        '    }',
+    ]
+    body = replace_once(body, tag_read, tag_read + '\n'
+                        + '\n'.join(indent + line for line in bounds_check))
+    body = replace_once(
+        body, indent + 'return message;',
+        indent + 'if (reader.pos !== end)\n'
+        + indent + '    throw RangeError("read exceeds message length");\n'
+        + indent + 'return message;')
+    guard = [
+        'if (!Number.isSafeInteger(end) || end < reader.pos || end > reader.len)',
+        '    throw RangeError("invalid message length");',
+        'var previousLength = reader.len;',
+        'reader.len = end;',
+        'try {',
+    ]
+    cleanup = ['} finally {', '    reader.len = previousLength;', '}']
+    block = (block[:body_start]
+             + '\n'.join(indent + line for line in guard) + '\n'
+             + '\n'.join('    ' + line for line in body.splitlines()) + '\n'
+             + '\n'.join(indent + line for line in cleanup) + block[body_end:])
     return source[:match.start()] + block + source[match.end():]
 
 
