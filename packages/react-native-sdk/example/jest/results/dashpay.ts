@@ -4,4 +4,72 @@
  * (a list, an object). Every call not listed in any `results/*.ts` resolves
  * `null`.
  */
-export const RESULTS: Readonly<Record<string, unknown>> = {};
+const OWNER = '11'.repeat(32);
+const BOB = '22'.repeat(32);
+const CAROL = '33'.repeat(32);
+
+/** One stored contact request row. */
+export function storedRequest(
+  contactIdentityId: string,
+  isOutgoing: boolean,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    ownerIdentityId: OWNER,
+    contactIdentityId,
+    isOutgoing,
+    senderKeyIndex: 1,
+    recipientKeyIndex: 2,
+    accountReference: 0,
+    coreHeightCreatedAt: 1200000,
+    createdAtMillis: '1765000000000',
+    autoAcceptProof: null,
+    paymentChannelBroken: false,
+    contactAlias: null,
+    contactNote: null,
+    contactHidden: false,
+    contactAccountLabel: null,
+    ...overrides,
+  };
+}
+
+export const RESULTS: Readonly<Record<string, unknown>> = {
+  paymentAddressSupport: { core: true, platform: true, shielded: false },
+  paymentAddressBytes: `8c${'44'.repeat(20)}`,
+  dashPayContactRequests: [
+    storedRequest(BOB, true, { contactAlias: 'Bob' }),
+    storedRequest(BOB, false, { contactAlias: 'Bob', contactAccountLabel: 'Main' }),
+    storedRequest(CAROL, false),
+  ],
+  dashPayIgnoredSenders: [
+    { ownerIdentityId: OWNER, ignoredSenderId: CAROL, ignoredAtMs: '1765000000000' },
+  ],
+  dashPayPayments: [
+    {
+      ownerIdentityId: OWNER,
+      counterpartyIdentityId: BOB,
+      amountDuffs: '150000',
+      direction: 0,
+      status: 1,
+      txid: 'ab'.repeat(32),
+      memo: 'lunch',
+      createdAtMs: '1765000000000',
+    },
+  ],
+  invitationMinimumDuffs: '120000',
+  invitations: [
+    {
+      outPointHex: `${'cd'.repeat(32)}:1`,
+      rawOutPoint: `${'dc'.repeat(32)}01000000`,
+      walletId: 'aa'.repeat(32),
+      fundingIndex: 0,
+      amountDuffs: '120000',
+      expiryUnix: '1765086400',
+      createdAtSecs: '1765000000',
+      hasInviter: true,
+      status: 0,
+      reclaimInFlight: false,
+    },
+  ],
+  claimInvitation: '55'.repeat(32),
+};
