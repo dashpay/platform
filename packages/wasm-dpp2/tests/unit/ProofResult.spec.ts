@@ -251,10 +251,13 @@ describe('StateTransitionProofResult types', () => {
         balance: BigInt(1000),
         revision: BigInt(5),
       });
-      return wasm.VerifiedPartialIdentityWithShieldedNullifiers.fromObject({
-        partialIdentity: partialIdentity.toObject(),
-        nullifiers: new Map([[spent, true], [unspent, false]]),
-      });
+      return wasm.VerifiedPartialIdentityWithShieldedNullifiers.fromObject(
+        {
+          partialIdentity: partialIdentity.toObject(),
+          nullifiers: new Map([[spent, true], [unspent, false]]),
+        },
+        wasm.PlatformVersion.latest(),
+      );
     };
 
     const expectTheTopUp = (result: ReturnType<typeof build>) => {
@@ -274,6 +277,7 @@ describe('StateTransitionProofResult types', () => {
     it('should round-trip through toObject/fromObject', () => {
       const roundtrip = wasm.VerifiedPartialIdentityWithShieldedNullifiers.fromObject(
         build().toObject(),
+        wasm.PlatformVersion.latest(),
       );
 
       expectTheTopUp(roundtrip);
@@ -281,7 +285,10 @@ describe('StateTransitionProofResult types', () => {
 
     it('should round-trip through toJSON/fromJSON as JSON text', () => {
       const json = JSON.parse(JSON.stringify(build().toJSON()));
-      const roundtrip = wasm.VerifiedPartialIdentityWithShieldedNullifiers.fromJSON(json);
+      const roundtrip = wasm.VerifiedPartialIdentityWithShieldedNullifiers.fromJSON(
+        json,
+        wasm.PlatformVersion.latest(),
+      );
 
       expectTheTopUp(roundtrip);
     });
