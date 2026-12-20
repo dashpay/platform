@@ -240,6 +240,53 @@ describe('StateTransitionProofResult types', () => {
     });
   });
 
+  describe('VerifiedPartialIdentityWithShieldedNullifiers', () => {
+    const spent = 'aa'.repeat(32);
+    const unspent = 'bb'.repeat(32);
+
+    const build = () => {
+      const partialIdentity = new wasm.PartialIdentity({
+        id: identifier,
+        loadedPublicKeys: {},
+        balance: BigInt(1000),
+        revision: BigInt(5),
+      });
+      return wasm.VerifiedPartialIdentityWithShieldedNullifiers.fromObject({
+        partialIdentity: partialIdentity.toObject(),
+        nullifiers: new Map([[spent, true], [unspent, false]]),
+      });
+    };
+
+    const expectTheTopUp = (result: ReturnType<typeof build>) => {
+      expect(result.partialIdentity.id.toBase58()).to.equal(identifier);
+      expect(result.partialIdentity.balance).to.equal(BigInt(1000));
+      expect(result.partialIdentity.revision).to.equal(BigInt(5));
+      expect(result.partialIdentity.loadedPublicKeys).to.deep.equal({});
+      expect(result.nullifiers.size).to.equal(2);
+      expect(result.nullifiers.get(spent)).to.equal(true);
+      expect(result.nullifiers.get(unspent)).to.equal(false);
+    };
+
+    it('should hold the partial identity and every nullifier', () => {
+      expectTheTopUp(build());
+    });
+
+    it('should round-trip through toObject/fromObject', () => {
+      const roundtrip = wasm.VerifiedPartialIdentityWithShieldedNullifiers.fromObject(
+        build().toObject(),
+      );
+
+      expectTheTopUp(roundtrip);
+    });
+
+    it('should round-trip through toJSON/fromJSON as JSON text', () => {
+      const json = JSON.parse(JSON.stringify(build().toJSON()));
+      const roundtrip = wasm.VerifiedPartialIdentityWithShieldedNullifiers.fromJSON(json);
+
+      expectTheTopUp(roundtrip);
+    });
+  });
+
   describe('VerifiedBalanceTransfer', () => {
     it('should round-trip with minimal sender and recipient', () => {
       // PartialIdentity.id is raw Identifier (expects bytes, not string)
