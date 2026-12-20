@@ -53,7 +53,7 @@ on:
       tag:
         description: >-
           Existing platform release tag to (re-)publish the React Native SDK
-          for. Plain tag name only (vX.Y.Z[-pre.N]) — ref forms like
+          for. Plain tag name only (vX.Y.Z[-pre.N]); ref forms like
           refs/tags/... are rejected so the per-tag concurrency lock and the
           registry guard key on one canonical spelling.
         required: true
@@ -99,7 +99,7 @@ jobs:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Plain tag names only — no refs/tags/ (or any slashed) form. The
+          # Plain tag names only, no refs/tags/ (or any slashed) form. The
           # publish job's concurrency group keys on the tag (GHA expressions
           # cannot normalize strings), so accepting aliases for the same tag
           # would mint separate locks and let two runs race the registry
@@ -107,7 +107,7 @@ jobs:
           TAG="$INPUT_TAG"
           case "$TAG" in
             */*)
-              echo "::error::'$INPUT_TAG' is not a plain tag name — pass the bare platform tag (vX.Y.Z[-pre.N]); ref spellings like refs/tags/... are rejected."
+              echo "::error::'$INPUT_TAG' is not a plain tag name: pass the bare platform tag (vX.Y.Z[-pre.N]); ref spellings like refs/tags/... are rejected."
               exit 1
               ;;
           esac
@@ -133,7 +133,7 @@ jobs:
           fi
           # prepare-ios.mjs downloads the xcframework from this release.
           if ! gh api "repos/${REPO}/releases/tags/${TAG}" >/dev/null 2>&1; then
-            echo "::error::No published GitHub release for tag '${TAG}' — the package is packed from the platform release's xcframework."
+            echo "::error::No published GitHub release for tag '${TAG}': the package is packed from the platform release's xcframework."
             exit 1
           fi
           {
