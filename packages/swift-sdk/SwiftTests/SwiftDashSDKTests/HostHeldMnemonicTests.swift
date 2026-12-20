@@ -1,3 +1,4 @@
+import Combine
 import DashSDKFFI
 import Security
 import XCTest
@@ -26,8 +27,9 @@ final class HostHeldMnemonicTests: XCTestCase {
 
     /// A storage over a Keychain service of this test's own, whose held
     /// phrases and items for both wallet ids are removed afterwards.
-    private func makeStorage() -> WalletStorage {
-        let service = "org.dashfoundation.tests.held.\(UUID().uuidString)"
+    private func makeStorage(
+        service: String = "org.dashfoundation.tests.held.\(UUID().uuidString)"
+    ) -> WalletStorage {
         let storage = WalletStorage(keychainService: service)
         let ids = [walletId, otherWalletId]
         addTeardownBlock {
@@ -321,8 +323,14 @@ final class HostHeldMnemonicTests: XCTestCase {
     /// A manager with no native manager behind it, whose native wallet create
     /// returns `walletId` with a zero handle, and whose held phrases go to a
     /// Keychain service of this test's own.
+    ///
+    /// `beforeCreateReturns` runs on the create's queue before the native
+    /// create returns, so a test can hold an admitted create open.
+    /// `persistenceHandler` is for the tests that delete the wallet.
     private func makeManager(
         storage: WalletStorage,
+        persistenceHandler: PlatformWalletPersistenceHandler? = nil,
+        beforeCreateReturns: (@Sendable () -> Void)? = nil,
         check: @escaping SeedBindingCheckCall
     ) -> PlatformWalletManager {
         let step: PlatformWalletNativeTeardownCalls.Call = { _ in
@@ -337,21 +345,45 @@ final class HostHeldMnemonicTests: XCTestCase {
                 dashPaySyncStop: step,
                 dpnsSyncStop: step,
                 destroy: step
-            )
+            ),
+            persistenceHandler: persistenceHandler
         )
         let walletId = walletId
         manager.nativeCreateCalls = PlatformWalletNativeCreateCalls(
             createFromMnemonic: { _, _ in
+                beforeCreateReturns?()
                 // A zero handle, so `ManagedPlatformWallet.deinit` can never
                 // release a live entry of the process-global Rust registry.
-                (PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil),
-                 NULL_HANDLE,
-                 walletId)
+                return (PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil),
+                        NULL_HANDLE,
+                        walletId)
             }
         )
         manager.nativeSeedBindingCheckCall = check
         manager.heldMnemonicStorage = storage
+        manager.walletDeletionStorage = storage
         return manager
+    }
+
+    /// A check that must never run: the call is refused before it.
+    nonisolated private static func checkNotReached(
+        _: Handle, _: UnsafeMutablePointer<MnemonicResolverHandle>?
+    ) -> PlatformWalletFFIResult {
+        XCTFail("the seed-binding check ran for a refused unlock")
+        return result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+    }
+
+    /// Starts `manager.shutdown()` and returns once it has begun (public
+    /// access revoked), with the shutdown still waiting for admitted work.
+    private func beginShutdown(_ manager: PlatformWalletManager) async -> Task<Void, Never> {
+        let begun = expectation(description: "shutdown began")
+        let subscription = manager.$isConfigured.dropFirst().sink { configured in
+            if !configured { begun.fulfill() }
+        }
+        let shutdown = Task { _ = await manager.shutdown() }
+        await fulfillment(of: [begun], timeout: 5)
+        subscription.cancel()
+        return shutdown
     }
 
     nonisolated private static func result(_ code: PlatformWalletFFIResultCode) -> PlatformWalletFFIResult {
@@ -454,6 +486,253 @@ final class HostHeldMnemonicTests: XCTestCase {
 
         XCTAssertFalse(storage.holdsMnemonic(for: walletId))
         XCTAssertTrue(storage.holdsMnemonic(for: otherWalletId))
+    }
+
+    // MARK: - Held phrases and the manager's lifetime
+
+    func testShouldHoldTheMnemonicOfAHostHeldCreateUntilShutdown() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+
+        let wallet = try await manager.createWallet(mnemonic: mnemonic, network: .testnet, holdMnemonic: true)
+
+        XCTAssertEqual(wallet.walletId, walletId)
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+        XCTAssertNil(try storage.retrievePassphraseUTF8Bytes(for: walletId))
+        await manager.shutdown()
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+    }
+
+    func testShouldHoldNothingForACreateThatIsNotHostHeld() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+
+        _ = try await manager.createWallet(mnemonic: mnemonic, network: .testnet)
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        await manager.shutdown()
+    }
+
+    /// Rust checks a handed-over phrase against BIP44 account 0, so a wallet
+    /// without it could never be unlocked after a restart.
+    func testShouldRefuseAHostHeldCreateWithoutDefaultAccounts() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+
+        do {
+            _ = try await manager.createWallet(
+                mnemonic: mnemonic, network: .testnet, createDefaultAccounts: false, holdMnemonic: true)
+            XCTFail("a host-held create without default accounts was accepted")
+        } catch PlatformWalletError.invalidParameter {
+        }
+        // The synchronous overload, which a synchronous closure selects.
+        let phrase = mnemonic
+        let createSynchronously: () throws -> ManagedPlatformWallet = {
+            try manager.createWallet(
+                mnemonic: phrase, network: .testnet, createDefaultAccounts: false, holdMnemonic: true)
+        }
+        XCTAssertThrowsError(try createSynchronously()) { error in
+            guard case PlatformWalletError.invalidParameter = error else {
+                return XCTFail("expected invalidParameter, got \(error)")
+            }
+        }
+
+        XCTAssertNil(manager.wallet(for: walletId), "nothing was created")
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        await manager.shutdown()
+    }
+
+    /// A create admitted before `closeManager` that returns once the
+    /// shutdown has begun: the wallet is created and returned, and no phrase
+    /// is held, during or after the shutdown.
+    func testShouldHoldNothingForACreateThatReturnsOnceShutdownBegan() async throws {
+        let storage = makeStorage()
+        let entered = expectation(description: "native create entered")
+        let gate = DispatchSemaphore(value: 0)
+        let manager = makeManager(
+            storage: storage,
+            beforeCreateReturns: {
+                entered.fulfill()
+                _ = gate.wait(timeout: .now() + 5)
+            }
+        ) { _, _ in Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS) }
+        let mnemonic = mnemonic
+        let create = Task {
+            try await manager.createWallet(mnemonic: mnemonic, network: .testnet, holdMnemonic: true).walletId
+        }
+        await fulfillment(of: [entered], timeout: 5)
+        // A second admitted operation keeps the drain, and so the sweep, from
+        // ending when the create does: what the create held is seen as is.
+        let otherEntered = expectation(description: "second admitted operation entered")
+        let otherGate = DispatchSemaphore(value: 0)
+        let other = Task {
+            try await manager.withAdmittedNativeOperation("test hold open") { _ in
+                otherEntered.fulfill()
+                _ = otherGate.wait(timeout: .now() + 5)
+            }
+        }
+        await fulfillment(of: [otherEntered], timeout: 5)
+
+        let shutdown = await beginShutdown(manager)
+        gate.signal()
+        let created = try await create.value
+
+        XCTAssertEqual(created, walletId, "the admitted create still returns its wallet")
+        XCTAssertNotNil(manager.wallet(for: walletId), "published inside the admission")
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId), "held for a manager that is shutting down")
+        otherGate.signal()
+        try await other.value
+        await shutdown.value
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+    }
+
+    /// An operation admitted before shutdown reads the phrase only when Rust
+    /// asks its resolver; shutdown waits for it, so the phrase must still be
+    /// there, and gone once shutdown has finished.
+    func testShouldForgetHeldMnemonicsOnlyAfterAdmittedOperationsDrained() async throws {
+        let service = "org.dashfoundation.tests.held.\(UUID().uuidString)"
+        let storage = makeStorage(service: service)
+        let manager = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+        _ = try await manager.createWallet(mnemonic: mnemonic, network: .testnet, holdMnemonic: true)
+        let entered = expectation(description: "admitted operation entered")
+        let gate = DispatchSemaphore(value: 0)
+        let walletId = walletId
+        let operation = Task {
+            try await manager.withAdmittedNativeOperation("test resolver read") { _ -> String? in
+                entered.fulfill()
+                _ = gate.wait(timeout: .now() + 5)
+                // What a resolver reads when Rust calls it, after shutdown began.
+                return try? WalletStorage(keychainService: service).retrieveMnemonic(for: walletId)
+            }
+        }
+        await fulfillment(of: [entered], timeout: 5)
+
+        let shutdown = await beginShutdown(manager)
+        XCTAssertTrue(storage.holdsMnemonic(for: walletId), "forgotten before the drain")
+        gate.signal()
+        let readDuringShutdown = try await operation.value
+        await shutdown.value
+
+        XCTAssertEqual(readDuringShutdown, mnemonic)
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+    }
+
+    func testShouldRefuseAnUnlockOnceShutdownBegan() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(storage: storage, check: Self.checkNotReached)
+        let wallet = try await manager.createWallet(mnemonic: mnemonic, network: .testnet)
+        // Keeps the shutdown in its drain, where it has begun and not swept.
+        let entered = expectation(description: "admitted operation entered")
+        let gate = DispatchSemaphore(value: 0)
+        let operation = Task {
+            try await manager.withAdmittedNativeOperation("test hold open") { _ in
+                entered.fulfill()
+                _ = gate.wait(timeout: .now() + 5)
+            }
+        }
+        await fulfillment(of: [entered], timeout: 5)
+        let shutdown = await beginShutdown(manager)
+
+        XCTAssertThrowsError(try manager.unlockWallet(wallet, mnemonic: mnemonic)) { error in
+            guard case PlatformWalletError.invalidHandle = error else {
+                return XCTFail("expected the shutdown refusal, got \(error)")
+            }
+        }
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+
+        gate.signal()
+        try await operation.value
+        await shutdown.value
+        XCTAssertThrowsError(try manager.unlockWallet(wallet, mnemonic: mnemonic)) { error in
+            guard case PlatformWalletError.invalidHandle = error else {
+                return XCTFail("expected the shutdown refusal, got \(error)")
+            }
+        }
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+    }
+
+    func testShouldRefuseAnUnlockOfAWalletThisManagerHasNotLoaded() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(storage: storage, check: Self.checkNotReached)
+        let wallet = try await manager.createWallet(mnemonic: mnemonic, network: .testnet)
+        // What `deleteWallet` leaves: the host's wallet object, unloaded.
+        manager.removeAllWalletsForTesting()
+        // And a wallet object no manager loaded.
+        let stranger = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: otherWalletId)
+
+        for unloaded in [wallet, stranger] {
+            XCTAssertThrowsError(try manager.unlockWallet(unloaded, mnemonic: mnemonic)) { error in
+                guard case PlatformWalletError.invalidParameter = error else {
+                    return XCTFail("expected invalidParameter, got \(error)")
+                }
+            }
+        }
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        XCTAssertFalse(storage.holdsMnemonic(for: otherWalletId))
+        await manager.shutdown()
+    }
+
+    /// A removal Rust refuses leaves the wallet loaded: its phrase stays, and
+    /// shutdown's sweep, which goes over the loaded wallets, still finds it.
+    func testShouldLeaveAFailedRemovalsHeldMnemonicToTheShutdownSweep() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(
+            storage: storage,
+            persistenceHandler: PlatformWalletPersistenceHandler(
+                modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
+        ) { _, _ in Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS) }
+        manager.walletDeletionKeychain = KeychainManager(
+            serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        _ = try await manager.createWallet(mnemonic: mnemonic, network: .testnet, holdMnemonic: true)
+        manager.nativeRemoveWalletCall = { _, _ in
+            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WALLET_OPERATION, message: nil)
+        }
+
+        XCTAssertThrowsError(try manager.deleteWallet(walletId: walletId))
+
+        XCTAssertNotNil(manager.wallet(for: walletId))
+        XCTAssertTrue(storage.holdsMnemonic(for: walletId))
+        await manager.shutdown()
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+    }
+
+    /// Once Rust has unregistered the wallet its held phrase is gone before
+    /// any later step of the deletion can throw, so a deletion that fails
+    /// after the removal leaves none for a sweep that no longer sees the
+    /// wallet. The later steps may fail here where there is no Keychain;
+    /// the outcome checked is the same either way.
+    func testShouldForgetTheHeldMnemonicOnceTheRemovalReturned() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(
+            storage: storage,
+            persistenceHandler: PlatformWalletPersistenceHandler(
+                modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
+        ) { _, _ in Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS) }
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        manager.walletDeletionKeychain = keychain
+        _ = try await manager.createWallet(mnemonic: mnemonic, network: .testnet, holdMnemonic: true)
+        var heldDuringRemoval: Bool?
+        let walletId = walletId
+        manager.nativeRemoveWalletCall = { _, _ in
+            heldDuringRemoval = storage.holdsMnemonic(for: walletId)
+            return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+
+        try? manager.deleteWallet(walletId: walletId)
+
+        XCTAssertEqual(heldDuringRemoval, true, "forgotten before Rust removed the wallet")
+        XCTAssertNil(manager.wallet(for: walletId))
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        await manager.shutdown()
     }
 
     // MARK: - Derivation helpers

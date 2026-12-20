@@ -2,7 +2,7 @@ import Foundation
 
 /// Where `createWallet` keeps a new wallet's mnemonic (`MnemonicStorage` in
 /// `src/types.ts`): a Keychain item (`WalletStorage.storeMnemonic(_:for:)`)
-/// or this process's memory (`WalletStorage.holdMnemonic(_:for:)`).
+/// or this process's memory (`PlatformWalletManager.createWallet(holdMnemonic:)`).
 enum DashSdkMnemonicStorage: Equatable {
     case stored
     case hostHeld

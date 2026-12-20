@@ -221,9 +221,10 @@ await unlockWallet(manager, storedWalletId, mnemonic);
 await lockWallet(manager, storedWalletId);
 ```
 
-- `unlockWallet` holds the phrase only after Rust has confirmed it is this wallet's. Another
-  wallet's mnemonic rejects with `wallet` code 2, text that is no mnemonic with `wallet`
-  code 6, and then nothing is held.
+- `unlockWallet` holds the phrase only after Rust has confirmed it reproduces this wallet's
+  keys. Another wallet's mnemonic rejects with `wallet` code 2, text that is no mnemonic with
+  `wallet` code 6. The refused phrase is not held; a mnemonic already held for the wallet
+  stays, and `lockWallet` drops it.
 - Until `unlockWallet`, calls that derive or sign from the mnemonic reject as for a wallet
   that has none (`wallet` code 6 on Android). `loadWallets`, the syncs and the name and
   profile reads need no mnemonic and keep working.

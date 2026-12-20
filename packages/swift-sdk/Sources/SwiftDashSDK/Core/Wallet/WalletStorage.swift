@@ -36,9 +36,10 @@ import Security
 ///   (hardware-protected rather than a legacy PIN construct).
 /// * Host-held mnemonics: for a host wallet that keeps the mnemonic in its
 ///   own encrypted store, the phrase is held in this process's memory
-///   instead of a Keychain item (`holdMnemonic(_:for:)`). Every mnemonic
-///   read finds a held phrase first, without touching the Keychain. See
-///   "Host-held mnemonics" below.
+///   instead of a Keychain item. Only `PlatformWalletManager` holds one
+///   (`createWallet(holdMnemonic: true)`, `unlockWallet(_:mnemonic:)`).
+///   Every mnemonic read finds a held phrase first, without touching the
+///   Keychain. See "Host-held mnemonics" below.
 ///
 /// What the mnemonic's protection actually is: the items are
 /// `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with no
@@ -604,11 +605,27 @@ public class WalletStorage {
     // (`PlatformWalletManager.unlockWallet(_:mnemonic:)`). Nothing in this
     // section reads or writes the Keychain.
     //
+    // Holding is the manager's alone: the hold methods are internal. Every
+    // resolver reads a held phrase before the Keychain, so a phrase held here
+    // is the one every signing call for the wallet derives from. The manager
+    // holds only a phrase Rust has shown is the wallet's: the one its id was
+    // derived from (`createWallet(holdMnemonic: true)`) or one that passed
+    // the seed-binding check (`unlockWallet`). A public hold would let any
+    // caller put an unchecked phrase there. Forgetting and asking whether a
+    // phrase is held stay public, since neither can introduce a phrase.
+    //
     // `WalletStorage` instances are made ad hoc all over the SDK (every
     // `MnemonicResolver()` makes one), so the held phrases live in one
     // process-wide store, keyed by the instance's Keychain service and the
     // wallet id: every instance of a service sees the same held phrases, and
     // a test storage with a service of its own sees only its own.
+    //
+    // So a held phrase belongs to the process and the wallet id, not to one
+    // manager: every manager that loads the wallet reads it, and the first
+    // of them to shut down, lock or delete the wallet forgets it for all;
+    // the others then need `unlockWallet` again. A wallet id is tied to its
+    // network and a host runs one manager per network, so in practice one
+    // manager holds a given wallet's phrase.
 
     /// The key of `walletId`'s held phrase for this instance's service.
     private func heldKey(for walletId: Data) -> String {
@@ -621,19 +638,29 @@ public class WalletStorage {
     /// No Keychain item is written; a stored mnemonic is untouched, and the
     /// held one is read before it until `forgetHeldMnemonic(for:)`.
     ///
-    /// Nothing here checks that the phrase is the wallet's: hold a phrase
-    /// only when Rust has shown it is, as `PlatformWalletManager.createWallet`
-    /// (the id was derived from it) and `unlockWallet(_:mnemonic:)` (the
-    /// seed-binding check) do.
-    public func holdMnemonic(_ mnemonic: String, for walletId: Data) {
+    /// Internal: nothing here checks that the phrase is the wallet's, so only
+    /// a path where Rust has shown it is may call it, as
+    /// `PlatformWalletManager.createWallet` (`holdMnemonic: true`; the id was
+    /// derived from it) and `holdMnemonicOnceVerified` (the seed-binding
+    /// check, for `unlockWallet(_:mnemonic:)`) do. The manager also refuses
+    /// both once its shutdown has begun and forgets what it held on
+    /// `lockWallet`, `deleteWallet` and `shutdown()`.
+    ///
+    /// After an app start a held phrase is handed over again with
+    /// `PlatformWalletManager.unlockWallet(_:mnemonic:)`, whose check compares
+    /// it with the wallet's BIP44 account 0: a wallet created without default
+    /// accounts can never be unlocked that way, so a host-held wallet needs
+    /// its BIP44 account 0.
+    func holdMnemonic(_ mnemonic: String, for walletId: Data) {
         Self.held.hold(heldKey(for: walletId), mnemonic: Array(mnemonic.utf8), passphrase: nil)
     }
 
     /// `holdMnemonic(_:for:)` for a wallet created with a BIP-39 passphrase:
     /// the two are held as one entry, so the passphrase read for the wallet
     /// is always the one held with this phrase. An empty passphrase is no
-    /// passphrase, as in `storeMnemonic(_:passphrase:for:)`.
-    public func holdMnemonic(_ mnemonic: String, passphrase: String, for walletId: Data) {
+    /// passphrase, as in `storeMnemonic(_:passphrase:for:)`. Internal for the
+    /// same reason.
+    func holdMnemonic(_ mnemonic: String, passphrase: String, for walletId: Data) {
         Self.held.hold(
             heldKey(for: walletId),
             mnemonic: Array(mnemonic.utf8),
@@ -644,6 +671,10 @@ public class WalletStorage {
     /// Wipe and drop the mnemonic (and passphrase) held for `walletId`. A
     /// stored mnemonic is untouched. A read that already copied the phrase
     /// finishes with its copy. Returns whether one was held.
+    ///
+    /// Held phrases are per process and wallet id, so this forgets the
+    /// phrase for every manager that has loaded the wallet; each of them then
+    /// needs `PlatformWalletManager.unlockWallet(_:mnemonic:)` again.
     @discardableResult
     public func forgetHeldMnemonic(for walletId: Data) -> Bool {
         Self.held.forget(heldKey(for: walletId))
@@ -661,8 +692,9 @@ public class WalletStorage {
     /// alone: held under a Keychain service no other instance has, and never
     /// reading the Keychain. It runs Rust's check that the phrase reproduces
     /// the wallet's key material through a resolver over that storage. When
-    /// it throws, nothing is held here, a phrase already held for the wallet
-    /// stays, and the error propagates.
+    /// it throws, the refused phrase is not held; a phrase already held for
+    /// the wallet stays (`forgetHeldMnemonic(for:)` drops it), and the error
+    /// propagates.
     ///
     /// The order is the contract: no other call can read a phrase that has
     /// not passed the check, so a host that hands over another wallet's

@@ -137,11 +137,13 @@ export function loadWallets(managerId: ManagerId): Promise<WalletId[]> {
  * Creates a wallet from a mnemonic and returns its id. By default the SDK
  * keeps an encrypted copy of the mnemonic, which every later signing call
  * reads. With `mnemonicStorage: 'hostHeld'` it writes none: the native module
- * holds the phrase in memory until {@link lockWallet}, {@link deleteWallet} or
- * the end of the process, and after an app start the host hands it over again
- * with {@link unlockWallet} (see {@link MnemonicStorage}). Nothing below about
- * storing applies to a host-held mnemonic: there is no storage error, and when
- * the call rejects the held phrase is forgotten with the wallet.
+ * holds the phrase in memory until {@link lockWallet}, {@link deleteWallet},
+ * {@link closeManager} or the end of the process, and after an app start the
+ * host hands it over again with {@link unlockWallet} (see
+ * {@link MnemonicStorage}). Nothing below about storing applies to a host-held
+ * mnemonic: there is no storage error, and when the call rejects no phrase
+ * stays held. When the manager is closed while the create runs, the call can
+ * still resolve with the new wallet's id; nothing is held then either.
  *
  * When the mnemonic cannot be stored, the call rejects with the storage error
  * and the wallet is removed again. That removal can itself be refused (on iOS
@@ -151,10 +153,11 @@ export function loadWallets(managerId: ManagerId): Promise<WalletId[]> {
  * and {@link deleteWallet} removes it. After any rejection, call
  * `loadWallets` before creating the wallet again.
  *
- * iOS: `createWallet(mnemonic:network:name:birthHeight:)`, then
+ * iOS: `createWallet(mnemonic:network:name:birthHeight:holdMnemonic:)`, which
+ * holds a host-held mnemonic itself; for a stored one, then
  * `WalletStorage.storeMnemonic(_:for:)` under the returned id, which the Swift
- * SDK leaves to its host (`holdMnemonic(_:for:)` for a host-held one); when
- * storing throws, `deleteWallet` for that id, then the rejection. Android:
+ * SDK leaves to its host, and when storing throws, `deleteWallet` for that id,
+ * then the rejection. Android:
  * `createWallet(mnemonic, name, birthHeight, mnemonicStorage)`, which stores
  * or holds the mnemonic itself and rolls back; a mnemonic it had already
  * stored can stay in its store after the wallet is removed.
@@ -185,11 +188,12 @@ export function deleteWallet(managerId: ManagerId, walletId: WalletId): Promise<
  * an app start. Call it after {@link loadWallets}; until then calls that derive
  * or sign from the mnemonic reject as for a wallet that has none.
  *
- * The phrase is held only after Rust has confirmed it is this wallet's. The
- * mnemonic of another wallet or of another network, or text that is no
- * mnemonic, rejects with a `wallet` error, and then nothing is held: a
- * mnemonic already held for the wallet stays. Calling it again with the right
- * mnemonic succeeds.
+ * The phrase is held only after Rust has confirmed it reproduces this wallet's
+ * keys. Another wallet's mnemonic, or text that is no mnemonic, rejects with a
+ * `wallet` error, and the refused phrase is not held; a mnemonic already held
+ * for the wallet stays ({@link lockWallet} drops it). Calling it again with
+ * the right mnemonic succeeds. A call that overlaps {@link closeManager} or
+ * {@link deleteWallet} of the wallet holds nothing once they have run.
  *
  * A wallet created as `stored` can be unlocked too: calls then read the held
  * phrase, from memory, until {@link lockWallet}; its stored copy is untouched.

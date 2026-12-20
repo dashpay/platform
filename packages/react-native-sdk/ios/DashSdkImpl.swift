@@ -135,52 +135,50 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
+            // A host-held phrase is held by the SDK's create itself, inside
+            // the operation the manager's shutdown waits for: a create that
+            // overlaps `closeManager` either sees the shutdown and holds
+            // nothing, or holds for a loaded wallet whose phrase the
+            // shutdown then forgets. Either way the wallet id is returned.
             let wallet = try await entry.manager.createWallet(
-                mnemonic: input.mnemonic, network: entry.network, name: input.name, birthHeight: input.birthHeight)
-            do {
-                try Self.keepWalletMnemonic(input.mnemonic, input.mnemonicStorage, for: wallet.walletId)
-            } catch {
-                // A wallet that cannot sign is not left behind. The removal
-                // is the SDK's synchronous `deleteWallet`, which refuses to
-                // run beside another native operation in flight; when it
-                // fails, the caller is told the wallet may remain. Only the
-                // Keychain write can fail; a held phrase for this id is still
-                // forgotten first, so even a refused removal leaves none in
-                // memory.
-                WalletStorage().forgetHeldMnemonic(for: wallet.walletId)
+                mnemonic: input.mnemonic, network: entry.network, name: input.name,
+                birthHeight: input.birthHeight, holdMnemonic: input.mnemonicStorage == .hostHeld)
+            if input.mnemonicStorage == .stored {
                 do {
-                    try entry.manager.deleteWallet(walletId: wallet.walletId)
-                } catch let removalError {
-                    throw DashSdkWalletRemovalFailed(storageError: error, removalError: removalError)
+                    try Self.storeWalletMnemonic(input.mnemonic, for: wallet.walletId)
+                } catch {
+                    // A wallet that cannot sign is not left behind. The
+                    // removal is the SDK's synchronous `deleteWallet`, which
+                    // refuses to run beside another native operation in
+                    // flight; when it fails, the caller is told the wallet
+                    // may remain.
+                    do {
+                        try entry.manager.deleteWallet(walletId: wallet.walletId)
+                    } catch let removalError {
+                        throw DashSdkWalletRemovalFailed(storageError: error, removalError: removalError)
+                    }
+                    throw error
                 }
-                throw error
             }
             return DashSdkMarshal.hex(wallet.walletId)
         }
     }
 
-    /// Keeps the mnemonic of a wallet `createWallet` just created under its
-    /// wallet id. The Swift SDK's `createWallet` does not keep it, and every
-    /// later call that derives from the seed (signing, the first shielded
-    /// bind, contact request crypto) reads it back through `MnemonicResolver`.
+    /// Stores the mnemonic of a wallet `createWallet` just created with
+    /// `mnemonicStorage: 'stored'` (`MnemonicStorage` in `src/types.ts`) in
+    /// the Keychain under its wallet id, which every later app start reads.
+    /// The Swift SDK's `createWallet` does not store it, and every later call
+    /// that derives from the seed (signing, the first shielded bind, contact
+    /// request crypto) reads it back through `MnemonicResolver`. The SDK's
+    /// `deleteWallet` removes it with the wallet.
     ///
-    /// The host picks where (`MnemonicStorage` in `src/types.ts`): `stored`
-    /// writes a Keychain item, which every later app start reads; `hostHeld`
-    /// writes nothing and holds the phrase in this process's memory, for a
-    /// host wallet that keeps the mnemonic in its own encrypted store and
-    /// hands it over again after each start (`unlockWallet`). Holding needs
-    /// no check: Rust derived the wallet id from this phrase. The SDK's
-    /// `deleteWallet` removes either copy with the wallet. This is the one
-    /// place the module keeps a mnemonic.
-    private static func keepWalletMnemonic(
-        _ mnemonic: String, _ storage: DashSdkMnemonicStorage, for walletId: Data
-    ) throws {
-        switch storage {
-        case .stored:
-            try WalletStorage().storeMnemonic(mnemonic, for: walletId)
-        case .hostHeld:
-            WalletStorage().holdMnemonic(mnemonic, for: walletId)
-        }
+    /// `hostHeld` is not kept here: the SDK's `createWallet(holdMnemonic:)`
+    /// holds it in this process's memory, for a host wallet that keeps the
+    /// mnemonic in its own encrypted store and hands it over again after
+    /// each start (`unlockWallet`). This is the one place the module stores a
+    /// mnemonic.
+    private static func storeWalletMnemonic(_ mnemonic: String, for walletId: Data) throws {
+        try WalletStorage().storeMnemonic(mnemonic, for: walletId)
     }
 
     @objc(unlockWallet:walletId:mnemonic:resolve:reject:)

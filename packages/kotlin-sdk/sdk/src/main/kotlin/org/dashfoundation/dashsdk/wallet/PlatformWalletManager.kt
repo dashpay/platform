@@ -1240,8 +1240,14 @@ class PlatformWalletManager(
      *   memory for this process ([WalletStorage.holdsMnemonic]), so the
      *   Keystore is not asked and a locked device cannot refuse the create.
      *   After a process restart the wallet loads without a mnemonic until
-     *   [unlockWalletWithMnemonic] hands it over again. When the create fails
-     *   and the wallet is removed again, the held phrase is forgotten.
+     *   [unlockWalletWithMnemonic] hands it over again. When the create
+     *   fails, the held phrase is forgotten, also in the case where the
+     *   wallet's rows survive ([WalletCreateRollbackException]). It needs
+     *   [createDefaultAccounts]: the check `unlockWalletWithMnemonic` runs
+     *   compares the phrase with the wallet's BIP44 account 0, so a wallet
+     *   without one could never be unlocked again.
+     * @throws IllegalArgumentException for [MnemonicStorage.HOST_HELD] without
+     *   [createDefaultAccounts]; nothing is created.
      *
      * Holds [walletLifecycleLock] for the whole call, rollback included, so a
      * [removeWallet] on any manager of the process waits for it and then
@@ -1255,6 +1261,9 @@ class PlatformWalletManager(
         mnemonicStorage: MnemonicStorage = MnemonicStorage.STORED,
     ): ManagedPlatformWallet = walletLifecycleLock.withLock { withContext(Dispatchers.IO) {
         val hostHeld = mnemonicStorage == MnemonicStorage.HOST_HELD
+        require(!hostHeld || createDefaultAccounts) {
+            "a host-held mnemonic needs createDefaultAccounts: it is checked against BIP44 account 0 on unlock"
+        }
         // Keeps the phrase where [mnemonicStorage] says: in the Keystore-wrapped
         // store, or in memory for a host that stores it itself.
         suspend fun keepMnemonic(walletId: ByteArray) {
@@ -1387,8 +1396,13 @@ class PlatformWalletManager(
                     // wallet fails until process restart or a re-import.
                     runCatching { walletStorage.clearTombstone(walletId) }
                     if (hostHeld) {
-                        "the host holds the mnemonic, so the wallet stays usable — " +
-                            "retry cleanup via removeWallet"
+                        // The rows survive, but the wallet is not loaded in
+                        // this manager any more, so no phrase stays in memory
+                        // for it: the host has the durable copy.
+                        walletStorage.forgetHeldMnemonic(walletId)
+                        "the host holds the mnemonic: load the wallet again and hand it " +
+                            "over with unlockWalletWithMnemonic, or remove the wallet " +
+                            "via removeWallet"
                     } else {
                         "the mnemonic is stored, so the wallet stays recoverable — " +
                             "retry cleanup via removeWallet"
@@ -1431,6 +1445,10 @@ class PlatformWalletManager(
             throw t
         }
         _wallets.update { it + (walletId.toHex() to managed) }
+        // A close that swept this manager's held mnemonics before the wallet
+        // was published above did not see this one. Checked after publishing:
+        // a close that begins later finds the wallet and forgets its phrase.
+        if (hostHeld && isClosed) walletStorage.forgetHeldMnemonic(walletId)
         managed
     } }
 
@@ -4319,9 +4337,16 @@ class PlatformWalletManager(
      * contact-crypto drain runs in the background).
      *
      * The phrase is held only once Rust has confirmed it reproduces this
-     * wallet's key material ([holdMnemonicOnceVerified]). A phrase of another
-     * wallet, another network or not a mnemonic at all throws, and then
-     * nothing is held: a mnemonic already held for the wallet stays.
+     * wallet's key material ([holdMnemonicOnceVerified]). Another wallet's
+     * phrase, or text that is not a mnemonic, throws, and the refused phrase
+     * is not held; a mnemonic already held for the wallet stays ([lockWallet]
+     * drops it).
+     *
+     * The check and the hold are one operation of this manager and of the
+     * wallet's life: they run under [walletLifecycleLock] and are counted
+     * against teardown. So a phrase is never held for a wallet [removeWallet]
+     * has removed, and a close that began first refuses the call, while one
+     * that begins later waits for it and then forgets the phrase.
      *
      * Calling it for a wallet with a stored mnemonic is allowed: the held
      * phrase is then the one read, from memory, until [lockWallet].
@@ -4329,26 +4354,41 @@ class PlatformWalletManager(
      * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:)`.
      *
      * @throws DashSdkError when the phrase is refused or the check cannot run.
+     * @throws IllegalArgumentException when [managed] is not a wallet this
+     *   manager has loaded (it was removed, or belongs to another manager).
+     * @throws IllegalStateException once this manager is closing, or when a
+     *   [lockWallet], [removeWallet] or close that ran during the call dropped
+     *   the phrase again before the unlock finished.
      */
     suspend fun unlockWalletWithMnemonic(managed: ManagedPlatformWallet, mnemonic: String) {
-        withContext(Dispatchers.IO) {
-            holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic) { candidate ->
-                val resolver = MnemonicNative.createResolver(candidate)
-                try {
-                    // Gated for the reason the verify in
-                    // [unlockWalletFromKeystore] is: the wallet handle belongs
-                    // to the caller's scope.
-                    teardownGate.op {
+        walletLifecycleLock.withLock {
+            // One gated operation around the check AND the hold: the wallet
+            // handle belongs to the caller's scope (as for the verify in
+            // [unlockWalletFromKeystore]), and a hold made after the gate was
+            // released could land after close had already swept the held
+            // mnemonics.
+            teardownGate.op {
+                require(_wallets.value[managed.walletIdHex] === managed) {
+                    "the wallet is not loaded in this manager"
+                }
+                holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic) { candidate ->
+                    val resolver = MnemonicNative.createResolver(candidate)
+                    try {
                         mapNativeErrors {
                             DashpayNative.verifySeedBindsToWallet(managed.handle, resolver)
                         }
+                    } finally {
+                        MnemonicNative.destroyResolver(resolver)
                     }
-                } finally {
-                    MnemonicNative.destroyResolver(resolver)
                 }
             }
         }
-        unlockWalletFromKeystore(managed)
+        // `false` means the wallet has no mnemonic any more: the phrase held
+        // above was dropped by a `lockWallet`, a removal or a close that ran
+        // since. Reporting an unlock then would promise calls that now fail.
+        check(unlockWalletFromKeystore(managed)) {
+            "the mnemonic handed over for the wallet was dropped before the unlock finished"
+        }
     }
 
     /**

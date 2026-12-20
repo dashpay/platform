@@ -314,11 +314,11 @@ const [walletId] = await loadWallets(manager);
 await unlockWallet(manager, walletId, mnemonic); // the host reads it from its own store
 ```
 
-- `unlockWallet` holds the phrase only after Rust has confirmed it is this
-  wallet's. The mnemonic of another wallet or of another network rejects with
-  a `wallet` error, code 2; text that is no mnemonic with a `wallet` error,
-  code 6. Then nothing is held, and a mnemonic already held for the wallet
-  stays.
+- `unlockWallet` holds the phrase only after Rust has confirmed it reproduces
+  this wallet's keys. Another wallet's mnemonic rejects with a `wallet` error,
+  code 2; text that is no mnemonic with a `wallet` error, code 6. The refused
+  phrase is not held; a mnemonic already held for the wallet stays, and
+  `lockWallet` drops it.
 - Before `unlockWallet`, a call that needs the mnemonic rejects as for a
   wallet that has none: on Android a `wallet` error, code 6, "no mnemonic
   stored for the supplied wallet_id". Calls that need no mnemonic keep
