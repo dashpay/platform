@@ -66,6 +66,16 @@ enum DashSdkArguments {
         return try number(of: given, name)
     }
 
+    /// An optional boolean. React Native passes JavaScript's booleans as
+    /// `NSNumber`s of the boolean type; any other number is refused.
+    static func optionalBoolean(_ value: Any?, _ name: String) throws -> Bool? {
+        guard let given = given(value) else { return nil }
+        guard let number = given as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+            throw DashSdkBridgeError("\(name) must be a boolean")
+        }
+        return number.boolValue
+    }
+
     /// An array whose elements are all numbers the Swift SDK takes as
     /// `UInt32`.
     static func numbers(_ value: Any?, _ name: String) throws -> [UInt32] {
@@ -215,6 +225,10 @@ struct DashSdkObject {
 
     func optionalNumber(_ key: String) throws -> UInt32? {
         try DashSdkArguments.optionalNumber(field(key), path(key))
+    }
+
+    func optionalBoolean(_ key: String) throws -> Bool? {
+        try DashSdkArguments.optionalBoolean(field(key), path(key))
     }
 
     func object(_ key: String) throws -> DashSdkObject {

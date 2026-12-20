@@ -39,11 +39,17 @@ import { useSession } from '../../session';
 const NETWORKS = ['testnet', 'mainnet'] as const;
 const KEY_POLICIES = ['omitted', 'deviceBound', 'authGated'] as const;
 const CONTEXT_PROVIDERS = ['omitted', 'adaptive', 'trusted'] as const;
+const STORES_POST_QUANTUM = ['omitted', 'true', 'false'] as const;
 const MNEMONIC_STORAGES = ['omitted', 'stored', 'hostHeld'] as const;
 
 /** `'omitted'` leaves the option out of the call, so the SDK's default applies. */
 function chosen<T extends string>(choice: T | 'omitted'): T | undefined {
   return choice === 'omitted' ? undefined : (choice as T);
+}
+
+/** `'omitted'` leaves the flag out of the call; `'true'` and `'false'` pass the boolean. */
+function chosenFlag(choice: (typeof STORES_POST_QUANTUM)[number]): boolean | undefined {
+  return choice === 'omitted' ? undefined : choice === 'true';
 }
 
 /** The suggested shielded store: one file per network in the app's files folder. */
@@ -76,6 +82,8 @@ export function WalletScreen() {
   const [contextProvider, setContextProvider] =
     useState<(typeof CONTEXT_PROVIDERS)[number]>('omitted');
   const [iosStorePath, setIosStorePath] = useState('');
+  const [storesPostQuantum, setStoresPostQuantum] =
+    useState<(typeof STORES_POST_QUANTUM)[number]>('omitted');
 
   // Follows the network the session's manager was opened for (the session
   // keeps it across visits), else the network chosen for openManager, until
@@ -122,6 +130,7 @@ export function WalletScreen() {
                 chosen<AndroidKeySecurityPolicy>(keyPolicy),
               contextProvider: chosen<ContextProvider>(contextProvider),
               iosStorePath: optionalText(iosStorePath),
+              iosStoresPostQuantumAddresses: chosenFlag(storesPostQuantum),
             }),
           ).then(id => {
             recordManagerNetwork(id, requested);
@@ -157,6 +166,13 @@ export function WalletScreen() {
           value={iosStorePath}
           onChangeText={setIosStorePath}
           placeholder="(left out: the Swift SDK's default store)"
+        />
+        <ChoiceField
+          testID="openManager-iosStoresPostQuantumAddresses"
+          label="iosStoresPostQuantumAddresses (iOS only; omitted: no post-quantum addresses are stored)"
+          options={STORES_POST_QUANTUM}
+          value={storesPostQuantum}
+          onChange={setStoresPostQuantum}
         />
       </Action>
 

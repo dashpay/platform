@@ -139,6 +139,7 @@ test('openManager passes every chosen option unchanged', async () => {
   await press('openManager-androidKeySecurityPolicy-deviceBound');
   await press('openManager-contextProvider-trusted');
   await type('openManager-iosStorePath-input', '/tmp/store');
+  await press('openManager-iosStoresPostQuantumAddresses-true');
   await press('openManager-button');
 
   expect(nativeCalls()).toStrictEqual({
@@ -149,8 +150,26 @@ test('openManager passes every chosen option unchanged', async () => {
           androidKeySecurityPolicy: 'deviceBound',
           contextProvider: 'trusted',
           iosStorePath: '/tmp/store',
+          iosStoresPostQuantumAddresses: true,
         },
       ],
+    ],
+  });
+});
+
+test('openManager passes iosStoresPostQuantumAddresses false, and leaves it out when omitted', async () => {
+  nativeModule.openManager.mockResolvedValue('manager-3');
+  await open('wallet');
+
+  await press('openManager-iosStoresPostQuantumAddresses-false');
+  await press('openManager-button');
+  await press('openManager-iosStoresPostQuantumAddresses-omitted');
+  await press('openManager-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    openManager: [
+      [{ network: 'testnet', iosStoresPostQuantumAddresses: false }],
+      [{ network: 'testnet' }],
     ],
   });
 });
@@ -184,6 +203,7 @@ test('a DashSdkError rejection shows every field the package set', async () => {
         consensusCode: null,
         consensusKind: null,
         delivery: null,
+        heldAssetLock: null,
         retryable: false,
         message: 'unknown manager id',
       },
@@ -209,6 +229,37 @@ test('a DashSdkError rejection shows every field the package set', async () => {
       retryable: false,
       message: 'unknown manager id',
     },
+  });
+});
+
+test('a rejection that names a held asset lock shows it, and one that names none leaves it out', async () => {
+  const heldAssetLock = {
+    txid: 'ab'.repeat(32),
+    vout: 1,
+    outPointHex: `${'ab'.repeat(32)}:1`,
+  };
+  nativeModule.closeManager.mockRejectedValue(
+    Object.assign(new Error('lock held'), {
+      code: NATIVE_ERROR_CODE,
+      userInfo: {
+        domain: 'wallet',
+        code: 7,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'lockHeld',
+        heldAssetLock,
+        retryable: false,
+        message: 'lock held',
+      },
+    }),
+  );
+
+  await open('wallet');
+  await press('closeManager-button');
+
+  expect(output('closeManager')).toMatchObject({
+    ok: false,
+    error: { delivery: 'lockHeld', heldAssetLock },
   });
 });
 
