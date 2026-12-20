@@ -1,0 +1,89 @@
+/**
+ * DashPay > Contact request (pushed from Contacts and requests): accept an
+ * incoming request privately, ignore its sender, and the guards the
+ * reference apps read before offering a send or an accept to the pair (held
+ * for a private request, or a public one awaiting its outcome).
+ *
+ * The accept the reference apps use, replying the way the request came, is
+ * `acceptContactRequest` on DashPay > Contacts.
+ */
+import React, { useState } from 'react';
+import {
+  acceptPrivateContactRequest,
+  ignoreContactSender,
+  privatePairHeld,
+  publicContactRequestUnconfirmed,
+} from '@dashevo/react-native-sdk';
+import { Action } from '../../components/Action';
+import { Section, TextField } from '../../components/fields';
+import { requiredNumberArg } from '../../inputs';
+import type { ScreenProps } from '../../navigation/types';
+import { useSession } from '../../session';
+
+export function ContactRequestScreen({ params }: ScreenProps) {
+  const { managerId, walletId, identityId } = useSession();
+  const [contactId, setContactId] = useState(params.contactId ?? '');
+  const [account, setAccount] = useState('0');
+
+  return (
+    <>
+      <Section
+        title={`Request (${params.direction ?? 'any direction'})`}
+        note="The other identity of the request. The session's identityId is ours."
+      >
+        <TextField
+          testID="request-contactId-input"
+          label="contactId"
+          value={contactId}
+          onChangeText={setContactId}
+        />
+      </Section>
+
+      <Action
+        call="acceptPrivateContactRequest"
+        note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Replies privately, paid from the shielded account."
+        run={() =>
+          acceptPrivateContactRequest(
+            managerId,
+            walletId,
+            identityId,
+            contactId,
+            requiredNumberArg(account),
+          )
+        }
+      >
+        <TextField
+          testID="acceptPrivateContactRequest-account-input"
+          label="account (shielded)"
+          value={account}
+          onChangeText={setAccount}
+        />
+      </Action>
+
+      <Action
+        call="ignoreContactSender"
+        note="Uses managerId, walletId and identityId (ourIdentityId); contactId is the sender. Local only; undo on DashPay > Ignored senders."
+        run={() => ignoreContactSender(managerId, walletId, identityId, contactId)}
+      />
+
+      <Section
+        title="Guards"
+        note="While either is true, the wallet refuses another request or acceptance to the pair: show it as pending and offer neither."
+      />
+
+      <Action
+        call="privatePairHeld"
+        note="Uses managerId, walletId and identityId (senderIdentityId); contactId is the recipient."
+        run={() => privatePairHeld(managerId, walletId, identityId, contactId)}
+      />
+
+      <Action
+        call="publicContactRequestUnconfirmed"
+        note="Uses managerId, walletId and identityId (senderIdentityId); contactId is the recipient. The DashPay sync settles it."
+        run={() =>
+          publicContactRequestUnconfirmed(managerId, walletId, identityId, contactId)
+        }
+      />
+    </>
+  );
+}
