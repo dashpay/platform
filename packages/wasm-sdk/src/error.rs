@@ -155,6 +155,10 @@ impl WasmSdkError {
         Self::new(WasmSdkErrorKind::Generic, message, None, false)
     }
 
+    pub(crate) fn fallback_persistence(message: String) -> Self {
+        Self::new(WasmSdkErrorKind::Generic, message, None, true)
+    }
+
     pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
         Self::new(WasmSdkErrorKind::InvalidArgument, message, None, false)
     }

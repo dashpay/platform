@@ -39,9 +39,10 @@ impl WasmSdk {
             .unwrap_or(ProofGuaranteeWasm::ExecutionProved)
             .try_into()?;
         let sdk = self.as_ref();
-        let transition = decode_submission(raw, sdk.version())?;
+        let version = sdk.retained_submission_version(raw, settings).await?;
+        let transition = decode_submission(raw, version)?;
         self.prepare_state_transition_context(&transition).await?;
-        raw.wait_for_outcome(sdk, guarantee, settings)
+        sdk.wait_for_raw_outcome_in_version(raw, guarantee, settings, version)
             .await?
             .try_into()
     }
@@ -60,9 +61,10 @@ impl WasmSdk {
             .unwrap_or(ProofGuaranteeWasm::ExecutionProved)
             .try_into()?;
         let sdk = self.as_ref();
-        let transition = decode_submission(raw, sdk.version())?;
+        let version = sdk.retained_submission_version(raw, settings).await?;
+        let transition = decode_submission(raw, version)?;
         self.prepare_state_transition_context(&transition).await?;
-        raw.broadcast_and_wait_for_outcome(sdk, guarantee, settings)
+        sdk.broadcast_and_wait_raw_in_version(raw, guarantee, settings, version)
             .await
             .map_err(WasmSdkError::broadcast_and_wait)?
             .try_into()

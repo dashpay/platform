@@ -1,6 +1,7 @@
 //! One owned, ordered input list. The SDK reserves nonces, signs and keeps
 //! the signed attempt alive across ambiguous submissions and repeated waits.
 
+use super::fallback_persistence::{persist_fallback, BeforeFallbackSendJs};
 use super::wait_result::{
     BatchErrorWasm, StateTransitionWaitResultWasm, VerifiedTransactionReceiptWasm,
 };
@@ -222,6 +223,7 @@ type Reply<T> = oneshot::Sender<Result<T, BatchError>>;
 
 enum Command {
     Submit(Reply<()>),
+    SubmitWithPersistence(BeforeFallbackSendJs, oneshot::Sender<Result<(), JsValue>>),
     Attempts(Reply<Vec<RawStateTransitionWasm>>),
     Wait(Reply<StateTransitionWaitResult>),
     Resolve(Reply<Option<VerifiedTransactionReceipt>>),
@@ -265,6 +267,22 @@ impl BatchIntentWasm {
 
     pub async fn submit(&self) -> Result<(), BatchErrorWasm> {
         self.request(Command::Submit).await
+    }
+
+    /// Persist the legacy attempt before sending it. Retry this method after
+    /// a callback failure to persist the same bytes. Finish the callback before
+    /// awaiting another operation on this batch intent.
+    #[wasm_bindgen(js_name = submitWithBeforeFallbackSend)]
+    pub async fn submit_with_before_fallback_send(
+        &self,
+        #[wasm_bindgen(js_name = beforeFallbackSend)] before_fallback_send: BeforeFallbackSendJs,
+    ) -> Result<(), JsValue> {
+        let closed = || WasmSdkError::generic("Batch intent closed");
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .unbounded_send(Command::SubmitWithPersistence(before_fallback_send, tx))
+            .map_err(|_| closed())?;
+        rx.await.map_err(|_| closed())?
     }
 
     /// Copies of the signed pairs retained by Rust, in signing order.
@@ -337,6 +355,25 @@ impl WasmSdk {
                 match command {
                     Command::Submit(reply) => {
                         let _ = reply.send(intent.submit(&signer, None, None).await);
+                    }
+                    Command::SubmitWithPersistence(callback, reply) => {
+                        let mut failure = None;
+                        let result = intent
+                            .submit_with_before_fallback_send(&signer, None, None, |attempt| {
+                                let attempt = attempt.raw().clone().into();
+                                let failure = &mut failure;
+                                async move {
+                                    persist_fallback(callback.unchecked_into(), attempt, failure)
+                                        .await
+                                        .map_err(BatchError::Sdk)
+                                }
+                            })
+                            .await;
+                        let result = match failure {
+                            Some(error) => Err(error.into()),
+                            None => result.map_err(|error| BatchErrorWasm::from(error).into()),
+                        };
+                        let _ = reply.send(result);
                     }
                     Command::Attempts(reply) => {
                         let attempts = intent

@@ -42,6 +42,13 @@ use dpp::version::feature_initial_protocol_versions::{
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
 use drive_proof_verifier::verify_wait_transaction_receipt;
+#[cfg(target_arch = "wasm32")]
+use futures::{
+    future::{select, Either},
+    pin_mut,
+};
+#[cfg(target_arch = "wasm32")]
+use rs_dapi_client::transport::sleep;
 use rs_dapi_client::transport::{TransportError, TransportRequest};
 use rs_dapi_client::AddressList;
 use rs_dapi_client::CanRetry;
@@ -1192,13 +1199,26 @@ impl TransitionSubmission<'_> {
         let result = match wait_timeout {
             Some(timeout) => {
                 trace!(?timeout, "wait: waiting with timeout");
-                match tokio::time::timeout(timeout, future).await {
+                #[cfg(not(target_arch = "wasm32"))]
+                let timed = tokio::time::timeout(timeout, future)
+                    .await
+                    .map_err(|elapsed| format!("{elapsed:?}"));
+                #[cfg(target_arch = "wasm32")]
+                let timed = {
+                    let timer = sleep(timeout);
+                    pin_mut!(future, timer);
+                    match select(future, timer).await {
+                        Either::Left((result, _)) => Ok(result),
+                        Either::Right(_) => Err("Elapsed(())".to_owned()),
+                    }
+                };
+                match timed {
                     Ok(result) => result.into_inner(),
                     Err(e) => {
                         warn!(?timeout, "wait: timeout reached");
                         Err(Error::TimeoutReached(
                             timeout,
-                            format!("Timeout waiting for result of {} (tx id: {}) affecting object {}: {:?}",
+                            format!("Timeout waiting for result of {} (tx id: {}) affecting object {}: {}",
                             self.transition.name(),
                             transaction_id,
                             self.transition.unique_identifiers().join(","),
