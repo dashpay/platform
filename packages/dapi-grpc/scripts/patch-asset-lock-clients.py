@@ -166,12 +166,6 @@ def patch_pbjs(source, types):
     helper = '''\nfunction readBoundedUint64(reader) {\n    var pos = reader.pos;\n    for (var count = 0; count < 10; ++count) {\n        if (pos >= reader.len)\n            throw RangeError("unterminated uint64");\n        var byte = reader.buf[pos++];\n        if (byte < 128) {\n            if (count === 9 && byte > 1)\n                throw Error("invalid uint64 encoding");\n            return reader.uint64();\n        }\n    }\n    throw Error("invalid uint64 encoding");\n}\n'''
     marker = 'var $Reader = $protobuf.Reader, $Writer = $protobuf.Writer, $util = $protobuf.util;'
     source = replace_once(source, marker, marker + helper)
-    source = source.replace('reader.uint64()', 'readBoundedUint64(reader)')
-    # Restore the helper's delegation after the source-wide replacement.
-    source = replace_once(source, 'return readBoundedUint64(reader);', 'return reader.uint64();')
-    # The schema checker validates the locked generator operation; the bounded
-    # wrapper is deliberately substituted after that check in merge_decoder.
-    source = source.replace('readBoundedUint64(reader)', 'reader.uint64()')
     start = source.index('v0.GetAssetLockOutpointInfoRequest = (function() {')
     end = source.index('return GetAssetLockOutpointInfoResponse;', start)
     block = source[start:end]
@@ -246,9 +240,17 @@ def patch_pbjs(source, types):
                  'GetAssetLockOutpointInfoRequestV0', 'GetAssetLockOutpointInfoResponseV0',
                  'AssetLockOutpointInfo', 'Proof', 'ResponseMetadata'):
         source = merge_decoder(source, name, types)
-    # Replace uint64 reads after all schema-shape checks and decoder patches.
-    source = source.replace('reader.uint64()', 'readBoundedUint64(reader)')
-    source = source.replace('return readBoundedUint64(reader);', 'return reader.uint64();')
+    # Scope the workaround to the schema-checked asset-lock decoder tree. Do
+    # not alter unrelated generated RPCs: many of them do not install their
+    # local message end as reader.len before reading uint64 fields.
+    for name in ('AssetLockOutpointInfo', 'Proof', 'ResponseMetadata'):
+        pattern = rf'\b{name}\.decode = function decode\(reader, length(?:, message)?\) \{{.*?\n[ \t]*\}};'
+        matches = list(re.finditer(pattern, source, re.DOTALL))
+        if len(matches) != 1:
+            raise ValueError(f'expected one bounded uint64 decoder for {name}')
+        match = matches[0]
+        block = match.group().replace('reader.uint64()', 'readBoundedUint64(reader)')
+        source = source[:match.start()] + block + source[match.end():]
     source = patch_shared_pbjs_dictionaries(
         source, 'v0.Proof = (function()', '\n                    v0.ResponseMetadata = (function()')
     metadata_start = source.index('v0.ResponseMetadata = (function()')
