@@ -153,7 +153,7 @@ export function WalletScreen() {
 
       <Action
         call="createWallet"
-        note="Uses managerId. Fills walletId."
+        note="Uses managerId. Fills walletId. Use a disposable test mnemonic only, never one that holds real funds: this is a development app."
         run={() =>
           createWallet(
             managerId,
@@ -164,14 +164,20 @@ export function WalletScreen() {
             }),
           )
         }
-        onSuccess={setWalletId}
+        onSuccess={createdWalletId => {
+          setWalletId(createdWalletId);
+          // The SDK keeps its own encrypted copy; the phrase leaves the
+          // screen as soon as the wallet exists. A failed call keeps it, to
+          // try again.
+          setMnemonic('');
+        }}
       >
         <TextField
           testID="createWallet-mnemonic-input"
-          label="mnemonic"
+          label="mnemonic (masked; cleared once the call succeeds)"
           value={mnemonic}
           onChangeText={setMnemonic}
-          multiline
+          secret
         />
         <TextField
           testID="createWallet-name-input"

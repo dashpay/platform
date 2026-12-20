@@ -1,9 +1,11 @@
 /**
  * How the app shows what a call returned or threw: as JSON, unchanged.
  *
- * A success is `{"call": n, "ok": true, "value": ...}`; `value` is left out
- * when the call returned nothing (`Promise<void>`), and is `null` when it
- * returned `null`. A failure is `{"call": n, "ok": false, "error": {...}}`.
+ * A success is `{"call": n, "ok": true, "value": ...}`, with the value as
+ * native resolved it: left out for `undefined`, `null` for `null`. A call
+ * that returns nothing (`Promise<void>`) differs by platform: the iOS module
+ * resolves `nil`, which reaches JavaScript as `undefined`, and the Android
+ * module resolves `null`. A failure is `{"call": n, "ok": false, "error": {...}}`.
  * `call` counts the presses of that one button, so a result can be told from
  * an earlier one.
  */
