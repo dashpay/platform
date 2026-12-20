@@ -82,6 +82,16 @@ export interface OpenManagerOptions {
    */
   iosStorePath?: string;
   /**
+   * iOS only: whether the manager stores the wallets' own post-quantum
+   * (P2PQKH) Platform addresses, passed to
+   * `PlatformWalletManager.configure(sdk:modelContainer:storesP2pqkhAddresses:)`.
+   * Omitted: `configure(sdk:modelContainer:)`, which stores none, so the
+   * post-quantum address calls of `addresses.ts` find no addresses and
+   * derive none. Android checks its type and ignores it: the Kotlin SDK has
+   * no post-quantum address API.
+   */
+  iosStoresPostQuantumAddresses?: boolean;
+  /**
    * Android only, passed to `WalletStorage(context, policy)`. Omitted: the
    * Kotlin SDK's default, `authGated`. iOS ignores it. The module passes the
    * Kotlin manager no `BiometricGate`, so it never shows a prompt: under
@@ -528,6 +538,20 @@ export type PaymentDelivery = 'notSent' | 'maybeSent' | 'lockHeld';
  */
 export type ConsensusErrorKind = 'basic' | 'signature' | 'fee' | 'state' | 'unknown';
 
+/**
+ * The asset lock a `lockHeld` failure holds: iOS
+ * `PlatformPaymentDelivery.lockHeld(AssetLockBuiltOutPoint)`, Android
+ * `DashSdkError.heldAssetLock`.
+ */
+export interface HeldAssetLock {
+  /** The 32-byte txid in wire (little-endian) order, as the resume calls take it. */
+  txid: Hex;
+  /** The output index of the lock's credit output. */
+  vout: number;
+  /** `<display-order txid hex>:<vout>`, the key of the lock's stored row. */
+  outPointHex: string;
+}
+
 /** The fields native puts on every rejection, taken unchanged from the SDK error. */
 export interface DashSdkErrorInfo {
   domain: DashSdkErrorDomain;
@@ -558,6 +582,15 @@ export interface DashSdkErrorInfo {
    * on Android those the native layer reported no class for).
    */
   delivery: PaymentDelivery | null;
+  /**
+   * The tracked asset lock the failed payment holds, as the SDK error names
+   * it, when `delivery` is `lockHeld`; `null` otherwise. Resume the funding
+   * from this lock instead of paying again. Both native modules always set
+   * it; it is optional here only so that an error object built without it
+   * (code written before the field existed) still type-checks: read a
+   * missing value as `null`. `DashSdkError.heldAssetLock` is never missing.
+   */
+  heldAssetLock?: HeldAssetLock | null;
   /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */
   retryable: boolean;
   message: string;

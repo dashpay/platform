@@ -53,11 +53,13 @@ public final class DashSdkImpl: NSObject, Sendable {
                 network: try DashSdkMarshal.network(try given.string("network"), "options.network"),
                 provider: try DashSdkMarshal.contextProvider(
                     try given.optionalString("contextProvider"), "options.contextProvider"),
-                storePath: try given.optionalString("iosStorePath"))
+                storePath: try given.optionalString("iosStorePath"),
+                storesPostQuantumAddresses: try given.optionalBoolean("iosStoresPostQuantumAddresses"))
         }) else { return }
         run(resolve, reject) { registry in
             try await registry.open(
-                network: input.network, contextProvider: input.provider, storePath: input.storePath)
+                network: input.network, contextProvider: input.provider, storePath: input.storePath,
+                storesPostQuantumAddresses: input.storesPostQuantumAddresses)
         }
     }
 
