@@ -3,7 +3,8 @@ import Foundation
 
 /// The identities area's own argument readers, on top of `DashSdkArguments`:
 /// booleans, optional decimal strings, arrays, and the SDK types its calls
-/// take (key rows, contract bounds, address amounts, outpoints).
+/// take (key rows, key sets, contract bounds, address amounts and
+/// destinations, outpoints).
 ///
 /// An object argument is read twice over: `DashSdkObject` for its scalar
 /// fields and the raw `NSDictionary` for the fields `DashSdkObject` has no
@@ -171,6 +172,31 @@ enum DashSdkIdentitiesArguments {
         }
     }
 
+    /// An `AddressDestinationCredits` object: the address's storage bytes,
+    /// passed as they are (Rust decodes them), and the credits.
+    static func destinationCredit(_ value: Any?, _ name: String) throws -> PlatformAddressDestinationCredit {
+        let entry = try Object(value, name)
+        return PlatformAddressDestinationCredit(
+            destination: PlatformAddressDestination(
+                storageBytes: try DashSdkArguments.bytes(try entry.read.string("destination"), entry.path("destination"))),
+            credits: try entry.read.uint64("credits"))
+    }
+
+    static func destinationCredits(_ value: Any?, _ name: String) throws -> [PlatformAddressDestinationCredit] {
+        try array(value, name).enumerated().map { index, element in
+            try destinationCredit(element, "\(name)[\(index)]")
+        }
+    }
+
+    /// A `RegistrationKeySet` object: the slot that derived the keys, and the
+    /// keys. Its other fields (those of a `NewIdentityKeySet`) are not read.
+    static func registrationKeySet(_ value: Any?, _ name: String) throws
+        -> (identityIndex: UInt32, keys: [ManagedPlatformWallet.IdentityPubkey])
+    {
+        let keySet = try Object(value, name)
+        return (identityIndex: try keySet.read.number("identityIndex"), keys: try keySet.identityKeys("keys"))
+    }
+
     /// An `OutPoint` object: the 32-byte txid in wire order and the output index.
     static func outPoint(_ value: Any?, _ name: String) throws -> (txid: Data, vout: UInt32) {
         let outPoint = try Object(value, name)
@@ -196,6 +222,18 @@ enum DashSdkIdentitiesArguments {
 /// `src/NativeDashSdkIdentities.ts`. Encodings as `DashSdkMarshal`: bytes as
 /// lowercase hex, 64-bit quantities as decimal strings.
 enum DashSdkIdentitiesMarshal {
+    /// A JSON value the Swift SDK parsed from Rust's JSON (an object or an
+    /// array), written back as JSON text with sorted keys. The text crosses
+    /// the bridge as a string: React Native would turn its numbers into
+    /// doubles.
+    static func jsonText(_ value: Any) throws -> String {
+        guard JSONSerialization.isValidJSONObject(value) else {
+            throw DashSdkBridgeError("the Swift SDK's answer cannot be written as JSON")
+        }
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     static func optionalDecimal(_ value: UInt64?) -> Any {
         DashSdkMarshal.orNull(value.map(DashSdkMarshal.decimal))
     }

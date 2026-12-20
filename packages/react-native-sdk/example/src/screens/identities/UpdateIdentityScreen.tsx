@@ -17,7 +17,7 @@ import { identitiesStore, useIdentitiesState } from './state';
 
 export function UpdateIdentityScreen({ params }: ScreenProps) {
   const session = useSession();
-  const { managerId } = session;
+  const managerId = params.managerId ?? session.managerId;
   const walletId = params.walletId ?? session.walletId;
   const [identityId, setIdentityId] = useState(params.identityId ?? session.identityId);
   const { keys, stagedKeys, identities } = useIdentitiesState();

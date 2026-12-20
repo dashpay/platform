@@ -152,13 +152,29 @@ export interface TrackedAssetLock {
   identityRecipientUnassigned: boolean;
 }
 
+/**
+ * Keys of a registration together with the identity slot that derived them:
+ * pass the {@link NewIdentityKeySet} of {@link prepareNewIdentityKeys} as it
+ * came (its other fields are not read).
+ */
+export interface RegistrationKeySet {
+  /** The slot the keys were derived at, as {@link prepareNewIdentityKeys} returned it. */
+  identityIndex: number;
+  keys: IdentityKey[];
+}
+
 /** What {@link resumeIdentityWithAssetLock} takes. */
 export interface ResumeIdentityWithAssetLockArgs {
   outPointTxid: Hex;
   outPointVout: number;
+  /** The slot the lock registers (the tracked lock's `registrationIndex`). */
   identityIndex: number;
-  /** The identity's own keys only, without a DashPay pair. */
-  keys: IdentityKey[];
+  /**
+   * The identity's own keys only, without a DashPay pair, with the slot that
+   * derived them. Android passes that slot to the Kotlin SDK apart from
+   * `identityIndex`, which refuses keys of another slot than the lock's.
+   */
+  keySet: RegistrationKeySet;
 }
 
 /** A Core asset lock's outpoint, the txid in wire order. */
@@ -240,12 +256,29 @@ export interface IdentityRemovalResult {
   keysLeft: string[] | null;
 }
 
-/** A Platform address and an amount of credits: an input of a top-up or an output of a transfer. */
+/** A Platform address by its 20-byte hash and an amount of credits: an input of {@link topUpIdentityFromAddresses}. */
 export interface AddressCredits {
   /** 0 P2PKH, 1 P2SH. */
   addressType: number;
   /** The 20-byte address hash. */
   hash: Hex;
+  credits: Credits;
+}
+
+/**
+ * A recipient of {@link transferCreditsToAddresses}: a Platform address of
+ * any type by its storage bytes, and the credits it receives.
+ */
+export interface AddressDestinationCredits {
+  /**
+   * The address's storage bytes, the type byte then the hash, as Rust's
+   * `PlatformAddress::to_bytes` writes them: 21 bytes for P2PKH (`00`) or
+   * P2SH (`01`), 33 for P2PQKH (`02`) or P2PQSH (`03`). Not the bech32m
+   * payload. Rust decodes it and the protocol decides which types may be
+   * credited (from protocol version 16, P2PQKH and P2PQSH only).
+   */
+  destination: Hex;
+  /** Android refuses 2^63 or more as a `bridge` error (the Kotlin SDK takes a `Long`). */
   credits: Credits;
 }
 
@@ -336,22 +369,6 @@ export interface KeyRemainingBudget {
   remaining: Credits | null;
 }
 
-/** Names one key of an identity, for the private key calls. */
-export interface IdentityKeyRef {
-  identityId: IdentityId;
-  keyId: number;
-  /** The key's data as the identity holds it. */
-  publicKey: Hex;
-}
-
-/** What {@link importIdentityPrivateKey} takes. */
-export interface ImportIdentityPrivateKeyArgs extends IdentityKeyRef {
-  /** DPP key type number of the key. */
-  keyType: number;
-  /** The private key as hex or WIF. A secret: never log it. */
-  privateKey: string;
-}
-
 /** What {@link getIdentitiesContractKeys} takes. Ids are Base58. */
 export interface IdentitiesContractKeysArgs {
   identityIds: string[];
@@ -367,12 +384,6 @@ export interface IdentityBalanceEntry {
   /** `null` when the identity was not found (Android only; iOS leaves such an id out). */
   balance: Credits | null;
 }
-
-/**
- * A raw query result: the SDK's JSON, parsed as it came. 64-bit numbers in
- * it lose precision past 2^53 - 1.
- */
-export type IdentityQueryJson = { [key: string]: unknown };
 
 // ---------------------------------------------------------------------------
 // Registration
@@ -460,7 +471,10 @@ export function prepareNewIdentityKeys(
  * with the derived key's path, data and hash and the given purpose, security
  * level and identity (as SwiftExampleApp's `IdentityKeyAddition` does); a
  * Keychain write that fails is a `bridge` error, as that Swift call reports
- * no error of its own. Android:
+ * no error of its own. The derivation runs off the main actor; the write is
+ * made only if the manager still holds the same wallet when it returns (a
+ * `bridge` error otherwise, and nothing is stored), so a key is never written
+ * back after `deleteWallet` swept the wallet's keys. Android:
  * `PlatformWalletManager.deriveIdentityKeyPair(walletId, keyType, identityIndex, keyIndex)`,
  * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
  * (as KotlinExampleApp's `IdentityKeyAdditionFlow` does), and the private key
@@ -541,15 +555,18 @@ export function trackedAssetLocks(
 
 /**
  * Resumes a registration from a tracked asset lock and returns the new
- * identity's id. `keys` are the identity's own keys of
- * {@link prepareNewIdentityKeys}, without a DashPay pair: a spent lock funds
- * only the keys it was built for.
+ * identity's id. `keySet` is the {@link NewIdentityKeySet} of
+ * {@link prepareNewIdentityKeys} for the lock's slot, without a DashPay pair:
+ * a spent lock funds only the keys it was built for.
  *
- * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:)`.
- * Android: the lock of that outpoint in `trackedIdentityRecoveryAssetLocks(walletId)`
- * (a `bridge` error when there is none), then
- * `identityRegistration.resumeWithExistingAssetLock(walletHandle, lock, identityIndex,
- * RegistrationKeySet(identityIndex, keys), signerHandle, mnemonicResolverHandle)`.
+ * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:)`
+ * with `keySet.keys`; `keySet.identityIndex` is read, and the Swift call takes
+ * no slot of the keys. Android: the lock of that outpoint in
+ * `trackedIdentityRecoveryAssetLocks(walletId)` (a `bridge` error when there
+ * is none), then `identityRegistration.resumeWithExistingAssetLock(walletHandle,
+ * lock, identityIndex, RegistrationKeySet(keySet.identityIndex, keySet.keys),
+ * signerHandle, mnemonicResolverHandle)`, which refuses keys whose slot is not
+ * the lock's before the lock is used.
  */
 export function resumeIdentityWithAssetLock(
   managerId: ManagerId,
@@ -614,23 +631,21 @@ export function refreshIdentity(
 }
 
 /**
- * Reads any identity from Platform as the SDK's JSON; `null` on Android when
- * there is none (iOS rejects). `identityId` is hex or Base58. Nothing is
- * stored: neither SDK has a call that stores an identity read this way (both
- * reference apps write those rows themselves).
+ * Reads any identity from Platform, as the SDK's JSON text (an object);
+ * `null` on Android when there is none (iOS rejects). `identityId` is hex or
+ * Base58. Nothing is stored: neither SDK has a call that stores an identity
+ * read this way (both reference apps write those rows themselves). Parse the
+ * text with a parser that keeps 64-bit numbers exact if they matter.
  *
- * iOS: `SDK.identityGet(identityId:)`. Android: `Sdk.identities.fetch(identityId)`.
+ * iOS: `SDK.identityGet(identityId:)`, whose object is written back as JSON
+ * text with sorted keys. Android: `Sdk.identities.fetch(identityId)`, its text
+ * unchanged.
  */
 export function fetchIdentity(
   managerId: ManagerId,
   identityId: string,
-): Promise<IdentityQueryJson | null> {
-  return call(
-    () => NativeDashSdkIdentities.fetchIdentity(
-        managerId,
-        identityId,
-      ) as Promise<IdentityQueryJson | null>,
-  );
+): Promise<string | null> {
+  return call(() => NativeDashSdkIdentities.fetchIdentity(managerId, identityId));
 }
 
 /**
@@ -662,12 +677,15 @@ export function previewIdentityRegistrationKeys(
  * identity stays on Platform. Rust refuses while its DashPay contact request
  * channel is held, and nothing is removed.
  *
- * iOS: `PlatformWalletManager.removeIdentityFromLiveWallets(identityId:)`; the
- * persistence handler deletes the rows of an identity a wallet held. The
+ * Pass the manager whose wallet holds the identity (the manager its row was
+ * listed under). iOS: `PlatformWalletManager.removeIdentityFromLiveWallets(identityId:)`;
+ * the persistence handler deletes the rows of an identity a wallet held. The
  * Swift SDK leaves the identity's Keychain items to the host (SwiftExampleApp
  * deletes them itself), and this call does not delete them. Android:
  * `PlatformWalletManager.removeIdentityFromDevice(identityId)`, which also
- * deletes the rows and the stored keys.
+ * deletes the rows and the stored keys. The Kotlin SDK deletes those by
+ * identity id in the database every manager of the process shares, also when
+ * no wallet of the manager passed held the identity (`wasManaged` `false`).
  */
 export function removeIdentityFromDevice(
   managerId: ManagerId,
@@ -802,22 +820,25 @@ export function transferCredits(
 
 /**
  * Transfers credits from one of the wallet's identities to Platform
- * addresses and returns the SDK's result (the identity's remaining balance).
+ * addresses of any type and returns the SDK's result (the identity's
+ * remaining balance). Rust decodes each destination and refuses a malformed
+ * or repeated one before anything is signed; the protocol decides which
+ * address types may be credited (from protocol version 16 not P2PKH or P2SH).
  *
- * iOS: `ManagedPlatformWallet.transferCreditsToAddresses(fromIdentityId:recipients:signer:)`.
- * Android: `identityCredits.transferToAddresses(walletHandle, fromIdentityId, outputs, signerHandle)`.
+ * iOS: `ManagedPlatformWallet.transferCreditsToAddresses(fromIdentityId:destinations:signer:)`.
+ * Android: `identityCredits.transferToDestinations(walletHandle, fromIdentityId, destinations, signerHandle)`.
  */
 export function transferCreditsToAddresses(
   managerId: ManagerId,
   walletId: WalletId,
   fromIdentityId: IdentityId,
-  outputs: AddressCredits[],
+  destinations: AddressDestinationCredits[],
 ): Promise<Credits> {
   return call(() => NativeDashSdkIdentities.transferCreditsToAddresses(
       managerId,
       walletId,
       fromIdentityId,
-      outputs,
+      destinations,
     ));
 }
 
@@ -938,56 +959,21 @@ export function fetchKeysRemainingBudgets(
 }
 
 /**
- * Whether the device holds the key's private key.
+ * Whether the device can sign with the identity key whose data is
+ * `publicKey`, as the SDK's signer answers it. A preflight only: nothing is
+ * signed and no private key is read.
  *
- * iOS: `KeychainManager.shared.hasPrivateKey(identityId:keyIndex:)`, the check
- * SwiftExampleApp's key detail makes (by identity and key id). Android:
- * `WalletStorage.hasPrivateKey(publicKeyHex)` (by public key).
+ * iOS: `KeychainSigner(modelContainer:network:).canSign(identityPublicKey:)`,
+ * the signer's own check (a private key the key's stored row names, one
+ * stored under the key's public key, or the key's derivation path and its
+ * wallet's mnemonic). Android: `WalletStorage.hasPrivateKey(publicKeyHex)`,
+ * whether a private key is stored under the public key.
  */
 export function hasIdentityPrivateKey(
   managerId: ManagerId,
-  key: IdentityKeyRef,
+  publicKey: Hex,
 ): Promise<boolean> {
-  return call(() => NativeDashSdkIdentities.hasIdentityPrivateKey(managerId, key));
-}
-
-/**
- * Stores a private key the user typed for one of the identity's keys, once
- * it is checked to be that key's. iOS only, as in SwiftExampleApp's key
- * detail. `privateKey` is a secret: never log it.
- *
- * iOS: `PrivateKeyParser.parse(_:)` (hex or WIF), then
- * `KeyValidation.validatePrivateKeyForPublicKey(privateKeyHex:publicKeyHex:keyType:network:)`,
- * then `KeychainManager.shared.storePrivateKey(_:identityId:keyIndex:)`. A text
- * that does not parse, or a key that is not the public key's, is a `bridge`
- * error and nothing is stored; a Keychain write that fails is a `bridge`
- * error too, as that Swift call reports no error of its own. Android: not
- * available, as the Kotlin SDK has no private-key parser
- * or key check: once the arguments have been read, the call rejects with a
- * `bridge` error.
- */
-export function importIdentityPrivateKey(
-  managerId: ManagerId,
-  args: ImportIdentityPrivateKeyArgs,
-): Promise<void> {
-  return call(() => NativeDashSdkIdentities.importIdentityPrivateKey(managerId, args));
-}
-
-/**
- * Deletes the device's private key of one of the identity's keys, and says
- * whether one was deleted. iOS only, as in SwiftExampleApp's key detail.
- *
- * iOS: `KeychainManager.shared.deletePrivateKey(identityId:keyIndex:)`. The
- * stored key row keeps its private key identifier (SwiftExampleApp clears it
- * in SwiftData itself; this call writes no row). Android: not available, as
- * KotlinExampleApp forgets no identity private key: once the arguments have
- * been read, the call rejects with a `bridge` error.
- */
-export function forgetIdentityPrivateKey(
-  managerId: ManagerId,
-  key: IdentityKeyRef,
-): Promise<boolean> {
-  return call(() => NativeDashSdkIdentities.forgetIdentityPrivateKey(managerId, key));
+  return call(() => NativeDashSdkIdentities.hasIdentityPrivateKey(managerId, publicKey));
 }
 
 /**
@@ -1011,29 +997,31 @@ export function revealIdentityPrivateKey(
 
 // ---------------------------------------------------------------------------
 // Identity queries (Base58 ids, the form the SDKs' queries take)
+//
+// A raw result is the SDK's JSON as text, never parsed natively (parsing
+// turns 64-bit numbers into doubles): on iOS the Swift SDK's parsed object
+// written back as JSON with sorted keys, on Android the Kotlin SDK's text
+// unchanged. Parse it with a parser that keeps 64-bit numbers exact if they
+// matter.
 // ---------------------------------------------------------------------------
 
 /**
- * The identity's public keys, as the SDK's JSON; `null` on Android when there
- * is none.
+ * The identity's public keys, as the SDK's JSON text (an object); `null` on
+ * Android when there is none.
  *
  * iOS: `SDK.identityGetKeys(identityId:)`. Android: `Sdk.identities.fetchPublicKeys(identityId)`.
  */
 export function getIdentityKeys(
   managerId: ManagerId,
   identityId: string,
-): Promise<IdentityQueryJson | null> {
-  return call(
-    () => NativeDashSdkIdentities.getIdentityKeys(
-        managerId,
-        identityId,
-      ) as Promise<IdentityQueryJson | null>,
-  );
+): Promise<string | null> {
+  return call(() => NativeDashSdkIdentities.getIdentityKeys(managerId, identityId));
 }
 
 /**
  * The keys Platform names for each identity, the contract (or one of its
- * document types) and each purpose, as the SDK's JSON keyed by identity id.
+ * document types) and each purpose, as the SDK's JSON text (an object keyed
+ * by identity id).
  *
  * iOS: `SDK.identityGetContractKeys(identityIds:contractId:documentType:purposes:)`,
  * the purposes as decimal strings. Android:
@@ -1042,13 +1030,8 @@ export function getIdentityKeys(
 export function getIdentitiesContractKeys(
   managerId: ManagerId,
   args: IdentitiesContractKeysArgs,
-): Promise<IdentityQueryJson> {
-  return call(
-    () => NativeDashSdkIdentities.getIdentitiesContractKeys(
-        managerId,
-        args,
-      ) as Promise<IdentityQueryJson>,
-  );
+): Promise<string> {
+  return call(() => NativeDashSdkIdentities.getIdentitiesContractKeys(managerId, args));
 }
 
 /**
@@ -1094,12 +1077,13 @@ export function getIdentityBalance(
 }
 
 /**
- * The balances of several identities, by 32-byte hex id.
+ * The balances of several identities, by 32-byte hex id, in the order asked.
  *
- * iOS: `SDK.identityGetBalances(identityIds:)` with the hex ids, which reads
- * each balance and leaves out an identity whose read failed. Android:
- * `Sdk.identities.fetchBalances(identityIds)`, one entry per identity, with
- * a `null` balance for one not found.
+ * iOS: `SDK.identityGetBalances(identityIds:)` with each id in Base58 (the
+ * only form its balance read takes), which reads each balance and leaves out
+ * an identity whose read failed; each entry names the id in lowercase hex.
+ * Android: `Sdk.identities.fetchBalances(identityIds)`, one entry per
+ * identity, with a `null` balance for one not found.
  */
 export function getIdentitiesBalances(
   managerId: ManagerId,
@@ -1109,8 +1093,8 @@ export function getIdentitiesBalances(
 }
 
 /**
- * The identity's balance and revision, as the SDK's JSON. `null` on Android
- * when not found.
+ * The identity's balance and revision, as the SDK's JSON text (an object).
+ * `null` on Android when not found.
  *
  * iOS: `SDK.identityGetBalanceAndRevision(identityId:)`. Android:
  * `Sdk.identities.fetchBalanceAndRevision(identityId)`.
@@ -1118,18 +1102,13 @@ export function getIdentitiesBalances(
 export function getIdentityBalanceAndRevision(
   managerId: ManagerId,
   identityId: string,
-): Promise<IdentityQueryJson | null> {
-  return call(
-    () => NativeDashSdkIdentities.getIdentityBalanceAndRevision(
-        managerId,
-        identityId,
-      ) as Promise<IdentityQueryJson | null>,
-  );
+): Promise<string | null> {
+  return call(() => NativeDashSdkIdentities.getIdentityBalanceAndRevision(managerId, identityId));
 }
 
 /**
  * The identity that holds the unique public key hash (20 bytes, hex), as the
- * SDK's JSON. `null` on Android when none does.
+ * SDK's JSON text (an object). `null` on Android when none does.
  *
  * iOS: `SDK.identityGetByPublicKeyHash(publicKeyHash:)`. Android:
  * `Sdk.identities.fetchByPublicKeyHash(hashHex)`.
@@ -1137,34 +1116,27 @@ export function getIdentityBalanceAndRevision(
 export function getIdentityByPublicKeyHash(
   managerId: ManagerId,
   publicKeyHash: Hex,
-): Promise<IdentityQueryJson | null> {
-  return call(
-    () => NativeDashSdkIdentities.getIdentityByPublicKeyHash(
-        managerId,
-        publicKeyHash,
-      ) as Promise<IdentityQueryJson | null>,
-  );
+): Promise<string | null> {
+  return call(() => NativeDashSdkIdentities.getIdentityByPublicKeyHash(managerId, publicKeyHash));
 }
 
 /**
  * The identities sharing a non-unique public key hash (20 bytes, hex), as the
- * SDK's JSON, one page after `startAfter` (a Base58 identity id; `null` for
- * the first page).
+ * SDK's JSON text (an array), one page after `startAfter` (a Base58 identity
+ * id; `null` for the first page). `null` on Android when the Kotlin SDK
+ * returns no result.
  *
  * iOS: `SDK.identityGetByNonUniquePublicKeyHash(publicKeyHash:startAfter:)`.
- * Android: `Sdk.identities.fetchByNonUniquePublicKeyHash(hashHex, startAfter)`,
- * an empty list when it returns nothing.
+ * Android: `Sdk.identities.fetchByNonUniquePublicKeyHash(hashHex, startAfter)`.
  */
 export function getIdentitiesByNonUniquePublicKeyHash(
   managerId: ManagerId,
   publicKeyHash: Hex,
   startAfter: string | null,
-): Promise<IdentityQueryJson[]> {
-  return call(
-    () => NativeDashSdkIdentities.getIdentitiesByNonUniquePublicKeyHash(
-        managerId,
-        publicKeyHash,
-        startAfter,
-      ) as Promise<IdentityQueryJson[]>,
-  );
+): Promise<string | null> {
+  return call(() => NativeDashSdkIdentities.getIdentitiesByNonUniquePublicKeyHash(
+      managerId,
+      publicKeyHash,
+      startAfter,
+    ));
 }

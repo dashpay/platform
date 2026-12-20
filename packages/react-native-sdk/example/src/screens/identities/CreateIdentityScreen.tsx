@@ -37,6 +37,9 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
   const [includeDashPayKeys, setIncludeDashPayKeys] = useState<'true' | 'false'>('false');
   const [keysText, setKeysText] = useState('');
   const [ownKeyCount, setOwnKeyCount] = useState<number | null>(null);
+  // The slot the prepared keys were derived at, as prepareNewIdentityKeys
+  // returned it: a resume passes it with the keys.
+  const [keySetIndex, setKeySetIndex] = useState('');
   const [amountDuffs, setAmountDuffs] = useState('');
   const [accountIndex, setAccountIndex] = useState('0');
   const [amountCredits, setAmountCredits] = useState('');
@@ -90,6 +93,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
           }
           setKeysText(JSON.stringify(set.keys));
           setOwnKeyCount(set.keys.length);
+          setKeySetIndex(String(set.identityIndex));
         }}
       >
         <TextField
@@ -193,7 +197,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
 
       <Action
         call="resumeIdentityWithAssetLock"
-        note="Uses managerId and walletId, identityIndex and keys above (the identity's own keys only: no DashPay pair). Opened from a resumable lock, the outpoint is filled in."
+        note="Uses managerId and walletId, identityIndex and keys above (the identity's own keys only: no DashPay pair), with the slot that derived them. Opened from a resumable lock, the outpoint is filled in."
         run={() =>
           identitiesStore.track(
             'resume',
@@ -203,11 +207,17 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
               outPointTxid,
               outPointVout: requiredNumberArg(outPointVout),
               identityIndex: index(),
-              keys: keys(),
+              keySet: { identityIndex: requiredNumberArg(keySetIndex), keys: keys() },
             }),
           )
         }
       >
+        <TextField
+          testID="resumeIdentityWithAssetLock-keySetIndex-input"
+          label="keySet.identityIndex (the slot the keys were prepared at)"
+          value={keySetIndex}
+          onChangeText={setKeySetIndex}
+        />
         <TextField
           testID="resumeIdentityWithAssetLock-outPointTxid-input"
           label="outPointTxid (wire order)"

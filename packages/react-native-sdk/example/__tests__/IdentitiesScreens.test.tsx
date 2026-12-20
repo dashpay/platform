@@ -159,6 +159,35 @@ test('a stored identity row opens its detail and becomes the session identity', 
   expect(nativeCalls().refreshIdentity).toStrictEqual([['m', W, other]]);
 });
 
+test('should remove an opened identity through the manager it was listed under, after the session manager changed', async () => {
+  const other = 'cc'.repeat(32);
+  nativeModule.storedIdentities.mockResolvedValue([
+    {
+      identityId: other,
+      walletId: W,
+      identityIndex: 2,
+      balance: '5',
+      revision: '1',
+      isLocal: true,
+      alias: null,
+      dpnsName: null,
+      mainDpnsName: null,
+      identityType: 'User',
+      createdAt: '1',
+      lastUpdated: '1',
+      lastSyncedAt: null,
+    },
+  ]);
+  await open('identities');
+  await press('storedIdentities-button');
+  await press('identities-row-0');
+  await type('session-managerId-input', 'n');
+
+  expect(text('identity-detail-manager')).toBe('manager m');
+  await press('removeIdentityFromDevice-button');
+  expect(nativeCalls().removeIdentityFromDevice).toStrictEqual([['m', other]]);
+});
+
 test('a resumable registration lock opens the create screen with its outpoint and slot', async () => {
   nativeModule.trackedAssetLocks.mockResolvedValue([
     {
@@ -183,6 +212,31 @@ test('a resumable registration lock opens the create screen with its outpoint an
   expect(inputValue('prepareNewIdentityKeys-identityIndex-input')).toBe('6');
 });
 
+test('should send a resume the prepared keys with the slot that derived them', async () => {
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue({
+    identityIndex: 6,
+    keys: [KEY],
+    takesClassicalDashPayKeys: false,
+    fundingMinimumCredits: null,
+  });
+  nativeModule.resumeIdentityWithAssetLock.mockResolvedValue(I);
+  await open('identity-create');
+  await type('prepareNewIdentityKeys-identityIndex-input', '6');
+  await press('prepareNewIdentityKeys-button');
+  expect(inputValue('resumeIdentityWithAssetLock-keySetIndex-input')).toBe('6');
+  await type('resumeIdentityWithAssetLock-outPointTxid-input', 'ee'.repeat(32));
+  await type('resumeIdentityWithAssetLock-outPointVout-input', '1');
+  await press('resumeIdentityWithAssetLock-button');
+
+  expect(nativeCalls().resumeIdentityWithAssetLock).toStrictEqual([
+    [
+      'm',
+      W,
+      { outPointTxid: 'ee'.repeat(32), outPointVout: 1, identityIndex: 6, keySet: { identityIndex: 6, keys: [KEY] } },
+    ],
+  ]);
+});
+
 test('a name is looked up with resolveName into the recipient, and the transfer sends the id', async () => {
   const bob = 'dd'.repeat(32);
   nativeModule.resolveName.mockResolvedValue(bob);
@@ -198,6 +252,36 @@ test('a name is looked up with resolveName into the recipient, and the transfer 
   expect(nativeCalls().transferCredits).toStrictEqual([
     ['m', W, { fromIdentityId: I, toIdentityId: bob, amount: '1000' }],
   ]);
+});
+
+test('should ignore a name lookup that answers after the recipient was edited', async () => {
+  let answer: (id: string | null) => void = () => undefined;
+  nativeModule.resolveName.mockReturnValue(
+    new Promise<string | null>(resolve => {
+      answer = resolve;
+    }),
+  );
+  await open('identity-transfer');
+  await type('transferCredits-toIdentityId-input', 'alice');
+  await press('transferCredits-lookup-button');
+  await type('transferCredits-toIdentityId-input', 'ee'.repeat(32));
+  await settle(() => answer('dd'.repeat(32)));
+
+  expect(inputValue('transferCredits-toIdentityId-input')).toBe('ee'.repeat(32));
+  expect(text('transferCredits-lookup-status')).toBe('');
+  await type('transferCredits-amount-input', '1');
+  await press('transferCredits-button');
+  expect(nativeCalls().transferCredits).toStrictEqual([
+    ['m', W, { fromIdentityId: I, toIdentityId: 'ee'.repeat(32), amount: '1' }],
+  ]);
+});
+
+test('should send each destination of a transfer to addresses by its storage bytes', async () => {
+  const destinations = [{ destination: '02'.concat('22'.repeat(32)), credits: '5000' }];
+  await open('identity-transfer');
+  await type('transferCreditsToAddresses-destinations-input', JSON.stringify(destinations));
+  await press('transferCreditsToAddresses-button');
+  expect(nativeCalls().transferCreditsToAddresses).toStrictEqual([['m', W, I, destinations]]);
 });
 
 test('the identity queries take the session identity in Base58 by default', async () => {
@@ -240,6 +324,13 @@ test('a key limits preview fills the reviewed update, which is sent as it came',
     previewIdentityKeyLimitsUpdate: [['m', W, { identityId: I, keyId: 2, addBudget: '1000' }]],
     updateIdentityKeyLimitsAsReviewed: [['m', W, preview]],
   });
+});
+
+test('should send the key check the public key alone', async () => {
+  await open('identity-key-detail');
+  await type('identity-key-detail-publicKey-input', KEY.publicKey);
+  await press('hasIdentityPrivateKey-button');
+  expect(nativeCalls().hasIdentityPrivateKey).toStrictEqual([['m', KEY.publicKey]]);
 });
 
 test('the revealed private key and the key preview stay masked until revealed', async () => {

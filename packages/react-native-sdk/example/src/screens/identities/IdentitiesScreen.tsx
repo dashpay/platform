@@ -70,6 +70,8 @@ export function IdentitiesScreen() {
             push('identity-detail', {
               identityId: row.identityId,
               walletId: row.walletId ?? undefined,
+              // The manager the row was listed under, kept if the session's changes.
+              managerId,
             });
           },
         }))}

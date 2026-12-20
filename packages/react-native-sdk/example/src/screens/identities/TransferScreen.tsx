@@ -2,16 +2,21 @@
  * Transfer credits from an identity, as the reference apps' transfer
  * screens: to another identity (by hex id, or a DPNS name looked up first
  * with `resolveName`, as SwiftExampleApp's recipient picker does), or to
- * Platform addresses.
+ * Platform addresses of any type by their storage bytes.
+ *
+ * A lookup's answer replaces the recipient only while it is the latest
+ * lookup, the recipient still reads the name it was asked for, and the
+ * manager and wallet are those it was asked with: an edit, a new lookup or a
+ * session change makes an answer still on its way stale.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Text } from 'react-native';
 import {
   resolveName,
   transferCredits,
   transferCreditsToAddresses,
 } from '@dashevo/react-native-sdk';
-import type { AddressCredits } from '@dashevo/react-native-sdk';
+import type { AddressDestinationCredits } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
 import { errorToJson } from '../../format';
@@ -23,26 +28,55 @@ import { usePalette } from '../../theme';
 export function TransferScreen({ params }: ScreenProps) {
   const palette = usePalette();
   const session = useSession();
-  const { managerId } = session;
+  const managerId = params.managerId ?? session.managerId;
   const walletId = params.walletId ?? session.walletId;
   const [fromIdentityId, setFromIdentityId] = useState(params.identityId ?? session.identityId);
   const [recipient, setRecipient] = useState('');
   const [lookup, setLookup] = useState('');
   const [amount, setAmount] = useState('');
-  const [outputs, setOutputs] = useState('');
+  const [destinations, setDestinations] = useState('');
+  // The number of the latest lookup; a lookup applies its answer only while
+  // it is still the latest.
+  const latestLookup = useRef(0);
+  // The recipient as typed now, for an answer that arrives later.
+  const currentRecipient = useRef(recipient);
+
+  useEffect(() => {
+    latestLookup.current += 1;
+    setLookup('');
+  }, [managerId, walletId]);
+
+  const editRecipient = (text: string) => {
+    latestLookup.current += 1;
+    currentRecipient.current = text;
+    setRecipient(text);
+    setLookup('');
+  };
 
   const lookUpName = () => {
+    latestLookup.current += 1;
+    const request = latestLookup.current;
+    const name = recipient;
+    const isCurrent = () => request === latestLookup.current && currentRecipient.current === name;
     setLookup('looking up…');
-    resolveName(managerId, walletId, recipient).then(
+    resolveName(managerId, walletId, name).then(
       id => {
+        if (!isCurrent()) {
+          return;
+        }
         if (id === null) {
-          setLookup(`no identity has the name ${recipient}`);
+          setLookup(`no identity has the name ${name}`);
         } else {
-          setLookup(`${recipient} is ${id}`);
+          setLookup(`${name} is ${id}`);
+          currentRecipient.current = id;
           setRecipient(id);
         }
       },
-      error => setLookup(JSON.stringify(errorToJson(error))),
+      error => {
+        if (isCurrent()) {
+          setLookup(JSON.stringify(errorToJson(error)));
+        }
+      },
     );
   };
 
@@ -61,7 +95,7 @@ export function TransferScreen({ params }: ScreenProps) {
           testID="transferCredits-toIdentityId-input"
           label="toIdentityId (hex), or a name to look up"
           value={recipient}
-          onChangeText={setRecipient}
+          onChangeText={editRecipient}
         />
         <Button testID="transferCredits-lookup-button" title="Look up the name (resolveName)" onPress={lookUpName} />
         <Text testID="transferCredits-lookup-status" style={{ color: palette.muted }}>
@@ -72,15 +106,17 @@ export function TransferScreen({ params }: ScreenProps) {
 
       <Action
         call="transferCreditsToAddresses"
-        note="Uses managerId, walletId and fromIdentityId. Recipients are P2PKH Platform addresses (type 0) by their 20-byte hash."
-        run={() => transferCreditsToAddresses(managerId, walletId, fromIdentityId, jsonArg(outputs) as AddressCredits[])}
+        note="Uses managerId, walletId and fromIdentityId. Each recipient is a Platform address by its storage bytes: the type byte (02 P2PQKH, 03 P2PQSH; 00 P2PKH and 01 P2SH before protocol version 16), then its hash."
+        run={() =>
+          transferCreditsToAddresses(managerId, walletId, fromIdentityId, jsonArg(destinations) as AddressDestinationCredits[])
+        }
       >
         <TextField
-          testID="transferCreditsToAddresses-outputs-input"
-          label="outputs (JSON array of AddressCredits)"
-          value={outputs}
-          onChangeText={setOutputs}
-          placeholder='[{"addressType":0,"hash":"<40 hex>","credits":"100000"}]'
+          testID="transferCreditsToAddresses-destinations-input"
+          label="destinations (JSON array of AddressDestinationCredits)"
+          value={destinations}
+          onChangeText={setDestinations}
+          placeholder='[{"destination":"02<64 hex>","credits":"100000"}]'
         />
       </Action>
     </>

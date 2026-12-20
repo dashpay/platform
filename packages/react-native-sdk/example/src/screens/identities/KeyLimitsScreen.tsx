@@ -20,7 +20,7 @@ import { useSession } from '../../session';
 
 export function KeyLimitsScreen({ params }: ScreenProps) {
   const session = useSession();
-  const { managerId } = session;
+  const managerId = params.managerId ?? session.managerId;
   const walletId = params.walletId ?? session.walletId;
   const [identityId, setIdentityId] = useState(params.identityId ?? session.identityId);
   const [keyId, setKeyId] = useState(params.keyId ?? '');

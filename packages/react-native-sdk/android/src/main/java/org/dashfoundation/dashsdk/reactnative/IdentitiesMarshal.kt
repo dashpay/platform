@@ -12,13 +12,15 @@ import org.dashfoundation.dashsdk.identity.IdentityPubkey
 import org.dashfoundation.dashsdk.identity.IdentityWithdrawal
 import org.dashfoundation.dashsdk.identity.KeyPurpose
 import org.dashfoundation.dashsdk.identity.KeyType
+import org.dashfoundation.dashsdk.identity.RegistrationKeySet
 import org.dashfoundation.dashsdk.identity.SecurityLevel
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.PublicKeyEntity
+import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
+import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 
 /**
  * One object argument of the identities area, or an object nested in one:
@@ -61,6 +63,8 @@ internal class IdentityArgs(private val map: ReadableMap, private val path: Stri
         if (map.getType(key) != ReadableType.Map) throw BridgeException("${name(key)} must be an object")
         return IdentityArgs(map.getMap(key) ?: throw BridgeException("${name(key)} is missing"), name(key))
     }
+
+    fun obj(key: String): IdentityArgs = optObject(key) ?: throw BridgeException("${name(key)} is missing")
 
     fun counts(key: String): List<Int> = counts(array(key), name(key))
 
@@ -135,6 +139,25 @@ internal object IdentitiesMarshal {
     )
 
     fun identityKeys(array: ReadableArray, name: String): List<IdentityPubkey> = objects(array, name).map(::identityKey)
+
+    /**
+     * A `RegistrationKeySet` object: the slot that derived the keys and the keys, as the Kotlin
+     * SDK's `RegistrationKeySet`. Its other fields (those of a `NewIdentityKeySet`) are not read.
+     */
+    fun registrationKeySet(keySet: IdentityArgs): RegistrationKeySet =
+        RegistrationKeySet(keySet.args.count("identityIndex"), keySet.identityKeys("keys"))
+
+    /**
+     * An `AddressDestinationCredits` array, as the Kotlin SDK's `PlatformAddressDestinationCredit`
+     * rows. The storage bytes are passed as they are: Rust decodes them.
+     */
+    fun destinationCredits(array: ReadableArray?, name: String): List<PlatformAddressDestinationCredit> =
+        objects(Marshal.present(array, name), name).map { entry ->
+            PlatformAddressDestinationCredit(
+                destination = PlatformAddressDestination(Marshal.bytes(entry.args.string("destination"), entry.name("destination"))),
+                credits = entry.args.decimal("credits"),
+            )
+        }
 
     /** An `AddressCredits` array, as the Kotlin SDK's `FundingInput` rows. */
     fun fundingInputs(array: ReadableArray?, name: String): List<FundingInput> =
@@ -295,26 +318,16 @@ internal object IdentitiesMarshal {
         }
     }
 
-    /** A JSON number of an unsigned 64-bit quantity, as a decimal string. */
+    /**
+     * A JSON number of an unsigned 64-bit quantity, as a decimal string. A number org.json read
+     * as anything but an integer (Android's reads one past `Long` as a `Double`) is refused, never
+     * passed on rounded.
+     */
     private fun unsignedDecimal(value: Any): String = when (value) {
         is Int -> value.toLong().let(Marshal::decimal)
         is Long -> Marshal.decimal(value)
         is BigInteger -> value.toString()
-        else -> value.toString()
-    }
-
-    /** The SDK's JSON text, parsed into maps, lists and plain values (`null` for JSON `null`). */
-    fun json(text: String): Any? = plain(JSONTokener(text).nextValue())
-
-    private fun plain(value: Any?): Any? = when (value) {
-        null, JSONObject.NULL -> null
-        is JSONObject -> value.keys().asSequence().associateWith { plain(value.opt(it)) }
-        is JSONArray -> (0 until value.length()).map { plain(value.opt(it)) }
-        is Int -> value.toDouble()
-        is Long -> value.toDouble()
-        is BigInteger -> value.toDouble()
-        is Number -> value.toDouble()
-        else -> value
+        else -> throw BridgeException("fetchBalances gave a balance that is not an integer read exactly")
     }
 
     /** Base58 (Bitcoin alphabet) of [bytes], the form the SDK keys public key rows by. */

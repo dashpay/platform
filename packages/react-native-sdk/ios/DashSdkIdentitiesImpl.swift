@@ -36,12 +36,6 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
     }
 
-    /// The `Int32` key index `KeychainManager` takes, the key id's bit pattern
-    /// (as SwiftExampleApp passes it).
-    private static func keyIndex(_ keyId: UInt32) -> Int32 {
-        Int32(bitPattern: keyId)
-    }
-
     // MARK: - Registration
 
     @objc(newIdentityTakesClassicalDashPayKeys:walletId:resolve:reject:)
@@ -122,6 +116,18 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 try wallet.deriveIdentityAuthKeyAtSlot(
                     identityIndex: input.identityIndex, keyId: input.keyId, keyType: input.keyType, network: network)
             }.value
+            // Back on the main actor, where `PlatformWalletManager.deleteWallet`
+            // runs whole (it removes the wallet, then sweeps its Keychain items,
+            // with no suspension): store only while the same manager still
+            // holds the same wallet, and with no suspension until the write,
+            // so a deletion either happened before this check or sweeps the
+            // key written here.
+            guard let current = try? Self.lookUp(input.ids),
+                current.entry === found.entry, current.wallet === wallet
+            else {
+                throw DashSdkBridgeError(
+                    "the wallet was removed or replaced while its key was derived; nothing was stored")
+            }
             // The metadata SwiftExampleApp's `IdentityKeyAddition` writes:
             // the identity as hex (empty before registration), the key's
             // data as the signer looks it up, and its hash.
@@ -222,7 +228,8 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 txid: try given.read.id("outPointTxid"),
                 vout: try given.read.number("outPointVout"),
                 identityIndex: try given.read.number("identityIndex"),
-                keys: try given.identityKeys("keys"))
+                // The keys' own slot is read; the Swift call takes none.
+                keySet: try Arguments.registrationKeySet(given.fields["keySet"], given.path("keySet")))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
@@ -230,7 +237,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 outPointTxid: input.txid,
                 outPointVout: input.vout,
                 identityIndex: input.identityIndex,
-                identityPubkeys: input.keys,
+                identityPubkeys: input.keySet.keys,
                 signer: Self.signer(found.entry))
             return DashSdkMarshal.hex(identityId)
         }
@@ -305,7 +312,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let json: [String: Any] = try await DashSdkCalls.entry(input.manager).sdk.identityGet(
                 identityId: input.identity)
-            return json
+            return try Marshal.jsonText(json)
         }
     }
 
@@ -475,22 +482,20 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
-    @objc(transferCreditsToAddresses:walletId:fromIdentityId:outputs:resolve:reject:)
+    @objc(transferCreditsToAddresses:walletId:fromIdentityId:destinations:resolve:reject:)
     public func transferCreditsToAddresses(
-        _ managerId: Any?, walletId: Any?, fromIdentityId: Any?, outputs: Any?,
+        _ managerId: Any?, walletId: Any?, fromIdentityId: Any?, destinations: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
             (ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
              from: try DashSdkCalls.id(fromIdentityId, "fromIdentityId"),
-             outputs: try Arguments.addressCreditsList(outputs, "outputs").map {
-                 PlatformAddressCreditOutput(addressType: $0.addressType, hash: $0.hash, credits: $0.credits)
-             })
+             destinations: try Arguments.destinationCredits(destinations, "destinations"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
             let remaining = try await found.wallet.transferCreditsToAddresses(
-                fromIdentityId: input.from, recipients: input.outputs, signer: Self.signer(found.entry))
+                fromIdentityId: input.from, destinations: input.destinations, signer: Self.signer(found.entry))
             return DashSdkMarshal.decimal(remaining)
         }
     }
@@ -612,77 +617,20 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
-    /// The fields of an `IdentityKeyRef` object: every field is read, though
-    /// iOS looks a key up by identity and key id only.
-    private static func keyRef(_ given: Arguments.Object) throws -> (identity: Data, keyId: UInt32, publicKey: Data) {
-        (identity: try given.read.id("identityId"),
-         keyId: try given.read.number("keyId"),
-         publicKey: try DashSdkArguments.bytes(try given.read.string("publicKey"), given.path("publicKey")))
-    }
-
-    @objc(hasIdentityPrivateKey:args:resolve:reject:)
+    /// The signer's own preflight over the manager's SwiftData container:
+    /// a stored private key the key's row names, one stored under its public
+    /// key, or its derivation path and the wallet's mnemonic.
+    @objc(hasIdentityPrivateKey:publicKey:resolve:reject:)
     public func hasIdentityPrivateKey(
-        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+        _ managerId: Any?, publicKey: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
-             key: try Self.keyRef(try Arguments.Object(args, "args")))
+             publicKey: try DashSdkArguments.bytes(try DashSdkArguments.string(publicKey, "publicKey"), "publicKey"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            _ = try DashSdkCalls.entry(input.manager)
-            return KeychainManager.shared.hasPrivateKey(
-                identityId: input.key.identity, keyIndex: Self.keyIndex(input.key.keyId))
-        }
-    }
-
-    @objc(importIdentityPrivateKey:args:resolve:reject:)
-    public func importIdentityPrivateKey(
-        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
-    ) {
-        guard let input = DashSdkCalls.read(reject, {
-            let given = try Arguments.Object(args, "args")
-            return (
-                manager: try DashSdkArguments.string(managerId, "managerId"),
-                key: try Self.keyRef(given),
-                keyType: try Arguments.keyType(try given.read.number("keyType"), "args.keyType"),
-                privateKey: try given.read.string("privateKey"))
-        }) else { return }
-        DashSdkCalls.run(resolve, reject) {
-            let network = try DashSdkCalls.entry(input.manager).network
-            // SwiftExampleApp's key detail: parse, check against the public
-            // key, store. The messages never repeat the value.
-            guard let privateKey = PrivateKeyParser.parse(input.privateKey).data else {
-                throw DashSdkBridgeError("args.privateKey is neither a hex private key nor a WIF the Swift SDK parses")
-            }
-            guard KeyValidation.validatePrivateKeyForPublicKey(
-                privateKeyHex: DashSdkMarshal.hex(privateKey),
-                publicKeyHex: DashSdkMarshal.hex(input.key.publicKey),
-                keyType: input.keyType,
-                network: network)
-            else {
-                throw DashSdkBridgeError("args.privateKey is not the private key of args.publicKey")
-            }
-            guard KeychainManager.shared.storePrivateKey(
-                privateKey, identityId: input.key.identity, keyIndex: Self.keyIndex(input.key.keyId)) != nil
-            else {
-                throw DashSdkBridgeError("the Keychain did not store the private key")
-            }
-            return nil
-        }
-    }
-
-    @objc(forgetIdentityPrivateKey:args:resolve:reject:)
-    public func forgetIdentityPrivateKey(
-        _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
-    ) {
-        guard let input = DashSdkCalls.read(reject, {
-            (manager: try DashSdkArguments.string(managerId, "managerId"),
-             key: try Self.keyRef(try Arguments.Object(args, "args")))
-        }) else { return }
-        DashSdkCalls.run(resolve, reject) {
-            _ = try DashSdkCalls.entry(input.manager)
-            return KeychainManager.shared.deletePrivateKey(
-                identityId: input.key.identity, keyIndex: Self.keyIndex(input.key.keyId))
+            let signer = Self.signer(try DashSdkCalls.entry(input.manager))
+            return withExtendedLifetime(signer) { signer.canSign(identityPublicKey: input.publicKey) }
         }
     }
 
@@ -717,7 +665,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
             return
         }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.manager).sdk.identityGetKeys(identityId: input.text)
+            try Marshal.jsonText(try await DashSdkCalls.entry(input.manager).sdk.identityGetKeys(identityId: input.text))
         }
     }
 
@@ -740,7 +688,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 contractId: input.contractId,
                 documentType: input.documentType,
                 purposes: input.purposes.map { String($0) })
-            return json
+            return try Marshal.jsonText(json)
         }
     }
 
@@ -791,15 +739,19 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
              identityIds: try Arguments.array(identityIds, "identityIds").enumerated().map { index, element in
-                 DashSdkMarshal.hex(try DashSdkCalls.id(element, "identityIds[\(index)]"))
+                 try DashSdkCalls.id(element, "identityIds[\(index)]")
              })
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
+            // The Swift SDK's balance read takes Base58 ids only, and keys its
+            // answer by the id as given.
             let balances = try await DashSdkCalls.entry(input.manager).sdk.identityGetBalances(
-                identityIds: input.identityIds)
+                identityIds: input.identityIds.map { $0.toBase58String() })
             // In the order asked; the Swift SDK leaves out an id it could not read.
             return input.identityIds.compactMap { id -> [String: Any]? in
-                balances[id].map { ["identityId": id, "balance": DashSdkMarshal.decimal($0)] }
+                balances[id.toBase58String()].map {
+                    ["identityId": DashSdkMarshal.hex(id), "balance": DashSdkMarshal.decimal($0)]
+                }
             }
         }
     }
@@ -812,7 +764,8 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
             return
         }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.manager).sdk.identityGetBalanceAndRevision(identityId: input.text)
+            try Marshal.jsonText(
+                try await DashSdkCalls.entry(input.manager).sdk.identityGetBalanceAndRevision(identityId: input.text))
         }
     }
 
@@ -824,7 +777,8 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
             return
         }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.manager).sdk.identityGetByPublicKeyHash(publicKeyHash: input.text)
+            try Marshal.jsonText(
+                try await DashSdkCalls.entry(input.manager).sdk.identityGetByPublicKeyHash(publicKeyHash: input.text))
         }
     }
 
@@ -838,8 +792,8 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
              startAfter: try DashSdkArguments.optionalString(startAfter, "startAfter"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            try await DashSdkCalls.entry(input.query.manager).sdk.identityGetByNonUniquePublicKeyHash(
-                publicKeyHash: input.query.text, startAfter: input.startAfter)
+            try Marshal.jsonText(try await DashSdkCalls.entry(input.query.manager).sdk.identityGetByNonUniquePublicKeyHash(
+                publicKeyHash: input.query.text, startAfter: input.startAfter))
         }
     }
 }

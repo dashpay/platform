@@ -124,4 +124,40 @@ describe('identities', () => {
 
     expect(native.registerIdentityWithFunding.mock.calls[0][2].keys).toBe(set.keys);
   });
+
+  it('should pass a prepared key set to a resume whole, with the slot that derived it', async () => {
+    const native = nativeModuleOf('DashSdkIdentities');
+    const set: NewIdentityKeySet = {
+      identityIndex: 2,
+      keys: [
+        {
+          keyId: 0,
+          keyType: 0,
+          purpose: 0,
+          securityLevel: 0,
+          publicKey: '02'.concat('ab'.repeat(32)),
+          readOnly: false,
+          contractBounds: null,
+          totalBudget: null,
+          expiresAt: null,
+        },
+      ],
+      takesClassicalDashPayKeys: false,
+      fundingMinimumCredits: '1000',
+    };
+    native.prepareNewIdentityKeys.mockResolvedValueOnce(set);
+    native.resumeIdentityWithAssetLock.mockResolvedValueOnce('bb'.repeat(32));
+
+    const prepared = await api.prepareNewIdentityKeys('m', 'aa'.repeat(32), 2);
+    await api.resumeIdentityWithAssetLock('m', 'aa'.repeat(32), {
+      outPointTxid: 'ee'.repeat(32),
+      outPointVout: 0,
+      identityIndex: 3,
+      keySet: prepared,
+    });
+
+    const args = native.resumeIdentityWithAssetLock.mock.calls[0][2];
+    expect(args.keySet).toBe(set);
+    expect(args.identityIndex).toBe(3);
+  });
 });

@@ -5,7 +5,6 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
-import org.dashfoundation.dashsdk.identity.RegistrationKeySet
 import org.dashfoundation.dashsdk.identity.identityWithdrawals
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 
@@ -174,7 +173,8 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
     /**
      * The lock of the outpoint in `trackedIdentityRecoveryAssetLocks(walletId)`, then
      * `identityRegistration.resumeWithExistingAssetLock(walletHandle, lock, identityIndex,
-     * RegistrationKeySet(identityIndex, keys), signerHandle, mnemonicResolverHandle)`.
+     * RegistrationKeySet(keySet.identityIndex, keySet.keys), signerHandle, mnemonicResolverHandle)`:
+     * the keys keep the slot that derived them, which the Kotlin SDK checks against the lock's.
      */
     override fun resumeIdentityWithAssetLock(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
@@ -182,7 +182,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             val txid = given.args.hex("outPointTxid", TXID_LENGTH)
             val vout = given.args.count("outPointVout")
             val identityIndex = given.args.count("identityIndex")
-            val keys = given.identityKeys("keys")
+            val keySet = IdentitiesMarshal.registrationKeySet(given.obj("keySet"))
             val entry = entry(managerId)
             val walletBytes = walletIdBytes(walletId)
             val wallet = entry.wallet(walletBytes)
@@ -192,7 +192,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
                     walletHandle = wallet.handle,
                     lock = lock,
                     identityIndex = identityIndex,
-                    keys = RegistrationKeySet(identityIndex, keys),
+                    keys = keySet,
                     signerHandle = entry.manager.signerHandle,
                     coreSignerHandle = entry.manager.mnemonicResolverHandle,
                 ),
@@ -228,10 +228,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             null
         }
 
-    /** `Sdk.identities.fetch(identityId)`, its JSON parsed; `null` when there is none. */
+    /** `Sdk.identities.fetch(identityId)`, its JSON text unchanged; `null` when there is none. */
     override fun fetchIdentity(managerId: String?, identityId: String?, promise: Promise) = calls.run(promise) {
         val id = Marshal.present(identityId, "identityId")
-        entry(managerId).sdk.identities.fetch(id)?.let { json(it) }
+        entry(managerId).sdk.identities.fetch(id)
     }
 
     /**
@@ -264,7 +264,11 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         }
     }
 
-    /** `PlatformWalletManager.removeIdentityFromDevice(identityId)`. */
+    /**
+     * `PlatformWalletManager.removeIdentityFromDevice(identityId)` of the manager named. The
+     * Kotlin SDK deletes the identity's rows and keys by its id, in the database every manager
+     * shares, even when none of this manager's wallets held it.
+     */
     override fun removeIdentityFromDevice(managerId: String?, identityId: String?, promise: Promise) = calls.run(promise) {
         val id = identityIdBytes(identityId, "identityId")
         val result = manager(managerId).removeIdentityFromDevice(id)
@@ -397,20 +401,20 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             null
         }
 
-    /** `identityCredits.transferToAddresses(walletHandle, fromIdentityId, outputs, signerHandle)`. */
+    /** `identityCredits.transferToDestinations(walletHandle, fromIdentityId, destinations, signerHandle)`. */
     override fun transferCreditsToAddresses(
         managerId: String?,
         walletId: String?,
         fromIdentityId: String?,
-        outputs: ReadableArray?,
+        destinations: ReadableArray?,
         promise: Promise,
     ) = calls.run(promise) {
         val from = identityIdBytes(fromIdentityId, "fromIdentityId")
-        val rows = IdentitiesMarshal.fundingInputs(outputs, "outputs")
+        val rows = IdentitiesMarshal.destinationCredits(destinations, "destinations")
         val entry = entry(managerId)
         val wallet = entry.wallet(walletIdBytes(walletId))
         Marshal.decimal(
-            entry.manager.identityCredits.transferToAddresses(wallet.handle, from, rows, entry.manager.signerHandle),
+            entry.manager.identityCredits.transferToDestinations(wallet.handle, from, rows, entry.manager.signerHandle),
         )
     }
 
@@ -498,27 +502,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         array(IdentitiesMarshal.remainingBudgets(json).map(::map))
     }
 
-    /** `WalletStorage.hasPrivateKey(publicKeyHex)`. `identityId` and `keyId` are read and not used. */
-    override fun hasIdentityPrivateKey(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
-        val publicKey = keyRef(args)
-        entry(managerId).walletStorage.hasPrivateKey(Marshal.hex(publicKey))
-    }
-
-    /** Not available: the Kotlin SDK has no private-key parser or key check. The arguments are still read first. */
-    override fun importIdentityPrivateKey(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
-        keyRef(args)
-        val given = Args.of(args, "args")
-        IdentitiesMarshal.keyType(given.count("keyType"), "args.keyType")
-        given.string("privateKey")
-        throw BridgeException(Unavailable.onAndroid("importIdentityPrivateKey", "private-key parser or key check"))
-    }
-
-    /** Not available: KotlinExampleApp forgets no identity private key. The argument is still read first. */
-    override fun forgetIdentityPrivateKey(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
-        keyRef(args)
-        throw BridgeException(
-            "forgetIdentityPrivateKey is not available on Android: KotlinExampleApp forgets no identity private key",
-        )
+    /** `WalletStorage.hasPrivateKey(publicKeyHex)`. */
+    override fun hasIdentityPrivateKey(managerId: String?, publicKey: String?, promise: Promise) = calls.run(promise) {
+        val bytes = Marshal.bytes(Marshal.present(publicKey, "publicKey"), "publicKey")
+        entry(managerId).walletStorage.hasPrivateKey(Marshal.hex(bytes))
     }
 
     /** `WalletStorage.retrievePrivateKey(publicKeyHex)`, as hex; `null` when none is stored. */
@@ -532,32 +519,26 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         }
     }
 
-    /** The fields of an `IdentityKeyRef` object, all read; the public key returned. */
-    private fun keyRef(args: ReadableMap?): ByteArray {
-        val given = Args.of(args, "args")
-        given.hex("identityId", ByteLength.IDENTITY_ID)
-        given.count("keyId")
-        return Marshal.bytes(given.string("publicKey"), "args.publicKey")
-    }
-
     // ── Identity queries ───────────────────────────────────────────────
+    //
+    // A raw result is the Kotlin SDK's JSON text, passed on unchanged: parsed, its
+    // 64-bit numbers would reach JavaScript as doubles.
 
-    /** `Sdk.identities.fetchPublicKeys(identityId)`, its JSON parsed. */
+    /** `Sdk.identities.fetchPublicKeys(identityId)`, its JSON text. */
     override fun getIdentityKeys(managerId: String?, identityId: String?, promise: Promise) = calls.run(promise) {
         val id = Marshal.present(identityId, "identityId")
-        entry(managerId).sdk.identities.fetchPublicKeys(id)?.let { json(it) }
+        entry(managerId).sdk.identities.fetchPublicKeys(id)
     }
 
-    /** `Sdk.identities.fetchContractKeys(identityIds, contractId, purposes, documentType)`, its JSON parsed. */
+    /** `Sdk.identities.fetchContractKeys(identityIds, contractId, purposes, documentType)`, its JSON text. */
     override fun getIdentitiesContractKeys(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
         val given = IdentityArgs.of(args, "args")
         val identityIds = given.strings("identityIds")
         val contractId = given.args.string("contractId")
         val documentType = given.args.optString("documentType")
         val purposes = given.counts("purposes")
-        val text = entry(managerId).sdk.identities.fetchContractKeys(identityIds, contractId, purposes, documentType)
+        entry(managerId).sdk.identities.fetchContractKeys(identityIds, contractId, purposes, documentType)
             ?: throw BridgeException("fetchContractKeys returned no result")
-        json(text)
     }
 
     /** `Sdk.identities.fetchNonce(identityId)`. */
@@ -594,21 +575,21 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             array(IdentitiesMarshal.balances(text).map(::map))
         }
 
-    /** `Sdk.identities.fetchBalanceAndRevision(identityId)`, its JSON parsed. */
+    /** `Sdk.identities.fetchBalanceAndRevision(identityId)`, its JSON text. */
     override fun getIdentityBalanceAndRevision(managerId: String?, identityId: String?, promise: Promise) =
         calls.run(promise) {
             val id = Marshal.present(identityId, "identityId")
-            entry(managerId).sdk.identities.fetchBalanceAndRevision(id)?.let { json(it) }
+            entry(managerId).sdk.identities.fetchBalanceAndRevision(id)
         }
 
-    /** `Sdk.identities.fetchByPublicKeyHash(hashHex)`, its JSON parsed. */
+    /** `Sdk.identities.fetchByPublicKeyHash(hashHex)`, its JSON text. */
     override fun getIdentityByPublicKeyHash(managerId: String?, publicKeyHash: String?, promise: Promise) =
         calls.run(promise) {
             val hash = Marshal.present(publicKeyHash, "publicKeyHash")
-            entry(managerId).sdk.identities.fetchByPublicKeyHash(hash)?.let { json(it) }
+            entry(managerId).sdk.identities.fetchByPublicKeyHash(hash)
         }
 
-    /** `Sdk.identities.fetchByNonUniquePublicKeyHash(hashHex, startAfter)`, its JSON parsed; an empty list for none. */
+    /** `Sdk.identities.fetchByNonUniquePublicKeyHash(hashHex, startAfter)`, its JSON text; `null` for no result. */
     override fun getIdentitiesByNonUniquePublicKeyHash(
         managerId: String?,
         publicKeyHash: String?,
@@ -616,15 +597,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         promise: Promise,
     ) = calls.run(promise) {
         val hash = Marshal.present(publicKeyHash, "publicKeyHash")
-        val text = entry(managerId).sdk.identities.fetchByNonUniquePublicKeyHash(hash, startAfter)
-        text?.let { json(it) } ?: array(emptyList())
-    }
-
-    /** The SDK's JSON as a React Native value. */
-    private fun ModuleCalls.json(text: String): Any? = when (val value = IdentitiesMarshal.json(text)) {
-        is Map<*, *> -> map(value.mapKeys { it.key.toString() })
-        is List<*> -> array(value)
-        else -> value
+        entry(managerId).sdk.identities.fetchByNonUniquePublicKeyHash(hash, startAfter)
     }
 
     companion object {

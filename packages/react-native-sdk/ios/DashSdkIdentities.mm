@@ -147,9 +147,9 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl transferCredits:managerId walletId:walletId args:args resolve:resolve reject:reject];
 }
 
-- (void)transferCreditsToAddresses:(NSString *)managerId walletId:(NSString *)walletId fromIdentityId:(NSString *)fromIdentityId outputs:(NSArray *)outputs resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)transferCreditsToAddresses:(NSString *)managerId walletId:(NSString *)walletId fromIdentityId:(NSString *)fromIdentityId destinations:(NSArray *)destinations resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  [_impl transferCreditsToAddresses:managerId walletId:walletId fromIdentityId:fromIdentityId outputs:outputs resolve:resolve reject:reject];
+  [_impl transferCreditsToAddresses:managerId walletId:walletId fromIdentityId:fromIdentityId destinations:destinations resolve:resolve reject:reject];
 }
 
 - (void)withdrawCredits:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
@@ -184,19 +184,9 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl fetchKeysRemainingBudgets:managerId identityId:identityId keyIds:keyIds resolve:resolve reject:reject];
 }
 
-- (void)hasIdentityPrivateKey:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)hasIdentityPrivateKey:(NSString *)managerId publicKey:(NSString *)publicKey resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  [_impl hasIdentityPrivateKey:managerId args:args resolve:resolve reject:reject];
-}
-
-- (void)importIdentityPrivateKey:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
-{
-  [_impl importIdentityPrivateKey:managerId args:args resolve:resolve reject:reject];
-}
-
-- (void)forgetIdentityPrivateKey:(NSString *)managerId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
-{
-  [_impl forgetIdentityPrivateKey:managerId args:args resolve:resolve reject:reject];
+  [_impl hasIdentityPrivateKey:managerId publicKey:publicKey resolve:resolve reject:reject];
 }
 
 - (void)revealIdentityPrivateKey:(NSString *)managerId publicKey:(NSString *)publicKey resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject

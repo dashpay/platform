@@ -287,13 +287,59 @@ class IdentitiesMarshalTest {
     }
 
     @Test
-    fun shouldParseTheSdksJsonIntoPlainValues() {
-        assertEquals(
-            mapOf("id" to "x", "balance" to 7.0, "keys" to listOf(mapOf("id" to 0.0), null), "ok" to true),
-            IdentitiesMarshal.json("""{"id":"x","balance":7,"keys":[{"id":0},null],"ok":true}"""),
+    fun shouldRefuseABalanceThatIsNotAnExactInteger() {
+        refused("fetchBalances gave a balance that is not an integer read exactly") {
+            IdentitiesMarshal.balances("""[{"identityIdHex":"${"bb".repeat(32)}","balance":1.5,"found":true}]""")
+        }
+    }
+
+    @Test
+    fun shouldReadAddressDestinationsAsTheirStorageBytes() {
+        val p2pqkh = "02" + "22".repeat(32)
+        val rows = IdentitiesMarshal.destinationCredits(
+            JavaOnlyArray.of(
+                JavaOnlyMap.of("destination", p2pqkh, "credits", "7000"),
+                JavaOnlyMap.of("destination", "00" + "11".repeat(20), "credits", "1"),
+            ),
+            "destinations",
         )
-        assertEquals(listOf<Any?>(), IdentitiesMarshal.json("[]"))
-        assertNull(IdentitiesMarshal.json("null"))
+        assertEquals(2, rows.size)
+        assertArrayEquals(Marshal.bytes(p2pqkh, "d"), rows[0].destination.storageBytes)
+        assertEquals(7000L, rows[0].credits)
+        assertEquals(21, rows[1].destination.storageBytes.size)
+        refused("destinations[0].destination is not hex") {
+            IdentitiesMarshal.destinationCredits(
+                JavaOnlyArray.of(JavaOnlyMap.of("destination", "zz", "credits", "1")),
+                "destinations",
+            )
+        }
+        refused("destinations[0].credits is missing") {
+            IdentitiesMarshal.destinationCredits(JavaOnlyArray.of(JavaOnlyMap.of("destination", p2pqkh)), "destinations")
+        }
+        refused("destinations is missing") { IdentitiesMarshal.destinationCredits(null, "destinations") }
+    }
+
+    @Test
+    fun shouldKeepTheSlotThatDerivedARegistrationKeySet() {
+        val keySet = IdentitiesMarshal.registrationKeySet(
+            IdentityArgs(
+                JavaOnlyMap.of(
+                    "identityIndex", 3.0,
+                    "keys", JavaOnlyArray.of(keyMap()),
+                    "takesClassicalDashPayKeys", false,
+                ),
+                "args.keySet",
+            ),
+        )
+        assertEquals(3, keySet.identityIndex)
+        assertEquals(1, keySet.rows.size)
+        refused("args.keySet.identityIndex is missing") {
+            IdentitiesMarshal.registrationKeySet(IdentityArgs(JavaOnlyMap.of("keys", JavaOnlyArray.of(keyMap())), "args.keySet"))
+        }
+        refused("args.keySet.keys is missing") {
+            IdentitiesMarshal.registrationKeySet(IdentityArgs(JavaOnlyMap.of("identityIndex", 3.0), "args.keySet"))
+        }
+        refused("args.keySet is missing") { IdentityArgs(JavaOnlyMap.of(), "args").obj("keySet") }
     }
 
     @Test

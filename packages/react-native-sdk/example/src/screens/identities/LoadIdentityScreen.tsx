@@ -1,9 +1,9 @@
 /**
- * Load an identity by id: read it from Platform and show it. Both reference
- * apps then write the identity's rows into their stores themselves; neither
- * SDK has a call that stores an identity read this way, so this screen shows
- * what was read and stores nothing. A private key for one of the identity's
- * keys is imported on its key detail screen (iOS).
+ * Load an identity by id: read it from Platform and show it (the SDK's JSON
+ * text). Both reference apps then write the identity's rows and typed private
+ * keys into their stores themselves; neither SDK has a call that stores an
+ * identity or a typed private key read this way, so this screen shows what was
+ * read and stores nothing.
  */
 import React, { useState } from 'react';
 import { fetchIdentity } from '@dashevo/react-native-sdk';

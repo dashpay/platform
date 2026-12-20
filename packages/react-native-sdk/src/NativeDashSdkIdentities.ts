@@ -11,8 +11,8 @@
  * results are plain shapes, and every promise rejects with code
  * `NATIVE_ERROR_CODE` and the `DashSdkErrorInfo` fields. The fields of each
  * object argument are those of the public type named in the function's doc
- * comment in `identities.ts`. A raw query result (the SDK's JSON, parsed) is
- * an `UnsafeObject` here and `IdentityQueryJson` there.
+ * comment in `identities.ts`. A raw query result is the SDK's JSON as text,
+ * a `string`, never parsed natively.
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
@@ -217,7 +217,7 @@ export interface Spec extends TurboModule {
   fetchIdentity(
     managerId: string,
     identityId: string,
-  ): Promise<CodegenTypes.UnsafeObject | null>;
+  ): Promise<string | null>;
   previewIdentityRegistrationKeys(
     managerId: string,
     walletId: string,
@@ -266,7 +266,7 @@ export interface Spec extends TurboModule {
     managerId: string,
     walletId: string,
     fromIdentityId: string,
-    outputs: Array<CodegenTypes.UnsafeObject>,
+    destinations: Array<CodegenTypes.UnsafeObject>,
   ): Promise<string>;
   withdrawCredits(
     managerId: string,
@@ -303,15 +303,7 @@ export interface Spec extends TurboModule {
   ): Promise<Array<NativeKeyRemainingBudget>>;
   hasIdentityPrivateKey(
     managerId: string,
-    args: CodegenTypes.UnsafeObject,
-  ): Promise<boolean>;
-  importIdentityPrivateKey(
-    managerId: string,
-    args: CodegenTypes.UnsafeObject,
-  ): Promise<void>;
-  forgetIdentityPrivateKey(
-    managerId: string,
-    args: CodegenTypes.UnsafeObject,
+    publicKey: string,
   ): Promise<boolean>;
   revealIdentityPrivateKey(
     managerId: string,
@@ -322,11 +314,11 @@ export interface Spec extends TurboModule {
   getIdentityKeys(
     managerId: string,
     identityId: string,
-  ): Promise<CodegenTypes.UnsafeObject | null>;
+  ): Promise<string | null>;
   getIdentitiesContractKeys(
     managerId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<CodegenTypes.UnsafeObject>;
+  ): Promise<string>;
   getIdentityNonce(
     managerId: string,
     identityId: string,
@@ -347,16 +339,16 @@ export interface Spec extends TurboModule {
   getIdentityBalanceAndRevision(
     managerId: string,
     identityId: string,
-  ): Promise<CodegenTypes.UnsafeObject | null>;
+  ): Promise<string | null>;
   getIdentityByPublicKeyHash(
     managerId: string,
     publicKeyHash: string,
-  ): Promise<CodegenTypes.UnsafeObject | null>;
+  ): Promise<string | null>;
   getIdentitiesByNonUniquePublicKeyHash(
     managerId: string,
     publicKeyHash: string,
     startAfter: string | null,
-  ): Promise<Array<CodegenTypes.UnsafeObject>>;
+  ): Promise<string | null>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkIdentities');

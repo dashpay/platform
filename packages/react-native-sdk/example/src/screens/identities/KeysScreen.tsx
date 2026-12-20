@@ -21,7 +21,7 @@ import { identitiesStore, useIdentitiesState } from './state';
 
 export function KeysScreen({ params }: ScreenProps) {
   const session = useSession();
-  const { managerId } = session;
+  const managerId = params.managerId ?? session.managerId;
   const { push } = useNavigation();
   const walletId = params.walletId ?? session.walletId;
   const [identityId, setIdentityId] = useState(params.identityId ?? session.identityId);
@@ -39,7 +39,7 @@ export function KeysScreen({ params }: ScreenProps) {
           testID="identity-keys-open-update"
           title="Add or disable keys"
           screen="identity-update"
-          params={{ identityId, walletId }}
+          params={{ identityId, walletId, managerId }}
         />
       </Section>
 
@@ -57,7 +57,7 @@ export function KeysScreen({ params }: ScreenProps) {
           title: `key ${row.keyId}: ${purposeName(row.purpose)}, ${securityLevelName(row.securityLevel)}${row.disabledAt === null ? '' : ', disabled'}`,
           detail: `${keyTypeName(row.keyType)} · ${shortId(row.publicKey)}${row.hasPrivateKey ? ' · private key stored' : ''}`,
           onPress: () =>
-            push('identity-key-detail', { identityId, walletId, keyId: String(row.keyId) }),
+            push('identity-key-detail', { identityId, walletId, managerId, keyId: String(row.keyId) }),
         }))}
       />
 
