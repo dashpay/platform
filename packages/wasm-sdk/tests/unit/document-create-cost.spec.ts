@@ -19,12 +19,14 @@ const schemas = {
       tag: { type: 'string', maxLength: 20, position: 0 },
       text: { type: 'string', maxLength: 60, position: 1 },
       mood: { type: 'string', maxLength: 10, position: 2 },
+      hint: { type: 'string', maxLength: 40, position: 3 },
     },
     indices: [
       { name: 'byTag', properties: [{ tag: 'asc' }] },
       { name: 'byTagText', properties: [{ tag: 'asc' }, { text: 'asc' }] },
     ],
-    required: ['tag', 'text'],
+    transient: ['hint'],
+    required: ['tag', 'text', 'hint'],
     additionalProperties: false,
     actionFees: { pricing: 'fixed', create: { owner: 1000, moderators: 500 } },
   },
@@ -132,6 +134,14 @@ describe('documentCreateCost()', () => {
       );
     }
     expect(cost({ signatureKeyType: 'BIP13_SCRIPT_HASH' }, 'note', 16).archiveCredits).to.equal(undefined);
+  });
+
+  it('should include transient field bytes in the archive fee', () => {
+    const short = cost({ fields: { hint: { length: 10 } } }, 'note', 16);
+    const long = cost({ fields: { hint: { length: 20 } } }, 'note', 16);
+    expect(long.documentBytes).to.equal(short.documentBytes);
+    expect(long.storage.bytes).to.deep.equal(short.storage.bytes);
+    expect(long.archiveCredits).to.equal((short.archiveCredits ?? 0) + 10 * 6_750);
   });
 
   it('should refuse an unknown field or option', () => {

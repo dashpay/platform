@@ -19,11 +19,11 @@ mod document;
 mod grove_costs;
 mod writes;
 
+pub use archive::{document_type_create_cost_with_archive, DocumentCreateCostWithArchive};
 #[cfg(feature = "server")]
 pub(crate) use document::value_of;
 pub use document::{sized_document, FieldChoice, FieldSize};
 
-use crate::drive::document::cost::archive::document_create_archive_credits;
 use crate::drive::document::cost::grove_costs::{new_element_bytes, NodeKind, PricedElement};
 use crate::drive::document::cost::writes::{document_writes, Write};
 use crate::drive::document::expiration::pricing::{
@@ -227,9 +227,6 @@ pub struct DocumentCreateCost {
     pub storage_credits: Scenarios,
     /// The processing fee, part by part (the fee increase included).
     pub processing: Vec<ProcessingCost>,
-    /// The estimated archive fee for a signed single-item legacy batch. Zero when disabled
-    /// and absent when enabled for a key type with no supported identity signature.
-    pub archive_credits: Option<Credits>,
     /// What the contract adds.
     pub contract_charges: Vec<ContractCharge>,
     /// The storage fee a delete in the same epoch refunds (with the
@@ -253,12 +250,15 @@ impl DocumentCreateCost {
         total
     }
 
-    /// Storage, processing, any estimated archive fee, and action fees.
-    /// Token costs and contest funds are reported separately.
+    /// Storage, processing, and action fees.
     pub fn total_credits(&self) -> Scenarios {
+        self.total_credits_with_archive(None)
+    }
+
+    fn total_credits_with_archive(&self, archive_credits: Option<Credits>) -> Scenarios {
         let mut total = self.storage_credits;
         total.add(self.processing_credits());
-        let archive_credits = self.archive_credits.unwrap_or_default();
+        let archive_credits = archive_credits.unwrap_or_default();
         total.add(Scenarios {
             new_values: archive_credits,
             known_values: archive_credits,
@@ -380,13 +380,6 @@ pub fn document_create_cost(
     )?;
     let contract_charges =
         contract_charges(contract, document_type, assumptions, platform_version)?;
-    let archive_credits = document_create_archive_credits(
-        document_type,
-        document,
-        assumptions,
-        &contract_charges,
-        platform_version,
-    )?;
 
     // A document with a `ttl` carries no flags: nothing of it is refunded.
     let refundable = if document_type.documents_ttl_seconds().is_some() {
@@ -423,7 +416,6 @@ pub fn document_create_cost(
         storage_bytes,
         storage_credits,
         processing,
-        archive_credits,
         contract_charges,
         refund_same_epoch,
         refund_after_one_year,
@@ -1160,10 +1152,14 @@ impl DocumentCreateCost {
     /// when it has no value:
     /// `{ documentType, assumptions, documentBytes, creditsPerByte,
     /// creditsPerDash, storage: { bytes, credits, primaryBytes }, indexes,
-    /// elements, processing, processingCredits, archiveCredits, contractCharges,
+    /// elements, processing, processingCredits, contractCharges,
     /// refund: { sameEpoch, afterOneYear }, totalCredits }`; every amount
     /// that depends on the scenario is `{ newValues, knownValues }`.
     pub fn to_value(&self) -> Value {
+        self.to_value_with_archive(None)
+    }
+
+    fn to_value_with_archive(&self, archive_credits: Option<Credits>) -> Value {
         map(vec![
             ("documentType", text(&self.document_type)),
             (
@@ -1281,7 +1277,7 @@ impl DocumentCreateCost {
             ("processingCredits", scenarios(self.processing_credits())),
             (
                 "archiveCredits",
-                self.archive_credits.map(number).unwrap_or(Value::Null),
+                archive_credits.map(number).unwrap_or(Value::Null),
             ),
             (
                 "contractCharges",
@@ -1307,7 +1303,10 @@ impl DocumentCreateCost {
                     ),
                 ]),
             ),
-            ("totalCredits", scenarios(self.total_credits())),
+            (
+                "totalCredits",
+                scenarios(self.total_credits_with_archive(archive_credits)),
+            ),
             (
                 "fields",
                 Value::Array(

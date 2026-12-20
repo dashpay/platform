@@ -15,6 +15,7 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use crate::util::test_helpers::setup_contract;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
+use dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::DataContractFactory;
 use dpp::document::document_methods::DocumentMethodsV0;
@@ -22,11 +23,15 @@ use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::{platform_value, Identifier};
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::{
+    DocumentTransition, DocumentTransitionV0Methods,
+};
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, DocumentCreateTransition,
 };
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::StateTransition;
+use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use std::borrow::Cow;
 
 /// The elements inserting `document` writes.
@@ -483,22 +488,96 @@ fn note_document(contract: &DataContract) -> Document {
 }
 
 #[test]
+fn should_price_transient_fields_in_archive_without_storing_them() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "maxLength": 60, "position": 0 },
+                "hint": { "type": "string", "maxLength": 60, "position": 1 }
+            },
+            "transient": ["hint"],
+            "required": ["text", "hint"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let assumptions = CostAssumptions::new(platform_version);
+    let quote = |length| {
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::from([(
+                "hint".to_string(),
+                FieldChoice {
+                    length: Some(length),
+                    ..Default::default()
+                },
+            )]),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+    };
+    let short = quote(10);
+    let long = quote(20);
+    assert_eq!(long.cost.document_bytes, short.cost.document_bytes);
+    assert_eq!(long.cost.storage_bytes, short.cost.storage_bytes);
+    assert_eq!(
+        long.archive_credits.expect("long archive quote"),
+        short.archive_credits.expect("short archive quote") + 10 * 6_750
+    );
+}
+
+#[test]
+fn should_refuse_an_archive_quote_for_an_unmodeled_default_batch_version() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let mut platform_version = PlatformVersion::latest().clone();
+    platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .batch_state_transition
+        .default_current_version = 0;
+
+    let result = document_type_create_cost_with_archive(
+        &contract,
+        note,
+        &BTreeMap::new(),
+        &CostAssumptions::new(&platform_version),
+        &platform_version,
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            received: 0,
+            ..
+        }))
+    ));
+}
+
+#[test]
 fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
     let contract = contract_with(platform_value!({ "note": note_schema() }));
     let note = contract.document_type_for_name("note").expect("note");
-    let document = note_document(&contract);
     let quote_archive = |key_type, platform_version| {
         let mut assumptions = CostAssumptions::new(platform_version);
         assumptions.signature_key_type = key_type;
-        let cost = document_create_cost(&contract, note, &document, &assumptions, platform_version)
-            .expect("document create quote");
-        let total = cost.total_credits();
-        let processing = cost.processing_credits();
-        let new_values = total.new_values - cost.storage_credits.new_values - processing.new_values;
-        let known_values =
-            total.known_values - cost.storage_credits.known_values - processing.known_values;
+        let quote = document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::new(),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote");
+        let total = quote.total_credits();
+        let subtotal = quote.cost.total_credits();
+        let new_values = total.new_values - subtotal.new_values;
+        let known_values = total.known_values - subtotal.known_values;
         assert_eq!(new_values, known_values);
-        assert_eq!(cost.archive_credits, Some(new_values));
+        assert_eq!(quote.archive_credits, Some(new_values));
         new_values
     };
 
@@ -506,6 +585,8 @@ fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
     assert_eq!(quote_archive(KeyType::ECDSA_SECP256K1, version_15), 0);
 
     let latest = PlatformVersion::latest();
+    let (document, _) =
+        sized_document(&contract, note, &BTreeMap::new(), latest).expect("sized document");
     let create = DocumentCreateTransition::from_document(
         document.clone(),
         note,
@@ -533,6 +614,80 @@ fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
         let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
         assert_eq!(quote_archive(key_type, latest), bytes.len() as u64 * 6_750);
     }
+}
+
+#[test]
+fn should_price_required_token_payment_and_action_fee_agreement_bytes() {
+    let platform_version = PlatformVersion::latest();
+    let token_contract_id = [8u8; 32];
+    let mut schema = note_schema();
+    schema
+        .insert(
+            "tokenCost".to_string(),
+            platform_value!({
+                "create": { "contractId": token_contract_id.to_vec(), "tokenPosition": 2, "amount": 10 }
+            }),
+        )
+        .expect("token cost");
+    schema
+        .insert(
+            "actionFees".to_string(),
+            platform_value!({ "pricing": "fixed", "create": { "owner": 1000u64, "moderators": 500u64 } }),
+        )
+        .expect("action fees");
+    let contract = contract_with(platform_value!({ "note": schema }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let choices = BTreeMap::new();
+    let quote = document_type_create_cost_with_archive(
+        &contract,
+        note,
+        &choices,
+        &CostAssumptions::new(platform_version),
+        platform_version,
+    )
+    .expect("document create quote");
+    let (document, _) =
+        sized_document(&contract, note, &choices, platform_version).expect("sized document");
+
+    let mut create: DocumentTransition = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        Some(
+            TokenPaymentInfoV0 {
+                payment_token_contract_id: Some(token_contract_id.into()),
+                token_contract_position: 2,
+                ..Default::default()
+            }
+            .into(),
+        ),
+        1,
+        platform_version,
+        None,
+        None,
+    )
+    .expect("document create transition")
+    .into();
+    create
+        .base_mut()
+        .try_set_action_fee_agreement(
+            DocumentActionFeeAgreementV0 {
+                owner: 1000,
+                moderators: 500,
+                fee_multiplier: None,
+            }
+            .into(),
+        )
+        .expect("action fee agreement");
+    let signed: StateTransition = BatchTransitionV1 {
+        owner_id: document.owner_id(),
+        transitions: vec![BatchedTransition::Document(create)],
+        signature: vec![1; 65].into(),
+        ..Default::default()
+    }
+    .into();
+    let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
+    assert_eq!(quote.archive_credits, Some(bytes.len() as u64 * 6_750));
 }
 
 /// A key type that does not exist at the version priced signs nothing there, so its signature
@@ -1235,10 +1390,7 @@ fn should_add_the_contract_charges() {
         .storage_credits
         .new_values
         .saturating_add(cost.processing_credits().new_values);
-    assert_eq!(
-        cost.total_credits().new_values,
-        fees_and_storage + cost.archive_credits.expect("archive fee estimate") + 1500
-    );
+    assert_eq!(cost.total_credits().new_values, fees_and_storage + 1500);
 
     // A DPNS name may be contested: its create shows the vote fund.
     let dpns = dpp::system_data_contracts::load_system_data_contract(

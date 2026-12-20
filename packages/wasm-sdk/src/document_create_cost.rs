@@ -5,7 +5,9 @@ use crate::error::WasmSdkError;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::identity::KeyType;
 use dash_sdk::dpp::version::PlatformVersion;
-use drive::drive::document::cost::{document_type_create_cost, CostAssumptions, FieldChoice};
+use drive::drive::document::cost::{
+    document_type_create_cost_with_archive, CostAssumptions, FieldChoice,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -284,7 +286,7 @@ pub fn document_create_cost(
         })
         .collect();
 
-    let cost = document_type_create_cost(
+    let cost = document_type_create_cost_with_archive(
         contract,
         document_type,
         &choices,
