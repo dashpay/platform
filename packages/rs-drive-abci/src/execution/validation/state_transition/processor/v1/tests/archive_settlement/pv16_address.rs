@@ -18,7 +18,7 @@ async fn check_reserve(
     existing: bool,
     strategy: AddressFundsFeeStrategyStep,
 ) -> usize {
-    let pv = PlatformVersion::get(16).unwrap();
+    let pv = PlatformVersion::latest();
     let mut signer = TestAddressSigner::new();
     let input = signer.add_p2pqkh([47; 32]);
     if stored {

@@ -30,7 +30,6 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 mod pv16_refunds;
 
 struct Chain {
-    version: &'static PlatformVersion,
     platform: TempPlatform<MockCoreRPCLike>,
     proposer: [u8; 32],
     height: u64,
@@ -39,23 +38,18 @@ struct Chain {
 
 impl Chain {
     fn new(epochs_per_era: u16) -> Self {
-        Self::at_version(epochs_per_era, PlatformVersion::latest())
-    }
-
-    fn at_version(epochs_per_era: u16, version: &'static PlatformVersion) -> Self {
+        let version = PlatformVersion::latest();
         let mut config = PlatformConfig::default();
         config.execution.verify_sum_trees = true;
         config.drive.epochs_per_era = epochs_per_era;
         let platform = TestPlatformBuilder::new()
             .with_config(config)
-            .with_initial_protocol_version(version.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state_with_activation_info(0, 1);
         platform.create_mn_shares_contract(None, version);
         let proposer =
             create_test_masternode_identities(&platform.drive, 1, Some(56), None, version)[0];
         Self {
-            version,
             platform,
             proposer,
             height: 0,
@@ -81,7 +75,7 @@ impl Chain {
         epoch: u16,
         pay: impl FnOnce(&Drive, &Transaction, &PlatformVersion) -> BlockFeesV0,
     ) -> ProcessedBlockFeesOutcome {
-        let version = self.version;
+        let version = PlatformVersion::latest();
         self.height += 1;
         let (block, _, mut context) = helpers::block_execution_context(
             &self.platform,
@@ -113,14 +107,14 @@ impl Chain {
     fn aggregate(&self) -> Credits {
         self.platform
             .drive
-            .get_archive_fees_from_distribution_pool(None, self.version)
+            .get_archive_fees_from_distribution_pool(None, PlatformVersion::latest())
             .unwrap()
     }
 
     fn items(&self) -> BTreeMap<u16, Credits> {
         self.platform
             .drive
-            .fetch_epoch_archive_fee_items(0, MAX_EPOCH, None, self.version)
+            .fetch_epoch_archive_fee_items(0, MAX_EPOCH, None, PlatformVersion::latest())
             .unwrap()
     }
 
@@ -128,7 +122,7 @@ impl Chain {
         let mut summaries: BTreeMap<_, _> = self
             .platform
             .drive
-            .get_finalized_epoch_infos(epoch, true, epoch, true, 1, None, self.version)
+            .get_finalized_epoch_infos(epoch, true, epoch, true, 1, None, PlatformVersion::latest())
             .unwrap();
         let FinalizedEpochInfo::V1(summary) = summaries.remove(&epoch).unwrap() else {
             panic!("expected archive totals");
@@ -139,7 +133,7 @@ impl Chain {
     fn balance(&self) -> Credits {
         self.platform
             .drive
-            .fetch_identity_balance(self.proposer, None, self.version)
+            .fetch_identity_balance(self.proposer, None, PlatformVersion::latest())
             .unwrap()
             .unwrap()
     }

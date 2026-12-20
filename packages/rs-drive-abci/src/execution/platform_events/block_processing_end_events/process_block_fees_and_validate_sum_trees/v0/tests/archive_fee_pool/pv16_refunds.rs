@@ -24,8 +24,8 @@ fn should_conserve_pv16_refunds_and_processing_debt_through_epoch_payouts() {
 }
 
 fn check_payment(refund: Credits, balance: Credits) {
-    let pv = PlatformVersion::get(16).unwrap();
-    let mut chain = Chain::at_version(20, pv);
+    let pv = PlatformVersion::latest();
+    let mut chain = Chain::new(20);
     // Fund the storage pool from which this epoch's refund will be taken.
     let initial = chain.block(0, fees(0)).fees_in_pools;
     let (payer, _, _) = setup_identity_with_system_credits(&mut chain.platform, 379, balance);

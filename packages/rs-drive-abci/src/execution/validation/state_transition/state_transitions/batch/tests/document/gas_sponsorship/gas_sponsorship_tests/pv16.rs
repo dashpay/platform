@@ -15,7 +15,7 @@ use tenderdash_abci::Application;
 const FUNDS: Credits = 100_000_000_000;
 
 fn sponsored(mode: GasFeesPaidBy, owner_balance: Credits) -> Sponsorship {
-    let pv = PlatformVersion::get(16).unwrap();
+    let pv = PlatformVersion::latest();
     let mut game = Sponsorship::build(pv, mode, false, owner_balance, 0, 15, None);
     game.platform
         .state
@@ -246,10 +246,11 @@ async fn assert_dropped(mut game: Sponsorship, unpaid: StateTransition) {
     }
     assert_eq!(proposed.tx_results.len(), 1);
     assert_eq!(proposed.tx_results[0].code, 0);
-    assert_eq!(
-        app.process_proposal(injected).unwrap().status(),
-        ProposalStatus::Reject
-    );
+    let rejected = app.process_proposal(injected).unwrap();
+    assert_eq!(rejected.status(), ProposalStatus::Reject);
+    // Only rejection after execution returns the computed state root.
+    assert_eq!(rejected.app_hash.len(), 32);
+    assert_ne!(rejected.app_hash, [0; 32]);
     // A fresh validator executes the neighbor alone, without a proposer cache.
     let accepted = FullAbciApplication::new(&p.platform)
         .process_proposal(clean.clone())
