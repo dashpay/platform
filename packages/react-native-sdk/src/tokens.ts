@@ -633,7 +633,12 @@ export interface GetIdentityTokenInfosArgs {
 /** Arguments of {@link getTokenPreProgrammedDistributions}. */
 export interface GetTokenPreProgrammedDistributionsArgs {
   tokenId: Hex;
-  /** Unix milliseconds the page starts at. Omitted: the SDKs' default, `"0"` (no start). */
+  /**
+   * Unix milliseconds the page starts at. Omitted: the SDKs' default, `"0"`
+   * (no start). iOS takes the full unsigned 64-bit range. Android takes at
+   * most `"9223372036854775807"` (2^63 - 1), as the Kotlin SDK takes a signed
+   * `Long`, and rejects a larger value with a `bridge` error naming that limit.
+   */
   startTimeMs?: UInt64String;
   /** The recipient within `startTimeMs` the page starts at. */
   startRecipient?: IdentityId | null;
@@ -862,10 +867,18 @@ export function storedTokenBalances(managerId: ManagerId, identityId: IdentityId
 
 /**
  * The token history rows the SDK stores for one token row
- * ({@link StoredToken.rowId}), read only.
+ * ({@link StoredToken.rowId}) on the manager's network, read only.
  *
- * iOS: the `PersistentTokenHistoryEvent` rows of the token. Android:
- * `TokenDao.observeHistoryByToken(tokenId)`, first value.
+ * Neither SDK's stored-history query is scoped to a network (history rows
+ * carry none), so native returns the rows only when the token row's contract
+ * is on the manager's network, the network {@link storedTokens} selects by;
+ * a token row of another network gives no rows.
+ *
+ * iOS: the `PersistentTokenHistoryEvent` rows of the token whose
+ * `token.dataContract.networkRaw` is the network. Android:
+ * `TokenDao.observeHistoryByToken(tokenId)`, first value, when the token row
+ * (`TokenDao.getTokenById`) has its contract (`DataContractDao.getById`) on
+ * the network.
  */
 export function storedTokenHistoryEvents(managerId: ManagerId, tokenRowId: Hex): Promise<StoredTokenHistoryEvent[]> {
   return call(() => NativeDashSdkTokens.storedTokenHistoryEvents(managerId, tokenRowId));
@@ -1297,7 +1310,10 @@ export function getTokenTotalSupply(managerId: ManagerId, tokenId: Hex): Promise
  * array of `{ timestamp, distributions: [{ recipient_id, amount }] }`.
  *
  * iOS: `SDK.getTokenPreProgrammedDistributions(...)`. Android:
- * `tokenQueries.preProgrammedDistributions(...)`.
+ * `tokenQueries.preProgrammedDistributions(...)`, whose `startTimeMs` is a
+ * signed `Long`: a `startTimeMs` above `"9223372036854775807"` (2^63 - 1)
+ * rejects with a `bridge` error on Android, while iOS takes the full
+ * unsigned 64-bit range.
  */
 export function getTokenPreProgrammedDistributions(
   managerId: ManagerId,

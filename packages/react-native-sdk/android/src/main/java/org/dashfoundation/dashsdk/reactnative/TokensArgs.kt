@@ -58,8 +58,8 @@ internal class TokensArgs(private val map: ReadableMap, val path: String) {
 
     fun optULong(key: String): ULong? = optString(key)?.let { TokensMarshal.ulong(it, name(key)) }
 
-    /** A decimal that fits a `Long` ([Marshal.long]). */
-    fun optLong(key: String): Long? = optString(key)?.let { Marshal.long(it, name(key)) }
+    /** An unsigned decimal the Kotlin SDK takes as a signed `Long`, 0 to 2^63 - 1 ([TokensMarshal.signedLong]). */
+    fun optLong(key: String): Long? = optString(key)?.let { TokensMarshal.signedLong(it, name(key)) }
 
     /**
      * A field that must be present and may be `null`: an amount, or `null`.

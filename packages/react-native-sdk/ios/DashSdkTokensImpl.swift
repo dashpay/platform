@@ -233,7 +233,11 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         }
     }
 
-    /// The `PersistentTokenHistoryEvent` rows of the token row `tokenRowId`.
+    /// The `PersistentTokenHistoryEvent` rows of the token row `tokenRowId`
+    /// whose contract is on the manager's network, the network `storedTokens`
+    /// selects by: history rows carry no network of their own and the Swift
+    /// SDK's stored history is not scoped to one, so another network's token
+    /// row gives no rows.
     @objc(storedTokenHistoryEvents:tokenRowId:resolve:reject:)
     public func storedTokenHistoryEvents(
         _ managerId: Any?, tokenRowId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -245,9 +249,10 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.manager)
             let key = input.row
+            let network = entry.network.rawValue
             let context = ModelContext(entry.modelContainer)
             let rows = try context.fetch(FetchDescriptor<PersistentTokenHistoryEvent>(
-                predicate: #Predicate { $0.token?.id == key }))
+                predicate: #Predicate { $0.token?.id == key && $0.token?.dataContract?.networkRaw == network }))
             return rows.map(DashSdkTokensMarshal.storedHistoryEvent)
         }
     }
