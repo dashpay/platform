@@ -96,13 +96,15 @@ export function openManager(options: OpenManagerOptions): Promise<ManagerId> {
 }
 
 /**
- * Shuts the manager down and releases its handle. Native events of this
- * manager stop.
+ * Shuts the manager down and releases its handle. From the moment it is
+ * called, the manager id is unknown, so a new call on it rejects with a
+ * `bridge` error, and the manager's native events stop.
  *
- * On iOS this is `await PlatformWalletManager.shutdown()`, which waits for
- * every native operation already admitted, and so can take tens of seconds
- * while a sync pass or a payment is in flight (and has no upper bound if one
- * never returns). Do not block UI on it. Android: `closeSuspending()`.
+ * On both platforms the promise resolves only once every native operation
+ * already running has ended, so it can take tens of seconds while a sync pass
+ * or a payment is in flight (and has no upper bound if one never returns). Do
+ * not block UI on it. iOS: `await PlatformWalletManager.shutdown()`. Android:
+ * `closeSuspending()`.
  */
 export function closeManager(managerId: ManagerId): Promise<void> {
   return call(() => NativeDashSdk.closeManager(managerId));
@@ -478,6 +480,10 @@ export function shieldFromIdentity(managerId: ManagerId, args: ShieldFromIdentit
  * {@link dashPaySyncNow} does) the cached profiles and contact lists are not
  * refreshed and no `dashPaySyncing` event fires. Starting it twice is a no-op.
  * `startDashPaySync()` in both SDKs.
+ *
+ * On Android this call also starts the once-a-second read of the syncing
+ * flag that `dashPaySyncing` events come from; nothing else starts it, and
+ * {@link stopDashPaySync} does not stop it.
  */
 export function startDashPaySync(managerId: ManagerId): Promise<void> {
   return call(() => NativeDashSdk.startDashPaySync(managerId));
@@ -500,6 +506,10 @@ export function setDashPaySyncInterval(managerId: ManagerId, seconds: UInt64Stri
  * Runs one DashPay sync pass now and resolves when it ends. When a pass was
  * already running, none is started and every field of the summary is zero.
  * `dashPaySyncNow()` in both SDKs.
+ *
+ * On Android it does not start the read of the syncing flag, so until
+ * {@link startDashPaySync} has been called its pass sends no
+ * `dashPaySyncing` event.
  */
 export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary> {
   return call(() => NativeDashSdk.dashPaySyncNow(managerId));

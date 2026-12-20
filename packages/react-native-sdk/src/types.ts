@@ -55,8 +55,11 @@ export type ContextProvider = 'trusted' | 'adaptive';
 
 /**
  * Android only: how the Kotlin SDK's `WalletStorage` wraps identity private
- * keys (Kotlin `KeySecurityPolicy`). Fixed per install: keys stored under one
- * policy cannot be read under the other. See the README before choosing.
+ * keys (Kotlin `KeySecurityPolicy`). Choose it once per install: keys stored
+ * under one policy cannot be read under the other. The module refuses another
+ * policy only within one process: after a restart it does not check, and the
+ * keys stored under the earlier policy can no longer be decrypted. See the
+ * README before choosing.
  *
  * - `authGated` (`AUTH_GATED`): every signing decrypt needs device
  *   authentication within 30 seconds.
@@ -427,7 +430,9 @@ export interface PrivateContactSyncReport {
  * - `dashPaySyncing`: a DashPay sync pass started or ended. Both SDKs read
  *   this flag about once a second, so a pass shorter than that can go
  *   unreported. It only changes once {@link startDashPaySync} or
- *   {@link dashPaySyncNow} has been called.
+ *   {@link dashPaySyncNow} has been called. On Android only
+ *   {@link startDashPaySync} starts the once-a-second read: until it has been
+ *   called, a {@link dashPaySyncNow} pass sends no event.
  */
 export type DashSdkEvent =
   | ({ type: 'shieldedBalance'; managerId: ManagerId } & ShieldedBalanceUpdate)
@@ -496,7 +501,14 @@ export interface DashSdkErrorInfo {
   consensusCode: number | null;
   /** The family of `consensusCode`; `null` when `consensusCode` is. */
   consensusKind: ConsensusErrorKind | null;
-  /** The payment delivery class, for an error of a call that pays; `null` otherwise. */
+  /**
+   * The payment delivery class, forwarded unchanged from the SDK error. Rust
+   * gives every wallet error a class, whether or not the call pays, so a call
+   * that moves no money can carry `notSent` or `maybeSent` too. Read it only
+   * for a call that pays; on any other call it means nothing and is ignored.
+   * `null` when the error carries no class, as for `keystore` and `bridge`
+   * errors and, on iOS, every `sdk` error (`SDKError` has no class).
+   */
   delivery: PaymentDelivery | null;
   /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */
   retryable: boolean;
