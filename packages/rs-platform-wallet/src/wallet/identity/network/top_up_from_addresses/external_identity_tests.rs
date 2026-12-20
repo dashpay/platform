@@ -62,7 +62,7 @@ use crate::{
     },
     wallet::{
         identity::network::{top_up_intent_key, ConfirmedTopUp, TopUpScope},
-        platform_addresses::InputSelection,
+        platform_addresses::{InputSelection, WithdrawalPlan},
     },
 };
 
@@ -1751,6 +1751,37 @@ async fn should_refuse_a_spend_from_an_address_a_pending_top_up_holds() {
     wallet
         .platform()
         .ensure_no_pending_spend([&other])
+        .expect("another address is free");
+}
+
+/// A withdrawal preflight does not offer a plan the withdrawal would refuse: a plan spending
+/// from a held address is refused as the withdrawal is, and a plan from a free address stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_offer_a_withdrawal_plan_spending_from_a_held_address() {
+    let (_manager, wallet, _persister, held) = confirmed_top_up_wallet(false).await;
+    let operation = dispatched_top_up(&wallet, Identifier::from([9; 32]), held);
+    let plan_from = |address: PlatformAddress| WithdrawalPlan {
+        inputs: BTreeMap::from([(address, AMOUNT)]),
+        fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+        net_withdrawable: AMOUNT,
+        estimated_fee: 0,
+        min_withdrawable: 0,
+        max_withdrawable: AMOUNT,
+    };
+
+    let refused = wallet
+        .platform()
+        .not_held_by_a_pending_operation(plan_from(held))
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation: by }
+            if *by == operation.to_string()),
+        "{refused:?}"
+    );
+    wallet
+        .platform()
+        .not_held_by_a_pending_operation(plan_from(PlatformAddress::P2pkh([8; 20])))
         .expect("another address is free");
 }
 
