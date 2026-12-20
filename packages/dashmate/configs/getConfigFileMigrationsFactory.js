@@ -2070,6 +2070,22 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
 
         return configFile;
       },
+      '5.2.0-dev.5': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (!tenderdash?.p2p) {
+            continue;
+          }
+
+          tenderdash.storage ??= {};
+          tenderdash.storage.sidecarPruning ??= false;
+          tenderdash.storage.sidecarRetention ??= 0;
+          tenderdash.witnessTrustAnchor ??= null;
+          tenderdash.p2p.witnessArchivePeers ??= [];
+        }
+
+        return configFile;
+      },
     };
   }
 

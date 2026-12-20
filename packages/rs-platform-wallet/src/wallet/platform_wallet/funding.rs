@@ -41,14 +41,7 @@ impl PlatformWallet {
             })
             .collect();
 
-        let platform_version = self.sdk().version();
-        let state_transition_version = &platform_version.dpp.state_transitions;
-        plan_shield_inputs(
-            candidates,
-            shield_fee_reserve_credits(platform_version)?,
-            state_transition_version.address_funds.min_input_amount,
-            usize::from(state_transition_version.max_address_inputs),
-        )
+        plan_shield_inputs(candidates, self.sdk().version())
     }
 
     /// Return a cached capacity snapshot for shielding from one Platform
@@ -185,6 +178,9 @@ impl PlatformWallet {
             .shielded_shield_plan_for_account(payment_account)
             .await?
             .select_inputs(amount)?;
+        // Before the proof is paid for: an operation sent with an unknown outcome may still spend
+        // from these addresses, with the nonce the shield would sign.
+        self.platform().ensure_no_pending_spend(inputs.keys())?;
 
         let keyset = {
             let guard = self.shielded().keys.read().await;

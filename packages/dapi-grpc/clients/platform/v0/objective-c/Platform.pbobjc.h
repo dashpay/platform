@@ -1199,11 +1199,16 @@ GPB_FINAL @interface StateTransitionBroadcastError : GPBMessage
 
 typedef GPB_ENUM(BroadcastStateTransitionRequest_FieldNumber) {
   BroadcastStateTransitionRequest_FieldNumber_StateTransition = 1,
+  BroadcastStateTransitionRequest_FieldNumber_Witness = 2,
 };
 
 GPB_FINAL @interface BroadcastStateTransitionRequest : GPBMessage
 
+/** state_transition_hash is SHA-256 of this field alone. */
 @property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransition;
+
+/** Omitted for a legacy transaction. */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *witness;
 
 @end
 

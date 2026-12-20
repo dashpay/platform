@@ -15,8 +15,9 @@ struct DashSdkWalletRemovalFailed: Error {
 ///
 /// The fields are read off the SDK error unchanged: the Rust result code from
 /// the error's `resultCode`, the consensus verdict from its `consensusError`,
-/// the delivery and the retry from its own classification, and the message
-/// from its description. Nothing is mapped or defaulted here.
+/// the delivery (with the outpoint of a `lockHeld` one) and the retry from
+/// its own classification, and the message from its description. Nothing is
+/// mapped or defaulted here.
 enum DashSdkErrors {
     /// `NATIVE_ERROR_CODE` in `src/errors.ts`.
     static let rejectionCode = "DASH_SDK_ERROR"
@@ -48,6 +49,7 @@ enum DashSdkErrors {
                 code: NSNumber(value: error.resultCode.rawValue),
                 consensus: error.consensusError,
                 delivery: delivery(error.delivery),
+                heldAssetLock: heldAssetLock(error.delivery),
                 retryable: error.isRetryable,
                 message: error.localizedDescription
             )
@@ -73,6 +75,8 @@ enum DashSdkErrors {
             return info(
                 domain: "bridge", code: nil, consensus: nil, delivery: nil, retryable: false,
                 message: error.message)
+        case let error as BatchError:
+            return batchFields(error)
         default:
             return info(
                 domain: "bridge", code: nil, consensus: nil, delivery: nil, retryable: false,
@@ -89,6 +93,17 @@ enum DashSdkErrors {
         }
     }
 
+    /// `HeldAssetLock`: the outpoint `lockHeld` carries, `nil` under any
+    /// other delivery.
+    private static func heldAssetLock(_ delivery: PlatformPaymentDelivery?) -> [String: Any]? {
+        guard case .lockHeld(let outPoint)? = delivery else { return nil }
+        return [
+            "txid": DashSdkMarshal.hex(outPoint.txid),
+            "vout": NSNumber(value: outPoint.vout),
+            "outPointHex": outPoint.outPointHex,
+        ]
+    }
+
     /// `ConsensusErrorKind`. The Swift SDK reads no verdict of a family it
     /// does not name, so `unknown` never occurs here.
     private static func consensusKind(_ kind: PlatformConsensusError.Kind) -> String {
@@ -100,11 +115,41 @@ enum DashSdkErrors {
         }
     }
 
+    /// A failed batch call (`BatchError`), with the signed batch the error
+    /// names (`batchIntent`) and its own `mayStillExecute`
+    /// (`batchMayStillExecute`). A failed resolution carries the wallet's
+    /// typed error, whose fields these are. Any other batch error keeps no
+    /// Rust code and no delivery class (`wallet`, both `null`); a refusal's
+    /// consensus code and family are the node's unproved hint, and a batch
+    /// signed and never sent says itself whether its items may be signed
+    /// again (`retryable`). The message is the batch error's own, which
+    /// says when the batch may still execute.
+    private static func batchFields(_ error: BatchError) -> [String: Any] {
+        var out: [String: Any]
+        switch error {
+        case .resolutionFailed(let walletError, _):
+            out = fields(of: walletError)
+        case .refused(let refusal, _):
+            out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false, message: "")
+            out["consensusCode"] = NSNumber(value: refusal.hint.consensusCode)
+            out["consensusKind"] = refusal.hint.consensusKind ?? NSNull()
+        case .signedNotSent(_, _, let isRetryable):
+            out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: isRetryable, message: "")
+        default:
+            out = info(domain: "wallet", code: nil, consensus: nil, delivery: nil, retryable: false, message: "")
+        }
+        out["message"] = error.localizedDescription
+        out["batchIntent"] = DashSdkMarshal.orNull(error.intent.map(DashSdkBatchMarshal.intent))
+        out["batchMayStillExecute"] = error.mayStillExecute
+        return out
+    }
+
     private static func info(
         domain: String,
         code: NSNumber?,
         consensus: PlatformConsensusError?,
         delivery: String?,
+        heldAssetLock: [String: Any]? = nil,
         retryable: Bool,
         message: String
     ) -> [String: Any] {
@@ -114,8 +159,11 @@ enum DashSdkErrors {
             "consensusCode": consensus.map { NSNumber(value: $0.code) } ?? NSNull(),
             "consensusKind": consensus.map { consensusKind($0.kind) } ?? NSNull(),
             "delivery": delivery ?? NSNull(),
+            "heldAssetLock": DashSdkMarshal.orNull(heldAssetLock),
             "retryable": retryable,
             "message": message,
+            "batchIntent": NSNull(),
+            "batchMayStillExecute": NSNull(),
         ]
     }
 }

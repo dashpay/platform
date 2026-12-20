@@ -31,7 +31,7 @@
  *
  * Every promise rejects with code `NATIVE_ERROR_CODE` (`errors.ts`) and
  * `userInfo` holding `domain`, `code`, `consensusCode`, `consensusKind`,
- * `delivery`, `retryable` and `message` (see `DashSdkErrorInfo` in
+ * `delivery`, `heldAssetLock`, `retryable` and `message` (see `DashSdkErrorInfo` in
  * `types.ts`).
  */
 import type { CodegenTypes, TurboModule } from 'react-native';
@@ -182,6 +182,8 @@ export interface Spec extends TurboModule {
   loadWallets(managerId: string): Promise<Array<string>>;
   createWallet(managerId: string, options: CodegenTypes.UnsafeObject): Promise<string>;
   deleteWallet(managerId: string, walletId: string): Promise<void>;
+  unlockWalletWithMnemonic(managerId: string, walletId: string, mnemonic: string): Promise<void>;
+  lockWallet(managerId: string, walletId: string): Promise<void>;
   walletIdentityIds(managerId: string, walletId: string): Promise<Array<string>>;
   discoverIdentities(
     managerId: string,

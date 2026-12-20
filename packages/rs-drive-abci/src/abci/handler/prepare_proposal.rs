@@ -8,7 +8,7 @@ use crate::execution::types::block_execution_context::v0::{
 use crate::platform_types::block_execution_outcome;
 use crate::platform_types::block_proposal::v0::BlockProposal;
 use crate::platform_types::block_proposal::WITNESS_PART_BYTES;
-use crate::platform_types::platform_state::PlatformStateV0Methods;
+use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::Network;
@@ -42,6 +42,37 @@ fn prepared_witness_header(records: &[TxRecord]) -> Option<PartSetHeader> {
         total: u32::try_from(parts.len()).ok()?,
         hash: merkle_hash(&parts).to_vec(),
     })
+}
+
+// A legacy decoder sees only transaction bytes. Exclude attempted pairings
+// before it can execute a legacy transaction, preserving transaction order.
+fn remove_inactive_witness_pairs(
+    request: &mut proto::RequestPrepareProposal,
+    platform_state: &PlatformState,
+) -> Result<Vec<TxRecord>, Error> {
+    let mut removed = Vec::new();
+    if !request.witnesses.is_empty()
+        && !platform_state
+            .split_form_active_at_height(u64::try_from(request.height).unwrap_or_default())?
+    {
+        let mut witnesses = request.witnesses.drain(..);
+        let mut kept = Vec::new();
+        for tx in std::mem::take(&mut request.txs) {
+            if witnesses.next().is_some_and(|w| !w.is_empty())
+                || tx.first() == Some(&ENVELOPE_MARKER)
+            {
+                removed.push(TxRecord {
+                    tx,
+                    action: TxAction::Removed.into(),
+                    witness: vec![],
+                });
+            } else {
+                kept.push(tx);
+            }
+        }
+        request.txs = kept;
+    }
+    Ok(removed)
 }
 
 pub fn prepare_proposal<'a, A, C>(
@@ -146,30 +177,7 @@ where
         }
     }
 
-    // A legacy decoder sees only transaction bytes. Keep it unchanged and
-    // exclude any attempted pairing before it can execute a legacy transaction.
-    let mut removed = Vec::new();
-    if !request.witnesses.is_empty()
-        && !platform_state
-            .split_form_active_at_height(u64::try_from(request.height).unwrap_or_default())?
-    {
-        let mut witnesses = request.witnesses.drain(..);
-        let mut kept = Vec::new();
-        for tx in request.txs {
-            if witnesses.next().is_some_and(|w| !w.is_empty())
-                || tx.first() == Some(&ENVELOPE_MARKER)
-            {
-                removed.push(TxRecord {
-                    tx,
-                    action: TxAction::Removed.into(),
-                    witness: vec![],
-                });
-            } else {
-                kept.push(tx);
-            }
-        }
-        request.txs = kept;
-    }
+    let removed = remove_inactive_witness_pairs(&mut request, &platform_state)?;
     let mut block_proposal: BlockProposal = (&request).try_into()?;
 
     if let Some(core_chain_lock_update) = core_chain_lock_update.as_ref() {

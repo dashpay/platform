@@ -910,6 +910,7 @@ async fn answer(sdk: &Sdk, attempt: &BatchAttempt, wait: WaitForStateTransitionR
     let submission = TransitionSubmission::from_request(
         attempt.transition(),
         BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: attempt.raw().transaction.clone(),
         },
     );
@@ -1256,6 +1257,7 @@ async fn wait_for_snapshot(
     let submission = TransitionSubmission::from_request(
         attempt.transition(),
         BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: attempt.raw().transaction.clone(),
         },
     );

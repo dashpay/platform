@@ -106,7 +106,8 @@ const typescriptOverrides = {
 
 export default [
   {
-    ignores: ['node_modules/**', 'lib/**', '.codegen/**', 'android/**', 'ios/**', '**/*.d.ts'],
+    // example/ is a React Native app with its own lint setup (example/eslint.config.mjs).
+    ignores: ['node_modules/**', 'lib/**', '.codegen/**', 'android/**', 'ios/**', 'example/**', '**/*.d.ts'],
   },
   plugins.stylistic,
   plugins.importX,

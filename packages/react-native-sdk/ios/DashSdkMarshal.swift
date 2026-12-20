@@ -1,5 +1,13 @@
 import Foundation
 
+/// Where `createWallet` keeps a new wallet's mnemonic (`MnemonicStorage` in
+/// `src/types.ts`): a Keychain item (`WalletStorage.storeMnemonic(_:for:)`)
+/// or this process's memory (`PlatformWalletManager.createWallet(holdMnemonic:)`).
+enum DashSdkMnemonicStorage: Equatable {
+    case stored
+    case hostHeld
+}
+
 /// Converts checked argument values into the Swift SDK's types, and the SDK's
 /// results back into the shapes of `src/types.ts`: bytes as lowercase hex
 /// without `0x`, every 64-bit quantity as a decimal string, account numbers,
@@ -30,6 +38,17 @@ enum DashSdkMarshal {
         case "adaptive": return .adaptive
         default:
             throw DashSdkBridgeError("\(name) must be \"trusted\" or \"adaptive\"")
+        }
+    }
+
+    /// `MnemonicStorage`; omitted is `stored`, the Swift SDK's host contract
+    /// before host-held mnemonics. Same refusal text as the Android module.
+    static func mnemonicStorage(_ text: String?, _ name: String) throws -> DashSdkMnemonicStorage {
+        switch text {
+        case nil, "stored": return .stored
+        case "hostHeld": return .hostHeld
+        default:
+            throw DashSdkBridgeError("\(name) must be 'stored' or 'hostHeld'")
         }
     }
 

@@ -68,6 +68,24 @@ class ReadableArgsTest {
         assertEquals(secret, args("mnemonic", secret).string("mnemonic"))
     }
 
+    /** `openManager`'s `iosStoresPostQuantumAddresses`, which Android checks and does not use. */
+    @Test
+    fun shouldReadAnOptionalBooleanAndRefuseAnyOtherType() {
+        val key = "iosStoresPostQuantumAddresses"
+        val rows = listOf(
+            Row("a string", secret, { it.optBoolean(key) }, "args.$key must be a boolean"),
+            Row("a number", 1.0, { it.optBoolean(key) }, "args.$key must be a boolean"),
+            Row("an object", JavaOnlyMap.of("value", true), { it.optBoolean(key) }, "args.$key must be a boolean"),
+        )
+        for (row in rows) {
+            assertRefused(row.title, row.expected) { row.read(args(key, row.field)) }
+        }
+        assertNull(args().optBoolean(key))
+        assertNull(args(key, null).optBoolean(key))
+        assertEquals(true, args(key, true).optBoolean(key))
+        assertEquals(false, args(key, false).optBoolean(key))
+    }
+
     @Test
     fun shouldRefuseBadHexAndDecimalsByName() {
         val rows = listOf(

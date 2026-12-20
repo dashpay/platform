@@ -14,6 +14,9 @@ final class DashSdkManagerEntry {
     let modelContainer: ModelContainer
     var subscriptions: [AnyCancellable] = []
 
+    /// What runs when the manager's close begins; `nil` once it has begun.
+    private var closeHooks: [@MainActor () -> Void]? = []
+
     init(id: String, network: Network, sdk: SDK, manager: PlatformWalletManager, modelContainer: ModelContainer) {
         self.id = id
         self.network = network
@@ -21,11 +24,31 @@ final class DashSdkManagerEntry {
         self.manager = manager
         self.modelContainer = modelContainer
     }
+
+    /// Runs `hook` when the manager's close begins (`closeManager`, or the
+    /// invalidation of the `DashSdk` instance that opened it), before the
+    /// SDK's shutdown starts; at once when it has already begun. An area
+    /// module cancels here what it started for this manager: its event
+    /// subscriptions, its loops.
+    func onClose(_ hook: @escaping @MainActor () -> Void) {
+        guard closeHooks != nil else {
+            hook()
+            return
+        }
+        closeHooks?.append(hook)
+    }
+
+    /// Runs the close hooks once, in the order they were added.
+    fileprivate func runCloseHooks() {
+        let hooks = closeHooks ?? []
+        closeHooks = nil
+        hooks.forEach { $0() }
+    }
 }
 
-/// What the managers of every module instance in the process share: the
-/// networks that have a manager, the shutdowns in progress, and the SwiftData
-/// containers.
+/// What the managers of every module instance in the process share: the open
+/// managers, the networks that have one, the shutdowns in progress, and the
+/// SwiftData containers.
 ///
 /// There is one manager per network per process, whichever React Native
 /// instance opened it: a second one would share the first one's SwiftData
@@ -36,6 +59,11 @@ final class DashSdkProcess {
 
     /// The manager id of each network that has an open manager.
     private var openNetworks: [Network: String] = [:]
+
+    /// Every open manager, whichever `DashSdk` instance opened it, by id:
+    /// what the area modules look managers up in (`DashSdkCalls.entry`).
+    /// Recorded once its open has succeeded, forgotten when its close begins.
+    private var openEntries: [String: DashSdkManagerEntry] = [:]
 
     /// Shutdowns in progress, by manager id.
     private var closing: [String: (network: Network, task: Task<Void, Never>)] = [:]
@@ -60,14 +88,27 @@ final class DashSdkProcess {
         }
     }
 
-    func claim(_ network: Network, for id: String) {
-        openNetworks[network] = id
+    /// Records `entry` as the open manager of its network.
+    func claim(_ entry: DashSdkManagerEntry) {
+        openNetworks[entry.network] = entry.id
+        openEntries[entry.id] = entry
     }
 
-    /// Frees the entry's network and starts its manager's shutdown. A later
-    /// open of the network waits for the shutdown to finish.
+    /// The open manager `id` names, whichever module instance opened it.
+    func entry(_ id: String) throws -> DashSdkManagerEntry {
+        guard let entry = openEntries[id] else {
+            throw DashSdkBridgeError("managerId names no open manager")
+        }
+        return entry
+    }
+
+    /// Forgets the entry, runs its close hooks, frees its network and starts
+    /// its manager's shutdown. A later open of the network waits for the
+    /// shutdown to finish.
     func beginShutdown(of entry: DashSdkManagerEntry) -> Task<Void, Never> {
         let id = entry.id
+        openEntries[id] = nil
+        entry.runCloseHooks()
         if openNetworks[entry.network] == id {
             openNetworks[entry.network] = nil
         }
@@ -162,7 +203,9 @@ final class DashSdkRegistry {
     // MARK: - Managers
 
     /// Creates the SDK and its manager for `network` and returns the new
-    /// manager's id.
+    /// manager's id. `storesPostQuantumAddresses` given picks
+    /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)`; omitted,
+    /// `configure(sdk:modelContainer:)`.
     ///
     /// An open of a network that already has an open manager, in this or
     /// another module instance, is refused before anything is created: the
@@ -172,7 +215,8 @@ final class DashSdkRegistry {
     func open(
         network: Network,
         contextProvider: SDK.ContextProviderKind?,
-        storePath: String?
+        storePath: String?,
+        storesPostQuantumAddresses: Bool?
     ) async throws -> String {
         let process = DashSdkProcess.shared
         try refuseIfInvalidated()
@@ -192,14 +236,19 @@ final class DashSdkRegistry {
             sdk = try SDK(network: network)
         }
         let manager = PlatformWalletManager()
-        try manager.configure(sdk: sdk, modelContainer: container)
+        if let storesPostQuantumAddresses {
+            try manager.configure(
+                sdk: sdk, modelContainer: container, storesP2pqkhAddresses: storesPostQuantumAddresses)
+        } else {
+            try manager.configure(sdk: sdk, modelContainer: container)
+        }
 
         let id = UUID().uuidString
         let entry = DashSdkManagerEntry(
             id: id, network: network, sdk: sdk, manager: manager, modelContainer: container)
         entry.subscriptions = subscribe(managerId: id, manager: manager)
         entries[id] = entry
-        process.claim(network, for: id)
+        process.claim(entry)
         return id
     }
 
@@ -218,16 +267,6 @@ final class DashSdkRegistry {
             throw unknownManager(id)
         }
         return entry
-    }
-
-    /// The wallet `walletId` of the manager. The SDK's wallet calls are made
-    /// on a loaded wallet; an id the manager has not loaded (`loadWallets`,
-    /// `createWallet`) is refused here.
-    func wallet(_ entry: DashSdkManagerEntry, _ walletId: Data) throws -> ManagedPlatformWallet {
-        guard let wallet = entry.manager.wallet(for: walletId) else {
-            throw DashSdkBridgeError("walletId names no wallet the manager has loaded")
-        }
-        return wallet
     }
 
     private func unknownManager(_ id: String) -> DashSdkBridgeError {

@@ -1184,6 +1184,33 @@ pub enum PlatformWalletError {
     #[error("pending operation store: {0}")]
     PendingOperationStore(String),
 
+    /// An earlier operation of this wallet was sent and its outcome is not known yet, and this
+    /// request is the same operation or spends from a resource the earlier one holds (a Platform
+    /// address whose nonce it signed). Nothing was signed or sent for this request. The wallet
+    /// looked for the earlier operation's outcome, and sent its bytes again if it may still
+    /// execute, before refusing: the request goes through once the earlier one has settled.
+    #[error(
+        "an earlier operation ({operation}) is still in progress and its outcome is not known \
+         yet; nothing was sent for this request. Try again once it has settled"
+    )]
+    PendingOperationInProgress {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
+    /// An earlier request for this same operation, whose outcome was not known, was found to
+    /// have executed. Nothing new was signed or sent: the caller asked again without knowing
+    /// the first request went through, and sending again would pay twice. The wallet's state
+    /// now shows the earlier result; the same request made again is a new operation.
+    #[error(
+        "the earlier request ({operation}) for this operation was found to have executed; \
+         nothing new was sent. Check the result before asking again"
+    )]
+    EarlierOperationExecuted {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     #[error("Platform shield capacity exceeded: available {available}, required {required}")]
@@ -2063,6 +2090,8 @@ impl PlatformWalletError {
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
             | Self::PendingOperationStore(_)
+            | Self::PendingOperationInProgress { .. }
+            | Self::EarlierOperationExecuted { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2393,6 +2422,10 @@ impl PlatformWalletError {
                 // A storage backend to change.
                 | Self::P2pqkhAddressStorageUnsupported
                 | Self::PendingOperationStore(_)
+                // Another payment blocks it: running it again now meets the
+                // same refusal, or would pay twice.
+                | Self::PendingOperationInProgress { .. }
+                | Self::EarlierOperationExecuted { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound

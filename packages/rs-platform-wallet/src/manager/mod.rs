@@ -330,7 +330,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             id,
             broadcaster,
             generation,
-        );
+        )
+        .with_outbox(Arc::clone(&self.outbox));
         PlatformWallet::from_core(
             core,
             Arc::clone(&self.lock_notify),

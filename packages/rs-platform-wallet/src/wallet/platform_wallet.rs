@@ -33,8 +33,9 @@ use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
     refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
-    top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, PendingBatch,
-    PendingBatchRecoveryError, PendingBatchStore, StoreBatchNonces, TopUpScope,
+    top_up_intent_key, top_up_size_for_inputs, ConfirmedTopUp, IdentityFundingInputs,
+    NoStoredKeyAddressSigner, PendingBatch, PendingBatchRecoveryError, PendingBatchStore,
+    StoreBatchNonces, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -48,20 +49,22 @@ use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
 use super::shielded::note_selection::ensure_positive_amount;
 #[cfg(feature = "shielded")]
-use super::shielded::operations::shield_fee_reserve_credits;
+use super::shielded::operations::{shield_fee_reserve_credits, shield_fee_reserve_for_inputs};
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
+use crate::outbox::record::Gate;
+use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
 use crate::validated_shielded_address;
 #[cfg(feature = "shielded")]
 use crate::BlockTime;
 use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
+#[cfg(feature = "shielded")]
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::query_types::AddressInfos;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -70,6 +73,8 @@ use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 #[cfg(feature = "shielded")]
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+#[cfg(feature = "shielded")]
+use dpp::version::PlatformVersion;
 #[cfg(feature = "shielded")]
 use {
     super::identity::network::{
@@ -146,8 +151,7 @@ pub struct ShieldedShieldPreflight {
     pub account_balance_credits: Credits,
     /// Sum of the lexicographically earliest representable candidate set.
     pub usable_balance_credits: Credits,
-    /// Balance retained on input 0 for the transition fee — the versioned
-    /// [`shield_fee_reserve_credits`] value the plan was computed with.
+    /// Balance retained on input 0 including archive fees for the selected inputs.
     pub fee_reserve_credits: Credits,
     /// Maximum claim accepted by the wallet's deterministic selector:
     /// `usable_balance_credits - fee_reserve_credits`, floored at zero.
@@ -239,37 +243,67 @@ fn checked_credit_sum<'a>(
 #[cfg(feature = "shielded")]
 fn plan_shield_inputs(
     mut candidates: Vec<(PlatformAddress, Credits)>,
-    fee_reserve: Credits,
-    min_input_amount: Credits,
-    max_address_inputs: usize,
+    platform_version: &PlatformVersion,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
     candidates.sort_by_key(|(address, _)| *address);
-
+    let limits = &platform_version.dpp.state_transitions;
+    let min_input_amount = limits.address_funds.min_input_amount;
+    let max_address_inputs = usize::from(limits.max_address_inputs);
     let account_balance_credits =
         checked_credit_sum(candidates.iter().map(|(_, balance)| balance))?;
-    let viable_input_0 = candidates
-        .iter()
-        .position(|(_, balance)| *balance > fee_reserve);
-    let usable_candidates: Vec<(PlatformAddress, Credits)> = viable_input_0
-        .map(|index| {
-            // Keep the fee-bearing input 0 regardless of its post-reserve base
-            // capacity: the shield fee is added to its requested claim before
-            // structure validation. Later addresses get no fee addition, so a
-            // full balance below `min_input_amount` can never form a valid
-            // input and must not inflate preflight capacity. Finally, truncate
-            // the deterministic sequence before deriving capacity so Max can
-            // always be represented by a protocol-valid input count.
-            std::iter::once(candidates[index])
-                .chain(
-                    candidates[index + 1..]
-                        .iter()
-                        .copied()
-                        .filter(|(_, balance)| *balance >= min_input_amount),
-                )
-                .take(max_address_inputs)
-                .collect()
-        })
-        .unwrap_or_default();
+    let single_reserve = shield_fee_reserve_credits(platform_version)?;
+    // Legacy archive pricing is linear. With the input cap, both collection
+    // counts stay one byte, so each input adds its single-input quote less
+    // the common bundle. Measure each witness shape only once.
+    let bundle = shield_fee_reserve_for_inputs([], platform_version)?;
+    let mut pq_single = None;
+    let mut fee_reserve = single_reserve;
+    let mut usable_candidates = Vec::new();
+    for (address, balance) in candidates {
+        if usable_candidates.len() == max_address_inputs {
+            break;
+        }
+        if !usable_candidates.is_empty() && balance < min_input_amount {
+            continue;
+        }
+        let single = match (address, pq_single) {
+            (PlatformAddress::P2pkh(_), _) => single_reserve,
+            (PlatformAddress::P2pqkh(_), Some(quote)) => quote,
+            _ => {
+                let quote = shield_fee_reserve_for_inputs([address], platform_version)?;
+                if matches!(address, PlatformAddress::P2pqkh(_)) {
+                    pq_single = Some(quote);
+                }
+                quote
+            }
+        };
+        if usable_candidates.is_empty() {
+            // The fee is added to the first claim before structure validation.
+            fee_reserve = single;
+            if balance > fee_reserve {
+                usable_candidates.push((address, balance));
+            }
+            continue;
+        }
+        let reserve = single
+            .checked_sub(bundle)
+            .and_then(|extra| fee_reserve.checked_add(extra))
+            .ok_or(PlatformWalletError::InputSumOverflow)?;
+        // An extra witness must pay for itself and the fee payer must
+        // still have a positive claim after reserving the entire fee.
+        if balance > reserve.saturating_sub(fee_reserve) && usable_candidates[0].1 > reserve {
+            usable_candidates.push((address, balance));
+            fee_reserve = reserve;
+        } else if usable_candidates[0].1 <= reserve {
+            // A barely viable first address must not hide a larger payer.
+            let current = checked_credit_sum(usable_candidates.iter().map(|(_, b)| b))?;
+            if balance.saturating_sub(single) > current.saturating_sub(fee_reserve) {
+                usable_candidates.clear();
+                usable_candidates.push((address, balance));
+                fee_reserve = single;
+            }
+        }
+    }
     let usable_balance_credits =
         checked_credit_sum(usable_candidates.iter().map(|(_, balance)| balance))?;
     let max_shieldable_credits = usable_balance_credits.saturating_sub(fee_reserve);
@@ -678,20 +712,47 @@ impl PlatformWallet {
     /// cached balance). Otherwise the proof does not prove this top-up executed: it is reported as
     /// `PlatformWalletError::Sdk` holding `dash_sdk::Error::StateTransitionResultUnconfirmed` (it
     /// may still execute, so do not submit it again), and neither the identity balance nor the
-    /// addresses are updated from it. A later sync refreshes those balances but does not settle
-    /// this top-up: the wallet keeps no record of it, so an unchanged balance cannot tell a lost
-    /// broadcast from one still pending (a durable pending record is dashpay/platform#4270). So is
-    /// a broadcast an endpoint refused once a dispatch may have reached it, an address-nonce
-    /// refusal included: such a refusal proves nothing, so the top-up never reports
-    /// [`PlatformWalletError::AddressNonceMismatch`].
+    /// addresses are updated from it. So is a broadcast an endpoint refused once a dispatch may
+    /// have reached it, an address-nonce refusal included: such a refusal proves nothing, so the
+    /// top-up never reports [`PlatformWalletError::AddressNonceMismatch`].
+    ///
+    /// The wallet keeps a record of a top-up from before it is signed until its outcome is in the
+    /// wallet's state: the exact bytes that were broadcast, the identity, and the input addresses
+    /// with their nonces. The record is in the manager's pending operation store, so it outlives
+    /// the process when that store keeps it durably
+    /// ([`PlatformWalletManager::with_pending_operation_store`]). While a top-up's outcome is
+    /// unknown, the record holds the identity's top-up and the input addresses:
+    ///
+    /// - A second top-up of the same identity first looks for the first one's outcome, from proved
+    ///   reads only. If the first can never execute, or was charged and failed, the second goes
+    ///   ahead. If the first executed, the second is refused with
+    ///   [`PlatformWalletError::EarlierOperationExecuted`] and the wallet's state shows the first
+    ///   one's result. If the first may still execute, its bytes are sent once more (the same
+    ///   bytes never execute twice) and the second is refused with
+    ///   [`PlatformWalletError::PendingOperationInProgress`]. So it is when the first one's
+    ///   address nonces are used up and nothing shows yet whether by the top-up itself: the
+    ///   wallet keeps asking for up to a day before it gives the hold up. Nothing is signed for a
+    ///   refused request.
+    /// - Any other spend from one of the input addresses (a transfer, a withdrawal, an identity
+    ///   registration, a shield) is refused with
+    ///   [`PlatformWalletError::PendingOperationInProgress`] before it is signed: it would sign
+    ///   the nonce the stored bytes hold.
+    /// - Each pass of the manager's platform address sync looks for the outcome too, so the hold
+    ///   ends without a second request.
+    ///
+    /// [`PlatformWalletManager::with_pending_operation_store`]:
+    /// crate::PlatformWalletManager::with_pending_operation_store
     ///
     /// A wallet removed or re-created since this handle was taken is refused with
     /// [`PlatformWalletError::WalletRemovedBeforeSend`], with nothing fetched, signed or broadcast.
     /// The fetch and the signing run outside the wallet generation's lifecycle gate, so a removal
-    /// never waits for the host's signer; the gate is taken once the top-up is signed and held from
-    /// a second liveness check through the broadcast, the result wait, the balance write-back and
-    /// the reconciliation, so a removal waits for those. A wallet removed while the host signed is
-    /// refused with the same error, nothing broadcast. A caller must not hold the gate.
+    /// never waits for the host's signer. The send takes the gate once the top-up is signed and
+    /// holds it from a second liveness check through the broadcast, and the balance write-back
+    /// and the reconciliation hold it again, so a removal waits for those; the wait for the
+    /// result holds no gate. A wallet removed while the host signed is refused with the same
+    /// error, nothing broadcast. A wallet removed while the result was awaited takes its state and
+    /// the top-up's record with it, and a result that then confirms is still returned. A caller
+    /// must not hold the gate.
     pub async fn top_up_identity_from_addresses<S, I>(
         &self,
         identity_id: &Identifier,
@@ -771,6 +832,22 @@ impl PlatformWallet {
         // The selection keeps the paying input's fee without the storage of an input's public
         // key, so a witness asking for one is refused before it is sent.
         let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        // Before any read of the network: a handle no longer current settles nothing, least of
+        // all the operations of a wallet re-created under its id.
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id(),
+            )));
+        }
+        // An earlier top-up of this identity whose outcome is not known yet is settled first,
+        // and refuses this one if it executed or still may. Then every other pending operation
+        // of the wallet is, as far as it can be: the selection may pick any address of the
+        // account, and one a pending operation still holds is refused once the top-up is
+        // recorded, before it is signed.
+        self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &[])
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        self.settle_pending_operations().await;
         let topped_up = self
             .top_up_identity_with(
                 identity_id,
@@ -807,7 +884,7 @@ impl PlatformWallet {
                         )
                         .await
                 },
-                |signed| self.identity().send_signed_top_up(signed),
+                async |signed| self.identity().send_signed_top_up(self, signed).await,
             )
             .await;
         match topped_up {
@@ -881,6 +958,24 @@ impl PlatformWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
     {
+        // Before any read of the network: a handle no longer current settles nothing, least of
+        // all the operations of a wallet re-created under its id.
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id(),
+            )));
+        }
+        // An earlier top-up of this identity, or an earlier spend from one of these addresses,
+        // whose outcome is not known yet is settled first: its nonces decide which nonces this
+        // one may sign.
+        let inputs: Vec<(PlatformAddress, Credits)> = inputs.into_iter().collect();
+        let gates: Vec<Gate> = inputs
+            .iter()
+            .map(|(address, _)| Gate::PlatformAddress(*address))
+            .collect();
+        self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &gates)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         self.top_up_identity_with(
             identity_id,
             self.identity().sign_top_up_from_addresses(
@@ -890,42 +985,62 @@ impl PlatformWallet {
                 settings,
                 scope,
             ),
-            |signed| self.identity().send_signed_top_up(signed),
+            async |signed| self.identity().send_signed_top_up(self, signed).await,
         )
         .await
     }
 
-    pub(crate) async fn top_up_identity_with<T, SendFut>(
+    /// An address top-up of `identity_id` around its two steps, neither started: `sign` (build and
+    /// sign, where the host's signer may prompt) and `send` (broadcast and result wait).
+    ///
+    /// Neither step runs under the lifecycle gate: `sign` may await the host, and the real `send`
+    /// takes the gate itself for its dispatches. The gate is taken here only for the bookkeeping
+    /// of a confirmed result. A seam so a test can hand in a confirmed result the mock SDK cannot
+    /// prove.
+    pub(crate) async fn top_up_identity_with<T>(
         &self,
         identity_id: &Identifier,
         sign: impl Future<Output = WalletResult<T>>,
-        send: impl FnOnce(T) -> SendFut,
-    ) -> WalletResult<Credits>
-    where
-        SendFut: Future<Output = WalletResult<(AddressInfos, Credits, ResponseMetadata)>>,
-    {
+        send: impl AsyncFnOnce(T) -> WalletResult<ConfirmedTopUp>,
+    ) -> WalletResult<Credits> {
         let removed =
             || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
-        // Nothing reached the network before `send`: an error building or
-        // signing the top-up (a short input, an oversized transition) is a
-        // refusal before dispatch, keeping its diagnostic.
+        // Nothing reached the network before `send`: an error building or signing the top-up (a
+        // short input, an oversized transition) is a refusal before dispatch, keeping its
+        // diagnostic.
         let signed = sign.await.map_err(PlatformWalletError::before_dispatch)?;
-        let lifecycle = self.core().generation_payment_guard().await;
+        // Without the gate, which the send takes itself and checks the generation under again:
+        // this one only stops early for a wallet removed while the host signed.
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
-        let (address_infos, new_balance, metadata) = send(signed).await?;
+        let ConfirmedTopUp {
+            address_infos,
+            new_balance,
+            metadata,
+            operation,
+        } = send(signed).await?;
+        let lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            // Removed while the result was awaited: its state and the top-up's record went with
+            // it. The top-up is confirmed all the same, and an error would invite a second one.
+            return Ok(new_balance);
+        }
         let proof_height = metadata.height;
-        let new_balance = self
-            .identity()
-            .record_top_up_balance(identity_id, new_balance, metadata, &lifecycle)
+        let (new_balance, applied) = self
+            .apply_confirmed_top_up(
+                identity_id,
+                &address_infos,
+                proof_height,
+                new_balance,
+                metadata,
+                &lifecycle,
+            )
             .await;
-        self.platform()
-            .reconcile_address_infos(&address_infos, proof_height, "identity top-up")
-            .await;
+        self.close_confirmed_operation(operation, proof_height, applied);
         Ok(new_balance)
     }
 
@@ -1085,6 +1200,11 @@ impl PlatformWallet {
                 guard,
                 wallet_id: self.wallet_id(),
             })
+    }
+
+    /// The operations this wallet sent and does not know the outcome of.
+    pub(crate) fn outbox(&self) -> &Arc<Outbox> {
+        &self.core().outbox
     }
 
     #[cfg(test)]

@@ -7759,6 +7759,29 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    /// What the store holds for one wallet id, on any network.
+    enum StoredWalletNetwork: Equatable {
+        /// No `PersistentWallet` row for the id.
+        case noRow
+        /// A row whose `networkRaw` is not recorded.
+        case unrecorded
+        /// A row of this `Network.rawValue`.
+        case recorded(UInt32)
+    }
+
+    /// The `PersistentWallet` row for `walletId` and its network, on any
+    /// network (deliberately ignores `self.network`). `deleteWallet` reads it
+    /// to refuse a wallet it cannot show is its own network's.
+    func storedWalletNetwork(walletId: Data) throws -> StoredWalletNetwork {
+        try onQueue {
+            let descriptor = FetchDescriptor<PersistentWallet>(
+                predicate: PersistentWallet.predicate(walletId: walletId)
+            )
+            guard let row = try backgroundContext.fetch(descriptor).first else { return .noRow }
+            return row.networkRaw.map(StoredWalletNetwork.recorded) ?? .unrecorded
+        }
+    }
+
     public func identityIdsForWallet(walletId: Data) throws -> [Data] {
         try onQueue {
             let descriptor = FetchDescriptor<PersistentWallet>(

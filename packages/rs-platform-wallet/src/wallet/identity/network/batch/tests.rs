@@ -375,6 +375,7 @@ impl Answers {
     fn accept(&self, attempt: &RawStateTransition) -> &Self {
         self.save(
             &BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: attempt.transaction.clone(),
             },
             &Ok(response(BroadcastStateTransitionResponse {})),
@@ -1166,6 +1167,7 @@ impl ProbeStore {
         *self.watched.lock().unwrap() = Some((
             sdk.clone(),
             BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: attempt.transaction.clone(),
             },
         ));
@@ -1253,6 +1255,7 @@ async fn should_return_the_signed_batch_whose_record_could_not_be_kept() {
         sdk.clone()
             .mock()
             .request_count(&BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: legacy.transaction.clone(),
             })
             .await,
@@ -1287,6 +1290,7 @@ async fn should_keep_the_fallback_before_it_is_sent() {
             .clone()
             .mock()
             .request_count(&BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: legacy.transaction.clone(),
             })
             .await;
@@ -1328,6 +1332,7 @@ async fn should_keep_the_fallback_before_it_is_sent() {
                 sdk.clone()
                     .mock()
                     .request_count(&BroadcastStateTransitionRequest {
+                        witness: Vec::new(),
                         state_transition: legacy.transaction.clone(),
                     })
                     .await,
