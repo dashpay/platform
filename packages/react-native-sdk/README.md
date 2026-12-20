@@ -546,7 +546,8 @@ the public API is the same whichever file a call lives in.
 | Sync: Core SPV and Platform sync | `src/sync.ts` | `DashSdkSync` |
 | Platform addresses | `src/addresses.ts` | `DashSdkAddresses` |
 | Identities | `src/identities.ts` | `DashSdkIdentities` |
-| Names (DPNS) and voting | `src/names.ts` | `DashSdkNames` |
+| Names (DPNS) | `src/names.ts` | `DashSdkNames` |
+| Voting: contested names, decision and multiple choice proposals, emergency switches, masternode voting keys | `src/voting.ts` | `DashSdkVoting` |
 | DashPay | `src/dashpay.ts` | `DashSdkDashPay` |
 | Shielded pool | `src/shielded.ts` | `DashSdkShielded` |
 | Contracts, documents, moderation | `src/contracts.ts` | `DashSdkContracts` |
