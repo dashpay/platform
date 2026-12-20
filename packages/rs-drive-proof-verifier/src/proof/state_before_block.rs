@@ -103,13 +103,10 @@ pub struct StateTransitionResultAroundBlock {
 /// The state before the block is read when the caller and the node that made the proof are
 /// both at protocol version 16 or later, for every kind whose proof names keys that can be
 /// listed: credit transfers, top-ups and credit withdrawals of an identity, a batch of one
-/// document or token item, and the kinds read as entries (contracts, moderation and fee
-/// claims, key limits updates, address and shielded transitions, and masternode votes). For
-/// the kinds that prove every key of an identity (creating one, an identity update, a top-up
-/// from the shielded pool), and for any kind when the caller or that node is at an earlier
-/// protocol version, the answer is
-/// [`StateBeforeBlockVerification::NotReadable`], and the response's own proof is still
-/// verified and returned.
+/// document or token item, and every other kind, read as entries. For a batch of several
+/// items, and for any kind when the caller or that node is at an earlier protocol version,
+/// the answer is [`StateBeforeBlockVerification::NotReadable`], and the response's own proof
+/// is still verified and returned.
 ///
 /// The network is the one `provider` answers quorum keys for: the two blocks are checked to be
 /// of one chain, and each signature against the key `provider` gives for its quorum, so a
@@ -305,8 +302,13 @@ mod tests {
     use dpp::data_contract::{DataContract, TokenConfiguration};
     use dpp::prelude::{CoreBlockHeight, Identifier};
     use dpp::serialization::PlatformSerializable;
-    use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
-    use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+    use dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransitionV0;
+    use dpp::state_transition::batch_transition::batched_transition::{
+        BatchedTransition, DocumentDeleteTransition, DocumentTransition,
+    };
+    use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+    use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+    use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use std::sync::Arc;
@@ -458,14 +460,25 @@ mod tests {
 
     #[test]
     fn should_not_read_the_state_before_block_of_a_kind_without_a_reader() {
-        // An identity create's proof is checked against the identity it creates, which the
-        // state before its block does not hold
-        let state_transition: StateTransition =
-            IdentityCreateTransition::V0(IdentityCreateTransitionV0 {
-                identity_id: Identifier::from([7; 32]),
-                ..Default::default()
-            })
-            .into();
+        // A batch of several items is the one kind without a reader: a wait answers it with
+        // no state before its block
+        let item = || {
+            BatchedTransition::Document(DocumentTransition::Delete(DocumentDeleteTransition::V0(
+                DocumentDeleteTransitionV0 {
+                    base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                        id: Identifier::from([8; 32]),
+                        identity_contract_nonce: 1,
+                        document_type_name: "note".to_string(),
+                        data_contract_id: Identifier::from([9; 32]),
+                    }),
+                },
+            )))
+        };
+        let state_transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([7; 32]),
+            transitions: vec![item(), item()],
+            ..Default::default()
+        }));
 
         let verification = verify_state_before_block(
             &state_transition,

@@ -33,6 +33,10 @@ pub use batch::*;
 )]
 pub enum StateTransitionProofResult {
     VerifiedDataContract(DataContract),
+    /// Returned by an `IdentityCreate`: the identity with the keys the transition names. A
+    /// producer whose proof names its keys (generation 2 of the prover, protocol version 16)
+    /// proves those keys with the balance and the revision, and nothing of any other key the
+    /// identity may hold; an older one proves every key.
     VerifiedIdentity(Identity),
     VerifiedTokenBalanceAbsence(Identifier),
     // `TokenAmount`/`Credits` (u64) live in tuple variants / nested containers
@@ -93,6 +97,9 @@ pub enum StateTransitionProofResult {
         )]
         BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>>,
     ),
+    /// Returned by an `IdentityCreateFromAddresses`: the identity with the keys the transition
+    /// names, and what its addresses hold. As for `VerifiedIdentity`, a producer whose proof
+    /// names its keys proves nothing of any other key the identity may hold.
     VerifiedIdentityFullWithAddressInfos(
         Identity,
         #[cfg_attr(
@@ -152,7 +159,11 @@ pub enum StateTransitionProofResult {
     /// Returned by `IdentityCreateFromShieldedPool`. Carries the newly-created [`Identity`] AND the
     /// presence of each spent nullifier (`(nullifier_bytes, present)`), proven together in a single
     /// STRICT merged multi-root GroveDB proof. A light/SDK client can cryptographically confirm both
-    /// that the identity was created and that the funding nullifiers were consumed.
+    /// that the identity was created and that the funding nullifiers were consumed. A producer
+    /// whose proof names its keys (protocol version 16) proves the keys the transition names,
+    /// and nothing of any other key the identity may hold. A top-up from the shielded pool
+    /// returns this from an older producer, and
+    /// `VerifiedPartialIdentityWithShieldedNullifiers` from one that names its keys.
     VerifiedIdentityWithShieldedNullifiers(Identity, Vec<(Vec<u8>, bool)>),
     /// Returned by `ContractUserModeration`: the target identity's status on the lists the
     /// moderation touched (contract id, identity id, one status per list proved) after the
@@ -228,6 +239,12 @@ pub enum StateTransitionProofResult {
     /// nothing compared with what the transition writes: the state before a state transition's
     /// block is read as this for the kinds that have no narrower result of their own.
     VerifiedStateEntries(Vec<StateEntry>),
+    /// Returned by an `IdentityTopUpFromShieldedPool` whose proof names the keys it changes
+    /// (generation 2 of the prover): the topped-up identity's balance and revision, with none
+    /// of its keys, and the nullifiers the top-up spent, each with whether it is spent. An
+    /// older producer proves the whole identity, returned as
+    /// `VerifiedIdentityWithShieldedNullifiers`.
+    VerifiedPartialIdentityWithShieldedNullifiers(PartialIdentity, Vec<(Vec<u8>, bool)>),
 }
 
 /// The guarantee a verified state-transition proof establishes.

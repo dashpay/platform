@@ -25,9 +25,11 @@ pub trait IdentityTopUpFromShieldedPool {
         bundle: OrchardBundleParams,
     ) -> Result<StateTransition, Error>;
 
-    /// Build, broadcast, and wait for proven execution. Returns the
-    /// `VerifiedIdentityWithShieldedNullifiers` proof result (the credited identity and
-    /// the spent nullifiers), so a wallet only marks notes spent once the top-up is
+    /// Build, broadcast, and wait for proven execution. Returns the proof result: from a
+    /// node at protocol version 16, `VerifiedPartialIdentityWithShieldedNullifiers` (the
+    /// credited identity's balance and revision, and the spent nullifiers); from an older
+    /// node, `VerifiedIdentityWithShieldedNullifiers` (the whole credited identity and the
+    /// spent nullifiers). A wallet only marks notes spent once the top-up is
     /// cryptographically proven included.
     async fn identity_top_up_from_shielded_pool(
         &self,

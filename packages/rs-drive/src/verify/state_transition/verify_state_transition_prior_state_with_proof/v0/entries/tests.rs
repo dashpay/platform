@@ -41,6 +41,18 @@ use dpp::state_transition::data_contract_create_transition::{
 use dpp::state_transition::data_contract_update_transition::{
     DataContractUpdateTransition, DataContractUpdateTransitionV0,
 };
+use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
+use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+use dpp::state_transition::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0;
+use dpp::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
+use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
+use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::identity_top_up_from_shielded_pool_transition::v0::IdentityTopUpFromShieldedPoolTransitionV0;
+use dpp::state_transition::identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransition;
+use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
 use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
@@ -260,6 +272,16 @@ fn moderation_of(
         })
         .into(),
     )
+}
+
+/// The keys a new identity is created with.
+fn new_identity_keys(version: &PlatformVersion) -> Vec<IdentityPublicKeyInCreation> {
+    Identity::random_identity(3, Some(33), version)
+        .expect("expected an identity")
+        .public_keys()
+        .values()
+        .map(Into::into)
+        .collect()
 }
 
 /// One state transition of each kind read as entries, with a name for failures.
@@ -638,6 +660,75 @@ fn every_kind(fixture: &Fixture) -> Vec<(&'static str, StateTransition)> {
                         fee_proof: vec![],
                         fee_binding_signature: [0; 64],
                         credit_amount: 0,
+                    },
+                ),
+            ),
+        ),
+        (
+            "identity create",
+            StateTransition::IdentityCreate(IdentityCreateTransition::V0(
+                IdentityCreateTransitionV0 {
+                    identity_id: OTHER,
+                    public_keys: new_identity_keys(fixture.version),
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "identity create from addresses",
+            StateTransition::IdentityCreateFromAddresses(
+                IdentityCreateFromAddressesTransition::V0(
+                    IdentityCreateFromAddressesTransitionV0 {
+                        public_keys: new_identity_keys(fixture.version),
+                        inputs: inputs.clone(),
+                        output: None,
+                        fee_strategy: vec![],
+                        user_fee_increase: 0,
+                        input_witnesses: vec![],
+                    },
+                ),
+            ),
+        ),
+        (
+            "identity create from the shielded pool",
+            StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(
+                    IdentityCreateFromShieldedPoolTransitionV0 {
+                        public_keys: new_identity_keys(fixture.version),
+                        denomination: 1,
+                        actions: vec![action(15)],
+                        anchor: [0; 32],
+                        proof: vec![],
+                        binding_signature: [0; 64],
+                        send_to_address_on_creation_failure: ADDRESS_A,
+                        identity_id: OTHER,
+                    },
+                ),
+            ),
+        ),
+        (
+            "identity update",
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(
+                IdentityUpdateTransitionV0 {
+                    identity_id: OTHER,
+                    revision: 1,
+                    add_public_keys: new_identity_keys(fixture.version),
+                    disable_public_keys: vec![7],
+                    ..Default::default()
+                },
+            )),
+        ),
+        (
+            "identity top up from the shielded pool",
+            StateTransition::IdentityTopUpFromShieldedPool(
+                IdentityTopUpFromShieldedPoolTransition::V0(
+                    IdentityTopUpFromShieldedPoolTransitionV0 {
+                        identity_id: OTHER,
+                        actions: vec![action(16)],
+                        top_up_amount: 1,
+                        anchor: [0; 32],
+                        proof: vec![],
+                        binding_signature: [0; 64],
                     },
                 ),
             ),
@@ -1150,4 +1241,125 @@ fn should_refuse_a_value_of_another_shape_than_its_key_holds() {
         matches!(error, Error::Proof(ProofError::IncorrectProof(_))),
         "{error}"
     );
+}
+
+#[test]
+fn should_read_an_identity_as_absent_before_its_create() {
+    let fixture = Fixture::new();
+    let keys = new_identity_keys(fixture.version);
+    let create =
+        StateTransition::IdentityCreate(IdentityCreateTransition::V0(IdentityCreateTransitionV0 {
+            identity_id: OTHER,
+            public_keys: keys.clone(),
+            ..Default::default()
+        }));
+
+    let (entries, owner_balance) = fixture.entries(&create);
+
+    // The balance, the revision and each key the create names: none of them yet
+    assert_eq!(entries.len(), keys.len() + 2);
+    assert!(entries
+        .iter()
+        .all(|entry| entry.state == EntryState::Absent));
+    assert!(entries.contains(&StateEntry {
+        key: StateKey::IdentityCreditBalance { identity_id: OTHER },
+        state: EntryState::Absent,
+    }));
+    assert!(entries.contains(&StateEntry {
+        key: StateKey::IdentityRevision { identity_id: OTHER },
+        state: EntryState::Absent,
+    }));
+    // An identity that does not exist yet has no balance to report beside the entries
+    assert_eq!(owner_balance, None);
+}
+
+#[test]
+fn should_read_the_keys_an_identity_update_names_before_it() {
+    let fixture = Fixture::new();
+    let identity = Identity::random_identity(3, Some(34), fixture.version).unwrap();
+    fixture
+        .drive
+        .add_new_identity(
+            identity.clone(),
+            false,
+            &BlockInfo::default(),
+            true,
+            None,
+            fixture.version,
+        )
+        .expect("expected to store the identity");
+    // The update adds key 5, which the identity does not hold yet, and disables key 1, which
+    // it holds
+    let mut added: IdentityPublicKeyInCreation = identity
+        .public_keys()
+        .get(&0)
+        .expect("expected key 0")
+        .into();
+    added.set_id(5);
+    let update =
+        StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
+            identity_id: identity.id(),
+            revision: identity.revision() + 1,
+            add_public_keys: vec![added],
+            disable_public_keys: vec![1],
+            ..Default::default()
+        }));
+
+    let (entries, owner_balance) = fixture.entries(&update);
+
+    // The owner's balance is reported beside the entries
+    assert_eq!(owner_balance, Some(identity.balance()));
+    assert_eq!(entries.len(), 3);
+    assert!(entries.contains(&StateEntry {
+        key: StateKey::IdentityRevision {
+            identity_id: identity.id(),
+        },
+        state: EntryState::Value(StateValue::Revision(identity.revision())),
+    }));
+    let absent = entries
+        .iter()
+        .filter(|entry| entry.state == EntryState::Absent)
+        .count();
+    let stored = entries
+        .iter()
+        .filter(|entry| {
+            matches!(
+                (&entry.key, &entry.state),
+                (
+                    StateKey::Other { .. },
+                    EntryState::Value(StateValue::RawBytes(_))
+                )
+            )
+        })
+        .count();
+    // Key 5 is not there yet, and key 1 is, as the bytes the identity stores for it
+    assert_eq!((absent, stored), (1, 1));
+}
+
+#[test]
+fn should_not_read_an_identity_update_from_a_producer_that_proves_every_key() {
+    let fixture = Fixture::new();
+    let mut producer = fixture.version.clone();
+    producer.drive.methods.prove.prove_state_transition = 1;
+    let update =
+        StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
+            identity_id: OTHER,
+            revision: 1,
+            disable_public_keys: vec![1],
+            ..Default::default()
+        }));
+
+    // Such a node proves no identity update before its block, and a proof said to be of
+    // one is a range, whose keys cannot be listed
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&update, &producer).unwrap());
+    assert!(Drive::verify_state_transition_prior_state_with_proof(
+        &update,
+        &BlockInfo::default(),
+        &[],
+        &|_| panic!("an identity update names no contract"),
+        &producer,
+        fixture.version,
+    )
+    .expect("expected no error")
+    .is_none());
 }

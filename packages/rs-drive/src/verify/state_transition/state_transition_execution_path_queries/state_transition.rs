@@ -30,6 +30,7 @@ use dpp::data_contracts::withdrawals_contract::v1::document_types::withdrawal;
 use dpp::document::Document;
 use dpp::identifier::Identifier;
 use dpp::identity::state_transition::AssetLockProved;
+use dpp::identity::KeyID;
 use dpp::prelude::DataContract;
 use dpp::state_transition::address_credit_withdrawal_transition::accessors::AddressCreditWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::address_funding_from_asset_lock_transition::accessors::AddressFundingFromAssetLockTransitionAccessorsV0;
@@ -54,6 +55,8 @@ use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTr
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
+use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
@@ -70,6 +73,11 @@ use dpp::voting::votes::yes_no_vote::accessors::v0::YesNoVoteGettersV0;
 use dpp::voting::votes::Vote;
 use grovedb::PathQuery;
 use platform_version::version::PlatformVersion;
+
+/// The ids of the keys an identity is created with.
+fn created_key_ids(public_keys: &[IdentityPublicKeyInCreation]) -> Vec<KeyID> {
+    public_keys.iter().map(|key| key.id()).collect()
+}
 
 fn contract_ids_to_non_historical_path_query(contract_ids: &[Identifier]) -> PathQuery {
     let contract_ids: Vec<_> = contract_ids.iter().map(|id| id.to_buffer()).collect();
@@ -96,6 +104,11 @@ impl Drive {
     /// trusts. With `carries_owner_balance` (generation 1 of `prove_state_transition` on), the
     /// query of an owned, fee-paying transition also selects the owner's credit balance.
     ///
+    /// With `names_identity_keys` (generation 2 of `prove_state_transition`), a transition
+    /// that creates, updates or tops up an identity proves the keys it names, with the
+    /// identity's balance and revision where it changes them, in place of every key the
+    /// identity holds.
+    ///
     /// A multi-item batch is not built here: its merged query has its own builder.
     ///
     /// The inner error is a refusal of the transition itself, which a prover reports to its
@@ -104,8 +117,10 @@ impl Drive {
         state_transition: &StateTransition,
         contract_lookup: &dyn Fn(&Identifier) -> Result<Option<C>, Error>,
         carries_owner_balance: bool,
+        names_identity_keys: bool,
         platform_version: &PlatformVersion,
     ) -> Result<Result<PathQuery, ProofError>, Error> {
+        let grove_version = &platform_version.drive.grove_version;
         let path_query = match state_transition {
             StateTransition::DataContractCreate(st) => {
                 if st.data_contract().config().keeps_history() {
@@ -155,6 +170,14 @@ impl Drive {
                     result => result?,
                 }
             }
+            StateTransition::IdentityCreate(st) if names_identity_keys => {
+                Drive::identity_named_keys_query(
+                    &st.identity_id().into_buffer(),
+                    &created_key_ids(st.public_keys()),
+                    true,
+                    grove_version,
+                )?
+            }
             StateTransition::IdentityCreate(st) => Drive::full_identity_query(
                 &st.identity_id().into_buffer(),
                 &platform_version.drive.grove_version,
@@ -168,6 +191,21 @@ impl Drive {
             }
             StateTransition::IdentityCreditWithdrawal(st) => {
                 Drive::identity_balance_query(&st.identity_id().to_buffer())
+            }
+            // The keys the update adds and the ones it disables, with the revision it bumps
+            StateTransition::IdentityUpdate(st) if names_identity_keys => {
+                let key_ids: Vec<KeyID> = st
+                    .public_keys_to_add()
+                    .iter()
+                    .map(|key| key.id())
+                    .chain(st.public_key_ids_to_disable().iter().copied())
+                    .collect();
+                Drive::identity_named_keys_query(
+                    &st.identity_id().to_buffer(),
+                    &key_ids,
+                    false,
+                    grove_version,
+                )?
             }
             StateTransition::IdentityUpdate(st) => Drive::identity_all_keys_query(
                 &st.identity_id().to_buffer(),
@@ -431,10 +469,19 @@ impl Drive {
                         e
                     )))
                 })?;
-                let identity_query = Drive::full_identity_query(
-                    &identity_id.into_buffer(),
-                    &platform_version.drive.grove_version,
-                )?;
+                let identity_query = if names_identity_keys {
+                    Drive::identity_named_keys_query(
+                        &identity_id.into_buffer(),
+                        &created_key_ids(st.public_keys()),
+                        true,
+                        grove_version,
+                    )?
+                } else {
+                    Drive::full_identity_query(
+                        &identity_id.into_buffer(),
+                        &platform_version.drive.grove_version,
+                    )?
+                };
                 let change_output = st.output().into_iter().map(|(address, _)| address);
                 let addresses_to_check = st.inputs().keys().chain(change_output);
 
@@ -632,10 +679,19 @@ impl Drive {
                     grovedb::SizedQuery::new(nf_query, None, None),
                 );
 
-                let mut identity_pq = Drive::full_identity_query(
-                    &st.identity_id().to_buffer(),
-                    &platform_version.drive.grove_version,
-                )?;
+                let mut identity_pq = if names_identity_keys {
+                    Drive::identity_named_keys_query(
+                        &st.identity_id().to_buffer(),
+                        &created_key_ids(st.public_keys()),
+                        true,
+                        grove_version,
+                    )?
+                } else {
+                    Drive::full_identity_query(
+                        &st.identity_id().to_buffer(),
+                        &platform_version.drive.grove_version,
+                    )?
+                };
                 identity_pq.query.limit = None;
 
                 PathQuery::merge(
@@ -676,10 +732,20 @@ impl Drive {
                     grovedb::SizedQuery::new(nf_query, None, None),
                 );
 
-                let mut identity_pq = Drive::full_identity_query(
-                    &st.identity_id().to_buffer(),
-                    &platform_version.drive.grove_version,
-                )?;
+                // A top-up changes the balance and the revision, and no key
+                let mut identity_pq = if names_identity_keys {
+                    Drive::identity_named_keys_query(
+                        &st.identity_id().to_buffer(),
+                        &[],
+                        true,
+                        grove_version,
+                    )?
+                } else {
+                    Drive::full_identity_query(
+                        &st.identity_id().to_buffer(),
+                        &platform_version.drive.grove_version,
+                    )?
+                };
                 identity_pq.query.limit = None;
 
                 PathQuery::merge(

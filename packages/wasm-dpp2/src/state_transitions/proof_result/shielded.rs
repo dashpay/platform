@@ -5,6 +5,7 @@
 
 use super::helpers::{js_obj, read_map_property, read_string_property, read_u32_property};
 use crate::IdentityWasm;
+use crate::PartialIdentityWasm;
 use crate::error::{WasmDppError, WasmDppResult};
 use crate::impl_wasm_conversions_serde;
 use crate::impl_wasm_type_info;
@@ -576,4 +577,39 @@ impl VerifiedIdentityWithShieldedNullifiersWasm {
 impl_wasm_type_info!(
     VerifiedIdentityWithShieldedNullifiersWasm,
     VerifiedIdentityWithShieldedNullifiers
+);
+
+// --- VerifiedPartialIdentityWithShieldedNullifiers ---
+
+/// Returned by `IdentityTopUpFromShieldedPool` from a node whose proof names the keys it
+/// changes: the topped-up identity's balance and revision, with none of its keys, plus the
+/// presence of each spent funding nullifier, proven together in one GroveDB proof.
+#[wasm_bindgen(js_name = "VerifiedPartialIdentityWithShieldedNullifiers")]
+#[derive(Clone)]
+pub struct VerifiedPartialIdentityWithShieldedNullifiersWasm {
+    #[wasm_bindgen(getter_with_clone, js_name = "partialIdentity")]
+    pub partial_identity: PartialIdentityWasm,
+    nullifiers: Map,
+}
+
+#[wasm_bindgen(js_class = VerifiedPartialIdentityWithShieldedNullifiers)]
+impl VerifiedPartialIdentityWithShieldedNullifiersWasm {
+    #[wasm_bindgen(getter)]
+    pub fn nullifiers(&self) -> Map {
+        self.nullifiers.clone()
+    }
+}
+
+impl VerifiedPartialIdentityWithShieldedNullifiersWasm {
+    pub fn new(partial_identity: PartialIdentityWasm, nullifiers: Map) -> Self {
+        Self {
+            partial_identity,
+            nullifiers,
+        }
+    }
+}
+
+impl_wasm_type_info!(
+    VerifiedPartialIdentityWithShieldedNullifiersWasm,
+    VerifiedPartialIdentityWithShieldedNullifiers
 );
