@@ -18,6 +18,7 @@ import { cases as core, tipArgs } from './cases/core';
 import { cases as dashpay } from './cases/dashpay';
 import { cases as identities } from './cases/identities';
 import { cases as names } from './cases/names';
+import { cases as voting } from './cases/voting';
 import { cases as platform } from './cases/platform';
 import { cases as shielded } from './cases/shielded';
 import { cases as sync } from './cases/sync';
@@ -31,6 +32,7 @@ const cases: ForwardCase[] = [
   ...addresses,
   ...identities,
   ...names,
+  ...voting,
   ...dashpay,
   ...shielded,
   ...contracts,
