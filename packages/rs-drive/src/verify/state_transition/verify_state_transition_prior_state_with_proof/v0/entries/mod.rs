@@ -41,9 +41,11 @@ impl Drive {
     /// contract that keeps history is among them: its proof names the key `[0]` of its history
     /// subtree, which holds the latest contract, not the revisions.
     ///
-    /// The kinds left out prove a range. Creating an identity, by any of its three ways, and
-    /// an identity update or a top-up from the shielded pool prove every key of the identity,
-    /// which cannot be listed and has no bound.
+    /// The kinds that create, update or top up an identity
+    /// ([`Self::state_transition_proves_identity_keys`]) are among them for a producer that
+    /// names the keys it proves (generation 2 of `prove_state_transition`). An older producer
+    /// proves every key the identity holds, a range that cannot be listed, and the reader
+    /// answers `None` for its proof.
     ///
     /// The answer is of the kind, not of the transition at hand, where a contract the
     /// transition only names decides its keys: should those turn out not to be listable, the
@@ -76,6 +78,23 @@ impl Drive {
                 | StateTransition::TokenShieldedTransferWithShieldedFee(_)
                 | StateTransition::TokenUnshieldWithShieldedFee(_)
                 | StateTransition::TokenPurchaseFromShieldedPool(_)
+        ) || Self::state_transition_proves_identity_keys(state_transition)
+    }
+
+    /// The kinds whose proof is of an identity's keys: creating an identity, by any of its
+    /// three ways, an identity update and a top-up from the shielded pool. Generations 0 and
+    /// 1 of `prove_state_transition` prove every key the identity holds for them, generation
+    /// 2 the keys the transition names.
+    pub(crate) fn state_transition_proves_identity_keys(
+        state_transition: &StateTransition,
+    ) -> bool {
+        matches!(
+            state_transition,
+            StateTransition::IdentityCreate(_)
+                | StateTransition::IdentityCreateFromAddresses(_)
+                | StateTransition::IdentityCreateFromShieldedPool(_)
+                | StateTransition::IdentityUpdate(_)
+                | StateTransition::IdentityTopUpFromShieldedPool(_)
         )
     }
 
@@ -110,6 +129,7 @@ impl Drive {
             state_transition,
             known_contracts_provider_fn,
             carries_owner_balance,
+            Self::proof_names_identity_keys(query_platform_version)?,
             query_platform_version,
         )?
         else {
@@ -171,12 +191,14 @@ impl Drive {
         state_transition: &StateTransition,
         known_contracts_provider_fn: &ContractLookupFn,
         carries_owner_balance: bool,
+        names_identity_keys: bool,
         query_platform_version: &PlatformVersion,
     ) -> Result<Option<(PathQuery, Vec<Terminal>)>, Error> {
         let query = match Self::state_transition_execution_path_query(
             state_transition,
             known_contracts_provider_fn,
             carries_owner_balance,
+            names_identity_keys,
             query_platform_version,
         ) {
             Ok(Ok(query)) => query,

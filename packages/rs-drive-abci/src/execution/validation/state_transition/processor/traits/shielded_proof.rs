@@ -2,11 +2,11 @@ use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::batch::validate_token_pool_anchor_exists;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization,
+    ExecutionInput, SplitAuthorizationOutcome, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::state_transitions::shielded_common::{
     reconstruct_and_verify_bundle, reconstruct_bundle, verify_bundle, FLAGS_OUTPUTS_ONLY,
-    FLAGS_SPENDS_AND_OUTPUTS,
+    FLAGS_SPENDS_AND_OUTPUTS, ShieldedBundleVerificationFailure,
 };
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
 use dpp::consensus::basic::identity::{
@@ -1081,19 +1081,34 @@ fn token_pool_id(member: BatchedTransitionRef<'_>) -> Result<[u8; 32], Error> {
 }
 
 /// Use the same public inputs as block state validation. Only spends require a live
-/// anchor. An output-only bundle, including a legacy claim, may use the empty tree.
+/// anchor. An output-only bundle with valid public inputs may use the empty tree.
 pub(crate) fn check_batch_anchors(
     batch: &BatchTransition,
+    form: TransitionForm,
     drive: &Drive,
     drive_operations: &mut Vec<LowLevelDriveOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
     for member in batch.transitions_iter() {
-        let Some(bundle) =
-            split_batch_bundle(member).filter(|b| b.flags == FLAGS_SPENDS_AND_OUTPUTS)
-        else {
+        // A legacy V0 claim is output-only and takes its amount from state. It has
+        // no signed balance to convert and cannot occur in the split form.
+        if form == TransitionForm::Legacy
+            && matches!(member, BatchedTransitionRef::Token(TokenTransition::ClaimToPool(claim)) if claim.amount().is_none())
+        {
+            continue;
+        }
+        let Some(bundle) = split_batch_bundle(member) else {
+            if member.shielded_actions().is_some() {
+                return Ok(SplitAuthorizationOutcome::InvalidBundle(
+                    ShieldedBundleVerificationFailure::SignatureInvalid,
+                )
+                .validation_result());
+            }
             continue;
         };
+        if bundle.flags != FLAGS_SPENDS_AND_OUTPUTS {
+            continue;
+        }
         let result = validate_token_pool_anchor_exists(
             drive,
             &token_pool_id(member)?,

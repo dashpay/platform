@@ -18,12 +18,13 @@ impl Drive {
     /// The state before a block is proved and read from protocol version 16 on: at an earlier
     /// version the answer is `false` for every kind. Generation 0 reads the kinds whose proof
     /// names keys that can be listed: credit transfers, top-ups and credit withdrawals of an
-    /// identity, a batch of one document or token item, and the kinds read as entries:
-    /// contract creates and updates, contract moderation and fee claims, key limits updates,
-    /// the address and shielded transitions that create no identity, and masternode votes.
+    /// identity, a batch of one document or token item, and every other kind, read as
+    /// entries. Only a batch of several items is left out.
     ///
-    /// It does not read the kinds that prove every key of an identity (creating one by any of
-    /// its ways, an identity update, a top-up from the shielded pool): those prove a range.
+    /// The kinds that create, update or top up an identity are read from a producer whose
+    /// proof names the keys the transition names (generation 2 of `prove_state_transition`,
+    /// from protocol version 16). An older producer proves every key the identity holds, a
+    /// range, and the reader answers `None` for its proof.
     ///
     /// For a kind whose keys follow from a contract the transition only names, the answer is
     /// of the kind, not of the transition at hand: a batch or a moderation whose keys turn
