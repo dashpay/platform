@@ -42,6 +42,7 @@ import { RESULTS as core } from '../jest/results/core';
 import { RESULTS as dashpay } from '../jest/results/dashpay';
 import { RESULTS as identities } from '../jest/results/identities';
 import { RESULTS as names } from '../jest/results/names';
+import { RESULTS as voting } from '../jest/results/voting';
 import { RESULTS as platform } from '../jest/results/platform';
 import { RESULTS as shielded } from '../jest/results/shielded';
 import { RESULTS as sync } from '../jest/results/sync';
@@ -56,6 +57,7 @@ const RESULTS: Readonly<Record<string, unknown>> = {
   ...addresses,
   ...identities,
   ...names,
+  ...voting,
   ...dashpay,
   ...shielded,
   ...contracts,
