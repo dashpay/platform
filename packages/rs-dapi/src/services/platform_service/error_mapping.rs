@@ -95,11 +95,12 @@ impl TenderdashStatus {
         // Application codes are authoritative, even if the message happens to
         // match a legacy error. Keep admission backoff for a full mempool.
         if let Some(kind) = application_code(self.code) {
-            let mut status = if kind == TenderdashErrorCode::MempoolIsFull {
-                resource_exhausted_with_reset("mempool is full", 5).to_status()
-            } else {
-                tonic::Status::new(kind.grpc_code(), status_message)
-            };
+            if kind == TenderdashErrorCode::MempoolIsFull {
+                // Legacy JS clients replace ResourceExhausted with the metadata
+                // code and treat an unknown application code as non-retriable.
+                return resource_exhausted_with_reset("mempool is full", 5).to_status();
+            }
+            let mut status = tonic::Status::new(kind.grpc_code(), status_message);
             self.write_grpc_metadata(status.metadata_mut());
             return status;
         }
@@ -494,7 +495,7 @@ impl From<serde_json::Value> for TenderdashStatus {
             let kind = application_code(code);
             let data = object
                 .get("data")
-                .filter(|_| code < 0)
+                .filter(|_| kind.is_some())
                 .cloned()
                 .map(Box::new);
             let committed_height = if kind == Some(TenderdashErrorCode::TxAlreadyCommitted) {
@@ -935,11 +936,6 @@ mod tests {
                 expected_reset,
                 "ratelimit-reset mismatch for {error_json}"
             );
-            if error_json["code"] == -32002 {
-                assert_eq!(status.metadata().get("code").unwrap(), "-32002");
-                assert!(status.metadata().get_bin("drive-error-data-bin").is_some());
-                continue;
-            }
             assert!(
                 status.metadata().get("code").is_none(),
                 "mapped admission refusal must not carry Drive code metadata: {error_json}"
@@ -1095,6 +1091,23 @@ mod tests {
             serde_json::json!({"code": 1, "message": "Internal error", "data": "real detail"});
         let status = TenderdashStatus::from(value);
         assert_eq!(status.message.as_deref(), Some("real detail"));
+    }
+
+    #[test]
+    fn should_send_legacy_internal_error_detail_only_once() {
+        let status = TenderdashStatus::from(serde_json::json!({
+            "code": -32603, "message": "Internal error", "data": "real detail"
+        }))
+        .to_status();
+        let bytes = status
+            .metadata()
+            .get_bin("drive-error-data-bin")
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let details: serde_json::Value = ciborium::from_reader(bytes.as_ref()).unwrap();
+        assert_eq!(details["message"], "real detail");
+        assert!(details.get("data").is_none());
     }
 
     #[test]

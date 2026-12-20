@@ -60,10 +60,10 @@ pub(super) fn classify_error(error: &TransportError) -> RequestErrorClassificati
     }
     if let Some(code) = error.tenderdash_code() {
         return match code {
-            TenderdashErrorCode::TxAlreadyExists | TenderdashErrorCode::TxAlreadyCommitted => {
-                uncertain(false)
-            }
-            TenderdashErrorCode::Timeout
+            TenderdashErrorCode::TxAlreadyCommitted => uncertain(false),
+            // A cache hit can outlive a transaction dropped after CheckTx.
+            TenderdashErrorCode::TxAlreadyExists
+            | TenderdashErrorCode::Timeout
             | TenderdashErrorCode::BroadcastConfirmationNotReceived => uncertain(true),
             TenderdashErrorCode::MempoolIsFull | TenderdashErrorCode::TooManyRequests => {
                 definite(true)
@@ -151,7 +151,7 @@ mod tests {
                 TenderdashErrorCode::TxAlreadyExists,
                 Code::AlreadyExists,
                 true,
-                false,
+                true,
             ),
             (
                 "-32006",

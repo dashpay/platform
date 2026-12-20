@@ -1116,7 +1116,6 @@ mod tests {
         ];
 
         for (reply, expected_code, expected_reset, expected_substr) in direct_cases {
-            let expected_metadata_code = (reply["error"]["code"] == -32002).then_some("-32002");
             let stub = StubTenderdash::start(vec![reply]).await;
             let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
             let status = service
@@ -1141,11 +1140,8 @@ mod tests {
                     .and_then(|value| value.to_str().ok()),
                 expected_reset
             );
-            let actual_code = status
-                .metadata()
-                .get("code")
-                .map(|code| code.to_str().unwrap());
-            assert_eq!(actual_code, expected_metadata_code);
+            assert!(status.metadata().get("code").is_none());
+            assert!(status.metadata().get_bin("drive-error-data-bin").is_none());
             assert_eq!(stub.methods_seen(), vec!["broadcast_tx_sync"]);
         }
 
@@ -1327,6 +1323,14 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(status.code(), expected);
+            assert_eq!(stub.methods_seen(), ["broadcast_tx_sync"]);
+            assert_eq!(stub.state.params.lock().unwrap()[0], json!({"tx":"AQ=="}));
+            if code == -32002 {
+                assert_eq!(status.metadata().get("ratelimit-reset").unwrap(), "5");
+                assert!(status.metadata().get("code").is_none());
+                assert!(status.metadata().get_bin("drive-error-data-bin").is_none());
+                continue;
+            }
             assert_eq!(
                 status.metadata().get("code").unwrap().to_str().unwrap(),
                 code.to_string()
@@ -1344,8 +1348,6 @@ mod tests {
                 details["committed_height"].as_u64(),
                 (code == -32006).then_some(12345)
             );
-            assert_eq!(stub.methods_seen(), ["broadcast_tx_sync"]);
-            assert_eq!(stub.state.params.lock().unwrap()[0], json!({"tx":"AQ=="}));
             let transport = TransportError::Grpc(status);
             assert_eq!(transport.tenderdash_code().unwrap() as i32, code);
             assert_eq!(
