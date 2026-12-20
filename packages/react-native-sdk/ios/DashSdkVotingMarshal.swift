@@ -463,7 +463,8 @@ enum DashSdkVotingMarshal {
         }
     }
 
-    /// A stored identity row that holds a voting key, its fields as stored.
+    /// A stored masternode or evonode identity row that holds a voting key,
+    /// its fields as stored.
     static func storedVoter(_ row: PersistentIdentity, votingKeyIdentifier: String) -> [String: Any] {
         [
             "identityId": hex(row.identityId),
@@ -486,5 +487,17 @@ enum DashSdkVotingMarshal {
         case .failed: return ["kind": "failed"]
         case .changedSinceConfirmation: return ["kind": "changedSinceConfirmation"]
         }
+    }
+
+    /// The array or object a Swift SDK voting query parsed from Rust's JSON,
+    /// written back as JSON text: the Kotlin SDK returns these queries as
+    /// text, and text keeps a 64-bit number exact where React Native would
+    /// carry it as a double. `JSONSerialization` parsed it, so it writes it.
+    static func jsonText(_ value: Any) throws -> String {
+        guard JSONSerialization.isValidJSONObject(value) else {
+            throw DashSdkBridgeError("the Swift SDK's answer cannot be written as JSON")
+        }
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
+        return String(decoding: data, as: UTF8.self)
     }
 }

@@ -1,9 +1,15 @@
 /**
  * The masternode voters stored on this device, as the reference apps' voter
  * pickers list them (loaded masternode and evonode identities with a voting
- * key), and the voting address of a voter's stored key, which is what a
- * check of that key takes. Listing remembers the voters, so the vote screens
- * offer them; tapping a row fills the voter fields here.
+ * key; the SDK read filters them), and the voting address of a voter's
+ * stored key, which is what a check of that key takes. Listing remembers the
+ * voters, so the vote screens offer them; tapping a row fills the voter
+ * fields here.
+ *
+ * This app writes no rows, so the list holds only rows a native host wrote.
+ * On iOS a vote does not need one (the stored key signs by identity id); on
+ * Android it does, so an app using only React Native cannot make a
+ * stored-key vote there (see `voting.ts`, "Stored-key votes on Android").
  */
 import React, { useState } from 'react';
 import {
@@ -18,11 +24,6 @@ import { useSession } from '../../session';
 import { Rows } from './Rows';
 import { EMPTY_VOTER, rememberVoters, VoterFields, voterArg } from './voters';
 
-/** Masternode and evonode rows, the ones both apps' pickers offer. */
-function isMasternode(row: StoredMasternodeVoter): boolean {
-  return row.identityType === 'Masternode' || row.identityType === 'Evonode';
-}
-
 export function MasternodeVotersScreen() {
   const { managerId } = useSession();
   const { push } = useNavigation();
@@ -34,7 +35,7 @@ export function MasternodeVotersScreen() {
     const list = rows ?? [];
     setVoters(list);
     rememberVoters(
-      list.filter(isMasternode).map(row => ({
+      list.map(row => ({
         identityId: row.identityId,
         proTxHash: row.masternodeProTxHash ?? '',
         votingKeyIdentifier: row.votingKeyIdentifier,
@@ -49,7 +50,7 @@ export function MasternodeVotersScreen() {
     <>
       <Action
         call="storedMasternodeVoters"
-        note="Uses managerId. The stored identity rows of the network that hold a voting key, read only. Rows are written by the host that loads a masternode; this app writes none."
+        note="Uses managerId. The stored masternode and evonode rows of the network that hold a voting key, read only. Rows are written by a native host that loads a masternode; this app writes none, so on Android its stored-key votes cannot sign."
         run={() => storedMasternodeVoters(managerId)}
         onSuccess={listed}
       >

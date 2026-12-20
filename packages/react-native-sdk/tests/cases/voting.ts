@@ -275,11 +275,15 @@ export const cases: ForwardCase[] = [
     [M, { dataContractId: O, documentTypeName: 'domain', indexName: 'parentNameAndLabel', startIndexValues: ['dash'], orderAscending: true }],
     'contestedResources',
     [M, { dataContractId: O, documentTypeName: 'domain', indexName: 'parentNameAndLabel', startIndexValues: ['dash'], orderAscending: true }],
-    [{ id: 'a11ce', index_values: ['dash', 'a11ce'] }],
+    '[{"id":"a11ce","index_values":["dash","a11ce"]}]',
   ),
-  forward('contestedResourceVoteState', [M, voteStateArgs], 'contestedResourceVoteState', [M, voteStateArgs], {
-    contenders: [],
-  }),
+  forward(
+    'contestedResourceVoteState',
+    [M, voteStateArgs],
+    'contestedResourceVoteState',
+    [M, voteStateArgs],
+    '{"contenders":[]}',
+  ),
   forward(
     'contestedResourceVotersForIdentity',
     [M, { ...poll, contestantId: O, orderAscending: false }],
@@ -293,13 +297,14 @@ export const cases: ForwardCase[] = [
     [M, { identityId: O, limit: 10, offset: 0, orderAscending: true }],
     'contestedResourceIdentityVotes',
     [M, { identityId: O, limit: 10, offset: 0, orderAscending: true }],
-    [],
+    '[]',
   ),
   forward(
     'votePollsByEndDate',
     [M, { startTimeMs: '1734567890123', orderAscending: true }],
     'votePollsByEndDate',
     [M, { startTimeMs: '1734567890123', orderAscending: true }],
-    [{ timestamp: 1736000000000, vote_polls: [] }],
+    '[{"timestamp":18446744073709551615,"vote_polls":[]}]',
+    'text keeps a 64-bit number exact',
   ),
 ];

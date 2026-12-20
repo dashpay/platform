@@ -3,7 +3,8 @@
  * contested resources, a poll's vote state and the voters for a contender,
  * a masternode identity's votes, and vote polls by end date. The poll fields
  * start at the DPNS name poll; a contest screen opens this one with its
- * normalized label (`label`). Results are the SDK's JSON, shown as it came.
+ * normalized label (`label`). Results are the SDK's JSON text (`null` on
+ * Android when the SDK has no data), shown as it came.
  */
 import React, { useState } from 'react';
 import {

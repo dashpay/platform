@@ -66,6 +66,20 @@ class VotingArgsTest {
     }
 
     @Test
+    fun shouldReadPercentagesFromZeroTo255AndRefuseTheRestByName() {
+        assertEquals(0, args("passPercent", 0.0).percent("passPercent"))
+        assertEquals(60, args("passPercent", 60.0).percent("passPercent"))
+        assertEquals(255, args("passPercent", 255.0).percent("passPercent"))
+        val range = "args.passPercent must be an integer from 0 to 255"
+        assertEquals(range, refusal { args("passPercent", 256.0).percent("passPercent") })
+        assertEquals(range, refusal { args("passPercent", -1.0).percent("passPercent") })
+        assertEquals(range, refusal { args("passPercent", 60.5).percent("passPercent") })
+        assertEquals(range, refusal { args("passPercent", Double.NaN).percent("passPercent") })
+        assertEquals("args.passPercent is missing", refusal { args().percent("passPercent") })
+        assertEquals("args.passPercent must be a number", refusal { args("passPercent", "60").percent("passPercent") })
+    }
+
+    @Test
     fun shouldReadBooleansAndRefuseEveryOtherTypeByName() {
         assertTrue(args("orderAscending", true).bool("orderAscending"))
         assertFalse(args("orderAscending", false).bool("orderAscending"))

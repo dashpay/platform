@@ -143,8 +143,8 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             title = given.string("title"),
             description = given.string("description"),
             url = given.optString("url"),
-            passPercent = given.count("passPercent"),
-            minimumTurnoutPercent = given.count("minimumTurnoutPercent"),
+            passPercent = given.percent("passPercent"),
+            minimumTurnoutPercent = given.percent("minimumTurnoutPercent"),
             endDateMs = given.decimal("endDateMs"),
         )
         val entry = entry(managerId)
@@ -493,15 +493,14 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         map(VotingMarshal.votingKeyCheck(entry(managerId).sdk.voting.checkMasternodeVotingKey(proTx, address)))
     }
 
-    /** The rows of `identityDao().observeByNetwork(network)` that name a voting key, their current value. Read only. */
+    /**
+     * The masternode and evonode rows of `identityDao().observeByNetwork(network)`
+     * that name a voting key ([VotingMarshal.storedVoters]), their current value.
+     * Read only.
+     */
     override fun storedMasternodeVoters(managerId: String?, promise: Promise) = calls.run(promise) {
         val entry = entry(managerId)
-        val rows = entry.database.identityDao().observeByNetwork(entry.network.ffiValue).first()
-        array(
-            rows.mapNotNull { row ->
-                row.votingPrivateKeyIdentifier?.let { VotingMarshal.storedVoter(row, it) }
-            },
-        )
+        array(VotingMarshal.storedVoters(entry.database.identityDao().observeByNetwork(entry.network.ffiValue).first()))
     }
 
     /** `MasternodeVotingKeyStore.votingAddressOfIdentifier(voter.votingKeyIdentifier)`; no key is read. */
@@ -518,6 +517,13 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
      * row the host wrote (`MasternodeVotingKeyStore.assignToIdentity`) and has
      * no owner or payout key slot. The arguments are still read first, as on
      * iOS.
+     *
+     * No Kotlin SDK call writes the `identities` row of a loaded masternode
+     * identity (KotlinExampleApp writes it in its own code), and this module
+     * never writes the SDK's stores. So the stored-key votes of this module
+     * sign only for rows the host app wrote natively: a host using only React
+     * Native cannot make one on Android. A Kotlin SDK call that stores a
+     * loaded masternode identity with its voting key would close this.
      */
     override fun storeMasternodeKey(
         managerId: String?,
@@ -537,8 +543,11 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
     }
 
     // ── Voting queries ─────────────────────────────────────────────────
+    //
+    // Each returns the Kotlin SDK's JSON text unchanged (`null` when the SDK
+    // returns none): parsing it here would carry 64-bit numbers as doubles.
 
-    /** `Sdk.voting.contestedResources(...)`, its JSON as plain values; `null` when the SDK returns none. */
+    /** `Sdk.voting.contestedResources(...)`, its JSON text. */
     override fun contestedResources(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
         val given = VotingArgs.of(args, "args")
         val contractId = given.string("dataContractId")
@@ -548,22 +557,18 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val end = given.optStrings("endIndexValues")?.let(VotingMarshal::indexValuesJson)
         val limit = given.optCount("limit")
         val ascending = given.bool("orderAscending")
-        writable(
-            VotingMarshal.json(
-                entry(managerId).sdk.voting.contestedResources(
-                    contractId,
-                    documentType,
-                    indexName,
-                    start,
-                    end,
-                    limit ?: 0,
-                    ascending,
-                ),
-            ),
+        entry(managerId).sdk.voting.contestedResources(
+            contractId,
+            documentType,
+            indexName,
+            start,
+            end,
+            limit ?: 0,
+            ascending,
         )
     }
 
-    /** `Sdk.voting.contestedResourceVoteState(...)`, with `resultType` as its number. */
+    /** `Sdk.voting.contestedResourceVoteState(...)`, with `resultType` as its number; its JSON text. */
     override fun contestedResourceVoteState(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = VotingArgs.of(args, "args")
@@ -571,22 +576,18 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             val resultType = VotingMarshal.resultType(given.string("resultType"), "args.resultType")
             val allowLockedAndAbstaining = given.bool("allowIncludeLockedAndAbstainingVoteTally")
             val count = given.optCount("count")
-            writable(
-                VotingMarshal.json(
-                    entry(managerId).sdk.voting.contestedResourceVoteState(
-                        poll.dataContractId,
-                        poll.documentTypeName,
-                        poll.indexName,
-                        VotingMarshal.indexValuesJson(poll.indexValues),
-                        resultType,
-                        allowLockedAndAbstaining,
-                        count ?: 0,
-                    ),
-                ),
+            entry(managerId).sdk.voting.contestedResourceVoteState(
+                poll.dataContractId,
+                poll.documentTypeName,
+                poll.indexName,
+                VotingMarshal.indexValuesJson(poll.indexValues),
+                resultType,
+                allowLockedAndAbstaining,
+                count ?: 0,
             )
         }
 
-    /** `Sdk.voting.contestedResourceVotersForIdentity(...)`. */
+    /** `Sdk.voting.contestedResourceVotersForIdentity(...)`, its JSON text. */
     override fun contestedResourceVotersForIdentity(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = VotingArgs.of(args, "args")
@@ -594,22 +595,18 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             val contestant = given.string("contestantId")
             val count = given.optCount("count")
             val ascending = given.bool("orderAscending")
-            writable(
-                VotingMarshal.json(
-                    entry(managerId).sdk.voting.contestedResourceVotersForIdentity(
-                        poll.dataContractId,
-                        poll.documentTypeName,
-                        poll.indexName,
-                        VotingMarshal.indexValuesJson(poll.indexValues),
-                        contestant,
-                        count ?: 0,
-                        ascending,
-                    ),
-                ),
+            entry(managerId).sdk.voting.contestedResourceVotersForIdentity(
+                poll.dataContractId,
+                poll.documentTypeName,
+                poll.indexName,
+                VotingMarshal.indexValuesJson(poll.indexValues),
+                contestant,
+                count ?: 0,
+                ascending,
             )
         }
 
-    /** `Sdk.voting.contestedResourceIdentityVotes(identityId, limit, offset, orderAscending)`. */
+    /** `Sdk.voting.contestedResourceIdentityVotes(identityId, limit, offset, orderAscending)`, its JSON text. */
     override fun contestedResourceIdentityVotes(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = VotingArgs.of(args, "args")
@@ -617,21 +614,12 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
             val limit = given.optCount("limit")
             val offset = given.optCount("offset")
             val ascending = given.bool("orderAscending")
-            writable(
-                VotingMarshal.json(
-                    entry(managerId).sdk.voting.contestedResourceIdentityVotes(
-                        identity,
-                        limit ?: 0,
-                        offset ?: 0,
-                        ascending,
-                    ),
-                ),
-            )
+            entry(managerId).sdk.voting.contestedResourceIdentityVotes(identity, limit ?: 0, offset ?: 0, ascending)
         }
 
     /**
-     * `Sdk.voting.votePollsByEndDate(startTimeMs, true, endTimeMs, true, limit, offset, ascending)`:
-     * both bounds included, as Swift's `getVotePollsByEndDate` always has them.
+     * `Sdk.voting.votePollsByEndDate(startTimeMs, true, endTimeMs, true, limit, offset, ascending)`,
+     * its JSON text: both bounds included, as Swift's `getVotePollsByEndDate` always has them.
      */
     override fun votePollsByEndDate(managerId: String?, args: ReadableMap?, promise: Promise) = calls.run(promise) {
         val given = VotingArgs.of(args, "args")
@@ -640,18 +628,14 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
         val limit = given.optCount("limit")
         val offset = given.optCount("offset")
         val ascending = given.bool("orderAscending")
-        writable(
-            VotingMarshal.json(
-                entry(managerId).sdk.voting.votePollsByEndDate(
-                    startTimeMs = start ?: 0,
-                    startTimeIncluded = true,
-                    endTimeMs = end ?: 0,
-                    endTimeIncluded = true,
-                    limit = limit ?: 0,
-                    offset = offset ?: 0,
-                    ascending = ascending,
-                ),
-            ),
+        entry(managerId).sdk.voting.votePollsByEndDate(
+            startTimeMs = start ?: 0,
+            startTimeIncluded = true,
+            endTimeMs = end ?: 0,
+            endTimeIncluded = true,
+            limit = limit ?: 0,
+            offset = offset ?: 0,
+            ascending = ascending,
         )
     }
 
@@ -665,14 +649,6 @@ class DashSdkVotingModule(reactContext: ReactApplicationContext) : NativeDashSdk
     private fun votingKeyAddress(hex: String, field: String): MasternodeVotingKeyAddress =
         MasternodeVotingKeyAddress.of(Marshal.bytes(hex, field, VotingMarshal.VOTING_ADDRESS_LENGTH))
             ?: throw BridgeException("$field must be ${VotingMarshal.VOTING_ADDRESS_LENGTH} bytes")
-
-    /** A plain JSON value as React Native's: a map, a list, or the value itself. */
-    @Suppress("UNCHECKED_CAST")
-    private fun ModuleCalls.writable(value: Any?): Any? = when (value) {
-        is Map<*, *> -> map(value as Map<String, Any?>)
-        is List<*> -> array(value)
-        else -> value
-    }
 
     companion object {
         const val NAME = NativeDashSdkVotingSpec.NAME

@@ -493,6 +493,17 @@ On iOS:
   Core wallet.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
   DAPI configuration at construction yet.
+- **Stored-key masternode votes on Android, from React Native alone.** The
+  Kotlin SDK signs a masternode vote only with a voting key recorded on the
+  loaded identity's stored row (`MasternodeVotingKeyStore.assignToIdentity`
+  takes a row that already exists), and no Kotlin SDK call writes that row
+  for a loaded masternode identity: KotlinExampleApp writes it in its own
+  code. This package never writes the SDKs' stores, so on Android the
+  stored-key votes of `voting.ts` sign only for rows the host app wrote
+  natively, and `storeMasternodeKey` rejects. On iOS a React Native host can
+  load the masternode, store its voting key with `storeMasternodeKey` and
+  vote. A Kotlin SDK call that stores a loaded masternode identity with its
+  voting key would close this.
 - Contacts for identities created at protocol version 16 need the
   post-quantum contact flow, which is not built in the SDKs yet (see
   [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).

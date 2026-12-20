@@ -27,6 +27,20 @@
  * ({@link castMasternodeContestedResourceVote}). The SDKs' overloads that take
  * a typed voting private key are not exposed: both reference apps offer them
  * only in debug builds.
+ *
+ * **Stored-key votes on Android need the host's native code.** On iOS a host
+ * using only this package can vote with a stored key: load the masternode
+ * ({@link loadMasternodeForVoting}), store its voting key
+ * ({@link storeMasternodeKey}), then vote with `{ identityId, proTxHash }`;
+ * the Swift SDK reads the key from the Keychain by identity id. On Android
+ * the Kotlin SDK signs only with a key recorded on the loaded identity's Room
+ * `identities` row (`MasternodeVotingKeyStore.assignToIdentity` takes a row
+ * that already exists), and no Kotlin SDK call writes that row for a loaded
+ * masternode identity: KotlinExampleApp writes it in its own code. This
+ * package never writes the SDK's stores, so on Android the stored-key votes
+ * succeed only for rows the host app wrote natively, and
+ * {@link storedMasternodeVoters} lists only those. A Kotlin SDK call that
+ * stores a loaded masternode identity with its voting key would close this.
  */
 import NativeDashSdkVoting from './NativeDashSdkVoting';
 import { call } from './internal/call';
@@ -319,7 +333,10 @@ export interface ProposalChoiceParams {
  * iOS signs with `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`
  * and reads `identityId`; Android signs with
  * `PlatformWalletManager.withStoredMasternodeVotingKey(identifier)` and reads
- * `votingKeyIdentifier`, which is then required.
+ * `votingKeyIdentifier`, which is then required. On Android that identifier
+ * comes only from an identity row the host app wrote natively: no call of
+ * this package or of the Kotlin SDK writes one (see "Stored-key votes on
+ * Android" at the top of this file).
  */
 export interface MasternodeVoter {
   /** The loaded masternode or evonode identity that holds the voting key. */
@@ -422,13 +439,13 @@ export type MasternodeVotingLoad =
   | { kind: 'refused'; message: string; votingKeyRefusedFor: IdentityId | null };
 
 /**
- * A stored identity row that holds a masternode voting key, as the SDK's
- * store keeps it (SwiftData `PersistentIdentity` on iOS, Room
- * `IdentityEntity` on Android). Read only.
+ * A stored masternode or evonode identity row that holds a masternode voting
+ * key, as the SDK's store keeps it (SwiftData `PersistentIdentity` on iOS,
+ * Room `IdentityEntity` on Android). Read only.
  */
 export interface StoredMasternodeVoter {
   identityId: IdentityId;
-  /** As stored: `"User"`, `"Masternode"` or `"Evonode"`. */
+  /** As stored: `"Masternode"` or `"Evonode"`. */
   identityType: string;
   alias: string | null;
   /** The stored key's identifier (`votingPrivateKeyIdentifier`). */
@@ -518,9 +535,6 @@ export interface VotePollsByEndDateArgs {
   offset?: number;
   orderAscending: boolean;
 }
-
-/** A JSON object of a voting query, as the SDK's JSON writes it. */
-export type VotingQueryObject = Record<string, unknown>;
 
 // ---------------------------------------------------------------------------
 // Emergency switches
@@ -1075,15 +1089,22 @@ export function checkMasternodeVotingKey(
 }
 
 /**
- * The stored identity rows of the manager's network that hold a masternode
- * voting key, as the reference apps' voter pickers read them. Read only: rows
- * are written by the host that loads a masternode identity (both reference
- * apps write them themselves; neither SDK has a call for it).
+ * The stored masternode and evonode identity rows of the manager's network
+ * that hold a masternode voting key, oldest first on iOS, as the reference
+ * apps' voter pickers read them (identity type `"Masternode"` or
+ * `"Evonode"`, a voting key identifier set). Read only: rows are written by
+ * the host that loads a masternode identity (both reference apps write them
+ * themselves; neither SDK has a call for it), so in a host using only this
+ * package the list is empty. On iOS that does not stop a stored-key vote; on
+ * Android it does (see "Stored-key votes on Android" at the top of this
+ * file).
  *
  * iOS: the SwiftData `PersistentIdentity` rows with a
- * `votingPrivateKeyIdentifier`, through the manager's `modelContainer`.
- * Android: the Room `IdentityEntity` rows of `identityDao().observeByNetwork`
- * with a `votingPrivateKeyIdentifier`.
+ * `votingPrivateKeyIdentifier` and an `identityType` of
+ * `IdentityType.masternode` or `.evonode`, through the manager's
+ * `modelContainer`. Android: the Room `IdentityEntity` rows of
+ * `identityDao().observeByNetwork` with a `votingPrivateKeyIdentifier` and an
+ * `identityType` of `"Masternode"` or `"Evonode"`.
  */
 export function storedMasternodeVoters(managerId: ManagerId): Promise<StoredMasternodeVoter[]> {
   return call(() => NativeDashSdkVoting.storedMasternodeVoters(managerId));
@@ -1114,6 +1135,8 @@ export function storedMasternodeVotingAddress(managerId: ManagerId, voter: Maste
  * Android: not available, as the Kotlin SDK stores a voting key only on an
  * identity row the host has written (`MasternodeVotingKeyStore.assignToIdentity`)
  * and has no owner or payout key slot; the call rejects with a `bridge` error.
+ * So on Android a host using only this package cannot make a stored-key vote
+ * (see "Stored-key votes on Android" at the top of this file).
  */
 export function storeMasternodeKey(
   managerId: ManagerId,
@@ -1139,85 +1162,82 @@ export function storeMasternodeKey(
 /**
  * Contested resources of a contract, document type and index: the values of
  * the first index property `startIndexValues` does not fix. For DPNS names
- * pass `startIndexValues: ["dash"]`. Returns the SDK's JSON as plain objects;
- * each carries `id` and `index_values`, already encoded. When the SDK has no
- * data, iOS returns `[]` and Android `null`.
+ * pass `startIndexValues: ["dash"]`. Returns the SDK's JSON as text: an
+ * array of objects, each carrying `id` and `index_values`, already encoded.
+ * When the SDK has no data, iOS returns `"[]"` and Android `null`.
  *
- * iOS: `SDK.getContestedResources(...)`. Android: `Sdk.voting.contestedResources(...)`.
+ * iOS: `SDK.getContestedResources(...)`, whose parsed array is written back
+ * as JSON text. Android: `Sdk.voting.contestedResources(...)`, its text
+ * unchanged.
  */
-export function contestedResources(
-  managerId: ManagerId,
-  args: ContestedResourcesArgs,
-): Promise<VotingQueryObject[] | null> {
-  return call(() => NativeDashSdkVoting.contestedResources(managerId, args) as Promise<VotingQueryObject[] | null>);
+export function contestedResources(managerId: ManagerId, args: ContestedResourcesArgs): Promise<string | null> {
+  return call(() => NativeDashSdkVoting.contestedResources(managerId, args));
 }
 
 /**
- * The vote state (contenders and tallies) of a contested resource. Every
- * field except `contenders` may be absent. When the SDK has no data, iOS
- * returns `{}` and Android `null`.
+ * The vote state (contenders and tallies) of a contested resource, as the
+ * SDK's JSON text: an object in which every field except `contenders` may be
+ * absent. When the SDK has no data, iOS returns `"{}"` and Android `null`.
  *
  * iOS: `SDK.getContestedResourceVoteState(...)`, which takes `resultType` by
- * name. Android: `Sdk.voting.contestedResourceVoteState(...)`, which takes it
- * as its number (`documents` 0, `vote_tally` 1, `documents_and_vote_tally` 2).
+ * name; its parsed object is written back as JSON text. Android:
+ * `Sdk.voting.contestedResourceVoteState(...)`, which takes it as its number
+ * (`documents` 0, `vote_tally` 1, `documents_and_vote_tally` 2); its text
+ * unchanged.
  */
 export function contestedResourceVoteState(
   managerId: ManagerId,
   args: ContestedResourceVoteStateArgs,
-): Promise<VotingQueryObject | null> {
-  return call(() => {
-    const result = NativeDashSdkVoting.contestedResourceVoteState(managerId, args);
-    return result as Promise<VotingQueryObject | null>;
-  });
+): Promise<string | null> {
+  return call(() => NativeDashSdkVoting.contestedResourceVoteState(managerId, args));
 }
 
 /**
  * The masternodes that voted for `contestantId` in a contest that is still
- * running (a finished contest's live votes are removed, so `[]` does not mean
- * nobody voted). When the SDK has no data, iOS returns `[]` and Android `null`.
+ * running (a finished contest's live votes are removed, so an empty array
+ * does not mean nobody voted), as the SDK's JSON text: an array of objects.
+ * When the SDK has no data, iOS returns `"[]"` and Android `null`.
  *
- * iOS: `SDK.getContestedResourceVotersForIdentity(...)`.
- * Android: `Sdk.voting.contestedResourceVotersForIdentity(...)`.
+ * iOS: `SDK.getContestedResourceVotersForIdentity(...)`, its parsed array
+ * written back as JSON text.
+ * Android: `Sdk.voting.contestedResourceVotersForIdentity(...)`, its text
+ * unchanged.
  */
 export function contestedResourceVotersForIdentity(
   managerId: ManagerId,
   args: ContestedResourceVotersForIdentityArgs,
-): Promise<VotingQueryObject[] | null> {
-  return call(() => {
-    const result = NativeDashSdkVoting.contestedResourceVotersForIdentity(managerId, args);
-    return result as Promise<VotingQueryObject[] | null>;
-  });
+): Promise<string | null> {
+  return call(() => NativeDashSdkVoting.contestedResourceVotersForIdentity(managerId, args));
 }
 
 /**
- * Every contested-resource vote a masternode identity cast; each carries
- * `vote_poll_id`, `resource_vote_choice` and `vote_count`. When the SDK has
- * no data, iOS returns `[]` and Android `null`.
+ * Every contested-resource vote a masternode identity cast, as the SDK's
+ * JSON text: an array of objects, each carrying `vote_poll_id`,
+ * `resource_vote_choice` and `vote_count`. When the SDK has no data, iOS
+ * returns `"[]"` and Android `null`.
  *
- * iOS: `SDK.getContestedResourceIdentityVotes(...)`.
- * Android: `Sdk.voting.contestedResourceIdentityVotes(...)`.
+ * iOS: `SDK.getContestedResourceIdentityVotes(...)`, its parsed array
+ * written back as JSON text.
+ * Android: `Sdk.voting.contestedResourceIdentityVotes(...)`, its text
+ * unchanged.
  */
 export function contestedResourceIdentityVotes(
   managerId: ManagerId,
   args: ContestedResourceIdentityVotesArgs,
-): Promise<VotingQueryObject[] | null> {
-  return call(() => {
-    const result = NativeDashSdkVoting.contestedResourceIdentityVotes(managerId, args);
-    return result as Promise<VotingQueryObject[] | null>;
-  });
+): Promise<string | null> {
+  return call(() => NativeDashSdkVoting.contestedResourceIdentityVotes(managerId, args));
 }
 
 /**
- * Vote polls whose end date is within the bounds, both included. Each SDK's
- * own bound defaults apply when a bound is omitted. When the SDK has no data,
- * iOS returns `[]` and Android `null`.
+ * Vote polls whose end date is within the bounds, both included, as the
+ * SDK's JSON text: an array of objects (`timestamp` and `vote_polls`). Each
+ * SDK's own bound defaults apply when a bound is omitted. When the SDK has no
+ * data, iOS returns `"[]"` and Android `null`.
  *
- * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)`.
- * Android: `Sdk.voting.votePollsByEndDate(...)`.
+ * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)`,
+ * its parsed array written back as JSON text.
+ * Android: `Sdk.voting.votePollsByEndDate(...)`, its text unchanged.
  */
-export function votePollsByEndDate(
-  managerId: ManagerId,
-  args: VotePollsByEndDateArgs,
-): Promise<VotingQueryObject[] | null> {
-  return call(() => NativeDashSdkVoting.votePollsByEndDate(managerId, args) as Promise<VotingQueryObject[] | null>);
+export function votePollsByEndDate(managerId: ManagerId, args: VotePollsByEndDateArgs): Promise<string | null> {
+  return call(() => NativeDashSdkVoting.votePollsByEndDate(managerId, args));
 }

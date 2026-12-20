@@ -381,27 +381,27 @@ export interface Spec extends TurboModule {
     privateKey: string,
   ): Promise<NativeMasternodeKeyStoreOutcome>;
 
-  // Voting queries
+  // Voting queries: the SDK's JSON as text, `null` when Android's SDK has no data.
   contestedResources(
     managerId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<Array<CodegenTypes.UnsafeObject> | null>;
+  ): Promise<string | null>;
   contestedResourceVoteState(
     managerId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<CodegenTypes.UnsafeObject | null>;
+  ): Promise<string | null>;
   contestedResourceVotersForIdentity(
     managerId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<Array<CodegenTypes.UnsafeObject> | null>;
+  ): Promise<string | null>;
   contestedResourceIdentityVotes(
     managerId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<Array<CodegenTypes.UnsafeObject> | null>;
+  ): Promise<string | null>;
   votePollsByEndDate(
     managerId: string,
     args: CodegenTypes.UnsafeObject,
-  ): Promise<Array<CodegenTypes.UnsafeObject> | null>;
+  ): Promise<string | null>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkVoting');

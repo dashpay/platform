@@ -9,7 +9,10 @@
  * Both reference apps then write the identity's row into the SDK's store
  * themselves; neither SDK has a call for it, so this app keeps the loaded
  * masternode in its own memory (see `voters.tsx`) and votes with it from
- * there. On iOS the stored voting key signs by identity id alone.
+ * there. On iOS the stored voting key signs by identity id alone. On Android
+ * the Kotlin SDK signs only with a key recorded on a stored identity row,
+ * which nothing this app can call writes, so its stored-key votes cannot
+ * sign there (see `voting.ts`, "Stored-key votes on Android").
  */
 import React, { useState } from 'react';
 import {

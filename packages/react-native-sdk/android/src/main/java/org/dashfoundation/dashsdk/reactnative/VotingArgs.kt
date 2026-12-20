@@ -24,6 +24,19 @@ internal class VotingArgs(private val map: ReadableMap, val path: String) {
 
     fun optCount(key: String): Int? = args.optCount(key)
 
+    /**
+     * A percentage of a proposal's rule: a whole number from 0 to 255, the
+     * `u8` the Kotlin SDK passes on to Rust (Swift's `UInt8`), refused here as
+     * iOS refuses it. Platform decides which percentages it accepts.
+     */
+    fun percent(key: String): Int {
+        val value = args.number(key)
+        if (value != Math.rint(value) || value < 0.0 || value > PERCENT_MAX) {
+            throw BridgeException("${name(key)} must be an integer from 0 to $PERCENT_MAX")
+        }
+        return value.toInt()
+    }
+
     /** Hex of exactly [length] bytes. */
     fun hex(key: String, length: Int): ByteArray = args.hex(key, length)
 
@@ -75,6 +88,9 @@ internal class VotingArgs(private val map: ReadableMap, val path: String) {
     private fun missing(key: String) = BridgeException("${name(key)} is missing")
 
     companion object {
+        /** The largest percentage, `UByte.MAX_VALUE`. */
+        private const val PERCENT_MAX = 255
+
         /** The object argument [name]: JavaScript `null` or `undefined` arrives as `null`. */
         fun of(map: ReadableMap?, name: String): VotingArgs = VotingArgs(Marshal.present(map, name), name)
     }

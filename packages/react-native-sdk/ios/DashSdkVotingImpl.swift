@@ -655,7 +655,8 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     }
 
     /// The SwiftData rows the voter pickers of SwiftExampleApp read: the
-    /// manager's network, a stored voting key. Read only.
+    /// manager's network, a masternode or evonode identity, a stored voting
+    /// key. Read only.
     @objc(storedMasternodeVoters:resolve:reject:)
     public func storedMasternodeVoters(
         _ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
@@ -666,8 +667,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(manager)
             let network = entry.network.rawValue
+            let masternode = IdentityType.masternode.rawValue
+            let evonode = IdentityType.evonode.rawValue
             let rows = try ModelContext(entry.modelContainer).fetch(FetchDescriptor<PersistentIdentity>(
-                predicate: #Predicate { $0.networkRaw == network && $0.votingPrivateKeyIdentifier != nil },
+                predicate: #Predicate {
+                    $0.networkRaw == network && $0.votingPrivateKeyIdentifier != nil
+                        && ($0.identityType == masternode || $0.identityType == evonode)
+                },
                 sortBy: [SortDescriptor(\.createdAt)]))
             return rows.compactMap { row -> [String: Any]? in
                 row.votingPrivateKeyIdentifier.map { DashSdkVotingMarshal.storedVoter(row, votingKeyIdentifier: $0) }
@@ -732,14 +738,14 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let sdk = try DashSdkCalls.entry(input.manager).sdk
-            return try await sdk.getContestedResources(
+            return try DashSdkVotingMarshal.jsonText(try await sdk.getContestedResources(
                 documentTypeName: input.documentType,
                 dataContractId: input.contractId,
                 indexName: input.indexName,
                 startIndexValues: input.start,
                 endIndexValues: input.end,
                 limit: input.limit,
-                orderAscending: input.ascending)
+                orderAscending: input.ascending))
         }
     }
 
@@ -758,14 +764,14 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let sdk = try DashSdkCalls.entry(input.manager).sdk
-            return try await sdk.getContestedResourceVoteState(
+            return try DashSdkVotingMarshal.jsonText(try await sdk.getContestedResourceVoteState(
                 dataContractId: input.poll.contractId,
                 documentTypeName: input.poll.documentType,
                 indexName: input.poll.indexName,
                 indexValues: input.poll.indexValues,
                 resultType: input.resultType,
                 allowIncludeLockedAndAbstainingVoteTally: input.allowLockedAndAbstaining,
-                count: input.count)
+                count: input.count))
         }
     }
 
@@ -784,14 +790,14 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let sdk = try DashSdkCalls.entry(input.manager).sdk
-            return try await sdk.getContestedResourceVotersForIdentity(
+            return try DashSdkVotingMarshal.jsonText(try await sdk.getContestedResourceVotersForIdentity(
                 dataContractId: input.poll.contractId,
                 documentTypeName: input.poll.documentType,
                 indexName: input.poll.indexName,
                 indexValues: input.poll.indexValues,
                 contestantId: input.contestant,
                 count: input.count,
-                orderAscending: input.ascending)
+                orderAscending: input.ascending))
         }
     }
 
@@ -810,8 +816,8 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let sdk = try DashSdkCalls.entry(input.manager).sdk
-            return try await sdk.getContestedResourceIdentityVotes(
-                identityId: input.identity, limit: input.limit, offset: input.offset, orderAscending: input.ascending)
+            return try DashSdkVotingMarshal.jsonText(try await sdk.getContestedResourceIdentityVotes(
+                identityId: input.identity, limit: input.limit, offset: input.offset, orderAscending: input.ascending))
         }
     }
 
@@ -831,12 +837,12 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let sdk = try DashSdkCalls.entry(input.manager).sdk
-            return try await sdk.getVotePollsByEndDate(
+            return try DashSdkVotingMarshal.jsonText(try await sdk.getVotePollsByEndDate(
                 startTimeMs: input.start,
                 endTimeMs: input.end,
                 limit: input.limit,
                 offset: input.offset,
-                orderAscending: input.ascending)
+                orderAscending: input.ascending))
         }
     }
 

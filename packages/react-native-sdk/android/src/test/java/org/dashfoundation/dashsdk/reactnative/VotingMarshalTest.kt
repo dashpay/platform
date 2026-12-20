@@ -327,17 +327,26 @@ class VotingMarshalTest {
     }
 
     @Test
-    fun shouldTurnTheSdksJsonIntoPlainValues() {
-        assertNull(VotingMarshal.json(null))
-        assertEquals(
-            listOf(mapOf("id" to "a11ce", "index_values" to listOf("dash", "a11ce"), "count" to 3, "locked" to null)),
-            VotingMarshal.json("""[{"id":"a11ce","index_values":["dash","a11ce"],"count":3,"locked":null}]"""),
+    fun shouldListOnlyMasternodeAndEvonodeRowsThatNameAVotingKey() {
+        fun row(id: Int, type: String, identifier: String?) = IdentityEntity(
+            identityId = ByteArray(32) { id.toByte() },
+            identityType = type,
+            votingPrivateKeyIdentifier = identifier,
+            networkRaw = 1,
         )
-        assertEquals(mapOf("contenders" to emptyList<Any>(), "ok" to true), VotingMarshal.json("""{"contenders":[],"ok":true}"""))
-        // Every number but an Int crosses as a double, as JavaScript reads it.
-        assertEquals(
-            mapOf("timestamp" to 1_736_000_000_000.0, "fraction" to 0.5),
-            VotingMarshal.json("""{"timestamp":1736000000000,"fraction":0.5}"""),
+        val voters = VotingMarshal.storedVoters(
+            listOf(
+                row(1, "Masternode", "mnvoting.a"),
+                row(2, "User", "mnvoting.b"),
+                row(3, "Evonode", "mnvoting.c"),
+                row(4, "Masternode", null),
+                row(5, "masternode", "mnvoting.e"),
+            ),
         )
+        assertEquals(
+            listOf("01".repeat(32) to "Masternode", "03".repeat(32) to "Evonode"),
+            voters.map { it["identityId"] to it["identityType"] },
+        )
+        assertEquals(listOf("mnvoting.a", "mnvoting.c"), voters.map { it["votingKeyIdentifier"] })
     }
 }

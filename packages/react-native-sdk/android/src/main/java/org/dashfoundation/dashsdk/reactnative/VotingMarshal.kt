@@ -21,8 +21,6 @@ import org.dashfoundation.dashsdk.voting.YesNoVotePollPurpose
 import org.dashfoundation.dashsdk.voting.YesNoVotePollState
 import org.dashfoundation.dashsdk.voting.YesNoVotePollStatus
 import org.json.JSONArray
-import org.json.JSONObject
-import org.json.JSONTokener
 
 /**
  * The voting area's arguments as the Kotlin SDK's types, and its results as
@@ -309,7 +307,26 @@ internal object VotingMarshal {
         )
     }
 
-    /** A stored identity row that holds a voting key, its fields as stored. */
+    /**
+     * The identity types the voter pickers of both reference apps list, as
+     * `IdentityEntity.identityType` stores them (`IdentityType.rawValue`):
+     * KotlinExampleApp's `VOTING_IDENTITY_TYPES`, Swift's `.masternode` and
+     * `.evonode`.
+     */
+    val VOTER_IDENTITY_TYPES = setOf("Masternode", "Evonode")
+
+    /**
+     * The rows of [rows] a stored-key vote can be cast for, in their order:
+     * a masternode or evonode identity ([VOTER_IDENTITY_TYPES]) that names a
+     * voting key. Each as [storedVoter].
+     */
+    fun storedVoters(rows: List<IdentityEntity>): List<Map<String, Any?>> = rows.mapNotNull { row ->
+        row.votingPrivateKeyIdentifier
+            ?.takeIf { row.identityType in VOTER_IDENTITY_TYPES }
+            ?.let { storedVoter(row, it) }
+    }
+
+    /** A stored masternode or evonode identity row that holds a voting key, its fields as stored. */
     fun storedVoter(row: IdentityEntity, votingKeyIdentifier: String): Map<String, Any?> = mapOf(
         "identityId" to Marshal.hex(row.identityId),
         "identityType" to row.identityType,
@@ -321,23 +338,4 @@ internal object VotingMarshal {
         "votingKeyCheckMessage" to row.votingKeyCheckMessage,
         "votingKeyCheckAddress" to row.votingKeyCheckAddress?.let(Marshal::hex),
     )
-
-    /**
-     * The JSON text a Kotlin SDK voting query returns, as maps, lists,
-     * strings, numbers, booleans and `null`; `null` for no text (the SDK's
-     * "no data"). Nothing is renamed or converted: numbers stay JSON numbers.
-     */
-    fun json(text: String?): Any? = text?.let { plain(JSONTokener(it).nextValue()) }
-
-    private fun plain(value: Any?): Any? = when (value) {
-        null, JSONObject.NULL -> null
-        is JSONObject -> value.keys().asSequence().associateWith { key -> plain(value.get(key)) }
-        is JSONArray -> (0 until value.length()).map { index -> plain(value.get(index)) }
-        is Int -> value
-        // React Native carries every other number as a double, as JavaScript
-        // reads a JSON number; org.json may hold a large or fractional one as
-        // a BigInteger or BigDecimal, which React Native does not convert.
-        is Number -> value.toDouble()
-        else -> value
-    }
 }
