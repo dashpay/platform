@@ -160,9 +160,9 @@ export const cases = [
   forward('trackedAssetLocks', [M, W], 'trackedAssetLocks', [M, W], [], 'none'),
   forward(
     'resumeIdentityWithAssetLock',
-    [M, W, { outPointTxid: TXID, outPointVout: 1, identityIndex: 3, keySet }],
+    [M, W, { outPointTxid: TXID, outPointVout: 1, keySet }],
     'resumeIdentityWithAssetLock',
-    [M, W, { outPointTxid: TXID, outPointVout: 1, identityIndex: 3, keySet }],
+    [M, W, { outPointTxid: TXID, outPointVout: 1, keySet }],
     I,
   ),
 

@@ -172,16 +172,15 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /**
      * The lock of the outpoint in `trackedIdentityRecoveryAssetLocks(walletId)`, then
-     * `identityRegistration.resumeWithExistingAssetLock(walletHandle, lock, identityIndex,
+     * `identityRegistration.resumeWithExistingAssetLock(walletHandle, lock, keySet.identityIndex,
      * RegistrationKeySet(keySet.identityIndex, keySet.keys), signerHandle, mnemonicResolverHandle)`:
-     * the keys keep the slot that derived them, which the Kotlin SDK checks against the lock's.
+     * the call's one slot goes to both parameters, and the Kotlin SDK checks it against the lock's.
      */
     override fun resumeIdentityWithAssetLock(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = IdentityArgs.of(args, "args")
             val txid = given.args.hex("outPointTxid", TXID_LENGTH)
             val vout = given.args.count("outPointVout")
-            val identityIndex = given.args.count("identityIndex")
             val keySet = IdentitiesMarshal.registrationKeySet(given.obj("keySet"))
             val entry = entry(managerId)
             val walletBytes = walletIdBytes(walletId)
@@ -191,7 +190,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
                 entry.manager.identityRegistration.resumeWithExistingAssetLock(
                     walletHandle = wallet.handle,
                     lock = lock,
-                    identityIndex = identityIndex,
+                    identityIndex = keySet.identityIndex,
                     keys = keySet,
                     signerHandle = entry.manager.signerHandle,
                     coreSignerHandle = entry.manager.mnemonicResolverHandle,

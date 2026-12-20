@@ -125,7 +125,7 @@ describe('identities', () => {
     expect(native.registerIdentityWithFunding.mock.calls[0][2].keys).toBe(set.keys);
   });
 
-  it('should pass a prepared key set to a resume whole, with the slot that derived it', async () => {
+  it('should pass a prepared key set to a resume whole, as its one slot', async () => {
     const native = nativeModuleOf('DashSdkIdentities');
     const set = preparedKeySet(2);
     native.prepareNewIdentityKeys.mockResolvedValueOnce(set);
@@ -135,51 +135,13 @@ describe('identities', () => {
     await api.resumeIdentityWithAssetLock('m', 'aa'.repeat(32), {
       outPointTxid: 'ee'.repeat(32),
       outPointVout: 0,
-      identityIndex: prepared.identityIndex,
       keySet: prepared,
     });
 
+    // The key set's slot is the only one sent: no separate slot argument
+    // exists, so no mismatch can be expressed.
     const args = native.resumeIdentityWithAssetLock.mock.calls[0][2];
-    expect(args.keySet).toBe(set);
-    expect(args.identityIndex).toBe(2);
-  });
-
-  it('should forward a key set of another slot than identityIndex unchanged and reject with the bridge refusal', async () => {
-    // The contract both native modules keep: `keySet.identityIndex` must be
-    // `identityIndex`. iOS refuses a mismatch itself, because the Swift call
-    // takes one slot for the lock and the keys; on Android the Kotlin SDK
-    // refuses it against the tracked lock. Either way the refusal is a
-    // `bridge` error before the lock is used, and TypeScript picks neither
-    // slot: it forwards both as given.
-    const native = nativeModuleOf('DashSdkIdentities');
-    const message = 'args.keySet.identityIndex does not match args.identityIndex: '
-      + 'the Swift call takes one slot for the lock and the keys';
-    native.resumeIdentityWithAssetLock.mockRejectedValueOnce({
-      code: api.NATIVE_ERROR_CODE,
-      message,
-      userInfo: {
-        domain: 'bridge',
-        code: null,
-        consensusCode: null,
-        consensusKind: null,
-        delivery: null,
-        retryable: false,
-        message,
-      },
-    });
-    const set = preparedKeySet(2);
-
-    const error = await api.resumeIdentityWithAssetLock('m', 'aa'.repeat(32), {
-      outPointTxid: 'ee'.repeat(32),
-      outPointVout: 0,
-      identityIndex: 3,
-      keySet: set,
-    }).catch((reason: unknown) => reason);
-
-    expect(error).toBeInstanceOf(api.DashSdkError);
-    expect(error).toMatchObject({ domain: 'bridge', code: null, retryable: false });
-    const args = native.resumeIdentityWithAssetLock.mock.calls[0][2];
-    expect(args.identityIndex).toBe(3);
+    expect(args).toStrictEqual({ outPointTxid: 'ee'.repeat(32), outPointVout: 0, keySet: set });
     expect(args.keySet).toBe(set);
     expect(args.keySet.identityIndex).toBe(2);
   });

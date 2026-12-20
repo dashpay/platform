@@ -6,6 +6,9 @@
  * resumable registration, opened from the Identities list with its outpoint
  * and slot). Each registration's progress shows in the list below.
  *
+ * A resume sends one slot, the key set's: the prepared keys' slot, or the
+ * opened lock's until keys are prepared.
+ *
  * Opened from a tracked lock, it uses the manager and wallet the lock was
  * listed under (`managerId`, `walletId` params); otherwise the session's.
  */
@@ -50,9 +53,9 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
   const [includeDashPayKeys, setIncludeDashPayKeys] = useState<'true' | 'false'>('false');
   const [keysText, setKeysText] = useState('');
   const [ownKeyCount, setOwnKeyCount] = useState<number | null>(null);
-  // The slot the prepared keys were derived at, as prepareNewIdentityKeys
-  // returned it: a resume passes it with the keys.
-  const [keySetIndex, setKeySetIndex] = useState('');
+  // A resume's one slot, sent as keySet.identityIndex: the opened lock's
+  // slot, then the one prepareNewIdentityKeys returned with the keys.
+  const [keySetIndex, setKeySetIndex] = useState(params.identityIndex ?? '');
   const [amountDuffs, setAmountDuffs] = useState('');
   const [accountIndex, setAccountIndex] = useState('0');
   const [amountCredits, setAmountCredits] = useState('');
@@ -213,24 +216,24 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
 
       <Action
         call="resumeIdentityWithAssetLock"
-        note="Uses managerId and walletId, identityIndex and keys above (the identity's own keys only: no DashPay pair), with the slot that derived them, which must be identityIndex (a mismatch is refused). Opened from a resumable lock, the outpoint is filled in."
-        run={() =>
-          identitiesStore.track(
+        note="Uses managerId and walletId and the keys above (the identity's own keys only: no DashPay pair) with keySet.identityIndex, the one slot for the lock and the keys. Opened from a resumable lock, the outpoint and the lock's slot are filled in; preparing keys sets the slot they were derived at."
+        run={() => {
+          const slot = requiredNumberArg(keySetIndex);
+          return identitiesStore.track(
             'resume',
             under(),
-            index(),
+            slot,
             resumeIdentityWithAssetLock(managerId, walletId, {
               outPointTxid,
               outPointVout: requiredNumberArg(outPointVout),
-              identityIndex: index(),
-              keySet: { identityIndex: requiredNumberArg(keySetIndex), keys: keys() },
+              keySet: { identityIndex: slot, keys: keys() },
             }),
-          )
-        }
+          );
+        }}
       >
         <TextField
           testID="resumeIdentityWithAssetLock-keySetIndex-input"
-          label="keySet.identityIndex (the slot the keys were prepared at)"
+          label="keySet.identityIndex (the lock's slot; the keys must be prepared at it)"
           value={keySetIndex}
           onChangeText={setKeySetIndex}
         />

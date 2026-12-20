@@ -327,9 +327,10 @@ test('a resumable registration lock opens the create screen with its outpoint an
   expect(inputValue('resumeIdentityWithAssetLock-outPointTxid-input')).toBe('ee'.repeat(32));
   expect(inputValue('resumeIdentityWithAssetLock-outPointVout-input')).toBe('1');
   expect(inputValue('prepareNewIdentityKeys-identityIndex-input')).toBe('6');
+  expect(inputValue('resumeIdentityWithAssetLock-keySetIndex-input')).toBe('6');
 });
 
-test('should send a resume the prepared keys with the slot that derived them', async () => {
+test('should send a resume the prepared keys with the slot that derived them as its one slot', async () => {
   nativeModule.prepareNewIdentityKeys.mockResolvedValue({
     identityIndex: 6,
     keys: [KEY],
@@ -349,7 +350,7 @@ test('should send a resume the prepared keys with the slot that derived them', a
     [
       'm',
       W,
-      { outPointTxid: 'ee'.repeat(32), outPointVout: 1, identityIndex: 6, keySet: { identityIndex: 6, keys: [KEY] } },
+      { outPointTxid: 'ee'.repeat(32), outPointVout: 1, keySet: { identityIndex: 6, keys: [KEY] } },
     ],
   ]);
 });
