@@ -1,6 +1,7 @@
 /**
  * The shielded pool: binding accounts and the sync loop, balances,
- * activity and addresses, shielded tips, transfers and shielding.
+ * activity (rows with their detail, as the reference apps list it) and
+ * addresses, shielded tips, transfers and shielding.
  */
 import React, { useState } from 'react';
 import {
@@ -23,6 +24,7 @@ import {
 } from '@dashevo/react-native-sdk';
 import type {
   SendShieldedTipArgs,
+  ShieldedActivityEntry,
   ShieldedTipRecipient,
   ShieldedTipSource,
   ShieldedTransferArgs,
@@ -37,6 +39,12 @@ import {
   withoutOmitted,
 } from '../../inputs';
 import { useSession } from '../../session';
+import { Rows, rowsOf, short } from './Rows';
+
+/** An activity entry's line: status, direction and kind as the SDK numbers them. */
+function activityLabel(entry: ShieldedActivityEntry): string {
+  return `#${entry.account} ${entry.amount} credits, status ${entry.status}, kind ${entry.kind}, direction ${entry.direction}, ${short(entry.entryId)}`;
+}
 
 const SOURCE_KINDS = ['account', 'identity'] as const;
 
@@ -46,6 +54,7 @@ export function ShieldedScreen() {
   const [bindAccounts, setBindAccounts] = useState('');
   const [syncSeconds, setSyncSeconds] = useState('');
   const [defaultAddressAccount, setDefaultAddressAccount] = useState('');
+  const [activity, setActivity] = useState<ShieldedActivityEntry[]>([]);
 
   const [amountText, setAmountText] = useState('');
   const [reviewUsername, setReviewUsername] = useState('');
@@ -146,8 +155,15 @@ export function ShieldedScreen() {
 
       <Action
         call="shieldedActivity"
-        note="Uses managerId and walletId. Where the outcome of an earlier payment is read."
+        note="Uses managerId and walletId. Where the outcome of an earlier payment is read. Status 0 pending, 1 confirmed, 2 failed. A row opens its detail."
         run={() => shieldedActivity(managerId, walletId)}
+        onSuccess={value => setActivity(rowsOf<ShieldedActivityEntry>(value))}
+      />
+      <Rows
+        list="shieldedActivity"
+        title="Activity entry"
+        rows={activity}
+        label={activityLabel}
       />
 
       <Action
