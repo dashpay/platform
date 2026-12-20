@@ -441,6 +441,21 @@ batch error other than a failed resolution has no Rust `code` and no
 `delivery`, as the Swift SDK's `BatchError` keeps neither; on Android the
 other fields are those of the SDK error the batch error wraps.
 
+No batch executes today. No protocol version released so far accepts a
+documents batch of more than one transition, and neither does the one in
+development (`max_transitions_in_documents_batch` is 1 in every protocol
+version), while both SDKs take at least two items. So the SDK refuses every
+`executeBatch` before signing anything, until a protocol version raises that
+limit: the caller receives `batchMayStillExecute` `false`, `batchIntent`
+`null`, and for two or more items `consensusCode` 10412
+(`MaxDocumentsTransitionsExceededError`). The package passes the list on and
+checks neither count. The three batch calls also need the wallet's durable
+pending-batch store, which a wallet takes from its shielded binding: call
+`configureShielded` and `bindShielded` for the wallet first, in every
+process; without it they reject with wallet code 110
+(`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
+`null` code). The doc comment of `executeBatch` lists every refusal.
+
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection
 is passed on unchanged.
