@@ -1,4 +1,4 @@
-use super::super::process_batch::{eligible, BatchRewinds};
+use super::super::process_batch::{eligible, enabled, BatchRewinds};
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::platform_types::platform::{Platform, PlatformRef};
@@ -56,7 +56,38 @@ pub(crate) mod test_fault_injection {
 
     thread_local! {
         pub static FAIL_NEXT_SUCCESSFUL_EXECUTION: Cell<bool> = const { Cell::new(false) };
+        /// Extra raw processing measured on the next applied batch member.
+        static BATCH_ITEM_PROCESSING_OVERRUN: Cell<Option<Credits>> = const { Cell::new(None) };
         static METERED_OVERRUN: Cell<Option<(Credits, Credits)>> = const { Cell::new(None) };
+    }
+
+    /// Scope the extra processing to the next applied member, even if the trial unwinds.
+    pub(crate) fn with_batch_item_processing_overrun<T>(
+        processing: Credits,
+        execute: impl FnOnce() -> T,
+    ) -> T {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                BATCH_ITEM_PROCESSING_OVERRUN.set(None);
+            }
+        }
+        assert!(
+            BATCH_ITEM_PROCESSING_OVERRUN.get().is_none(),
+            "nested batch overrun"
+        );
+        let _reset = Reset;
+        BATCH_ITEM_PROCESSING_OVERRUN.set(Some(processing));
+        let result = execute();
+        assert!(
+            BATCH_ITEM_PROCESSING_OVERRUN.get().is_none(),
+            "expected an applied batch item"
+        );
+        result
+    }
+
+    pub(crate) fn take_batch_item_processing_overrun() -> Credits {
+        BATCH_ITEM_PROCESSING_OVERRUN.take().unwrap_or_default()
     }
 
     /// Arm one actual charge within a synchronous execution. Clear it even if
@@ -86,6 +117,19 @@ pub(crate) mod test_fault_injection {
             fee.checked_add_assign(FeeResult::default_with_fees(storage, processing))?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn should_disarm_a_process_batch_overrun_after_an_early_exit() {
+        for unwind in [false, true] {
+            let result = std::panic::catch_unwind(|| {
+                with_batch_item_processing_overrun(42, || {
+                    assert!(!unwind, "exit before applying the item");
+                });
+            });
+            assert!(result.is_err());
+            assert_eq!(take_batch_item_processing_overrun(), 0);
+        }
     }
 
     /// If armed, consume the flag and replace a successful execution with the
@@ -220,42 +264,32 @@ where
                     ExecutionError::CorruptedCodeExecution("missing raw transition"),
                 )?;
                 let mut split = None;
-                let decoded_state_transition = if raw.first() == Some(&ENVELOPE_MARKER)
-                    && platform_version
-                        .drive_abci
-                        .methods
-                        .state_transition_processing
-                        .process_batch
-                        .is_some()
-                    && platform_version
-                        .system_limits
-                        .max_transitions_in_documents_batch
-                        > 1
-                {
-                    let pair = RawStateTransition {
-                        transaction: raw.clone(),
-                        witness: phase.witness(position),
-                    };
-                    let started = Instant::now();
-                    match pair.decode(None, platform_version) {
-                        Ok(DecodedForm::Split(SplitStateTransition::V0(pair)))
-                            if eligible(&pair.transition, platform_version) =>
-                        {
-                            let decoded = pair.transition.clone();
-                            split = Some(pair);
-                            DecodedStateTransition::SuccessfullyDecoded(
-                                SuccessfullyDecodedStateTransition {
-                                    decoded,
-                                    raw,
-                                    elapsed_time: started.elapsed(),
-                                },
-                            )
+                let decoded_state_transition =
+                    if raw.first() == Some(&ENVELOPE_MARKER) && enabled(platform_version) {
+                        let pair = RawStateTransition {
+                            transaction: raw.clone(),
+                            witness: phase.witness(position),
+                        };
+                        let started = Instant::now();
+                        match pair.decode(None, platform_version) {
+                            Ok(DecodedForm::Split(SplitStateTransition::V0(pair)))
+                                if eligible(&pair.transition, platform_version) =>
+                            {
+                                let decoded = pair.transition.clone();
+                                split = Some(pair);
+                                DecodedStateTransition::SuccessfullyDecoded(
+                                    SuccessfullyDecodedStateTransition {
+                                        decoded,
+                                        raw,
+                                        elapsed_time: started.elapsed(),
+                                    },
+                                )
+                            }
+                            _ => decoded_state_transition,
                         }
-                        _ => decoded_state_transition,
-                    }
-                } else {
-                    decoded_state_transition
-                };
+                    } else {
+                        decoded_state_transition
+                    };
                 match decoded_state_transition {
                     DecodedStateTransition::SuccessfullyDecoded(
                         SuccessfullyDecodedStateTransition {

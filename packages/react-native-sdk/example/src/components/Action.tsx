@@ -1,0 +1,143 @@
+/**
+ * One SDK call: its fields, a button that makes the call once per press, a
+ * status and the raw result or error as JSON (see `format.ts`).
+ *
+ * testIDs, with `call` the SDK function name:
+ *
+ * - `<call>-button`: makes the call.
+ * - `<call>-status`: `idle` before the first press, `running` while any press
+ *   of it is in flight, then `ok` or `error` for the last call that ended.
+ * - `<call>-output`: the JSON of the last call that ended, empty before.
+ *
+ * The button is never disabled: every press makes a call, also while an
+ * earlier one runs, so concurrent calls can be tried. The output carries the
+ * press number (`call`) to tell them apart. Each press is also listed as
+ * `<call> #<press>` in the bar's in-flight list until it settles
+ * (`inflight.tsx`).
+ */
+import React, { ReactNode, useRef, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { failureText, successText } from '../format';
+import { useInFlightTracker } from '../inflight';
+import { monospace, usePalette } from '../theme';
+import { Button, Section } from './fields';
+
+export type ActionStatus = 'idle' | 'running' | 'ok' | 'error';
+
+export function Action<T>({
+  call,
+  note,
+  run,
+  onSuccess,
+  children,
+}: {
+  /** The SDK function this section calls; the prefix of its testIDs. */
+  call: string;
+  note?: string;
+  /** Makes the one SDK call. */
+  run: () => Promise<T>;
+  /** Called with the value of a call that resolved, after it is shown. */
+  onSuccess?: (value: T) => void;
+  children?: ReactNode;
+}) {
+  const palette = usePalette();
+  const track = useInFlightTracker();
+  const presses = useRef(0);
+  const [inFlight, setInFlight] = useState(0);
+  const [last, setLast] = useState<{
+    outcome: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  const press = () => {
+    presses.current += 1;
+    const number = presses.current;
+    setInFlight(count => count + 1);
+    const settled = track(`${call} #${number}`);
+    let promise: Promise<T>;
+    try {
+      promise = run();
+    } catch (error) {
+      promise = Promise.reject(error);
+    }
+    promise
+      .then(
+        value => {
+          setLast({ outcome: 'ok', text: successText(number, value) });
+          onSuccess?.(value);
+        },
+        error => {
+          setLast({ outcome: 'error', text: failureText(number, error) });
+        },
+      )
+      .finally(() => {
+        setInFlight(count => count - 1);
+        settled();
+      });
+  };
+
+  const status: ActionStatus =
+    inFlight > 0 ? 'running' : last?.outcome ?? 'idle';
+  const statusColor = {
+    idle: palette.idle,
+    running: palette.running,
+    ok: palette.ok,
+    error: palette.error,
+  }[status];
+
+  return (
+    <Section title={call} note={note} testID={`${call}-section`}>
+      {children}
+      <View style={styles.row}>
+        <Button testID={`${call}-button`} title={call} onPress={press} />
+        <View style={[styles.dot, { backgroundColor: statusColor }]} />
+        <Text
+          testID={`${call}-status`}
+          style={[styles.status, { color: statusColor }]}
+        >
+          {status}
+        </Text>
+      </View>
+      <Text
+        testID={`${call}-output`}
+        selectable
+        style={[
+          styles.output,
+          { color: palette.text, backgroundColor: palette.code },
+          last === null ? styles.outputEmpty : null,
+        ]}
+      >
+        {last?.text ?? ''}
+      </Text>
+    </Section>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  dot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    marginLeft: 12,
+    marginRight: 6,
+  },
+  status: {
+    fontFamily: monospace,
+    fontSize: 13,
+  },
+  output: {
+    marginTop: 8,
+    padding: 8,
+    borderRadius: 6,
+    fontFamily: monospace,
+    fontSize: 12,
+  },
+  outputEmpty: {
+    padding: 0,
+  },
+});

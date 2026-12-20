@@ -53,7 +53,7 @@ impl PlatformWallet {
         intent: Option<&IntentKey>,
         gates: &[Gate],
     ) -> Result<(), PlatformWalletError> {
-        self.settle_earlier_operations_from(self.sdk.as_ref(), intent, gates)
+        self.settle_earlier_operations_from(self.sdk(), intent, gates)
             .await
     }
 
@@ -108,7 +108,7 @@ impl PlatformWallet {
             if record.state == OperationState::Recorded {
                 continue;
             }
-            if let Err(error) = self.settle(self.sdk.as_ref(), record.id).await {
+            if let Err(error) = self.settle(self.sdk(), record.id).await {
                 tracing::warn!(operation = %record.id, %error,
                     "a pending operation could not be settled");
             }
@@ -128,11 +128,7 @@ impl PlatformWallet {
         match resolved {
             Ok(Resolution::Closed(outcome)) => Ok(Settled::Closed(outcome)),
             Ok(Resolution::StillPossible) => {
-                match self
-                    .outbox()
-                    .rebroadcast_once(self.sdk.as_ref(), self, id)
-                    .await
-                {
+                match self.outbox().rebroadcast_once(self.sdk(), self, id).await {
                     // Whatever the node answered decides nothing.
                     Ok(_) => Ok(Settled::Open),
                     // Removed, or purged with its wallet, since it was resolved.
@@ -206,11 +202,11 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> (Credits, Result<DurablyApplied, ApplyError>) {
         let (kept, balance_stored) = self
-            .identity
+            .identity()
             .record_top_up_balance(identity_id, new_balance, metadata, lifecycle)
             .await;
         let addresses_stored = self
-            .platform
+            .platform()
             .reconcile_address_infos_durably(address_infos, proof_height, "identity top-up")
             .await;
         let applied = if balance_stored && addresses_stored {
@@ -290,12 +286,9 @@ impl PlatformWallet {
             // taken to have executed. A balance that did not rise decides
             // nothing: the identity may have spent since.
             Evidence::GatesConsumed { consumed_by_height } => {
-                let (balance, metadata) = IdentityBalance::fetch_with_metadata(
-                    self.sdk.as_ref(),
-                    top_up.identity_id,
-                    None,
-                )
-                .await?;
+                let (balance, metadata) =
+                    IdentityBalance::fetch_with_metadata(self.sdk(), top_up.identity_id, None)
+                        .await?;
                 // A node behind the block that used the nonces up shows a balance from before
                 // it, which tells nothing. Not an error: the engine asks again later, and stops
                 // asking when its wait for an attribution is over.
@@ -350,13 +343,10 @@ impl PlatformWallet {
                     }
                     Ok(())
                 };
-                let (balance, balance_metadata) = IdentityBalance::fetch_with_metadata(
-                    self.sdk.as_ref(),
-                    top_up.identity_id,
-                    None,
-                )
-                .await
-                .map_err(handler)?;
+                let (balance, balance_metadata) =
+                    IdentityBalance::fetch_with_metadata(self.sdk(), top_up.identity_id, None)
+                        .await
+                        .map_err(handler)?;
                 let balance = balance.ok_or_else(|| {
                     ApplyError::Handler(Box::new(PlatformWalletError::IdentityBalanceUnavailable(
                         top_up.identity_id,
@@ -366,7 +356,7 @@ impl PlatformWallet {
                 let addresses: BTreeSet<PlatformAddress> =
                     top_up.submitted.keys().copied().collect();
                 let (address_infos, addresses_metadata): (AddressInfos, ResponseMetadata) =
-                    AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), addresses, None)
+                    AddressInfo::fetch_many_with_metadata(self.sdk(), addresses, None)
                         .await
                         .map_err(handler)?;
                 at_or_past_landing(&addresses_metadata)?;

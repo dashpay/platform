@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertEquals
@@ -22,7 +23,7 @@ class BatchTest {
     private val receipt = """{"block_height":23,"code":0,"gas_used":100}"""
     private val pending = """
         {"intent_id":"aa","attempts":[{"id":"aa","form":"split"},{"id":"bb","form":"legacy"}],
-         "state":{"type":"unresolved","tag":0},"identity_id":"owner",
+         "state":{"type":"unresolved","tag":0},"identity_id":"owner","first_contract":"contract",
          "nonces":[{"contract_id":"contract","first":4,"last":5}],
          "held_nonces":[{"contract_id":"contract","first":4,"last":5}],
          "consumed_nonces":[],"notes_spent_elsewhere":["cc"]}
@@ -36,14 +37,124 @@ class BatchTest {
         value: String = """{"type":"token_amount","tag":2,"amount":5}""",
         guarantee: String = """{"type":"affected_state","tag":1}""",
     ) = """
-        {"items":[{"item_index":0,"kind":$kind,"cells":[{"key":$key,"state":$state}]},
-                  {"item_index":1,"kind":{"type":"document_create","tag":0},"cells":[]}],
-         "batch_cells":[{"key":$key,"state":{"type":"value","tag":0,"value":$value}}],
+        {"items":[{"item_index":0,"kind":$kind,"entries":[{"key":$key,"state":$state}]},
+                  {"item_index":1,"kind":{"type":"document_create","tag":0},"entries":[]}],
+         "batch_entries":[{"key":$key,"state":{"type":"value","tag":0,"value":$value}}],
          "guarantee":$guarantee,"owner_balance":18446744073709551615,
          "metadata":{"height":30,"core_chain_locked_height":12,"epoch":2,
                      "time_ms":99,"protocol_version":16,"chain_id":"local"},
          "receipt":$proof}
     """.trimIndent()
+
+    @Test
+    fun should_never_treat_an_incomplete_envelope_as_an_unsigned_sdk_error() {
+        for (text in listOf("{}", """{"error":null}""", """{"intent":null}""", """{"intent":$pending}""")) {
+            val error = BatchJson.failure(text, "native")
+            assertEquals(BatchError.UnreadableOutcome("native"), error)
+            assertEquals(true, error.mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_distinguish_null_fields_from_missing_or_unreadable_fields() = runTest {
+        assertEquals(BatchError.SdkError("native"), BatchJson.failure("""{"error":null,"intent":null}""", "native"))
+        for (text in listOf("{", """{"error":{},"intent":null}""", """{"error":null,"intent":{}}""")) {
+            try {
+                null.submitBatch(emptyList()) { _, slot ->
+                    slot[0] = text
+                    throw DashSDKException(1, "native")
+                }
+                error("Expected an unreadable report")
+            } catch (e: BatchException) {
+                assertEquals(true, e.mayStillExecute)
+                assertEquals(text, e.errorJson)
+            }
+        }
+    }
+
+    @Test
+    fun should_read_pending_records_and_each_recovery_outcome() = runTest {
+        val intent = BatchJson.pending("[$pending]").single()
+        assertEquals("contract", intent.firstContract)
+        assertEquals(BatchJson.outcome("""{"result":${result()},"intent":$pending}""").intent, intent)
+        assertEquals(intent, null.batchCall(BatchJson::resolved) { pending })
+        assertEquals(true, intent.mayStillExecute)
+        val included = """{"type":"included","tag":1,"attempt_id":"aa","receipt":$receipt}"""
+        val consumed = """{"type":"first_nonce_consumed","tag":2}"""
+        for ((state, expected) in listOf(
+            included to BatchIntent.State.Included("aa", VerifiedTransactionReceipt(23u, 0u, 100)),
+            consumed to BatchIntent.State.FirstNonceConsumed,
+        )) {
+            val resolved = pending.replace("""{"type":"unresolved","tag":0}""", state)
+                .replace(""""held_nonces":[{"contract_id":"contract","first":4,"last":5}]""", """"held_nonces":[]""")
+            val outcome = null.batchCall(BatchJson::resolved) { resolved }
+            assertEquals(expected, outcome.state)
+            assertEquals(false, outcome.mayStillExecute)
+            assertEquals(emptyList<BatchIntent.NonceRange>(), outcome.heldNonces)
+        }
+    }
+
+    @Test
+    fun should_not_treat_a_missing_record_as_proof_that_a_batch_was_never_sent() = runTest {
+        try {
+            null.batchCall(BatchJson::resolved) {
+                throw DashSDKException(1111, "unknown intent", null, PaymentDelivery.MAYBE_SENT)
+            }
+            error("Expected a lookup failure")
+        } catch (e: BatchException) {
+            assertEquals(DashSdkError.PlatformWallet.PendingBatchNotFound::class, e.underlying::class)
+            assertNull(e.error.intent)
+            assertEquals(true, e.mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_use_native_delivery_for_the_same_store_error_on_submission_and_resolution() = runTest {
+        for (delivery in listOf(PaymentDelivery.NOT_SENT, PaymentDelivery.MAYBE_SENT)) {
+            try {
+                null.batchCall(BatchJson::resolved) {
+                    throw DashSDKException(1110, "store unavailable", null, delivery)
+                }
+                error("Expected a store failure")
+            } catch (e: BatchException) {
+                assertNull(e.errorJson)
+                assertEquals(delivery, e.underlying.delivery)
+                assertEquals(delivery == PaymentDelivery.MAYBE_SENT, e.mayStillExecute)
+            }
+        }
+    }
+
+    @Test
+    fun should_keep_a_native_maybe_sent_warning_even_with_a_terminal_record() = runTest {
+        val terminal = pending.replace("unresolved", "first_nonce_consumed").replace("\"tag\":0", "\"tag\":2")
+        try {
+            null.batchCall(BatchJson::resolved) { slot ->
+                slot[0] = """{"error":null,"intent":$terminal}"""
+                throw DashSDKException(1113, "resolution failed", null, PaymentDelivery.MAYBE_SENT)
+            }
+            error("Expected a recovery failure")
+        } catch (e: BatchException) {
+            assertEquals(BatchIntent.State.FirstNonceConsumed, e.error.intent?.state)
+            assertEquals(true, e.mayStillExecute)
+        }
+    }
+
+    @Test
+    fun should_preserve_the_record_on_a_failed_resolution() = runTest {
+        val envelope = """{"error":null,"intent":$pending}"""
+        try {
+            null.batchCall(BatchJson::resolved) { slot ->
+                slot[0] = envelope
+                throw DashSDKException(1113, "proof unavailable", null, PaymentDelivery.MAYBE_SENT)
+            }
+            error("Expected a recovery failure")
+        } catch (e: BatchException) {
+            assertEquals(true, e.mayStillExecute)
+            assertEquals(DashSdkError.PlatformWallet.PendingBatchResolution::class, e.underlying::class)
+            assertEquals(envelope, e.errorJson)
+            assertEquals(BatchJson.resolved(pending), e.error.intent)
+        }
+    }
 
     @Test
     fun should_return_the_outcome_in_two_parts() {
@@ -58,9 +169,9 @@ class BatchTest {
         assertEquals(BatchResponseMetadata(30u, 12u, 2u, 99u, 16u, "local"), wallet.metadata)
         assertEquals(listOf(BatchItemKind.TokenTransfer, BatchItemKind.DocumentCreate), sdk.items.map { it.kind })
         assertEquals(listOf(0u, 1u), sdk.items.map { it.itemIndex })
-        assertEquals(CellState.Absent, sdk.items.first().cells.single().state)
-        assertEquals(StateKey.TokenBalance("token", "owner"), sdk.batchCells.single().key)
-        assertEquals(CellState.Value(StateValue.TokenAmount(5u)), sdk.batchCells.single().state)
+        assertEquals(EntryState.Absent, sdk.items.first().entries.single().state)
+        assertEquals(StateKey.TokenBalance("token", "owner"), sdk.batchEntries.single().key)
+        assertEquals(EntryState.Value(StateValue.TokenAmount(5u)), sdk.batchEntries.single().state)
         val intent = requireNotNull(wallet.intent)
         assertEquals(BatchIntent.State.Unresolved, intent.state)
         assertEquals(listOf("split", "legacy"), intent.attempts.map { it.form })
@@ -77,9 +188,9 @@ class BatchTest {
             val output = BatchJson.outcome(result(receipt, raw, raw, raw, raw, raw))
             val item = output.items.first()
             assertEquals(BatchItemKind.Other(tag, payload), item.kind)
-            assertEquals(StateKey.Other(tag, payload), item.cells.single().key)
-            assertEquals(CellState.Other(tag, payload), item.cells.single().state)
-            assertEquals(CellState.Value(StateValue.Other(tag, payload)), output.batchCells.single().state)
+            assertEquals(StateKey.Other(tag, payload), item.entries.single().key)
+            assertEquals(EntryState.Other(tag, payload), item.entries.single().state)
+            assertEquals(EntryState.Value(StateValue.Other(tag, payload)), output.batchEntries.single().state)
             assertEquals(ProofGuarantee.Other(tag, payload), output.guarantee)
         }
     }
@@ -244,15 +355,15 @@ class BatchTest {
         val state = """{"type":"commitment","tag":2,"stored":"ac","matches_item":false}"""
         val pricing = """{"type":"token_pricing_schedule","tag":4,"pricing":{"type":"single_price","tag":0,"price":3}}"""
         val result = BatchJson.outcome(result(state = state, value = pricing))
-        assertEquals(CellState.Commitment("ac", false), result.items.first().cells.single().state)
+        assertEquals(EntryState.Commitment("ac", false), result.items.first().entries.single().state)
         assertEquals(
-            CellState.Value(StateValue.TokenPricingSchedule(TokenPricing.SinglePrice(3u))),
-            result.batchCells.single().state,
+            EntryState.Value(StateValue.TokenPricingSchedule(TokenPricing.SinglePrice(3u))),
+            result.batchEntries.single().state,
         )
         val power = """{"type":"group_signer_power","tag":5,"member_power":7,"total_power":null}"""
         assertEquals(
-            CellState.Value(StateValue.GroupSignerPower(7u, null)),
-            BatchJson.outcome(result(value = power)).batchCells.single().state,
+            EntryState.Value(StateValue.GroupSignerPower(7u, null)),
+            BatchJson.outcome(result(value = power)).batchEntries.single().state,
         )
     }
 

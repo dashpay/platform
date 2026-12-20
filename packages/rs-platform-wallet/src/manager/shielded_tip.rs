@@ -1,6 +1,7 @@
 //! Sending a shielded tip from one of the manager's wallets, and the
 //! shielded sync requested once the tip may have reached the network.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
 use dpp::prelude::Identifier;
@@ -26,10 +27,9 @@ pub struct ShieldedTipSender {
 }
 
 impl ShieldedTipSender {
-    /// Admit one tip from the wallet
-    /// ([`PlatformWallet::admit_shielded_tip`]): taken before the seed is
-    /// resolved, and passed to [`Self::send`].
-    pub fn admit(&self) -> Result<ShieldedTipAdmission, PlatformWalletError> {
+    /// Admit one tip from the wallet ([`PlatformWallet::admit_shielded_tip`]): taken before the
+    /// seed is resolved, and passed to [`Self::send`].
+    pub fn admit(&self) -> WalletResult<ShieldedTipAdmission> {
         self.wallet.admit_shielded_tip()
     }
 
@@ -50,7 +50,7 @@ impl ShieldedTipSender {
         amount: u64,
         memo: [u8; 36],
         prover: P,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let result = self
             .wallet
             .send_shielded_tip(
@@ -80,7 +80,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub async fn shielded_tip_sender(
         &self,
         wallet_id: &WalletId,
-    ) -> Result<ShieldedTipSender, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTipSender> {
         let wallet = self
             .get_wallet(wallet_id)
             .await
@@ -97,10 +97,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Whether a tip that ended as `result` may be on the network without being
-/// confirmed, so a shielded sync should look for it. A refusal before
-/// anything was sent needs none.
-fn tip_needs_shielded_sync(result: &Result<(), PlatformWalletError>) -> bool {
+fn tip_needs_shielded_sync(result: &WalletResult<()>) -> bool {
     matches!(
         result,
         Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })

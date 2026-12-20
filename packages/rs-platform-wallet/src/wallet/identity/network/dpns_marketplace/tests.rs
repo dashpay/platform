@@ -1,10 +1,12 @@
 use crate::test_support::prelude::*;
 use std::sync::atomic::Ordering;
 mod give_up;
+use crate::{wallet::asset_lock::manager::AssetLockManager, CoreWallet};
+use tokio::sync::Notify;
 
 use super::super::signing_key::tests::{identity, lock_checking_signer, KeyFilter};
 use super::*;
-use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, outbox::Outbox, wallet::core::WalletGeneration};
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, wallet::core::WalletGeneration};
 use dpp::{
     data_contract::accessors::v0::DataContractV0Getters,
     identity::{
@@ -494,7 +496,7 @@ async fn resolve_departed_name_recovers_the_document_id_from_the_persister() {
     assert_eq!(
         mirror.lookups(),
         vec![(
-            wallet.wallet_id,
+            wallet.core.wallet_id,
             identity_id,
             convert_to_homograph_safe_chars(DEPARTED_LABEL)
         )]
@@ -892,10 +894,10 @@ async fn resolve_departed_name_fails_terminally_when_a_classified_departure_need
 }
 
 async fn dpns_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<String> {
-    let wm = wallet.wallet_manager.read().await;
-    let info = wm.info(&wallet.wallet_id);
+    let wm = wallet.core.wallet_manager.read().await;
+    let info = wm.info(&wallet.core.wallet_id);
     info.identity_manager
-        .wallet_identity(&wallet.wallet_id, identity_id)
+        .wallet_identity(&wallet.core.wallet_id, identity_id)
         .unwrap()
         .dpns_names
         .iter()
@@ -917,18 +919,18 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
     );
 
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.wallet_id);
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
             .add_identity(
                 fixtures::identity(identity_id, BTreeMap::new()),
                 0,
-                wallet.wallet_id,
+                wallet.core.wallet_id,
                 &wallet.persister,
             )
             .unwrap();
         info.identity_manager
-            .wallet_identity_mut(&wallet.wallet_id, &identity_id)
+            .wallet_identity_mut(&wallet.core.wallet_id, &identity_id)
             .unwrap()
             .dpns_names
             .push(DpnsNameInfo {
@@ -971,6 +973,7 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
     assert_eq!(mirror.stored_dpns_removals(), Vec::<Identifier>::new());
 
     assert!(wallet
+        .operations
         .dpns_sync_progress
         .lock()
         .unwrap()
@@ -1012,13 +1015,13 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
     );
 
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.wallet_id);
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
             .add_identity(
                 fixtures::identity(identity_id, BTreeMap::new()),
                 0,
-                wallet.wallet_id,
+                wallet.core.wallet_id,
                 &wallet.persister,
             )
             .unwrap();
@@ -1224,34 +1227,25 @@ fn mirror_backed_identity_wallet_with_sdk(
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
     ));
     let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(spv));
-    let asset_locks = Arc::new(crate::wallet::asset_lock::manager::AssetLockManager::new(
-        Arc::clone(&sdk),
-        Arc::clone(&wallet_manager),
-        wallet_id,
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::clone(&broadcaster),
-        persister.clone(),
-        Arc::clone(&generation),
-    ));
-    IdentityWallet {
-        sdk: Arc::clone(&sdk),
-        outbox: Arc::new(Outbox::in_memory()),
+    let core = Arc::new(CoreWallet::new(
+        sdk,
         wallet_manager,
         wallet_id,
-        asset_locks,
-        persister,
-        sync_fault: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        durable_cursors: crate::changeset::DurableCursors::default(),
-        generation,
         broadcaster,
-        sdk_writer: Arc::new(super::super::sdk_writer::SdkWriter::new(sdk)),
-        document_erase_gate: Default::default(),
-        dpns_operation_gate: Default::default(),
-        dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-        attached_batch_store: Default::default(),
+        generation,
+    ));
+    let asset_locks = Arc::new(AssetLockManager::for_core(
+        core,
+        Arc::new(Notify::new()),
+        persister,
+    ));
+    IdentityWallet::new(
+        asset_locks,
+        Default::default(),
+        Default::default(),
         #[cfg(feature = "shielded")]
-        contact_shielded_addresses: Default::default(),
-    }
+        Default::default(),
+    )
 }
 
 #[tokio::test]
@@ -1263,10 +1257,11 @@ async fn a_sync_pass_of_a_replaced_generation_reports_the_wallet_gone() {
         sdk,
     );
     wallet
+        .core
         .wallet_manager
         .write()
         .await
-        .info_mut(&wallet.wallet_id)
+        .info_mut(&wallet.core.wallet_id)
         .generation = Arc::new(WalletGeneration::new());
 
     let error = wallet.sync_dpns_marketplace().await.unwrap_err();
@@ -1291,12 +1286,13 @@ async fn trade_writes_skip_a_key_bound_to_another_contract() {
     }
     owner.add_public_key(bound);
     wallet
+        .core
         .wallet_manager
         .write()
         .await
-        .info_mut(&wallet.wallet_id)
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
-        .add_identity(owner, 0, wallet.wallet_id, &wallet.persister)
+        .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
         .unwrap();
     let contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::DPNS,
@@ -1335,10 +1331,10 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
     let owner_id = identifier(0xE1);
     owner.set_id(owner_id);
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.wallet_id);
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
-            .add_identity(owner, 0, wallet.wallet_id, &wallet.persister)
+            .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
             .unwrap();
         info.managed_mut(&owner_id).set_dpns_names(
             vec![DpnsNameInfo {
@@ -1361,8 +1357,8 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
 
     assert_eq!(mirror.store_order().len(), stores_before);
     assert!(!wallet.is_wallet_identity(&owner_id).await);
-    let wm = wallet.wallet_manager.read().await;
-    let info = wm.info(&wallet.wallet_id);
+    let wm = wallet.core.wallet_manager.read().await;
+    let info = wm.info(&wallet.core.wallet_id);
     assert!(info.dpns_name_states.is_empty());
     let labels: Vec<String> = info
         .managed(&owner_id)
@@ -1450,12 +1446,13 @@ async fn should_preserve_unavailable_signer_when_setting_dpns_price() {
     );
     identity.set_id(owner);
     wallet
+        .core
         .wallet_manager
         .write()
         .await
-        .info_mut(&wallet.wallet_id)
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
-        .add_identity(identity, 0, wallet.wallet_id, &wallet.persister)
+        .add_identity(identity, 0, wallet.core.wallet_id, &wallet.persister)
         .unwrap();
 
     let error = wallet
@@ -1750,8 +1747,8 @@ async fn wallet_watching_identity_with(
     let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
     let wallet = mirror_backed_identity_wallet_with_sdk(Arc::clone(&mirror), sdk);
     {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.wallet_id);
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
             .add_out_of_wallet_identity(
                 fixtures::identity(identity_id, BTreeMap::new()),
@@ -1773,8 +1770,8 @@ async fn wallet_watching_identity_with(
 }
 
 async fn watched_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<String> {
-    let wm = wallet.wallet_manager.read().await;
-    wm.info(&wallet.wallet_id)
+    let wm = wallet.core.wallet_manager.read().await;
+    wm.info(&wallet.core.wallet_id)
         .managed(identity_id)
         .dpns_names
         .iter()

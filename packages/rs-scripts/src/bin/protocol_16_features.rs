@@ -788,6 +788,7 @@ async fn send(
         );
     }
     let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: bytes,
     };
     // One attempt at one node: another node's answer to the same bytes would not say what

@@ -17,9 +17,9 @@ pub(crate) use batch::is_pool_deposit;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};
 pub use batch::{
     BatchSubmitOptions, InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt,
-    PendingBatchState, PendingBatchStore, ReservedNonces, SplitBatchRelay, WalletBatch,
-    WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES, MAX_BATCH_ATTEMPTS,
-    MIN_BATCH_ITEMS,
+    PendingBatchRecoveryError, PendingBatchState, PendingBatchStore, ReservedNonces,
+    SplitBatchRelay, WalletBatch, WalletBatchError, WalletBatchOutcome, BATCH_SIGNING_PURPOSES,
+    MAX_BATCH_ATTEMPTS, MIN_BATCH_ITEMS,
 };
 mod contract;
 pub use contract::{ContractSectionChanges, DataContractUpdatePreview};
@@ -45,6 +45,7 @@ pub use document_erase::{
 };
 mod dpns;
 mod dpns_marketplace;
+mod gated_signer;
 mod identity_handle;
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
@@ -96,6 +97,8 @@ mod withdrawal;
 pub(crate) use withdrawal::{
     check_withdrawal_destination, select_owner_withdrawal_key, select_transfer_withdrawal_key,
 };
+
+mod contact_claim;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;
@@ -103,8 +106,8 @@ mod contacts;
 mod dashpay_view;
 mod invitation;
 pub use invitation::{
-    Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
-    MIN_INVITATION_DUFFS,
+    invitation_minimum_duffs, Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS,
+    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 // Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
 // the signer.
@@ -158,9 +161,10 @@ pub use private_document_create::{
     PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS,
 };
 mod profile;
+pub use profile::fetch_dashpay_profile;
 mod public_keys;
 pub use public_keys::{fetch_identity_public_keys, FetchedIdentityPublicKeys};
-pub(crate) mod sdk_writer;
+mod sdk_writer;
 mod seed_binding;
 mod signing_key;
 pub use seed_binding::SeedBindingVerification;

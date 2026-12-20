@@ -1,18 +1,16 @@
-mod gates;
+pub(crate) mod gates;
 mod item;
 mod scopes;
 mod settlement;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use super::BatchRewinds;
 use crate::error::{execution::ExecutionError, Error};
 use crate::execution::types::batch_phase::BatchPhase;
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::execution::types::state_transition_execution_context::{
-    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
-};
+use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, SplitStateTransitionAuthorization, StateTransitionAuthorization,
 };
@@ -20,6 +18,7 @@ use crate::execution::validation::state_transition::batch::validate_batch_state;
 use crate::execution::validation::state_transition::processor::shielded_proof::{
     validate_shielded_proof, ShieldedProofToCheck,
 };
+use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::{Platform, PlatformRef};
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::{
@@ -28,16 +27,13 @@ use crate::platform_types::state_transitions_processing_result::{
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::document::MaxDocumentsTransitionsExceededError;
-use dpp::fee::archive_fee::ArchiveBytes;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::split_form::SplitStateTransitionV0;
 use dpp::state_transition::{StateTransition, StateTransitionOwned};
+use dpp::validation::ConsensusValidationResult;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use dpp::ProtocolError;
 use drive::grovedb::Transaction;
-use item::BatchItemView;
 use scopes::Trial;
-use settlement::Settlement;
 
 impl<C: CoreRPCLike> Platform<C> {
     #[allow(clippy::too_many_arguments)]
@@ -181,52 +177,53 @@ impl<C: CoreRPCLike> Platform<C> {
         };
         let mut overhead =
             StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
-        // The envelope is archived once, whether the batch succeeds or pays for a refusal.
-        overhead.set_archive_bytes(ArchiveBytes {
-            tx_bytes: input.tx_bytes(),
-            declared_witness_bytes: 0,
-        });
         let gates = gates::validate(
             platform,
             batch,
             input,
+            ValidationMode::Validator,
             if authorize { Some(authorization) } else { None },
             block_info,
             &mut overhead,
-            trial.tx,
+            Some(trial.tx),
             platform_version,
         )?;
         if let Some(error) = gates.errors.first() {
             return Ok(Outcome::UnpaidConsensusError(error.clone()));
         }
         let identity = gates.into_data()?;
-        let views = (0..batch.transitions_len())
-            .map(|i| BatchItemView::new(input, i))
-            .collect::<Result<Vec<_>, _>>()?;
-        let sponsors = gates::opening_balances(
+        let (views, mut settlement) = gates::open(
             platform,
-            &views,
+            batch,
+            input,
+            &identity,
+            overhead,
             block_info,
-            &mut overhead,
-            trial.tx,
+            Some(trial.tx),
             platform_version,
         )?;
-        let mut settlement = Settlement::new(sponsors);
         let epoch = platform.state.last_committed_block_epoch_ref();
 
         for view in views {
             let mut item =
                 StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
-            let mut result = view.prepare(
-                platform,
-                &identity,
-                &settlement.sponsors,
-                block_info,
-                &mut item,
-                trial.tx,
-                platform_version,
-            )?;
             let index = view.member_index;
+            let mut result = if let Some(error) =
+                settlement.before_item(index, view.batch()?, view.form, platform_version)?
+            {
+                ConsensusValidationResult::new_with_error(error)
+            } else {
+                view.prepare(
+                    platform,
+                    &identity,
+                    &settlement.sponsors,
+                    ValidationMode::Validator,
+                    block_info,
+                    &mut item,
+                    Some(trial.tx),
+                    platform_version,
+                )?
+            };
             if index == 0 {
                 // Actionless failures are unpaid. Hold a bump-bearing failure until the
                 // whole split witness has been authorized, without rerunning preparation.
@@ -305,10 +302,6 @@ impl<C: CoreRPCLike> Platform<C> {
             trial.clean = false;
             let paid = settlement.refuse(
                 self,
-                batch,
-                identity,
-                epoch,
-                overhead,
                 item,
                 index,
                 refusal,
@@ -325,6 +318,6 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             return Ok(paid);
         }
-        settlement.success(self, batch, &overhead, trial, block_info, platform_version)
+        settlement.success(self, trial, block_info, platform_version)
     }
 }

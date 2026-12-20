@@ -1,3 +1,4 @@
+use crate::WalletResult;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -106,7 +107,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddressChangeSet> {
         let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
         // Validate that the output script is a supported type (P2PKH or P2SH).
         if !output_script.is_p2pkh() && !output_script.is_p2sh() {
@@ -173,6 +174,8 @@ impl PlatformAddressWallet {
                     _ => None,
                 };
                 let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+                // Planning signs and sends nothing, so a failure there,
+                // including its balance read, is refused before dispatch.
                 let plan = self
                     .plan_withdrawal(
                         account_index,
@@ -181,7 +184,8 @@ impl PlatformAddressWallet {
                         &address_signer,
                         platform_version,
                     )
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 self.ensure_no_pending_spend(plan.inputs.keys())?;
                 self.sdk
                     .withdraw_address_funds(
@@ -221,7 +225,7 @@ impl PlatformAddressWallet {
         &self,
         account_index: u32,
         core_fee_per_byte: u32,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         self.plan_withdrawal_from_p2pkh(account_index, None, core_fee_per_byte, None)
             .await
     }
@@ -235,7 +239,7 @@ impl PlatformAddressWallet {
         account_index: u32,
         core_fee_per_byte: u32,
         address_signer: &S,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         self.plan_withdrawal(account_index, None, core_fee_per_byte, address_signer, None)
             .await
     }
@@ -247,7 +251,7 @@ impl PlatformAddressWallet {
         account_index: u32,
         amount: Credits,
         core_fee_per_byte: u32,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         self.plan_withdrawal_from_p2pkh(account_index, Some(amount), core_fee_per_byte, None)
             .await
     }
@@ -264,7 +268,7 @@ impl PlatformAddressWallet {
         amount: Credits,
         core_fee_per_byte: u32,
         address_signer: &S,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         self.plan_withdrawal(
             account_index,
             Some(amount),
@@ -282,7 +286,7 @@ impl PlatformAddressWallet {
         core_fee_per_byte: u32,
         address_signer: &S,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         let (candidate_addresses, p2pqkh_key_types) = self
             .spendable_candidate_addresses(account_index, address_signer, explicit_version)
             .await?;
@@ -302,7 +306,7 @@ impl PlatformAddressWallet {
         amount: Option<Credits>,
         core_fee_per_byte: u32,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         let candidate_addresses = self.candidate_address_set(account_index).await?;
         self.plan_withdrawal_among(
             candidate_addresses,
@@ -321,7 +325,7 @@ impl PlatformAddressWallet {
         amount: Option<Credits>,
         core_fee_per_byte: u32,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         // The same rate `withdraw` submits for this input, so a preflight at 0
         // plans what the withdrawal at 0 pays.
         let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
@@ -376,7 +380,7 @@ impl PlatformAddressWallet {
 fn select_withdrawable_inputs<I>(
     funded: I,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError>
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>>
 where
     I: IntoIterator<Item = (PlatformAddress, Credits)>,
 {
@@ -459,7 +463,7 @@ fn min_withdrawal_amount_for(
 fn max_withdrawal_amount_for(
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     max_withdrawal_amount_with_core_fee(
         core_fee_per_byte.max(MIN_CORE_FEE_PER_BYTE),
         platform_version,
@@ -511,7 +515,7 @@ fn reserve_withdrawal_fee_on_largest_input(
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Result<WithdrawalPlan, PlatformWalletError> {
+) -> WalletResult<WithdrawalPlan> {
     let max_address_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     if selected.len() > max_address_inputs {
         return Err(PlatformWalletError::AddressOperation(format!(
@@ -649,7 +653,7 @@ fn withdrawal_size_with_full_witnesses(
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     let input_witnesses = inputs
         .keys()
         .map(|address| {
@@ -717,7 +721,7 @@ fn reachable_selections(
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Result<Vec<ReachableSelection>, PlatformWalletError> {
+) -> WalletResult<Vec<ReachableSelection>> {
     let max_address_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     let min_input_amount = platform_version
         .dpp
@@ -789,7 +793,7 @@ fn plan_withdrawal_of_amount(
     amount: Credits,
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Result<WithdrawalPlan, PlatformWalletError> {
+) -> WalletResult<WithdrawalPlan> {
     let min_input_amount = platform_version
         .dpp
         .state_transitions

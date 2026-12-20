@@ -274,8 +274,11 @@ pub(in crate::execution::validation::state_transition) fn validate_before_proofs
             .ok_or(ProtocolError::CorruptedCodeExecution(
                 "identity must be known to validate the balance".to_string(),
             ))?;
-        let result = state_transition
-            .validate_identity_minimum_balance_pre_check(identity, platform_version)?;
+        let result = state_transition.validate_identity_minimum_balance_pre_check(
+            identity,
+            execution_input.identity_archive_bytes(identity)?,
+            platform_version,
+        )?;
 
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::new_with_errors(result.errors));
