@@ -65,8 +65,9 @@
     "ios": {
       "modulesProvider": {
         "DashSdk": "DashSdk",
-        "DashSdkWallet": "DashSdkWallet",
-        "DashSdkVoting": "DashSdkVoting"
+        "DashSdkTokens": "DashSdkTokens",
+        "DashSdkVoting": "DashSdkVoting",
+        "DashSdkWallet": "DashSdkWallet"
       }
     }
   }
