@@ -27,7 +27,10 @@ use drive::util::batch::{IdentityOperationType, SystemOperationType};
 use drive::util::test_helpers::test_utils::identities::create_test_identity;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
+mod pv16_refunds;
+
 struct Chain {
+    version: &'static PlatformVersion,
     platform: TempPlatform<MockCoreRPCLike>,
     proposer: [u8; 32],
     height: u64,
@@ -36,18 +39,23 @@ struct Chain {
 
 impl Chain {
     fn new(epochs_per_era: u16) -> Self {
-        let version = PlatformVersion::latest();
+        Self::at_version(epochs_per_era, PlatformVersion::latest())
+    }
+
+    fn at_version(epochs_per_era: u16, version: &'static PlatformVersion) -> Self {
         let mut config = PlatformConfig::default();
         config.execution.verify_sum_trees = true;
         config.drive.epochs_per_era = epochs_per_era;
         let platform = TestPlatformBuilder::new()
             .with_config(config)
+            .with_initial_protocol_version(version.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state_with_activation_info(0, 1);
         platform.create_mn_shares_contract(None, version);
         let proposer =
             create_test_masternode_identities(&platform.drive, 1, Some(56), None, version)[0];
         Self {
+            version,
             platform,
             proposer,
             height: 0,
@@ -56,7 +64,24 @@ impl Chain {
     }
 
     fn block(&mut self, epoch: u16, fees: BlockFeesV0) -> ProcessedBlockFeesOutcome {
-        let version = PlatformVersion::latest();
+        self.block_with_payment(epoch, |drive, tx, version| {
+            // Synthetic fees have no payer. Account for their net inflow exactly once,
+            // independently of the pools the real block-end batch will update.
+            let inflow = fees.processing_fee + fees.storage_fee + fees.archive_fee
+                - fees.refunds_per_epoch.values().sum::<u64>();
+            drive
+                .add_to_system_credits(inflow, Some(tx), version)
+                .unwrap();
+            fees
+        })
+    }
+
+    fn block_with_payment(
+        &mut self,
+        epoch: u16,
+        pay: impl FnOnce(&Drive, &Transaction, &PlatformVersion) -> BlockFeesV0,
+    ) -> ProcessedBlockFeesOutcome {
+        let version = self.version;
         self.height += 1;
         let (block, _, mut context) = helpers::block_execution_context(
             &self.platform,
@@ -69,13 +94,7 @@ impl Chain {
         context.set_block_platform_state((**self.platform.state.load()).clone());
         let drive = &self.platform.drive;
         let tx = drive.grove.start_transaction();
-        // Synthetic fees have no payer. Account for their net inflow exactly once,
-        // independently of the pools the real block-end batch will update.
-        let inflow = fees.processing_fee + fees.storage_fee + fees.archive_fee
-            - fees.refunds_per_epoch.values().sum::<u64>();
-        drive
-            .add_to_system_credits(inflow, Some(&tx), version)
-            .unwrap();
+        let fees = pay(drive, &tx, version);
         let outcome = self
             .platform
             .process_block_fees_and_validate_sum_trees(&context, fees.into(), &tx, version)
@@ -94,14 +113,14 @@ impl Chain {
     fn aggregate(&self) -> Credits {
         self.platform
             .drive
-            .get_archive_fees_from_distribution_pool(None, PlatformVersion::latest())
+            .get_archive_fees_from_distribution_pool(None, self.version)
             .unwrap()
     }
 
     fn items(&self) -> BTreeMap<u16, Credits> {
         self.platform
             .drive
-            .fetch_epoch_archive_fee_items(0, MAX_EPOCH, None, PlatformVersion::latest())
+            .fetch_epoch_archive_fee_items(0, MAX_EPOCH, None, self.version)
             .unwrap()
     }
 
@@ -109,7 +128,7 @@ impl Chain {
         let mut summaries: BTreeMap<_, _> = self
             .platform
             .drive
-            .get_finalized_epoch_infos(epoch, true, epoch, true, 1, None, PlatformVersion::latest())
+            .get_finalized_epoch_infos(epoch, true, epoch, true, 1, None, self.version)
             .unwrap();
         let FinalizedEpochInfo::V1(summary) = summaries.remove(&epoch).unwrap() else {
             panic!("expected archive totals");
@@ -120,7 +139,7 @@ impl Chain {
     fn balance(&self) -> Credits {
         self.platform
             .drive
-            .fetch_identity_balance(self.proposer, None, PlatformVersion::latest())
+            .fetch_identity_balance(self.proposer, None, self.version)
             .unwrap()
             .unwrap()
     }

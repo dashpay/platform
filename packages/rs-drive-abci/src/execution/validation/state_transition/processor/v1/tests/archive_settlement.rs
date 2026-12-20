@@ -1,3 +1,4 @@
+mod pv16_address;
 pub(in crate::execution::validation::state_transition) mod split;
 
 use super::super::shielded_tests::{notes, notes_of_value, shield_from_asset_lock};
