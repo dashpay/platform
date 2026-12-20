@@ -234,3 +234,61 @@ test('the bar lists every call still running, by press, until it settles', async
   expect(text('inflight-status')).toBe('in flight: 0');
   expect(text('inflight-output')).toBe('');
 });
+
+test('a running call that rejects leaves the list too, by its own press', async () => {
+  const rejects: ((error: unknown) => void)[] = [];
+  nativeModule.sendShieldedTip.mockImplementation(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejects.push(reject);
+      }),
+  );
+
+  await press('sendShieldedTip-button');
+  await press('sendShieldedTip-button');
+
+  expect(text('inflight-status')).toBe('in flight: 2');
+  expect(JSON.parse(text('inflight-output'))).toStrictEqual([
+    'sendShieldedTip #1',
+    'sendShieldedTip #2',
+  ]);
+
+  await settle(() =>
+    rejects[0](
+      Object.assign(new Error('tip pending'), {
+        code: NATIVE_ERROR_CODE,
+        userInfo: {
+          domain: 'wallet',
+          code: 85,
+          consensusCode: null,
+          consensusKind: null,
+          delivery: 'notSent',
+          retryable: false,
+          message: 'tip pending',
+        },
+      }),
+    ),
+  );
+
+  expect(text('inflight-status')).toBe('in flight: 1');
+  expect(JSON.parse(text('inflight-output'))).toStrictEqual([
+    'sendShieldedTip #2',
+  ]);
+  expect(text('sendShieldedTip-status')).toBe('running');
+  expect(output('sendShieldedTip')).toMatchObject({
+    call: 1,
+    ok: false,
+    error: { kind: 'DashSdkError', code: 85, delivery: 'notSent' },
+  });
+
+  await settle(() => rejects[1](new TypeError('not an object')));
+
+  expect(text('inflight-status')).toBe('in flight: 0');
+  expect(text('inflight-output')).toBe('');
+  expect(text('sendShieldedTip-status')).toBe('error');
+  expect(output('sendShieldedTip')).toMatchObject({
+    call: 2,
+    ok: false,
+    error: { kind: 'other', name: 'TypeError', message: 'not an object' },
+  });
+});
