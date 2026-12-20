@@ -24,6 +24,7 @@ class DashSdkPackage : BaseReactPackage() {
         Module(NativeDashSdkWalletSpec.NAME, DashSdkWalletModule::class.java, ::DashSdkWalletModule),
         Module(NativeDashSdkDashPaySpec.NAME, DashSdkDashPayModule::class.java, ::DashSdkDashPayModule),
         Module(NativeDashSdkIdentitiesSpec.NAME, DashSdkIdentitiesModule::class.java, ::DashSdkIdentitiesModule),
+        Module(NativeDashSdkNamesSpec.NAME, DashSdkNamesModule::class.java, ::DashSdkNamesModule),
         Module(NativeDashSdkPlatformSpec.NAME, DashSdkPlatformModule::class.java, ::DashSdkPlatformModule),
         Module(NativeDashSdkTokensSpec.NAME, DashSdkTokensModule::class.java, ::DashSdkTokensModule),
     )
