@@ -287,6 +287,7 @@ fn fixture_signed_by(
 
     Fixture {
         request: BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: transition.serialize_to_bytes().unwrap(),
         },
         before,
@@ -730,6 +731,7 @@ fn note_fixture(before_protocol_version: u32) -> NoteFixture {
     NoteFixture {
         provider: ContractProvider(contract),
         request: BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: transition.serialize_to_bytes().unwrap(),
         },
         before,
@@ -934,6 +936,7 @@ fn address_transfer_pair(
 
     (
         BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: transition.serialize_to_bytes().unwrap(),
         },
         (before_proof, before_metadata),

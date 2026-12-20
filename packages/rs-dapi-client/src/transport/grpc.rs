@@ -666,6 +666,11 @@ impl TransportRequest for platform_proto::BroadcastStateTransitionRequest {
     fn method_name(&self) -> &'static str {
         "broadcast_state_transition"
     }
+    fn needs_protocol_version(&self) -> Option<u32> {
+        // This is when every gateway understands field 2. Tenderdash separately
+        // decides whether witnesses are active on the network.
+        (!self.witness.is_empty()).then_some(PROTOCOL_VERSION_OF_5_2)
+    }
     fn classify_error(&self, error: &TransportError) -> super::RequestErrorClassification {
         broadcast::classify_error(error)
     }
