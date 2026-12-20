@@ -230,7 +230,8 @@ mod tests {
     }
 
     #[test]
-    fn should_read_the_prior_state_of_identity_credit_moves_and_not_of_kinds_that_prove_a_range() {
+    fn should_read_the_prior_state_of_identity_credit_moves_and_not_a_proof_of_every_identity_key()
+    {
         let readable: [StateTransition; 3] = [
             IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0::default())
                 .into(),
@@ -244,28 +245,33 @@ mod tests {
             ));
         }
 
-        // An identity update and an identity create prove the whole key set, whose keys
-        // cannot be listed
-        let not_readable: [StateTransition; 2] = [
+        // A producer that proves every key of an identity proves a range, whose keys cannot
+        // be listed: its proof of an identity update or of an identity create is not read
+        let proves_every_key = producer_that_proves_every_identity_key();
+        let not_read: [StateTransition; 2] = [
             identity_update(),
             IdentityCreateTransition::V0(IdentityCreateTransitionV0::default()).into(),
         ];
-        for state_transition in &not_readable {
-            assert!(!Drive::state_transition_prior_state_is_readable_v0(
-                state_transition
-            ));
+        for state_transition in &not_read {
             // Answered without reading the proof
             assert!(Drive::verify_state_transition_prior_state_with_proof_v0(
                 state_transition,
                 &BlockInfo::default(),
                 &[],
                 &|_| panic!("a kind that is not read looks no contract up"),
-                PlatformVersion::latest(),
+                &proves_every_key,
                 PlatformVersion::latest(),
             )
             .expect("expected no error")
             .is_none());
         }
+    }
+
+    /// The newest version, with the prover that proves every key an identity holds.
+    fn producer_that_proves_every_identity_key() -> PlatformVersion {
+        let mut version = PlatformVersion::latest().clone();
+        version.drive.methods.prove.prove_state_transition = 1;
+        version
     }
 
     #[test]
@@ -505,13 +511,13 @@ mod tests {
             "{error}"
         );
 
-        // A kind that is not read is answered without decoding the proof at all
+        // A proof that is not read is answered without decoding it at all
         assert!(Drive::verify_state_transition_prior_state_with_proof(
             &identity_update(),
             &BlockInfo::default(),
             &v0_envelope,
             &|_| panic!("a kind that is not read looks no contract up"),
-            platform_version,
+            &producer_that_proves_every_identity_key(),
             platform_version,
         )
         .expect("expected no error")

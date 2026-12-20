@@ -82,7 +82,12 @@ use crate::version::drive_versions::{
 ///   most it can take, which check tx reserves for each other contract a permission role reads.
 /// * **Batch final state**: `prove_batch_state_transition` is `Some(0)`.
 ///   It and verifier generation 2 require a batch limit above one. The singleton
-///   layout still follows `prove_state_transition` 1.
+///   layout is the one `prove_state_transition` 1 introduced.
+/// * **An identity's proof names its keys** (protocol v16 note 37): `prove_state_transition`
+///   2 proves a transition that creates, updates or tops up an identity as the keys the
+///   transition names, with the identity's balance and revision where it changes them, where
+///   generation 1 proved every key the identity holds. Every other kind is proved as by
+///   generation 1.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -90,6 +95,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
         credit_pools: CREDIT_POOL_METHOD_VERSIONS_V2, // changed in v11: archive credits, keyed storage updates and bounded epoch reads and proofs
         prove: DriveProveMethodVersions {
             prove_batch_state_transition: Some(0), // changed in v11: one final-state proof when the batch limit exceeds one
+            prove_state_transition: 2, // changed in v11: a transition that creates, updates or tops up an identity proves the keys it names (protocol v16 note 37)
             ..DRIVE_VERSION_V10.methods.prove
         },
         initialization: DriveInitializationMethodVersions {

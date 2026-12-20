@@ -2078,56 +2078,42 @@ mod tests {
             }
         }
 
-        #[tokio::test]
-        async fn should_not_prove_a_registered_state_transition_whose_state_before_is_not_read() {
-            let platform = platform();
-            let app = FullAbciApplication::new(&platform.platform);
-            let proofs = &platform.state_transition_execution_proofs;
-
-            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
-                .expect("the first block must finalize");
-
-            // An identity update proves the identity's whole key set, whose size has no bound,
-            // and a client cannot read the state before it anyway
-            let identity_update: StateTransition =
-                IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
-                    identity_id: Identifier::from([5; 32]),
-                    revision: 1,
-                    nonce: 1,
-                    ..Default::default()
-                })
-                .into();
-            let raw = identity_update
-                .serialize_to_bytes()
-                .expect("expected to serialize");
-            proofs
-                .register(hash_single(&raw), LEASE)
-                .expect("expected to register");
-
-            let pending = platform.prove_registered_state_transitions_before_block(&[raw]);
-
-            assert!(pending.is_empty());
-        }
-
-        /// A registered identity update, whose kind is decoded and not proved.
-        fn registered_identity_update(
+        /// A registered batch of two items, whose kind is decoded and not proved: a wait
+        /// answers a batch of several items with no state before its block.
+        fn registered_batch_of_two_items(
             platform: &TempPlatform<MockCoreRPCLike>,
-            nonce: u64,
+            n: u8,
         ) -> Vec<u8> {
-            let identity_update: StateTransition =
-                IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
-                    identity_id: Identifier::from([5; 32]),
-                    revision: 1,
-                    nonce,
-                    ..Default::default()
+            let transitions = [n, n + 100]
+                .into_iter()
+                .map(|id| {
+                    BatchedTransition::Document(DocumentTransition::Create(
+                        DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
+                            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                                id: Identifier::from([id; 32]),
+                                identity_contract_nonce: u64::from(id),
+                                document_type_name: "preorder".to_string(),
+                                data_contract_id: SystemDataContract::DPNS.id(),
+                            }),
+                            entropy: [id; 32],
+                            data: BTreeMap::from([(
+                                "saltedDomainHash".to_string(),
+                                Value::Bytes32([id; 32]),
+                            )]),
+                            prefunded_voting_balance: None,
+                        }),
+                    ))
                 })
-                .into();
-            let raw = identity_update
-                .serialize_to_bytes()
-                .expect("expected to serialize");
+                .collect();
+            let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+                owner_id: Identifier::from([5; 32]),
+                transitions,
+                ..Default::default()
+            }));
+            let raw = batch.serialize_to_bytes().expect("expected to serialize");
             platform
                 .state_transition_execution_proofs
-                .register(hash_single(&raw), lease_of(1_000 + nonce))
+                .register(hash_single(&raw), lease_of(1_000 + u64::from(n)))
                 .expect("expected to register");
             raw
         }
@@ -2148,10 +2134,10 @@ mod tests {
                 .register(hash_single(&transfer), LEASE)
                 .expect("expected to register");
 
-            // Three registered updates, each decoded to learn that its kind is not proved,
-            // come before the transfer
+            // Three registered batches of two items, each decoded to learn that its kind is
+            // not proved, come before the transfer
             let mut block = (1..=3)
-                .map(|nonce| registered_identity_update(&platform, nonce))
+                .map(|n| registered_batch_of_two_items(&platform, n))
                 .collect::<Vec<_>>();
             block.push(transfer);
             let budget = |milliseconds| BlockProvingBudget {
@@ -2316,6 +2302,58 @@ mod tests {
                     },
                 ]
             );
+        }
+
+        #[tokio::test]
+        async fn should_prove_the_state_before_a_registered_identity_update() {
+            let mut platform = platform();
+            let alice = sender(&mut platform, 238);
+            let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            // An update that disables one of the identity's keys: its proof names that key
+            // and the revision, however many keys the identity holds
+            let update: StateTransition =
+                IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
+                    identity_id: alice.identity.id(),
+                    revision: 1,
+                    disable_public_keys: vec![0],
+                    ..Default::default()
+                })
+                .into();
+            let raw = update.serialize_to_bytes().expect("expected to serialize");
+            platform
+                .state_transition_execution_proofs
+                .register(hash_single(&raw), lease_of(4_000))
+                .expect("expected to register");
+
+            let pending = platform.prove_registered_state_transitions_before_block(&[raw]);
+            assert_eq!(pending.len(), 1);
+
+            let (_, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+                &update,
+                &BlockInfo::default(),
+                pending[0].before_grovedb_proof(),
+                &|_| panic!("an identity update names no contract"),
+                platform_version,
+                platform_version,
+            )
+            .expect("expected the proof to verify")
+            .expect("expected the update to be read");
+
+            // The owner's balance beside the entries: the revision and the key it disables
+            assert!(outcome.owner_balance().is_some());
+            let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
+            else {
+                panic!("expected entries");
+            };
+            assert_eq!(entries.len(), 2);
+            assert!(entries
+                .iter()
+                .all(|entry| matches!(entry.state, EntryState::Value(_))));
         }
 
         #[tokio::test]

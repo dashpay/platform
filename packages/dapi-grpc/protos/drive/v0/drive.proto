@@ -10,10 +10,9 @@ service DriveInternal {
   // block that executes it. The proof of the state before a block can only be
   // made before that block is committed, so this has to arrive before the
   // transition's block is finalized. Drive proves from protocol version 16 on,
-  // and only the kinds whose proof names keys that can be listed: not the ones
-  // that create or update an identity, or top it up from the shielded pool.
-  // Each registration holds a lease
-  // the caller releases with unregisterStateTransitionExecutionProof when it stops
+  // for every kind of state transition but a batch of several items. Each
+  // registration holds a lease the caller releases with
+  // unregisterStateTransitionExecutionProof when it stops
   // waiting. A lease is sent in one registration only: a caller that does not
   // learn whether its registration arrived releases the lease and, to register
   // again, takes a new one. RESOURCE_EXHAUSTED when Drive already holds as many

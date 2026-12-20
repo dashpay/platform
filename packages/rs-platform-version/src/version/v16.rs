@@ -1010,13 +1010,24 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     state a state transition's keys held at the block before the one that executed it, for
 ///     every kind whose proof names keys that can be listed: the balances a credit transfer, a
 ///     top-up and a credit withdrawal move; for a batch of one document or token item each key
-///     the item names; and as entries, each key a value or absent, for contract creates and
-///     updates, contract moderation and fee claims, key limits updates, the address and
-///     shielded transitions that create no identity, and masternode votes. The credit balance
-///     of the transition's owner is reported beside them when the proof carries it. Not read:
-///     the kinds that prove every key of an identity. A node proves the state before a block
-///     for the kinds the generation of the block's protocol version reads, so a node at
-///     protocol version 15 or earlier proves none, and a client reads none from it.
+///     the item names; and as entries, each key a value or absent, for every other kind. The
+///     credit balance of the transition's owner is reported beside them when the proof carries
+///     it. Not read: a batch of several items. A node proves the state before a block for the
+///     kinds the generation of the block's protocol version reads, so a node at protocol
+///     version 15 or earlier proves none, and a client reads none from it.
+///
+/// 37. **An identity's proof names its keys**. Not consensus: it selects what a node proves
+///     for a client. `prove_state_transition` 2 (`DRIVE_VERSION_V11`) proves a state transition
+///     that creates an identity (from an asset lock, from addresses or from the shielded
+///     pool), updates one or tops one up from the shielded pool as the keys the transition
+///     names, with the identity's balance and revision where the transition changes them.
+///     Generation 1 proved every key the identity holds, a proof that grew with the identity
+///     and whose keys cannot be listed. The proof then says nothing of the identity's other
+///     keys: an identity update is answered with the keys it added or disabled, and a top-up
+///     from the shielded pool with the balance and the revision
+///     (`VerifiedPartialIdentityWithShieldedNullifiers`). A client reads either layout by the
+///     producer's generation, and with the named keys the state before these kinds is read
+///     too (note 36).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
