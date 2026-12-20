@@ -3,7 +3,7 @@
  * mnemonics, wallets and their identities. The native event stream is on the
  * Sync tab's home.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   closeManager,
   configureShielded,
@@ -93,6 +93,9 @@ export function WalletScreen() {
   // Bumped when createWallet succeeds: generateMnemonic's output drops the
   // phrase, as the mnemonic field does.
   const [generatedClears, setGeneratedClears] = useState(0);
+  // Bumped in createWallet's success callback itself, before any render, so
+  // a generateMnemonic settling in between is dropped.
+  const generatedEpoch = useRef(0);
 
   const [wordCount, setWordCount] = useState('');
   const [phrase, setPhrase] = useState('');
@@ -206,6 +209,7 @@ export function WalletScreen() {
         note="Fills createWallet's mnemonic. The phrase is a secret: its output is masked until revealed."
         secret
         clearKey={generatedClears}
+        clearEpoch={generatedEpoch}
         run={() => generateMnemonic(requiredNumberArg(wordCount))}
         onSuccess={setMnemonic}
       >
@@ -249,6 +253,7 @@ export function WalletScreen() {
           // The SDK keeps its own encrypted copy; the phrase leaves the
           // screen as soon as the wallet exists. A failed call keeps it, to
           // try again.
+          generatedEpoch.current += 1;
           setMnemonic('');
           setGeneratedClears(count => count + 1);
         }}
