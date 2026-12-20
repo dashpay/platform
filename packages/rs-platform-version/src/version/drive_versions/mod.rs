@@ -134,7 +134,6 @@ pub struct DriveProveMethodVersions {
     pub prove_state_transition: FeatureVersion,
     /// Merged final-state proof for a V1 batch when the item limit exceeds one.
     pub prove_batch_state_transition: OptionalFeatureVersion,
-    pub prove_asset_lock_outpoint_info: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
