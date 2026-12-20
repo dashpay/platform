@@ -1,0 +1,626 @@
+name: Release React Native SDK
+
+# Part of the platform release: called from release.yml with the platform
+# release tag (vX.Y.Z[-pre.N]) once release-swift-sdk.yml has attached
+# DashSDKFFI-<version>.xcframework.zip, its checksum and its commit record to
+# the platform GitHub release, and release-kotlin-sdk.yml has finished. Packs
+# @dashevo/react-native-sdk at the tag's commit and publishes it to npm under
+# the same version, with the dist-tag release.yml gives the platform's other
+# npm packages.
+#
+# The package's prepack (packages/react-native-sdk/scripts/prepare-ios.mjs)
+# downloads that xcframework from the public release, refuses it unless its
+# SHA-256 equals the published checksum, and refuses the checkout unless its
+# SwiftDashSDK sources are those of the commit the xcframework was built from.
+# So the package cannot be packed before release-swift-sdk.yml has finished.
+#
+# The Android module depends on org.dashj:dash-sdk-android of the same
+# version. release-kotlin-sdk.yml publishes it to Maven Central only once that
+# job's credentials exist (#7159); until then it skips the deploy and still
+# succeeds. This workflow then publishes anyway and warns: iOS hosts can use
+# the package, Android hosts build the Kotlin SDK themselves (see the package
+# README, Status).
+#
+# The workflow_dispatch trigger is a re-run/emergency path only: it packs the
+# package for an EXISTING platform release and, unless dry_run, publishes it.
+# Dispatch it AT THE TAG REF (gh workflow run release-react-native-sdk.yml
+# --ref vX.Y.Z -f tag=vX.Y.Z): the publish job runs only when the run's ref is
+# the tag. A dry run stops after `npm publish --dry-run` in the pack job, which
+# holds no npm credentials.
+#
+# npm side, set up once by an owner of the @dashevo npm organization: see the
+# comment above the publish job.
+
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: 'Pack and dry-run the publish only; never publish'
+        type: boolean
+        required: false
+        default: false
+      tag:
+        description: 'Platform release tag (vX.Y.Z[-pre.N])'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Pack and dry-run the publish only; never publish'
+        type: boolean
+        required: false
+        default: false
+      tag:
+        description: >-
+          Existing platform release tag to (re-)publish the React Native SDK
+          for. Plain tag name only (vX.Y.Z[-pre.N]) — ref forms like
+          refs/tags/... are rejected so the per-tag concurrency lock and the
+          registry guard key on one canonical spelling.
+        required: true
+        type: string
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  pack:
+    name: Pack @dashevo/react-native-sdk
+    if: >-
+      github.repository == 'dashpay/platform'
+      && (github.event_name == 'release'
+          || (github.event_name == 'workflow_dispatch'
+              && (github.ref_protected || startsWith(github.ref, 'refs/tags/'))))
+    # A fresh hosted runner: the job installs the package's devDependencies
+    # and runs their tooling, so it gets no npm credentials and a read-only
+    # token. The publish job below runs none of that code.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ steps.release-ref.outputs.tag_name }}
+      version: ${{ steps.release-ref.outputs.version }}
+      sha: ${{ steps.resolve-sha.outputs.sha }}
+      npm_tag: ${{ steps.npm-tag.outputs.npm_tag }}
+      tarball: ${{ steps.pack.outputs.tarball }}
+      tarball_sha256: ${{ steps.pack.outputs.sha256 }}
+
+    steps:
+      # Same guard as release-kotlin-sdk.yml and release-swift-sdk.yml:
+      # normalize and validate the tag, refuse anything that is not an
+      # existing platform release tag with a published GitHub release, and
+      # hand checkout an explicit refs/tags/ ref so a dispatch can never pack
+      # a branch.
+      - name: Resolve and validate release tag
+        id: release-ref
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Plain tag names only — no refs/tags/ (or any slashed) form. The
+          # publish job's concurrency group keys on the tag (GHA expressions
+          # cannot normalize strings), so accepting aliases for the same tag
+          # would mint separate locks and let two runs race the registry
+          # guard.
+          TAG="$INPUT_TAG"
+          case "$TAG" in
+            */*)
+              echo "::error::'$INPUT_TAG' is not a plain tag name — pass the bare platform tag (vX.Y.Z[-pre.N]); ref spellings like refs/tags/... are rejected."
+              exit 1
+              ;;
+          esac
+          # bash [[ =~ ]] matches the WHOLE string, so a multiline dispatch
+          # input can never pass validation and inject extra GITHUB_OUTPUT
+          # lines.
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+            echo "::error::Tag '$TAG' is not a platform release tag (expected vX.Y.Z[-pre.N])."
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          case "$VERSION" in
+            *-SNAPSHOT)
+              echo "::error::Tag '$TAG' derives the -SNAPSHOT version '$VERSION'; snapshots must never be released from tags."
+              exit 1
+              ;;
+          esac
+          # The tags ref namespace is checked explicitly, so a branch that
+          # happens to share the input's name can never satisfy this guard.
+          if ! gh api "repos/${REPO}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::No existing tag 'refs/tags/${TAG}' in ${REPO}."
+            exit 1
+          fi
+          # prepare-ios.mjs downloads the xcframework from this release.
+          if ! gh api "repos/${REPO}/releases/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::No published GitHub release for tag '${TAG}' — the package is packed from the platform release's xcframework."
+            exit 1
+          fi
+          {
+            echo "checkout_ref=refs/tags/${TAG}"
+            echo "tag_name=${TAG}"
+            echo "version=${VERSION}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Packing @dashevo/react-native-sdk ${VERSION} for platform release ${TAG}"
+
+      - name: Warn when this run cannot publish
+        if: ${{ !inputs.dry_run && github.ref != format('refs/tags/{0}', inputs.tag) }}
+        env:
+          RUN_REF: ${{ github.ref }}
+          TAG: ${{ steps.release-ref.outputs.tag_name }}
+        run: |
+          echo "::warning::This run's ref is ${RUN_REF}, not refs/tags/${TAG}: it packs and dry-runs the package, and the publish job is skipped. Dispatch at the tag ref to publish."
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # Always an explicit refs/tags/<tag> (validated above), never the
+          # raw dispatch input. prepare-ios.mjs needs the commit the
+          # xcframework was built from; release-swift-sdk.yml builds this
+          # same tag, so it is HEAD of this shallow clone.
+          ref: ${{ steps.release-ref.outputs.checkout_ref }}
+          persist-credentials: false
+
+      - name: Resolve packed commit SHA
+        id: resolve-sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Check package name and version match the tag
+        env:
+          TAG: ${{ steps.release-ref.outputs.tag_name }}
+          VERSION: ${{ steps.release-ref.outputs.version }}
+        run: |
+          set -euo pipefail
+          MANIFEST=packages/react-native-sdk/package.json
+          NAME=$(jq -r '.name' "$MANIFEST")
+          PACKAGE_VERSION=$(jq -r '.version' "$MANIFEST")
+          if [ "$NAME" != '@dashevo/react-native-sdk' ]; then
+            echo "::error::$MANIFEST names '$NAME', not @dashevo/react-native-sdk."
+            exit 1
+          fi
+          if [ "$PACKAGE_VERSION" != "$VERSION" ]; then
+            echo "::error::$MANIFEST is version $PACKAGE_VERSION, but the release tag is $TAG."
+            exit 1
+          fi
+
+      # The rule of the "Set NPM release tag" step in release.yml's
+      # release-npm job, so this package moves with the platform's other npm
+      # packages: `latest` for a stable release, <major>.<minor>-<prerelease
+      # type> for a prerelease (v5.2.0-dev.3 -> 5.2-dev).
+      - name: Compute the npm dist-tag
+        id: npm-tag
+        env:
+          TAG: ${{ steps.release-ref.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE="${TAG#*-}"
+            PRERELEASE="${PRERELEASE%%-*}"
+            PRERELEASE="${PRERELEASE%%.*}"
+            [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\. ]]
+            NPM_TAG="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}-${PRERELEASE}"
+          else
+            NPM_TAG=latest
+          fi
+          echo "npm_tag=${NPM_TAG}" >> "$GITHUB_OUTPUT"
+          echo "npm dist-tag: ${NPM_TAG}"
+
+      # No cache: nothing restored from another run takes part in a release.
+      # No registry-url: this job never authenticates to npm.
+      - name: Setup Node.JS
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+
+      # Not a Yarn workspace: the package installs on its own with npm from
+      # its lockfile. No dependency install script runs; none of the checks
+      # or the pack below needs one.
+      - name: Install package dependencies
+        working-directory: packages/react-native-sdk
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck
+        working-directory: packages/react-native-sdk
+        run: npm run typecheck
+
+      - name: Lint
+        working-directory: packages/react-native-sdk
+        run: npm run lint
+
+      - name: Test
+        working-directory: packages/react-native-sdk
+        run: npm test
+
+      - name: Check React Native codegen for iOS and Android
+        working-directory: packages/react-native-sdk
+        run: npm run codegen:check
+
+      # `npm pack` runs prepack: the TypeScript build, then prepare-ios.mjs,
+      # which fills ios/vendor/ from the public GitHub release (no token).
+      # npm mixes the scripts' output into its stdout, so the tarball is found
+      # by name, not by parsing `npm pack --json`.
+      - name: Pack the package
+        id: pack
+        working-directory: packages/react-native-sdk
+        env:
+          VERSION: ${{ steps.release-ref.outputs.version }}
+        run: |
+          set -euo pipefail
+          PACK_DIR="$RUNNER_TEMP/react-native-sdk-pack"
+          rm -rf "$PACK_DIR"
+          mkdir -p "$PACK_DIR"
+          npm pack --pack-destination "$PACK_DIR"
+          TARBALL="dashevo-react-native-sdk-${VERSION}.tgz"
+          mapfile -t PACKED < <(find "$PACK_DIR" -mindepth 1 -maxdepth 1 -printf '%f\n')
+          if [ "${#PACKED[@]}" -ne 1 ] || [ "${PACKED[0]}" != "$TARBALL" ] || [ ! -f "$PACK_DIR/$TARBALL" ]; then
+            echo "::error::Expected exactly $TARBALL in $PACK_DIR, found: ${PACKED[*]:-nothing}."
+            exit 1
+          fi
+          {
+            echo "tarball=${TARBALL}"
+            echo "path=${PACK_DIR}/${TARBALL}"
+            echo "sha256=$(sha256sum "$PACK_DIR/$TARBALL" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify the packed package
+        env:
+          TARBALL: ${{ steps.pack.outputs.path }}
+          VERSION: ${{ steps.release-ref.outputs.version }}
+          SHA: ${{ steps.resolve-sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          LISTING="$RUNNER_TEMP/react-native-sdk-contents.txt"
+          tar -tzf "$TARBALL" > "$LISTING"
+          if grep -v '^package/' "$LISTING" | grep -q .; then
+            echo "::error::The tarball holds entries outside package/."
+            exit 1
+          fi
+          MANIFEST=$(tar -xOzf "$TARBALL" package/package.json)
+          if [ "$(jq -r '.name' <<<"$MANIFEST")" != '@dashevo/react-native-sdk' ] \
+            || [ "$(jq -r '.version' <<<"$MANIFEST")" != "$VERSION" ]; then
+            echo "::error::The tarball is not @dashevo/react-native-sdk@${VERSION}."
+            exit 1
+          fi
+          # publishConfig can override npm's registry, proxy and TLS options
+          # even with --ignore-scripts, which would expose the OIDC token.
+          if ! jq -e '(.publishConfig // {}) == {}' <<<"$MANIFEST" >/dev/null; then
+            echo "::error::The packed package.json sets publishConfig."
+            exit 1
+          fi
+          for entry in package/lib/index.js package/lib/index.d.ts package/react-native-sdk.podspec \
+            package/android/build.gradle package/ios/vendor/SOURCE.json \
+            package/ios/vendor/DashSDKFFI.xcframework/Info.plist; do
+            if ! grep -Fxq "$entry" "$LISTING"; then
+              echo "::error::The tarball lacks $entry."
+              exit 1
+            fi
+          done
+          if ! grep -Eq '^package/ios/vendor/SwiftDashSDK/.+\.swift$' "$LISTING"; then
+            echo "::error::The tarball holds no SwiftDashSDK sources."
+            exit 1
+          fi
+          # The iOS content is the release's checksum-verified xcframework
+          # with the Swift sources of the commit it was built from, which must
+          # be this tag's commit.
+          SOURCE=$(tar -xOzf "$TARBALL" package/ios/vendor/SOURCE.json)
+          if ! jq -e --arg version "$VERSION" --arg sha "$SHA" '
+            .packageVersion == $version
+            and .xcframework == "release"
+            and .asset == ("DashSDKFFI-" + $version + ".xcframework.zip")
+            and .builtCommit == $sha' <<<"$SOURCE" >/dev/null; then
+            echo "::error::ios/vendor/SOURCE.json does not record the release xcframework built from ${SHA}:"
+            printf '%s\n' "$SOURCE"
+            exit 1
+          fi
+          printf '%s\n' "$SOURCE"
+
+      # npm documents no size limit, but the registry refuses a large upload
+      # with 413 Payload Too Large: a 229.9 MB tarball was refused
+      # (npm/cli#4794), and a 2026 report saw 168.2 MB published and 186.1 MB
+      # refused. The package is about 107 MB today, nearly all of it the
+      # xcframework's static libraries. A refused publish uses up no version,
+      # so this only warns.
+      - name: Report the package size
+        id: size
+        env:
+          TARBALL: ${{ steps.pack.outputs.path }}
+          WARN_BYTES: '150000000'
+        run: |
+          set -euo pipefail
+          SIZE=$(stat -c %s "$TARBALL")
+          echo "Packed size: ${SIZE} bytes"
+          if [ "$SIZE" -gt "$WARN_BYTES" ]; then
+            echo "::warning::The packed package is ${SIZE} bytes, over ${WARN_BYTES}: the npm registry has refused tarballs from about 186 MB up, and its limit is not documented."
+          fi
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether the Android dependency is on Maven Central
+        id: maven
+        env:
+          VERSION: ${{ steps.release-ref.outputs.version }}
+        run: |
+          set -euo pipefail
+          URL="https://repo1.maven.org/maven2/org/dashj/dash-sdk-android/${VERSION}/dash-sdk-android-${VERSION}.pom"
+          STATUS=$(curl --silent --head --location --output /dev/null \
+            --write-out '%{http_code}' --connect-timeout 10 --max-time 30 "$URL") || STATUS=unreachable
+          case "$STATUS" in
+            200)
+              echo "org.dashj:dash-sdk-android:${VERSION} is on Maven Central."
+              echo "state=published" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              echo "::warning::org.dashj:dash-sdk-android:${VERSION} is not on Maven Central yet (release-kotlin-sdk.yml skips that deploy until its credentials are set up, #7159). The package is published anyway; its Android module resolves only for hosts that build the Kotlin SDK themselves (packages/react-native-sdk/README.md, Status)."
+              echo "state=missing" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::warning::Could not tell whether org.dashj:dash-sdk-android:${VERSION} is on Maven Central (HTTP ${STATUS})."
+              echo "state=unknown" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+      # No npm credentials exist in this job, so npm notes that it is not
+      # logged in; the dry run checks everything else the publish would.
+      # Run outside the checkout so no project .npmrc takes part.
+      - name: Dry-run the npm publish
+        env:
+          TARBALL: ${{ steps.pack.outputs.path }}
+          NPM_TAG: ${{ steps.npm-tag.outputs.npm_tag }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          npm publish "$TARBALL" --ignore-scripts --provenance=false --dry-run --access public --tag "$NPM_TAG"
+
+      # Handed to the publish job, which runs nothing from the package. Kept
+      # for 7 days: before the package's first version exists on npm, an
+      # owner publishes this tarball by hand (see the publish job).
+      - name: Upload the packed package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: react-native-sdk-npm-package
+          path: ${{ steps.pack.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+          # Already gzip; a re-run of this job replaces its earlier upload.
+          compression-level: 0
+          overwrite: true
+
+      - name: Write the package to the job summary
+        env:
+          TAG: ${{ steps.release-ref.outputs.tag_name }}
+          VERSION: ${{ steps.release-ref.outputs.version }}
+          SHA: ${{ steps.resolve-sha.outputs.sha }}
+          NPM_TAG: ${{ steps.npm-tag.outputs.npm_tag }}
+          TARBALL_NAME: ${{ steps.pack.outputs.tarball }}
+          TARBALL_SHA256: ${{ steps.pack.outputs.sha256 }}
+          SIZE: ${{ steps.size.outputs.size }}
+          MAVEN: ${{ steps.maven.outputs.state }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## @dashevo/react-native-sdk ${VERSION}
+
+          | | |
+          |---|---|
+          | Release tag | \`${TAG}\` (\`${SHA}\`) |
+          | npm dist-tag | \`${NPM_TAG}\` |
+          | Tarball | \`${TARBALL_NAME}\`, ${SIZE} bytes |
+          | SHA-256 | \`${TARBALL_SHA256}\` |
+          | org.dashj:dash-sdk-android:${VERSION} on Maven Central | ${MAVEN} |
+          EOF
+
+  # ---------------------------------------------------------------------------
+  # npm publish by trusted publishing (OIDC). No npm token exists anywhere:
+  # npm accepts this job's OIDC token when it matches a trusted publisher set
+  # up on the package at npmjs.com (package -> Settings -> Trusted publishing
+  # -> GitHub Actions), by an owner of the @dashevo organization:
+  #
+  #   organization `dashpay`, repository `platform`, environment
+  #   `npm-publish`, allowed actions including `npm publish` (a configuration
+  #   created after 2026-09-03 allows only `npm stage publish` unless that is
+  #   chosen), and the workflow filename npm matches, which is the CALLING
+  #   workflow's: `release.yml` for a release, `release-react-native-sdk.yml`
+  #   for a direct dispatch. Each is its own configuration.
+  #
+  # A new configuration expires unless it publishes within 2 days of being
+  # created, so add one shortly before the run that first uses it.
+  #
+  # npm lets a trusted publisher be set up only for a package that exists, so
+  # the package's first version is published by hand from the pack job's
+  # artifact; the publish step below says how when it finds no package.
+  #
+  # The npm-publish environment is meant to carry a `v*` tag policy, as
+  # maven-central does (Settings -> Environments -> npm-publish), so a copy of
+  # this file edited on a branch cannot publish under the identity npm trusts.
+  # ---------------------------------------------------------------------------
+  publish:
+    name: Publish @dashevo/react-native-sdk to npm
+    needs: pack
+    # Only when the RUN's ref is exactly the target tag, as for the Maven
+    # Central deploy in release-kotlin-sdk.yml: a dispatch at a branch, or at
+    # a tag other than inputs.tag, packs and dry-runs only.
+    if: ${{ !inputs.dry_run && github.ref == format('refs/tags/{0}', inputs.tag) }}
+    # npm trusted publishing accepts GitHub-hosted runners only.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      id-token: write
+      contents: read
+    environment: npm-publish
+    concurrency:
+      group: release-react-native-sdk-publish-${{ needs.pack.outputs.tag_name }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Verify the tag still points at the packed commit
+        env:
+          TAG: ${{ needs.pack.outputs.tag_name }}
+          PACKED_SHA: ${{ needs.pack.outputs.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OBJ_TYPE=$(gh api "repos/${REPO}/git/ref/tags/${TAG}" --jq '.object.type')
+          OBJ_SHA=$(gh api "repos/${REPO}/git/ref/tags/${TAG}" --jq '.object.sha')
+          if [ "$OBJ_TYPE" = "tag" ]; then
+            OBJ_SHA=$(gh api "repos/${REPO}/git/tags/${OBJ_SHA}" --jq '.object.sha')
+          fi
+          if [ "$OBJ_SHA" != "$PACKED_SHA" ]; then
+            echo "::error::Tag ${TAG} moved from packed commit ${PACKED_SHA} to ${OBJ_SHA}."
+            exit 1
+          fi
+
+      # Only npm itself is needed here: no checkout, no dependency install and
+      # no cache, so nothing from the repository or the package runs in this
+      # OIDC job. No registry-url: with it, setup-node@v4 writes an _authToken
+      # line to .npmrc and exports a placeholder NODE_AUTH_TOKEN, so `npm
+      # publish` can attempt token auth instead of the trusted-publishing
+      # OIDC exchange. npm's default registry is already registry.npmjs.org.
+      - name: Setup Node.JS
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+
+      - name: Check npm supports trusted publishing
+        run: |
+          set -euo pipefail
+          NPM_VERSION=$(npm --version)
+          echo "npm ${NPM_VERSION}"
+          if [ "$(printf '%s\n' 11.5.1 "$NPM_VERSION" | sort -V | head -n1)" != 11.5.1 ]; then
+            echo "::error::npm ${NPM_VERSION} cannot publish by trusted publishing (needs 11.5.1 or later)."
+            exit 1
+          fi
+
+      - name: Download the packed package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: react-native-sdk-npm-package
+          path: release-artifacts
+
+      # The tarball is data here. Before the credentialed publish it is checked
+      # against the pack job's digest and, with npm's own manifest reader, for
+      # the expected identity and no publishConfig. None of its scripts run.
+      - name: Validate the packed package
+        id: validate
+        env:
+          TARBALL_NAME: ${{ needs.pack.outputs.tarball }}
+          EXPECTED_SHA256: ${{ needs.pack.outputs.tarball_sha256 }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          set -euo pipefail
+          mapfile -t FILES < <(find release-artifacts -mindepth 1 -printf '%P\n')
+          TARBALL="release-artifacts/${TARBALL_NAME}"
+          if [ "${#FILES[@]}" -ne 1 ] || [ "${FILES[0]}" != "$TARBALL_NAME" ] \
+            || [ -L "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
+            echo "::error::Expected exactly the regular file ${TARBALL_NAME} in the artifact, found: ${FILES[*]:-nothing}."
+            exit 1
+          fi
+          echo "${EXPECTED_SHA256}  ${TARBALL}" | sha256sum -c -
+          NPM_CLI_PATH="$(command -v npm)" TARBALL="$TARBALL" node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          // Match npm publish's own manifest parser, including archive path aliases.
+          const npmBin = path.dirname(fs.realpathSync(process.env.NPM_CLI_PATH));
+          const pacote = require(path.join(npmBin, '../node_modules/pacote'));
+          (async () => {
+            const manifest = await pacote.manifest(path.resolve(process.env.TARBALL), {
+              fullmetadata: true,
+              fullReadJson: true,
+              ignoreScripts: true,
+              cache: path.join(process.env.RUNNER_TEMP, 'npm-metadata-cache'),
+            });
+            if (manifest.name !== '@dashevo/react-native-sdk' || manifest.version !== process.env.VERSION) {
+              throw new Error(`Untrusted package identity ${manifest.name}@${manifest.version}`);
+            }
+            // publishConfig can override npm's registry, proxy and TLS options
+            // even with --ignore-scripts, exposing the OIDC token.
+            if (manifest.publishConfig !== undefined && JSON.stringify(manifest.publishConfig) !== '{}') {
+              throw new Error('publishConfig is not allowed in the packed package');
+            }
+          })().catch((error) => { console.error(error.message); process.exitCode = 1; });
+          NODE
+          echo "path=${TARBALL}" >> "$GITHUB_OUTPUT"
+
+      # Idempotent as release.yml's release-npm job: an existing version is
+      # skipped, and only an authoritative registry answer lets the publish
+      # run. --provenance=false as there: after the trusted-publishing
+      # exchange npm turns provenance on unless it is set explicitly.
+      - name: Publish to npm
+        env:
+          TARBALL: ${{ steps.validate.outputs.path }}
+          TARBALL_NAME: ${{ needs.pack.outputs.tarball }}
+          NAME: '@dashevo/react-native-sdk'
+          VERSION: ${{ needs.pack.outputs.version }}
+          NPM_TAG: ${{ needs.pack.outputs.npm_tag }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          REGISTRY="$(npm config get registry)"
+          REGISTRY="${REGISTRY%/}"
+          METADATA="$RUNNER_TEMP/npm-metadata.json"
+          # npm addresses scoped packages as @scope%2fname: keep the leading @,
+          # percent-encode only the scope separator.
+          STATUS=$(curl --silent --show-error --location --output "$METADATA" \
+            --write-out '%{http_code}' --connect-timeout 10 --max-time 30 \
+            "$REGISTRY/${NAME//\//%2f}") || {
+            echo "::error::Could not query $REGISTRY for $NAME@$VERSION."
+            exit 1
+          }
+          case "$STATUS" in
+            404)
+              ;;
+            200)
+              jq -e . "$METADATA" >/dev/null || { echo "::error::Invalid registry response for $NAME."; exit 1; }
+              if jq -e --arg version "$VERSION" '.versions[$version] != null' "$METADATA" >/dev/null; then
+                echo "::notice::$NAME@$VERSION already exists on $REGISTRY; skipping."
+                exit 0
+              fi
+              ;;
+            *)
+              echo "::error::Registry query for $NAME@$VERSION returned HTTP $STATUS; refusing to publish blindly."
+              exit 1
+              ;;
+          esac
+          if npm publish "$TARBALL" --ignore-scripts --provenance=false --access public --tag "$NPM_TAG"; then
+            exit 0
+          fi
+          if [ "$STATUS" = 404 ]; then
+            echo "::error::$NAME is not on npm yet, and npm sets up trusted publishing only for a package that exists. An owner of the @dashevo npm organization publishes this version by hand once, then adds the trusted publishers named in .github/workflows/release-react-native-sdk.yml: see this job's summary."
+            cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## First publish of ${NAME}
+
+          The package is not on npm yet, and npm sets up trusted publishing
+          only for a package that exists. An owner of the \`@dashevo\` npm
+          organization, with two-factor authentication, publishes this
+          version by hand from the tarball this run packed and verified (the
+          artifact is kept for 7 days):
+
+          \`\`\`sh
+          gh run download ${RUN_ID} --repo ${REPO} --name react-native-sdk-npm-package
+          npm publish ${TARBALL_NAME} --ignore-scripts --provenance=false --access public --tag ${NPM_TAG}
+          \`\`\`
+
+          Then, on npmjs.com, add the trusted publishers described above the
+          publish job in \`.github/workflows/release-react-native-sdk.yml\`,
+          each within 2 days before the run that first uses it. Re-running this
+          job afterwards skips the version, which now exists.
+          EOF
+          else
+            echo "::error::npm refused the publish. An authentication error (ENEEDAUTH, or E404 on the PUT) means no trusted publisher matched: check the workflow filename, the npm-publish environment, that npm publish is allowed, and that the configuration has not expired (see .github/workflows/release-react-native-sdk.yml)."
+          fi
+          exit 1
+
+      - name: Write the published package to the job summary
+        env:
+          NAME: '@dashevo/react-native-sdk'
+          VERSION: ${{ needs.pack.outputs.version }}
+          NPM_TAG: ${{ needs.pack.outputs.npm_tag }}
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## ${NAME}@${VERSION} on npm
+
+          Dist-tag \`${NPM_TAG}\`:
+
+          \`\`\`sh
+          npm install ${NAME}@${VERSION}
+          \`\`\`
+          EOF
