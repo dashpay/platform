@@ -3,7 +3,7 @@
  * mnemonics, wallets and their identities. The native event stream is on the
  * Sync tab's home.
  */
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   closeManager,
   configureShielded,
@@ -59,8 +59,9 @@ export function WalletScreen() {
     setManagerId,
     setWalletId,
     setIdentityId,
-    managerNetwork,
-    setManagerNetwork,
+    managerNetworks,
+    recordManagerNetwork,
+    forgetManagerNetwork,
     filesDirectory,
   } = session;
 
@@ -71,14 +72,16 @@ export function WalletScreen() {
     useState<(typeof CONTEXT_PROVIDERS)[number]>('omitted');
   const [iosStorePath, setIosStorePath] = useState('');
 
-  // Follows the open manager's network (the session keeps it across
-  // visits), else the network chosen for openManager, until edited.
+  // Follows the network the session's manager was opened for (the session
+  // keeps it across visits), else the network chosen for openManager, until
+  // edited.
   const [editedDbPath, setEditedDbPath] = useState<string | null>(null);
   const dbPath =
     editedDbPath ??
-    suggestedShieldedPath(filesDirectory, managerNetwork ?? network);
-  // The network of the openManager press in flight, read when it resolves.
-  const openingNetwork = useRef<Network>(network);
+    suggestedShieldedPath(
+      filesDirectory,
+      managerNetworks[managerId] ?? network,
+    );
   // Bumped when createWallet succeeds: generateMnemonic's output drops the
   // phrase, as the mnemonic field does.
   const [generatedClears, setGeneratedClears] = useState(0);
@@ -98,7 +101,8 @@ export function WalletScreen() {
         call="openManager"
         note="Fills managerId."
         run={() => {
-          openingNetwork.current = network;
+          // Each press records its own network for the id it gets back.
+          const requested = network;
           return openManager(
             withoutOmitted<OpenManagerOptions>({
               network,
@@ -107,12 +111,12 @@ export function WalletScreen() {
               contextProvider: chosen<ContextProvider>(contextProvider),
               iosStorePath: optionalText(iosStorePath),
             }),
-          );
+          ).then(id => {
+            recordManagerNetwork(id, requested);
+            return id;
+          });
         }}
-        onSuccess={id => {
-          setManagerId(id);
-          setManagerNetwork(openingNetwork.current);
-        }}
+        onSuccess={setManagerId}
       >
         <ChoiceField
           testID="openManager-network"
@@ -147,8 +151,14 @@ export function WalletScreen() {
       <Action
         call="closeManager"
         note="Uses managerId."
-        run={() => closeManager(managerId)}
-        onSuccess={() => setManagerNetwork(null)}
+        run={() => {
+          const closing = managerId;
+          // The result is shown as native returned it.
+          return closeManager(closing).then(result => {
+            forgetManagerNetwork(closing);
+            return result;
+          });
+        }}
       />
 
       <Action

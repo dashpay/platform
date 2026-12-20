@@ -547,15 +547,15 @@ the public API is the same whichever file a call lives in.
 | Platform addresses | `src/addresses.ts` | `DashSdkAddresses` |
 | Identities | `src/identities.ts` | `DashSdkIdentities` |
 | Names (DPNS) | `src/names.ts` | `DashSdkNames` |
-| Voting: contested names, decision and multiple choice proposals, emergency switches, masternode voting keys | `src/voting.ts` | `DashSdkVoting` |
+| Voting: contests, masternode voting keys, emergency switches, proposals | `src/voting.ts` | `DashSdkVoting` |
 | DashPay | `src/dashpay.ts` | `DashSdkDashPay` |
 | Shielded pool | `src/shielded.ts` | `DashSdkShielded` |
 | Contracts, documents, moderation | `src/contracts.ts` | `DashSdkContracts` |
 | Tokens | `src/tokens.ts` | `DashSdkTokens` |
 | Platform queries, blocks, state transitions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
 
-Only `DashSdk` and `DashSdkWallet` exist so far; an area's module is added
-with its first call. A module `DashSdk<Area>` has:
+An area's module is added with its first call; until then its
+`src/<area>.ts` is an empty stub. A module `DashSdk<Area>` has:
 
 - `src/NativeDashSdk<Area>.ts`, its codegen spec, and `src/<area>.ts`, its
   calls and public types;
