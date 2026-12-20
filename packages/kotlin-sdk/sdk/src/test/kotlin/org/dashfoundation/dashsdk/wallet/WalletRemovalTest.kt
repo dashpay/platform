@@ -2,6 +2,8 @@ package org.dashfoundation.dashsdk.wallet
 
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
@@ -28,10 +30,12 @@ import org.robolectric.RobolectricTestRunner
 /**
  * [removeWalletFromDevice] over an in-memory [DashDatabase] and a
  * [WalletStorage] on a test keystore that keeps bytes as they are: a wallet
- * another network stores is refused before anything is removed, a wallet of
- * the manager's own network is removed with its keys and mnemonic, and a
- * wallet with no stored row is still removed, as a retry of an interrupted
- * removal needs. The native unregistration is faked; it only counts calls.
+ * another network stores, or whose stored row records no network, is refused
+ * before anything is removed; a wallet of the manager's own network is
+ * removed with its keys and mnemonic; a wallet with no stored row is still
+ * removed, as a retry of an interrupted removal needs; and a removal waits for
+ * a create holding [walletLifecycleLock], then sees the row it stored. The
+ * native unregistration is faked; it only counts calls.
  * Swift counterpart: `WalletDeletionNetworkTests.swift`.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -44,7 +48,7 @@ class WalletRemovalTest {
     private val walletId = ByteArray(32) { 0x5A }
     private val identityId = ByteArray(32) { 0x6B }
     private val publicKey = ByteArray(33) { 0x7C }
-    private var unregisterCalls = 0
+    @Volatile private var unregisterCalls = 0
 
     @Before
     fun setUp() = runBlocking {
@@ -59,11 +63,18 @@ class WalletRemovalTest {
         db.close()
     }
 
-    /** A stored wallet of [network] with one identity, its key's secret, and the mnemonic. */
-    private suspend fun storeWallet(network: Network) {
-        db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = network.ffiValue))
+    /**
+     * A stored wallet of [network] with one identity, its key's secret, and
+     * the mnemonic; a `null` [network] leaves the wallet row's network unrecorded.
+     */
+    private suspend fun storeWallet(network: Network?) {
+        db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = network?.ffiValue))
         db.identityDao().upsert(
-            IdentityEntity(identityId = identityId, networkRaw = network.ffiValue, walletId = walletId),
+            IdentityEntity(
+                identityId = identityId,
+                networkRaw = (network ?: Network.MAINNET).ffiValue,
+                walletId = walletId,
+            ),
         )
         db.publicKeyDao().insert(
             PublicKeyEntity(
@@ -92,6 +103,13 @@ class WalletRemovalTest {
         }
 
         assertTrue(refusal.message!!, refusal.message!!.contains("mainnet"))
+        assertNothingRemoved()
+        // Not tombstoned either: the wallet's own manager can still store its keys.
+        storage.storePrivateKey(ByteArray(33) { 0x7D }.hex(), ByteArray(32) { 2 }, ownerWalletId = walletId)
+    }
+
+    /** The wallet [storeWallet] stored is all still there, and Rust was not asked to remove it. */
+    private suspend fun assertNothingRemoved() {
         assertEquals("the native manager was asked to remove the wallet", 0, unregisterCalls)
         assertNotNull(db.walletDao().getByWalletId(walletId))
         assertNotNull(db.identityDao().getByIdentityId(identityId))
@@ -99,9 +117,39 @@ class WalletRemovalTest {
         assertTrue(storage.hasPrivateKey(publicKey.hex()))
         assertEquals(setOf(publicKey.hex()), storage.ownedPrivateKeyAliases(walletId))
         assertTrue(storage.hasMnemonic(walletId))
-        // Not tombstoned either: the wallet's own manager can still store its keys.
-        storage.storePrivateKey(ByteArray(33) { 0x7D }.hex(), ByteArray(32) { 2 }, ownerWalletId = walletId)
     }
+
+    @Test
+    fun `should refuse a stored wallet whose network is not recorded and remove nothing`() = runBlocking {
+        storeWallet(network = null)
+
+        val refusal = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { remove(Network.TESTNET) }
+        }
+
+        assertTrue(refusal.message!!, refusal.message!!.contains("not recorded"))
+        assertNothingRemoved()
+    }
+
+    @Test
+    fun `should wait for a create holding the lifecycle lock and then refuse the wallet it stored`() =
+        runBlocking {
+            // Another manager's createWallet holds the lock while its native
+            // create writes the wallet's rows and it stores the mnemonic.
+            walletLifecycleLock.lock()
+            val removal = async(Dispatchers.Default) { runCatching { remove(Network.TESTNET) } }
+            try {
+                delay(300)
+                assertEquals("the removal ran while a create held the lock", 0, unregisterCalls)
+                storeWallet(Network.MAINNET)
+            } finally {
+                walletLifecycleLock.unlock()
+            }
+
+            val refusal = removal.await().exceptionOrNull()
+            assertTrue("expected a refusal, got $refusal", refusal is IllegalArgumentException)
+            assertNothingRemoved()
+        }
 
     @Test
     fun `should remove a wallet of the manager's network with its keys and mnemonic`() = runBlocking {

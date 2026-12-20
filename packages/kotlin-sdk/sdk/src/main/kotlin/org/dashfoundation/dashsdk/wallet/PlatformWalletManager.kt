@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
@@ -1231,13 +1232,17 @@ class PlatformWalletManager(
      *   device whose false-locked Keystore defect is already on record
      *   (mnemonic writes target the never-lock-bound alias, which no lock
      *   state can deny).
+     *
+     * Holds [walletLifecycleLock] for the whole call, rollback included, so a
+     * [removeWallet] on any manager of the process waits for it and then
+     * sees the rows it wrote.
      */
     suspend fun createWallet(
         mnemonic: String,
         name: String? = null,
         createDefaultAccounts: Boolean = true,
         birthHeight: UInt? = null,
-    ): ManagedPlatformWallet = withContext(Dispatchers.IO) {
+    ): ManagedPlatformWallet = walletLifecycleLock.withLock { withContext(Dispatchers.IO) {
         // Fail-fast pre-check BEFORE the native create: on a locked device
         // whose MASTER_ALIAS key is lock-bound (setUnlockedDeviceRequired)
         // the storeMnemonic step below is guaranteed to be denied, which
@@ -1396,7 +1401,7 @@ class PlatformWalletManager(
         }
         _wallets.update { it + (walletId.toHex() to managed) }
         managed
-    }
+    } }
 
     // ── Wallet deletion ───────────────────────────────────────────────
 
@@ -1405,11 +1410,14 @@ class PlatformWalletManager(
      * Swift `PlatformWalletManager.deleteWallet(walletId:)` (drives the
      * WalletDetailScreen "Delete Wallet" action / test CORE-17).
      *
-     * A wallet whose stored row names another network is refused with
-     * [IllegalArgumentException] before anything is removed: a wallet id
-     * belongs to one network, and every step below goes by the id alone, so
-     * it would delete that network's wallet. Remove it with the manager of
-     * its own network.
+     * A wallet whose stored row names another network, or does not record
+     * its network, is refused with [IllegalArgumentException] before
+     * anything is removed: a wallet id belongs to one network, and every step
+     * below goes by the id alone, so it would delete that network's wallet.
+     * Remove it with the manager of its own network. The check and every
+     * step after it run under [walletLifecycleLock], which [createWallet] on
+     * any manager of the process also holds, so a wallet another manager is
+     * creating is never deleted halfway: this call waits for that create.
      *
      * Ordering is chosen for retry-safety and for serialization against
      * every key-producing path:
@@ -1466,7 +1474,8 @@ class PlatformWalletManager(
      *
      * @param walletId the 32-byte network-scoped wallet id.
      * @throws IllegalArgumentException when [walletId] is not 32 bytes, or
-     *   names a wallet stored for another network (nothing is removed).
+     *   names a stored wallet of another network or of no recorded network
+     *   (nothing is removed).
      */
     suspend fun removeWallet(walletId: ByteArray) = withContext(Dispatchers.IO) {
         require(walletId.size == 32) {

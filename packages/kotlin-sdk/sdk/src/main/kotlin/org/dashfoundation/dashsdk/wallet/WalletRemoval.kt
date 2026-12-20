@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.wallet
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
@@ -9,11 +11,24 @@ import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.security.WalletStorage
 
 /**
- * Remove [walletId] from this device: refuse it if its stored row names
- * another network, then [unregister], then its identity keys and Room rows,
- * then its mnemonic. Backs [PlatformWalletManager.removeWallet], whose KDoc
- * gives the order and why, and is a free function so the Robolectric tests can
- * run it without a native manager, like [deleteIdentityFromDevice].
+ * Held by [PlatformWalletManager.createWallet] and by [removeWalletFromDevice]
+ * for their whole run, on every manager of the process, so a removal's
+ * ownership check and its deletions never interleave with another manager
+ * creating a wallet. Without it a removal could find no row for an id, and
+ * then delete the rows, keys and mnemonic that the id's own network's manager
+ * writes while creating that wallet. One lock for all wallets, not one per
+ * wallet id: a create learns its wallet id only from the native create, after
+ * that create has written the wallet's rows.
+ */
+internal val walletLifecycleLock = Mutex()
+
+/**
+ * Remove [walletId] from this device: refuse it unless no row is stored for it
+ * or its row names [network], then [unregister], then its identity keys and
+ * Room rows, then its mnemonic. Backs [PlatformWalletManager.removeWallet],
+ * whose KDoc gives the order and why, and is a free function so the
+ * Robolectric tests can run it without a native manager, like
+ * [deleteIdentityFromDevice]. Runs under [walletLifecycleLock].
  *
  * @param network the network of the manager doing the removal.
  * @param unregister removes the wallet from the native manager and drops the
@@ -27,9 +42,21 @@ internal suspend fun removeWalletFromDevice(
     database: DashDatabase,
     walletStorage: WalletStorage,
     unregister: suspend () -> Unit,
+): Unit = walletLifecycleLock.withLock {
+    removeWalletLocked(walletId, network, persistenceHandler, database, walletStorage, unregister)
+}
+
+/** [removeWalletFromDevice]'s body; the caller holds [walletLifecycleLock]. */
+private suspend fun removeWalletLocked(
+    walletId: ByteArray,
+    network: Network,
+    persistenceHandler: PlatformWalletPersistenceHandler,
+    database: DashDatabase,
+    walletStorage: WalletStorage,
+    unregister: suspend () -> Unit,
 ) {
-    // 0. Nothing is removed for a wallet another network stores.
-    requireWalletNotOfAnotherNetwork(walletId, network, database)
+    // 0. Nothing is removed for a wallet this manager cannot show is its own.
+    requireNoWalletOfAnotherNetwork(walletId, network, database)
 
     // 1-2. Native unregistration and the manager's own state.
     unregister()
@@ -110,25 +137,28 @@ internal suspend fun removeWalletFromDevice(
 }
 
 /**
- * Throws [IllegalArgumentException] when the stored row of [walletId] names a
- * network other than [network]. A wallet id belongs to one network (Rust folds
- * the network into it), and every removal step after this goes by the id
+ * Throws [IllegalArgumentException] unless no row is stored for [walletId] or
+ * its stored row names [network]. A wallet id belongs to one network (Rust
+ * folds the network into it), and every removal step after this goes by the id
  * alone, so without the check a manager given another network's wallet id
  * would delete that wallet's rows, identity keys and mnemonic and report
- * success. No row, or a row whose network is not recorded yet, passes: that is
+ * success. A row whose network is not recorded is refused too: nothing shows
+ * it is this network's. Only a missing row passes without a network: that is
  * a wallet already gone, or the retry of an interrupted removal.
  *
- * The row is read once, before anything is removed. Nothing this manager runs
- * can store a row of another network under this id in the meantime: only the
- * manager of that network holds the wallet. A row that manager stores while
- * the removal runs is not seen.
+ * Read under [walletLifecycleLock], which every wallet create also holds, so no
+ * manager can store this id's first row between this read and the deletions.
  */
-private suspend fun requireWalletNotOfAnotherNetwork(
+private suspend fun requireNoWalletOfAnotherNetwork(
     walletId: ByteArray,
     network: Network,
     database: DashDatabase,
 ) {
-    val storedNetworkRaw = database.walletDao().getByWalletId(walletId)?.networkRaw ?: return
+    val row = database.walletDao().getByWalletId(walletId) ?: return
+    val storedNetworkRaw = requireNotNull(row.networkRaw) {
+        "walletId names a stored wallet whose network is not recorded, so this " +
+            "${network.networkName} manager cannot tell it is its own; nothing was removed"
+    }
     require(storedNetworkRaw == network.ffiValue) {
         val stored = Network.entries.firstOrNull { it.ffiValue == storedNetworkRaw }?.networkName
             ?: "network $storedNetworkRaw"

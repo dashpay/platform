@@ -233,7 +233,10 @@ elsewhere than the network it was given.
   payment in flight, and has no upper bound if one never returns. Do not
   block the UI on it.
 - A **wallet** is its 32-byte wallet id. The id belongs to one network:
-  `deleteWallet` on a manager of another network rejects and removes nothing.
+  `deleteWallet` on a manager of another network rejects and removes nothing,
+  as it does for a stored wallet whose network is not recorded. While any
+  manager is creating a wallet, `deleteWallet` rejects on iOS and waits on
+  Android.
 - A **contact request** is the pair of identity ids it is between.
 - The mnemonic crosses the bridge once, from JavaScript to native, in
   `createWallet`. It never comes back: no call returns it. Both SDKs keep an
@@ -358,7 +361,8 @@ On iOS:
   of a family it does not name, code and all, so both fields are `null`.
 - If `createWallet` cannot store the mnemonic and the wallet cannot be
   removed again either (the Swift SDK refuses the removal while another of
-  the manager's calls is running), the rejection is the storage error and its
+  the manager's calls is running, or while any manager is creating a
+  wallet), the rejection is the storage error and its
   `message` says the wallet may remain.
 
 ## Left out of this version

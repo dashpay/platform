@@ -896,6 +896,16 @@ public class PlatformWalletManager: ObservableObject {
     /// tests give it a Keychain service of their own.
     internal var walletDeletionStorage = WalletStorage()
 
+    /// Async wallet creates in flight on every manager of the process, from
+    /// admission to the end of their main-actor epilogue. Their native create
+    /// writes the new wallet's rows off the main actor, so [`deleteWallet`]
+    /// on any manager refuses while one runs: it could otherwise find no row
+    /// for an id and then delete the rows that id's own network's manager is
+    /// writing. Synchronous creates run on the main actor, as `deleteWallet`
+    /// does, so they cannot interleave with it. Main-actor isolated like the
+    /// managers themselves, so it needs no lock.
+    private static var walletCreatesInFlight = 0
+
     /// Test seam for the native reads behind the progress poller; same
     /// contract as [`nativeTeardownCalls`].
     internal var nativePollCalls = PlatformWalletNativePollCalls.live
@@ -1788,6 +1798,8 @@ public class PlatformWalletManager: ObservableObject {
         }
         try admitNativeOp("createWallet")
         defer { finishNativeOp() }
+        Self.walletCreatesInFlight += 1
+        defer { Self.walletCreatesInFlight -= 1 }
 
         let h = handle
         let params = PlatformWalletCreateParams(
@@ -3011,12 +3023,16 @@ public class PlatformWalletManager: ObservableObject {
     /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`) that
     /// already started, and one that starts after it stores nothing.
     ///
-    /// A wallet whose stored row names another network is refused with
-    /// `PlatformWalletError.invalidParameter` before anything is deleted: a
-    /// wallet id belongs to one network, and the Keychain sweep and the
-    /// wallet-keyed rows go by the id alone, so they would delete that
-    /// network's wallet. Delete it with the manager of its own network. A
-    /// manager configured without a network cannot tell, and does not refuse.
+    /// A stored wallet this manager cannot show is its own network's is
+    /// refused before anything is deleted: a wallet id belongs to one
+    /// network, and the Keychain sweep and the wallet-keyed rows go by the id
+    /// alone, so they would delete that network's wallet. The refusal is
+    /// `PlatformWalletError.invalidParameter` when the row names another
+    /// network or records none (delete it with the manager of its own
+    /// network), and `.invalidHandle` when this manager was configured
+    /// without a network. It is `.invalidHandle` too while an async
+    /// `createWallet` runs on any manager of the process; try again once it
+    /// has finished.
     ///
     /// Deleting an already-removed wallet succeeds unless an
     /// operation fails. A wallet with no stored row is not refused, so the
@@ -3028,6 +3044,13 @@ public class PlatformWalletManager: ObservableObject {
         // its publication (or wipe SwiftData/Keychain that the loader then
         // re-inserts), violating this method's full-wipe semantics.
         try ensureSyncNativeOpAllowed("deleteWallet")
+        // The same for an async create on any other manager: it writes its
+        // wallet's rows off the main actor, and the ownership check below
+        // must not read the store between those writes and act on it after.
+        guard Self.walletCreatesInFlight == 0 else {
+            throw PlatformWalletError.invalidHandle(
+                "a wallet create is in flight on a manager of this process; deleteWallet rejected")
+        }
         guard walletId.count == 32 else {
             throw PlatformWalletError.invalidParameter(
                 "walletId must be 32 bytes, got \(walletId.count)"
@@ -3039,18 +3062,34 @@ public class PlatformWalletManager: ObservableObject {
             )
         }
 
-        // Nothing is deleted for a wallet another network stores. Read once,
-        // here: this manager holds only wallets of its own network, so nothing
-        // it runs can store another network's row under this id; a row that
-        // network's manager stores while this deletion runs is not seen.
-        if let managerNetwork = persistenceHandler.network,
-           let storedNetworkRaw = try persistenceHandler.storedWalletNetworkRaw(walletId: walletId),
-           storedNetworkRaw != managerNetwork.rawValue {
-            let stored = Network(rawValue: storedNetworkRaw)?.networkName ?? "network \(storedNetworkRaw)"
-            throw PlatformWalletError.invalidParameter(
-                "walletId names a wallet of \(stored), not of this \(managerNetwork.networkName) manager; "
-                    + "delete it with that network's manager"
-            )
+        // Nothing is deleted for a stored wallet this manager cannot show is
+        // its own network's. Only a missing row passes without a network: a
+        // wallet already gone, or the retry of an interrupted deletion. From
+        // here to the end this method does not suspend, and no async create
+        // runs (checked above), so no manager stores this id's first row
+        // between this read and the deletions below.
+        let stored = try persistenceHandler.storedWalletNetwork(walletId: walletId)
+        if stored != .noRow {
+            guard let managerNetwork = persistenceHandler.network else {
+                throw PlatformWalletError.invalidHandle(
+                    "deleteWallet cannot tell a stored wallet's network on a manager configured "
+                        + "without a network; configure the manager with its network"
+                )
+            }
+            guard case .recorded(let storedNetworkRaw) = stored else {
+                throw PlatformWalletError.invalidParameter(
+                    "walletId names a stored wallet whose network is not recorded, so this "
+                        + "\(managerNetwork.networkName) manager cannot tell it is its own; nothing was deleted"
+                )
+            }
+            guard storedNetworkRaw == managerNetwork.rawValue else {
+                let storedName = Network(rawValue: storedNetworkRaw)?.networkName
+                    ?? "network \(storedNetworkRaw)"
+                throw PlatformWalletError.invalidParameter(
+                    "walletId names a wallet of \(storedName), not of this \(managerNetwork.networkName) "
+                        + "manager; delete it with that network's manager"
+                )
+            }
         }
 
         // Snapshot cleanup must succeed before deleting keys or live rows.
