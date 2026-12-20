@@ -83,6 +83,21 @@ describe('events', () => {
     expect(subscriptionCount()).toBe(0);
   });
 
+  it('should remove the subscriptions already made when a later emitter throws', () => {
+    jest.isolateModules(() => {
+      // A fresh copy of the emitter list, so this test registers its own.
+      const events = require('../src/internal/events') as typeof import('../src/internal/events');
+      const removed: string[] = [];
+      events.registerEmitter(() => ({ remove: () => removed.push('first') }));
+      events.registerEmitter(() => {
+        throw new Error('emitter failed');
+      });
+
+      expect(() => events.subscribeAll(() => undefined)).toThrow('emitter failed');
+      expect(removed).toStrictEqual(['first']);
+    });
+  });
+
   it('should type an area event an area file adds as a DashSdkEvent the listener can narrow', () => {
     const heights: string[] = [];
     const subscription = api.addListener((event) => {
