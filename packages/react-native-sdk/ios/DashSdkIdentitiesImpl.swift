@@ -216,10 +216,11 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
-    /// The Swift call takes one slot, `identityIndex`, for the lock and the
-    /// keys. A `keySet` derived at another slot is refused with a bridge
-    /// error before any SDK call, as the Kotlin SDK refuses it on Android:
-    /// the glue does not pick one of the two slots.
+    /// `keySet.identityIndex` is the call's one slot, passed as the Swift
+    /// call's `identityIndex` with `keySet.keys`. The Swift SDK does not
+    /// check that the keys were really derived for that slot; that check
+    /// belongs in the wallet (https://github.com/dashpay/platform/issues/7236),
+    /// not in this module.
     @objc(resumeIdentityWithAssetLock:walletId:args:resolve:reject:)
     public func resumeIdentityWithAssetLock(
         _ managerId: Any?, walletId: Any?, args: Any?,
@@ -230,22 +231,16 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
             let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             let txid = try given.read.id("outPointTxid")
             let vout = try given.read.number("outPointVout")
-            let identityIndex = try given.read.number("identityIndex")
             let keySet = try Arguments.registrationKeySet(given.fields["keySet"], given.path("keySet"))
-            guard keySet.identityIndex == identityIndex else {
-                throw DashSdkBridgeError(
-                    "\(given.path("keySet")).identityIndex does not match \(given.path("identityIndex")): "
-                        + "the Swift call takes one slot for the lock and the keys")
-            }
-            return (ids: ids, txid: txid, vout: vout, identityIndex: identityIndex, keys: keySet.keys)
+            return (ids: ids, txid: txid, vout: vout, keySet: keySet)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
             let (identityId, _) = try await found.wallet.resumeIdentityWithAssetLock(
                 outPointTxid: input.txid,
                 outPointVout: input.vout,
-                identityIndex: input.identityIndex,
-                identityPubkeys: input.keys,
+                identityIndex: input.keySet.identityIndex,
+                identityPubkeys: input.keySet.keys,
                 signer: Self.signer(found.entry))
             return DashSdkMarshal.hex(identityId)
         }

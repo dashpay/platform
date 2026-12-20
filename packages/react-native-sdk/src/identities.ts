@@ -167,14 +167,10 @@ export interface RegistrationKeySet {
 export interface ResumeIdentityWithAssetLockArgs {
   outPointTxid: Hex;
   outPointVout: number;
-  /** The slot the lock registers (the tracked lock's `registrationIndex`). */
-  identityIndex: number;
   /**
    * The identity's own keys only, without a DashPay pair, with the slot that
-   * derived them, which must be `identityIndex`. Android passes that slot to
-   * the Kotlin SDK apart from `identityIndex`, which refuses keys of another
-   * slot than the lock's; iOS refuses a slot other than `identityIndex`
-   * itself, as the Swift call takes one slot for both.
+   * derived them: the registration's one slot, which is the lock's (the
+   * tracked lock's `registrationIndex`). There is no separate slot argument.
    */
   keySet: RegistrationKeySet;
 }
@@ -561,19 +557,20 @@ export function trackedAssetLocks(
  * {@link prepareNewIdentityKeys} for the lock's slot, without a DashPay pair:
  * a spent lock funds only the keys it was built for.
  *
- * `keySet.identityIndex` must equal `identityIndex` on both platforms, and a
- * mismatch is refused with a `bridge` error before the lock is used.
+ * The call takes one slot, `keySet.identityIndex`, and passes it to every SDK
+ * parameter that takes a slot, so the lock's slot and the keys' slot cannot
+ * differ here and neither native module checks one against the other.
  *
  * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:)`
- * with `keySet.keys`. The Swift call takes one slot for the lock and the
- * keys, so the module refuses a `keySet.identityIndex` other than
- * `identityIndex` itself, before any SDK call, rather than pick one of the
- * two. Android: the lock of that outpoint in
+ * with `identityIndex: keySet.identityIndex` and `keySet.keys`. The Swift SDK
+ * does not check that the keys were really derived for that slot; that check
+ * belongs in the wallet (https://github.com/dashpay/platform/issues/7236).
+ * Android: the lock of that outpoint in
  * `trackedIdentityRecoveryAssetLocks(walletId)` (a `bridge` error when there
  * is none), then `identityRegistration.resumeWithExistingAssetLock(walletHandle,
- * lock, identityIndex, RegistrationKeySet(keySet.identityIndex, keySet.keys),
- * signerHandle, mnemonicResolverHandle)`, which refuses keys whose slot is not
- * the lock's before the lock is used.
+ * lock, keySet.identityIndex, RegistrationKeySet(keySet.identityIndex,
+ * keySet.keys), signerHandle, mnemonicResolverHandle)`, which refuses a slot
+ * that is not the lock's `registrationIndex` before the lock is used.
  */
 export function resumeIdentityWithAssetLock(
   managerId: ManagerId,

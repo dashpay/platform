@@ -36,7 +36,7 @@ export function TopUpScreen({ params }: ScreenProps) {
 
   return (
     <>
-      <Section title="Identity" note="The identity topped up (or assigned); starts as the opened identity or the session's.">
+      <Section title="Identity" note="The identity topped up (or assigned); starts as the opened identity or the session's, and empty for a tracked lock that records none.">
         <TextField testID="identity-top-up-identityId-input" label="identityId" value={identityId} onChangeText={setIdentityId} />
       </Section>
 
