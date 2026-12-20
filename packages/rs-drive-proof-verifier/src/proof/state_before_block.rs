@@ -352,6 +352,7 @@ mod tests {
             IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0::default())
                 .into();
         BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: state_transition
                 .serialize_to_bytes()
                 .expect("expected to serialize"),

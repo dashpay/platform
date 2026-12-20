@@ -50,6 +50,7 @@ impl BatchAttempt {
 
     fn request(&self) -> BroadcastStateTransitionRequest {
         BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: self.raw.transaction.clone(),
         }
     }
