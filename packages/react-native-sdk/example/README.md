@@ -9,7 +9,8 @@ of screens. The screens so far, by tab:
 - **Sync** (home): the event stream (`addListener`).
 - **Wallets > Manager and wallets** (`wallet`): `openManager`,
   `closeManager`, `configureShielded`, `loadWallets`, `generateMnemonic`,
-  `validateMnemonic`, `createWallet`, `deleteWallet`, `walletIdentityIds`,
+  `validateMnemonic`, `createWallet`, `deleteWallet`,
+  `unlockWalletWithMnemonic`, `lockWallet`, `walletIdentityIds`,
   `discoverIdentities`.
 - **Identities > DPNS names** (`names`): `resolveName`, `searchNames`.
 - **DashPay > Profiles and DashPay sync** (`profiles`): `getOwnProfile`,
@@ -125,10 +126,17 @@ session's `identityId`.
 
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
-bridge as plain text. The `createWallet` field masks it (single line,
-`secureTextEntry`, no autofill) and is cleared once the call succeeds; a
-failed call keeps it, to try again. `generateMnemonic` fills that field with
-the phrase it returns, and masks its own output until `reveal` is pressed.
+bridge as plain text. The `createWallet` and `unlockWalletWithMnemonic` fields
+mask it (single line, `secureTextEntry`, no autofill) and are cleared once the
+call succeeds; a failed call keeps it, to try again. `generateMnemonic` fills
+`createWallet`'s field with the phrase it returns, and masks its own output
+until `reveal` is pressed.
+
+`createWallet`'s `mnemonicStorage` choice is left out, `stored` or
+`hostHeld`. A `hostHeld` wallet has no stored mnemonic: after the app is
+started again (or the manager closed and opened), `loadWallets` lists it,
+calls that need the mnemonic reject, and `unlockWalletWithMnemonic` with the
+same phrase makes them work again. `lockWallet` wipes the phrase from memory.
 
 The one suggested value is `configureShielded`'s `dbPath`:
 `<files folder>/shielded-<network>.db`, following the network chosen for

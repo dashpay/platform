@@ -54,6 +54,14 @@ export const cases: ForwardCase[] = [
   forward('loadWallets', [M], 'loadWallets', [M], [W]),
   forward('createWallet', [M, walletOptions], 'createWallet', [M, walletOptions], W),
   forward('deleteWallet', [M, W], 'deleteWallet', [M, W], undefined),
+  forward(
+    'unlockWalletWithMnemonic',
+    [M, W, 'abandon about'],
+    'unlockWalletWithMnemonic',
+    [M, W, 'abandon about'],
+    undefined,
+  ),
+  forward('lockWallet', [M, W], 'lockWallet', [M, W], undefined),
   forward('walletIdentityIds', [M, W], 'walletIdentityIds', [M, W], [I]),
   forward(
     'discoverIdentities',

@@ -34,10 +34,17 @@ so far:
   a Debug build with `:static` linkage needs React Native built from source
   (see [iOS: `use_frameworks!`](#ios-use_frameworks)). No run on a simulator
   or device has been made yet.
-- **Packaging:** publishing this package to npm with each Platform release is
-  in review ([#7193](https://github.com/dashpay/platform/pull/7193)); until
-  it merges and a 5.2 prerelease ships, the package is not on npm. The Kotlin
-  SDK's Maven Central publishing waits on
+- **Host-held mnemonics** (`mnemonicStorage: 'hostHeld'`,
+  `unlockWalletWithMnemonic`, `lockWallet`; see
+  [Where the mnemonic lives](#where-the-mnemonic-lives)): run live on Dash
+  testnet on Android (API 35, `arm64-v8a`, Debug), through a manager close
+  and an app restart. On iOS they are covered by the Swift
+  SDK's unit tests only, like the rest of the iOS module.
+- **Packaging:** the release workflow publishes this package to npm with each
+  Platform release
+  ([#7193](https://github.com/dashpay/platform/pull/7193)); no 5.2 prerelease
+  has shipped since, so the package is not on npm yet. The Kotlin SDK's Maven
+  Central publishing waits on
   [#7159](https://github.com/dashpay/platform/issues/7159).
 
 **The Android library cannot be resolved by a host yet.** It depends on
@@ -285,6 +292,56 @@ itself at a local network. In a host app those are the app's own defaults: do
 not use these three keys for anything else, or `openManager` connects
 elsewhere than the network it was given.
 
+## Where the mnemonic lives
+
+`createWallet` takes `mnemonicStorage`, and the host picks one per wallet:
+
+| | `stored` (the default) | `hostHeld` |
+|---|---|---|
+| Where the mnemonic is | An encrypted copy in the SDK's store: the Keychain on iOS, Keystore-wrapped storage on Android | The native module's memory only. Nothing is written |
+| After an app start | Calls that derive or sign from it work with no step | `loadWallets` lists the wallet; calls that derive or sign from the mnemonic reject until `unlockWalletWithMnemonic(manager, walletId, mnemonic)` |
+| The phrase goes away | With `deleteWallet` | With `lockWallet`, `deleteWallet`, `closeManager`, a JavaScript reload, or the end of the process |
+| A locked device | Reads of the mnemonic fail (see [Errors](#errors)) | Reads of the mnemonic work: they do not touch the device's key store |
+
+`hostHeld` is for a host wallet that already keeps the mnemonic in its own
+encrypted store and does not want a second copy on the device:
+
+```typescript
+// First run: nothing is stored.
+const walletId = await createWallet(manager, { mnemonic, mnemonicStorage: 'hostHeld' });
+
+// Every later start, and after every closeManager:
+const [walletId] = await loadWallets(manager);
+await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads it from its own store
+```
+
+- `unlockWalletWithMnemonic` holds the phrase only after Rust has confirmed
+  it reproduces this wallet's keys. Another wallet's mnemonic rejects with a
+  `wallet` error, code 2; text that is no mnemonic with a `wallet` error,
+  code 6. The refused phrase is not held; a mnemonic already held for the
+  wallet stays, and `lockWallet` drops it.
+- Before `unlockWalletWithMnemonic`, a call that needs the mnemonic rejects
+  as for a wallet that has none: on Android a `wallet` error, code 6, "no
+  mnemonic stored for the supplied wallet_id". Calls that need no mnemonic
+  keep working: `loadWallets`, the syncs, the name and profile reads, and
+  `bindShielded` for an account that was bound before.
+- The phrase is not handed over for each operation. Rust asks for it through a
+  synchronous native callback that JavaScript cannot answer, so the native
+  module keeps it in memory between `unlockWalletWithMnemonic` and
+  `lockWallet`.
+- Identity private keys are not covered. The SDKs derive them from the
+  mnemonic and store them in the Keychain and in Keystore-wrapped storage
+  under either value; `deleteWallet` removes them.
+- `unlockWalletWithMnemonic` also works on a `stored` wallet: its calls then
+  read the held phrase until `lockWallet`, and the stored copy stays.
+- `unlockWallet`, without a mnemonic, is a different call: it verifies the
+  mnemonic the wallet already has, stored or held, and resolves `false` for
+  a `hostHeld` wallet whose phrase has not been handed over.
+- The wallet calls that work on the stored mnemonic see a held one this way:
+  `walletMnemonic` returns it (before a stored one), `deleteWalletMnemonic`
+  wipes it too, and `walletIdsWithMnemonic` lists stored mnemonics only, so
+  not a `hostHeld` wallet.
+
 ## Encoding
 
 - **Bytes** (ids, addresses, hashes) are hex strings without `0x`. Results are
@@ -319,16 +376,19 @@ elsewhere than the network it was given.
   Android.
 - A **contact request** is the pair of identity ids it is between.
 - A wallet's mnemonic crosses the bridge from JavaScript to native in
-  `createWallet`. Both SDKs keep an encrypted copy (Keychain on iOS,
+  `createWallet`, and again in each `unlockWalletWithMnemonic` of a `hostHeld`
+  wallet. By default both SDKs keep an encrypted copy (Keychain on iOS,
   Keystore-wrapped storage on Android) and read it for signing, and
-  `deleteWallet` removes it. Signers stay native.
+  `deleteWallet` removes it; with `hostHeld` they keep none (see
+  [Where the mnemonic lives](#where-the-mnemonic-lives)). Signers stay native.
 - `generateMnemonic` returns a new recovery phrase to JavaScript in plain
   text, and `validateMnemonic` takes one from JavaScript. That copy is the
   host's to protect: never log it, show it only behind the host's own gate,
   and drop every reference to it once the wallet is created or the user
   leaves the flow.
 - Three wallet calls return secrets the SDKs store, for reveal screens only:
-  `walletMnemonic` (a wallet's stored mnemonic), `coreAddressPrivateKey`
+  `walletMnemonic` (a wallet's stored mnemonic, or the one the native module
+  holds in memory for it), `coreAddressPrivateKey`
   (one Core address's private key) and, on iOS, `providerKey` with
   `includePrivate` (a provider key's private half). The same rules apply:
   call them only after the host has authenticated the device owner, never
@@ -524,9 +584,11 @@ On iOS:
 
 ## Left out of this version
 
-- **Funding the shielded pool from Core funds** (asset locks). Core funds
-  belong to the host wallet; the SDKs' asset-lock calls spend from their own
-  Core wallet.
+- **Funding the shielded pool from a host's own Core wallet.** The shielded
+  area's funding calls (`shieldedFundFromAssetLock`, the wallet drains and
+  `seedShieldedPoolNotes` in `src/shielded.ts`) spend from the Core wallet
+  the SDK holds for the wallet id, not from Core funds the host keeps
+  elsewhere.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
   DAPI configuration at construction yet.
 - Contacts for identities created at protocol version 16 need the
