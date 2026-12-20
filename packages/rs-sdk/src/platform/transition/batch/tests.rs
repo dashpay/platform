@@ -2736,6 +2736,114 @@ async fn should_remember_uncertain_batch_dispatch_before_a_later_witness_refusal
     }
 }
 
+enum PriorLegacyDispatch {
+    None,
+    Accepted,
+    TimedOut,
+    Cancelled,
+}
+
+#[test_case::test_case(0, PriorLegacyDispatch::None; "first legacy refusal")]
+#[test_case::test_case(1024, PriorLegacyDispatch::None; "first fallback refusal")]
+#[test_case::test_case(0, PriorLegacyDispatch::Accepted; "accepted legacy")]
+#[test_case::test_case(1024, PriorLegacyDispatch::Accepted; "accepted fallback")]
+#[test_case::test_case(1024, PriorLegacyDispatch::TimedOut; "timed out fallback")]
+#[test_case::test_case(0, PriorLegacyDispatch::Cancelled; "cancelled legacy dispatch")]
+#[tokio::test]
+async fn should_classify_legacy_batch_refusal_by_admission_history(
+    witness_limit: u64,
+    prior: PriorLegacyDispatch,
+) {
+    let version = version();
+    let (key, signer) = signer();
+    let template = sdk(0).await;
+    let legacy = two(u64::MAX)
+        .with_verified_max_witness_bytes(0)
+        .build_at(&template, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let request = legacy.attempts()[0]
+        .raw()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    let sdk = sdk(0).await;
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(witness_limit)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let relay = Forbidden(AtomicUsize::new(0));
+    match prior {
+        PriorLegacyDispatch::None => {}
+        PriorLegacyDispatch::Cancelled => {
+            let _lock = sdk.mock_dapi().lock().await;
+            let mut submit = Box::pin(intent.submit(&signer, None, Some(&relay)));
+            assert!(futures::poll!(&mut submit).is_pending());
+        }
+        PriorLegacyDispatch::Accepted | PriorLegacyDispatch::TimedOut => {
+            let accepted = matches!(prior, PriorLegacyDispatch::Accepted);
+            let reply = if accepted {
+                Ok(response(BroadcastStateTransitionResponse {}))
+            } else {
+                Err(refused(Status::deadline_exceeded("timeout"), true))
+            };
+            sdk.mock_dapi()
+                .lock()
+                .await
+                .expect(&request, &reply)
+                .unwrap();
+            let result = intent.submit(&signer, None, Some(&relay)).await;
+            if accepted {
+                result.unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(BatchError::Sdk(e)) if e.is_state_transition_result_unconfirmed())
+                );
+            }
+            assert!(sdk.mock_dapi().lock().await.remove(&request));
+        }
+    }
+
+    let cause = ConsensusError::from(BatchDocumentEraseError::new(1));
+    let mut status = Status::invalid_argument("refused");
+    status.metadata_mut().insert_bin(
+        "dash-serialized-consensus-error-bin",
+        MetadataValue::from_bytes(
+            &cause
+                .serialize_to_bytes_with_platform_version(sdk.version())
+                .unwrap(),
+        ),
+    );
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Err(refused(status, false)))
+        .unwrap();
+    let error = intent
+        .submit(&signer, None, Some(&relay))
+        .await
+        .unwrap_err();
+    if matches!(prior, PriorLegacyDispatch::None) {
+        assert!(matches!(error, BatchError::Refused(_)), "{error:?}");
+    } else {
+        let BatchError::Sdk(error) = error else {
+            panic!("{error:?}");
+        };
+        assert!(
+            matches!(*error, Error::StateTransitionResultUnconfirmed(inner)
+            if inner.is_definite_consensus_refusal())
+        );
+    }
+    assert_eq!(
+        relay.0.load(Ordering::SeqCst),
+        usize::from(witness_limit > 0)
+    );
+    assert_eq!(
+        intent.attempts().last().unwrap().raw(),
+        legacy.attempts()[0].raw()
+    );
+}
+
 #[tokio::test]
 async fn should_preserve_unconfirmed_indexed_batch_refusals() {
     let sdk = sdk(0).await;

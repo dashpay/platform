@@ -155,6 +155,7 @@ pub struct BatchIntent<'a> {
     fallback_signed: bool,
     fallback_persisted: bool,
     possibly_admitted: bool,
+    legacy_possibly_admitted: bool,
     resolution: Option<Resolution>,
 }
 
@@ -178,6 +179,7 @@ impl<'a> BatchIntent<'a> {
             fallback_signed: false,
             fallback_persisted: false,
             possibly_admitted: false,
+            legacy_possibly_admitted: false,
             resolution: None,
         }
     }
@@ -291,14 +293,22 @@ impl<'a> BatchIntent<'a> {
             before_fallback_send(attempt).await?;
             self.fallback_persisted = true;
         }
-        let (_, result) = TransitionSubmission::submit_request(
-            &attempt.transition,
-            attempt.raw.broadcast_request_for_state_transition()?,
-            self.sdk,
-            Some(self.settings),
-        )
-        .await?;
-        result.or_else(admission)
+        // A legacy attempt has its own transaction ID and admission history.
+        // Finish local checks before cancellation can leave delivery uncertain.
+        let request = attempt.raw.broadcast_request_for_state_transition()?;
+        let dispatch = async {
+            let (_, result) = TransitionSubmission::submit_request(
+                &attempt.transition,
+                request,
+                self.sdk,
+                Some(self.settings),
+            )
+            .await?;
+            result
+        };
+        track_admission(&mut self.legacy_possibly_admitted, dispatch)
+            .await
+            .or_else(admission)
     }
 
     /// Wait on either retained id. A missing receipt leaves both attempts pending.
