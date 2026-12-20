@@ -1,0 +1,103 @@
+/**
+ * Resume an address top-up from its tracked asset lock: the stored outpoint
+ * (`<display-order txid>:<vout>`) becomes the wire-order txid and output
+ * index the SDKs take, as the reference apps' `parseOutPoint` does, and the
+ * recipient receives what the lock holds after the fee.
+ */
+import React, { useState } from 'react';
+import {
+  resumeFundPlatformAddressesFromAssetLock,
+  resumeFundPlatformAddressesFromAssetLockToDestinations,
+} from '@dashevo/react-native-sdk';
+import { Action } from '../../components/Action';
+import { Section, TextField } from '../../components/fields';
+import { requiredNumberArg } from '../../inputs';
+import type { ScreenProps } from '../../navigation/types';
+import { useSession } from '../../session';
+import { Field, outPointOf, storageBytesOf } from './common';
+
+export function ResumeTopUpScreen({ params }: ScreenProps) {
+  const { managerId, walletId } = useSession();
+  const [outPointHex, setOutPointHex] = useState(params.outPointHex ?? '');
+  const [platformAccountIndex, setPlatformAccountIndex] = useState('0');
+  const [recipientType, setRecipientType] = useState(params.recipientType ?? '0');
+  const [recipientHash, setRecipientHash] = useState(params.recipientHash ?? '');
+  const [destination, setDestination] = useState(
+    params.recipientHash === undefined ? '' : storageBytesOf(Number(params.recipientType ?? '0'), params.recipientHash),
+  );
+
+  const outPoint = outPointOf(outPointHex);
+  // A malformed outpoint is passed as typed, so the native module refuses it.
+  const txid = outPoint?.txid ?? outPointHex;
+  const vout = outPoint?.vout ?? (undefined as unknown as number);
+
+  return (
+    <>
+      <Section title="Tracked lock" testID="resumeFundPlatformAddresses-form">
+        <TextField
+          testID="resumeFundPlatformAddresses-outPointHex-input"
+          label="outPointHex (<display-order txid>:<vout>)"
+          value={outPointHex}
+          onChangeText={setOutPointHex}
+        />
+        <Field
+          label="outPointTxid (wire order) and outPointVout"
+          value={outPoint === null ? 'not an outpoint' : `${outPoint.txid} ${outPoint.vout}`}
+          testID="resumeFundPlatformAddresses-outPoint"
+        />
+        <TextField
+          testID="resumeFundPlatformAddresses-platformAccountIndex-input"
+          label="platformAccountIndex"
+          value={platformAccountIndex}
+          onChangeText={setPlatformAccountIndex}
+        />
+      </Section>
+
+      <Action
+        call="resumeFundPlatformAddressesFromAssetLock"
+        note="Uses managerId and walletId. The P2PKH recipient receives the remainder."
+        run={() =>
+          resumeFundPlatformAddressesFromAssetLock(managerId, walletId, {
+            outPointTxid: txid,
+            outPointVout: vout,
+            platformAccountIndex: requiredNumberArg(platformAccountIndex),
+            recipients: [{ addressType: requiredNumberArg(recipientType), hash: recipientHash, credits: null }],
+          })
+        }
+      >
+        <TextField
+          testID="resumeFundPlatformAddressesFromAssetLock-addressType-input"
+          label="recipient addressType (0 P2PKH)"
+          value={recipientType}
+          onChangeText={setRecipientType}
+        />
+        <TextField
+          testID="resumeFundPlatformAddressesFromAssetLock-hash-input"
+          label="recipient hash (20 bytes, hex)"
+          value={recipientHash}
+          onChangeText={setRecipientHash}
+        />
+      </Action>
+
+      <Action
+        call="resumeFundPlatformAddressesFromAssetLockToDestinations"
+        note="Uses managerId and walletId. The recipient, by its storage bytes, receives the remainder."
+        run={() =>
+          resumeFundPlatformAddressesFromAssetLockToDestinations(managerId, walletId, {
+            outPointTxid: txid,
+            outPointVout: vout,
+            platformAccountIndex: requiredNumberArg(platformAccountIndex),
+            destinations: [{ destination, credits: null }],
+          })
+        }
+      >
+        <TextField
+          testID="resumeFundPlatformAddressesFromAssetLockToDestinations-destination-input"
+          label="destination (storage bytes, hex)"
+          value={destination}
+          onChangeText={setDestination}
+        />
+      </Action>
+    </>
+  );
+}
