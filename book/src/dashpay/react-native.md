@@ -29,6 +29,8 @@ These are the requirements of the Swift and Kotlin SDKs underneath.
 
 ## Installing
 
+Once the package is published:
+
 ```bash
 npm install @dashevo/react-native-sdk
 cd ios && pod install
@@ -40,11 +42,27 @@ the Platform version, and its Android library depends on the Kotlin SDK of the s
 As this page is written, neither is published: the npm package waits on
 [#7193](https://github.com/dashpay/platform/pull/7193), and `org.dashj:dash-sdk-android` is
 not on Maven Central ([#7159](https://github.com/dashpay/platform/issues/7159)). Until then a
-host builds both from a Platform checkout. The
+host installs the package from a Platform checkout:
+
+```bash
+# In the checkout: the iOS library, then the package's types and its iOS vendor folder.
+packages/swift-sdk/build_ios.sh --target all
+cd packages/react-native-sdk
+npm ci
+npm run build
+npm run prepare:ios -- --local
+
+# In the app:
+npm install <checkout>/packages/react-native-sdk
+cd ios && pod install
+```
+
+`npm run prepare:ios -- --local` copies the Swift SDK's sources and the local
+`DashSDKFFI.xcframework` into the package's `ios/vendor/`, which the pod links. An Android
+host also builds the Kotlin SDK into its local Maven repository and points the module at that
+version, as the
 [package README](https://github.com/dashpay/platform/blob/v5.2-dev/packages/react-native-sdk/README.md)
-says how the iOS pod gets the Swift SDK and its library ("Packaging") and how an Android host
-builds the Kotlin SDK into its local Maven repository ("Android: building against a local
-Kotlin SDK").
+describes under "Android: building against a local Kotlin SDK".
 
 ### iOS
 
@@ -228,9 +246,10 @@ async function coreAddressOf(name: string) {
 
 ## DashPay sync
 
-Neither SDK starts a sync by itself. The DashPay sync fetches contact requests and profiles
-for every loaded wallet, and fills the cache that `getOwnProfile`, `getContactProfile` and
-`contactLists` read.
+Neither SDK starts a sync by itself. The DashPay sync fetches public contact requests and
+profiles for every loaded wallet, and fills the cache that `getOwnProfile`,
+`getContactProfile` and `contactLists` read. It does not read private contact requests:
+`syncPrivateContactRequests` does.
 
 ```typescript
 import {
@@ -254,8 +273,9 @@ await stopDashPaySync(manager); // a pass already running ends by itself
   (`createWallet` does not start it). A `dashPaySyncNow` pass before either has happened
   sends no `dashPaySyncing` event. Show a pull to refresh as running until its promise
   settles, not from the event.
-- Neither SDK announces an incoming contact request. Run the sync, or
-  `syncContactRequests`, and read `contactLists`.
+- Neither SDK announces an incoming contact request. Run the sync or `syncContactRequests`
+  for public requests and `syncPrivateContactRequests` for private ones, then read
+  `contactLists`.
 
 ## Shielded payments
 
@@ -282,7 +302,15 @@ await startShieldedSync(manager);
 ```typescript
 import { addListener, shieldedBalance, type ShieldedBalanceUpdate } from '@dashevo/react-native-sdk';
 
+// The revision on screen, per wallet. Revisions start again with each manager: clear it then.
+const shown = new Map<string, bigint>();
+
 function show(update: ShieldedBalanceUpdate) {
+  const revision = BigInt(update.revision);
+  if (revision <= (shown.get(update.walletId) ?? 0n)) {
+    return; // older than what is on screen, such as a read that settled after a newer event
+  }
+  shown.set(update.walletId, revision);
   const { state } = update;
   if (state.kind === 'ready' && state.ordinaryBalanceEstablished) {
     showBalance(update.walletId, state.ordinarySpendableCredits); // credits, a decimal string
@@ -308,8 +336,10 @@ if (latest !== null) {
 - `ordinarySpendableCredits` leaves out identity accounts. `accounts` lists every bound
   account, identity accounts included, each with its own `spendableCredits` and
   `established`.
-- `revision` grows with each update of a wallet, and an update can be skipped. Keep the
-  highest revision seen, comparing as `BigInt`.
+- `revision` grows with each update of a wallet for the life of the native manager, and an
+  update can be skipped. `show` keeps the highest revision on screen for each wallet,
+  comparing as `BigInt`, so a `shieldedBalance` read that settles after a newer event does
+  not replace it. A new manager starts again at 1.
 
 ### Paying a name
 
@@ -363,8 +393,8 @@ How to treat a rejection is under [Errors](#errors): read it before shipping a s
 particular order, from the SDK's own store and with no network request. A payment is stored
 as pending before it is broadcast, and the same entry (the same `account` and `entryId`)
 later becomes confirmed, failed or unknown: `status` is 0 pending, 1 confirmed, 2 failed and
-3 unknown. That is where the outcome of a payment that rejected with `maybeSent` is read,
-after a sync.
+3 unknown. That is where the outcome of a shielded payment that rejected with `maybeSent` is
+read, after a sync.
 
 ### Receiving
 
@@ -386,7 +416,7 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
 
 | Step | Call |
 |---|---|
-| Fetch incoming requests | `syncContactRequests(manager, walletId)` for public ones, `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, or the [DashPay sync](#dashpay-sync) |
+| Fetch incoming requests | `syncContactRequests(manager, walletId)` or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read |
 | Read the lists | `contactLists(manager, walletId, identityId)`: the identity ids of `incoming`, `outgoing` and `established` contacts |
 | Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, accountLabel, autoAcceptProof })` |
 | Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, account, accountLabel, autoAcceptProof })` |
@@ -413,9 +443,12 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
 ```typescript
 import {
   acceptContactRequest, contactLists, privateContact, shieldedTransfer, syncContactRequests,
+  syncPrivateContactRequests,
 } from '@dashevo/react-native-sdk';
 
-await syncContactRequests(manager, walletId);
+await syncContactRequests(manager, walletId); // public requests
+const report = await syncPrivateContactRequests(manager, walletId); // private ones
+// report.complete false: the pass stopped before the end; sync again later.
 const { incoming } = await contactLists(manager, walletId, identityId);
 // Show each sender (fetchProfile(manager, senderId)); on the user's accept:
 await acceptContactRequest(manager, walletId, identityId, incoming[0], 0);
@@ -489,8 +522,16 @@ on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformA
 `acceptContactRequest`. On those calls:
 
 - **`maybeSent`**: the payment may have left and may still execute. Show it as pending and
-  never send it again. After a sync, its `shieldedActivity` entry moves from pending (0) to
-  confirmed (1), failed (2) or unknown (3).
+  never send it again. How it settles depends on what was sent:
+  - A shielded operation (a tip, a shielded transfer, a shielding, or a private contact
+    request or private reply) has an entry in `shieldedActivity`. A later sync moves it from
+    pending (0) to confirmed (1), failed (2) or unknown (3), and that can take more than one
+    sync.
+  - A public `contactRequest` (from `sendContactRequest`, or from `acceptContactRequest`
+    replying publicly) has no shielded entry. The wallet holds it until a public contact
+    request sync (`syncContactRequests` or the DashPay sync) settles it with a proved read,
+    and until then refuses any other request to the same recipient, public or private, with
+    wallet code 76 (`PublicContactRequestUnconfirmed`).
 - **`notSent`**: this call sent nothing.
 
 **Wallet code 85 (`shieldedTipPending`)** is a refusal with `notSent`: this call sent
@@ -534,8 +575,8 @@ try {
 
 ### A locked device
 
-Calls that store or read the mnemonic fail while the device is locked, and they report it in
-two ways:
+On iOS, and on Android with the exception below, calls that store or read the mnemonic fail
+while the device is locked, and they report it in two ways:
 
 - `createWallet` rejects with a `keystore` error.
 - A call that reads the mnemonic through Rust's resolver (`bindShielded`,
@@ -544,6 +585,11 @@ two ways:
   same error as a mnemonic that cannot be read for any other reason. Until a code of its own
   is added ([#7198](https://github.com/dashpay/platform/issues/7198)), the error does not
   tell the two apart.
+
+The Android exception is a device whose Keystore keeps refusing lock-bound keys after the user
+has unlocked it, a defect of some vendors' builds. Once the Kotlin SDK has seen the defect on
+a device, it moves that device's mnemonics to a key with no lock requirement, so there
+`createWallet` and reads of the mnemonic succeed while the device is locked.
 
 So avoid these calls while the device may be locked, from a background task for example.
 On Android under `authGated`, signing also needs the user to have authenticated within the
