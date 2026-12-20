@@ -178,6 +178,9 @@ impl PlatformWallet {
             .shielded_shield_plan_for_account(payment_account)
             .await?
             .select_inputs(amount)?;
+        // Before the proof is paid for: an operation sent with an unknown outcome may still spend
+        // from these addresses, with the nonce the shield would sign.
+        self.platform().ensure_no_pending_spend(inputs.keys())?;
 
         let keyset = {
             let guard = self.shielded().keys.read().await;
