@@ -5,11 +5,15 @@
  *
  * The status card is fed by the `platformAddressSyncWalletResult` and
  * `platformAddressSyncCompleted` events and by the results of the reads
- * below. The Platform balance and active address count the reference apps
- * show here come from the Platform address calls, which are not part of the
- * sync area.
+ * below, for the session's manager only (it starts over when that manager
+ * changes or is closed here). It lists the wallets of the last pass that
+ * ended: a pass's wallet results are collected while it runs and replace the
+ * list when it completes, so a wallet missing from a later pass (removed
+ * meanwhile) and its error are no longer shown. The Platform balance and
+ * active address count the reference apps show here come from the Platform
+ * address calls, which are not part of the sync area.
  */
-import React, { useState } from 'react';
+import React from 'react';
 import {
   isPlatformAddressSyncing,
   isPlatformAddressSyncRunning,
@@ -27,7 +31,17 @@ import type {
 import { Action } from '../../components/Action';
 import { Section } from '../../components/fields';
 import { useSession } from '../../session';
-import { ago, shortId, StatusRow, useManagerEvents } from './syncShared';
+import { ago, shortId, StatusRow, useManagerEvents, useManagerState } from './syncShared';
+
+type WalletResults = Readonly<Record<string, PlatformAddressWalletSyncResult>>;
+
+/** The wallets of the last pass that ended (`shown`) and of the one running (`pending`). */
+interface Passes {
+  shown: WalletResults;
+  pending: WalletResults;
+}
+
+const NO_PASSES: Passes = { shown: {}, pending: {} };
 
 /**
  * The state the reference apps show: syncing while a pass runs, an error
@@ -54,40 +68,47 @@ export function platformSyncState(
 
 export function PlatformSyncScreen() {
   const { managerId } = useSession();
-  const [syncing, setSyncing] = useState<boolean | undefined>(undefined);
-  const [running, setRunning] = useState<boolean | undefined>(undefined);
-  const [lastSeconds, setLastSeconds] = useState<string | undefined>(undefined);
-  const [results, setResults] = useState<Record<string, PlatformAddressWalletSyncResult>>({});
+  const [syncing, setSyncing] = useManagerState<boolean | undefined>(undefined);
+  const [running, setRunning] = useManagerState<boolean | undefined>(undefined);
+  const [lastSeconds, setLastSeconds] = useManagerState<string | undefined>(undefined);
+  const [passes, setPasses] = useManagerState<Passes>(NO_PASSES);
 
   useManagerEvents(managerId, event => {
     if (event.type === 'platformAddressSyncWalletResult') {
       const { walletId } = event;
-      setResults(current => ({
-        ...current,
-        [walletId]: {
-          walletId,
-          success: event.success,
-          foundCount: event.foundCount,
-          absentCount: event.absentCount,
-          checkpointHeight: event.checkpointHeight,
-          newSyncHeight: event.newSyncHeight,
-          newSyncTimestamp: event.newSyncTimestamp,
-          lastKnownRecentBlock: event.lastKnownRecentBlock,
-          errorMessage: event.errorMessage,
+      setPasses(current => ({
+        shown: current.shown,
+        pending: {
+          ...current.pending,
+          [walletId]: {
+            walletId,
+            success: event.success,
+            foundCount: event.foundCount,
+            absentCount: event.absentCount,
+            checkpointHeight: event.checkpointHeight,
+            newSyncHeight: event.newSyncHeight,
+            newSyncTimestamp: event.newSyncTimestamp,
+            lastKnownRecentBlock: event.lastKnownRecentBlock,
+            errorMessage: event.errorMessage,
+          },
         },
       }));
     } else if (event.type === 'platformAddressSyncCompleted') {
+      setPasses(current => ({ shown: current.pending, pending: {} }));
       setLastSeconds(event.syncUnixSeconds);
       setSyncing(false);
     }
   });
 
   const showPass = (pass: PlatformAddressSyncEvent | null) => {
-    setResults(Object.fromEntries((pass?.walletResults ?? []).map(result => [result.walletId, result])));
+    setPasses(current => ({
+      shown: Object.fromEntries((pass?.walletResults ?? []).map(result => [result.walletId, result])),
+      pending: current.pending,
+    }));
     setLastSeconds(pass?.syncUnixSeconds ?? '0');
   };
 
-  const walletResults = Object.values(results);
+  const walletResults = Object.values(passes.shown);
 
   return (
     <>
@@ -136,7 +157,7 @@ export function PlatformSyncScreen() {
         note="Uses managerId. The reference apps' Clear: stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
         run={() => resetPlatformAddressSyncState(managerId)}
         onSuccess={() => {
-          setResults({});
+          setPasses(NO_PASSES);
           setLastSeconds('0');
           setRunning(false);
         }}

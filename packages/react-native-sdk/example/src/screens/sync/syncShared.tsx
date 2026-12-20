@@ -1,15 +1,17 @@
 /**
  * What the sync screens share: the event subscription each status card is
- * fed from, the formatting of heights, fractions and times, and a labelled
- * status row. Display only: nothing here calls the SDK.
+ * fed from, the state that belongs to the session's manager, the formatting
+ * of heights, fractions and times, and a labelled status row. Display only:
+ * nothing here calls the SDK.
  */
-import React, { useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { addListener } from '@dashevo/react-native-sdk';
 import type {
   DashSdkEvent,
   SpvSubProgress,
 } from '@dashevo/react-native-sdk';
+import { useSession } from '../../session';
 import { monospace, usePalette } from '../../theme';
 
 /**
@@ -33,6 +35,46 @@ export function useManagerEvents(
     });
     return () => subscription.remove();
   }, [managerId]);
+}
+
+/** A new value, or a function of the current one. `T` itself is never a function here. */
+export type ManagerStateUpdate<T> = T | ((current: T) => T);
+
+/**
+ * State that describes the session's manager, as a status card shows it. It
+ * starts over at `initial` when the session's `managerId` changes, and when
+ * that manager is opened or closed here (`session.tsx` records or forgets
+ * its network), so a card never shows another manager's sync or one that
+ * was closed. A value set for an earlier manager, by a read or an event that
+ * ends after the change, is dropped.
+ */
+export function useManagerState<T>(
+  initial: T,
+): [T, (next: ManagerStateUpdate<T>) => void] {
+  const { managerId, managerNetworks } = useSession();
+  const scope = `${managerId}\n${managerNetworks[managerId] ?? ''}`;
+  const [start] = useState(initial);
+  const [state, setState] = useState({ scope, value: start });
+  if (state.scope !== scope) {
+    // Adjusted while rendering, so no frame shows the earlier manager's value.
+    setState({ scope, value: start });
+  }
+  const set = useCallback(
+    (next: ManagerStateUpdate<T>) =>
+      setState(current =>
+        current.scope !== scope
+          ? current
+          : {
+              scope,
+              value:
+                typeof next === 'function'
+                  ? (next as (value: T) => T)(current.value)
+                  : next,
+            },
+      ),
+    [scope],
+  );
+  return [state.scope === scope ? state.value : start, set];
 }
 
 /** A fraction from 0 to 1 as a percentage with one decimal. */

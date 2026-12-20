@@ -100,7 +100,7 @@ fill in a handle or a field, which stays editable:
 | `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
 | `parseShieldedTipAmount` | `sendShieldedTip`'s `amount`, with the credits returned |
 | `reviewShieldedTip` | `sendShieldedTip`'s `expectedRecipient`, with the JSON of the `recipient` returned |
-| `masternodeWithdrawalKeys` | `masternodeWithdraw`'s `destinationAddress` with the payout address, and its `signingKey` with the key the Swift SDK prefers |
+| `masternodeWithdrawalKeys` | `masternodeWithdraw`'s `signingKey`, with the result's `preferredSigningKey` (the Swift SDK's choice; `omitted` when it names none). Its `destinationAddress` stays empty, so the SDK pays the registered payout address unless one is typed. Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint` clears the keys, the key and the destination |
 
 **Fields.** Text is passed exactly as typed, the empty string included. An
 optional field left empty is left out of the call, so the SDK applies its own

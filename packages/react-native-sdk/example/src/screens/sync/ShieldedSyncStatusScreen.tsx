@@ -7,9 +7,10 @@
  *
  * The status card is fed by the shielded sync events (`shieldedSyncProgress`,
  * `shieldedTreeProgress`, `shieldedSyncCompleted`) and by the results of the
- * reads below.
+ * reads below, for the session's manager only (it starts over when that
+ * manager changes or is closed here).
  */
-import React, { useState } from 'react';
+import React from 'react';
 import {
   clearShielded,
   isShieldedSyncing,
@@ -20,7 +21,7 @@ import { Action } from '../../components/Action';
 import { Button, Section } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
 import { useSession } from '../../session';
-import { ago, StatusRow, useManagerEvents } from './syncShared';
+import { ago, StatusRow, useManagerEvents, useManagerState } from './syncShared';
 
 interface PassProgress {
   scanned?: string;
@@ -42,10 +43,10 @@ export function treeProgress({ committed, total }: PassProgress): string {
 export function ShieldedSyncStatusScreen() {
   const { managerId } = useSession();
   const { push } = useNavigation();
-  const [syncing, setSyncing] = useState<boolean | undefined>(undefined);
-  const [running, setRunning] = useState<boolean | undefined>(undefined);
-  const [lastSeconds, setLastSeconds] = useState<string | undefined>(undefined);
-  const [pass, setPass] = useState<PassProgress>({});
+  const [syncing, setSyncing] = useManagerState<boolean | undefined>(undefined);
+  const [running, setRunning] = useManagerState<boolean | undefined>(undefined);
+  const [lastSeconds, setLastSeconds] = useManagerState<string | undefined>(undefined);
+  const [pass, setPass] = useManagerState<PassProgress>({});
 
   useManagerEvents(managerId, event => {
     if (event.type === 'shieldedSyncProgress') {

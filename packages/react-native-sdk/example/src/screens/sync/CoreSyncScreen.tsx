@@ -7,7 +7,8 @@
  * The status card is fed by the `spvProgress` and `spvTip` events and by the
  * results of the reads below; nothing is read by itself on opening. "Poll
  * running" reads `isSpvRunning` once a second, as KotlinExampleApp does,
- * until it is switched off.
+ * until it is switched off. The card shows the session's manager only: it
+ * starts over when that manager changes or is closed here.
  */
 import React, { useEffect, useState } from 'react';
 import {
@@ -24,7 +25,7 @@ import { Action } from '../../components/Action';
 import { Button, ChoiceField, Section, TextField } from '../../components/fields';
 import { numberArg, optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import { useSession } from '../../session';
-import { ago, heights, percent, StatusRow, useManagerEvents } from './syncShared';
+import { ago, heights, percent, StatusRow, useManagerEvents, useManagerState } from './syncShared';
 
 const NETWORKS = ['testnet', 'mainnet'] as const;
 const RESTRICT = ['auto', 'true', 'false'] as const;
@@ -65,10 +66,10 @@ export function rescanReferenceTip(progress: SpvSyncProgress | null): number {
 }
 
 export function CoreSyncScreen() {
-  const { managerId, walletId, filesDirectory, managerNetwork } = useSession();
-  const [progress, setProgress] = useState<SpvSyncProgress | null>(null);
-  const [tip, setTip] = useState<string | null | undefined>(undefined);
-  const [running, setRunning] = useState<boolean | undefined>(undefined);
+  const { managerId, walletId, filesDirectory, managerNetworks } = useSession();
+  const [progress, setProgress] = useManagerState<SpvSyncProgress | null>(null);
+  const [tip, setTip] = useManagerState<string | null | undefined>(undefined);
+  const [running, setRunning] = useManagerState<boolean | undefined>(undefined);
   const [poll, setPoll] = useState<(typeof POLL)[number]>('off');
 
   const [network, setNetwork] = useState<Network>('testnet');
@@ -82,7 +83,7 @@ export function CoreSyncScreen() {
   // Follows the open manager's network, else the network chosen below,
   // until edited.
   const dataDir =
-    editedDataDir ?? suggestedSpvDataDir(filesDirectory, managerNetwork ?? network);
+    editedDataDir ?? suggestedSpvDataDir(filesDirectory, managerNetworks[managerId] ?? network);
 
   useManagerEvents(managerId, event => {
     if (event.type === 'spvProgress') {
@@ -107,7 +108,7 @@ export function CoreSyncScreen() {
       isSpvRunning(managerId).then(setRunning, () => setRunning(undefined));
     }, 1000);
     return () => clearInterval(timer);
-  }, [poll, managerId]);
+  }, [poll, managerId, setRunning]);
 
   const peerValues = peerList(peers);
   const restrictToConfiguredPeers =
@@ -206,7 +207,12 @@ export function CoreSyncScreen() {
         call="stopSpv"
         note="Uses managerId. Can take about half a minute."
         run={() => stopSpv(managerId)}
-        onSuccess={() => setRunning(false)}
+        onSuccess={() => {
+          setRunning(false);
+          // Android sends no spvTip event when SPV stops (the Kotlin SDK
+          // keeps its last tip), so the time shown is dropped until read.
+          setTip(undefined);
+        }}
       />
 
       <Action

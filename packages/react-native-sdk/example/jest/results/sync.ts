@@ -70,6 +70,13 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
       label: null,
     },
   ],
-  masternodeWithdrawalKeys: { ownerKeyIndex: 4, transferKeyInWallet: true, payoutAddress: 'yPayout' },
+  masternodeWithdrawalKeys: {
+    ownerKeyIndex: 4,
+    transferKeyInWallet: true,
+    payoutAddress: 'yPayout',
+    canWithdraw: true,
+    canChooseDestination: true,
+    preferredSigningKey: 'transfer',
+  },
   masternodeProTxHashes: [PRO_TX],
 };

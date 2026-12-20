@@ -6,6 +6,15 @@
  *
  * Opened from the masternode list with the masternode as JSON
  * (`params.masternode`); every field stays editable without it.
+ *
+ * The claim's signing key starts as the one the SDK prefers in the last
+ * `masternodeWithdrawalKeys` result, and its destination starts empty (the
+ * SDK then pays the registered payout address, which the keys only show).
+ * Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint`
+ * drops the loaded keys, the chosen key and the typed destination, and a
+ * keys lookup still in flight for the earlier values is dropped when it
+ * ends: a claim never carries what was loaded or typed for another
+ * masternode.
  */
 import React, { useState } from 'react';
 import {
@@ -16,8 +25,8 @@ import {
 } from '@dashevo/react-native-sdk';
 import type {
   Masternode,
+  MasternodeWithdrawArgs,
   MasternodeWithdrawalKeys,
-  MasternodeWithdrawalSigningKey,
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
@@ -27,7 +36,9 @@ import { useSession } from '../../session';
 import { masternodeStatus, masternodeTitle } from './MasternodesScreen';
 import { reversedHex, StatusRow } from './syncShared';
 
-const SIGNING_KEYS = ['transfer', 'owner'] as const;
+/** `omitted` sends no key, which the native module refuses: load the keys or pick one. */
+const SIGNING_KEYS = ['omitted', 'transfer', 'owner'] as const;
+type SigningKeyChoice = (typeof SIGNING_KEYS)[number];
 
 /** The masternode a row passed, or `null` when there is none or it does not parse. */
 export function masternodeOf(json: string | undefined): Masternode | null {
@@ -41,18 +52,6 @@ export function masternodeOf(json: string | undefined): Masternode | null {
   }
 }
 
-/**
- * The key a claim signs with, as the Swift SDK's `preferredSigningKey`
- * picks it: the payout address key when the wallet holds it (any
- * destination), else the owner key.
- */
-export function preferredSigningKey(keys: MasternodeWithdrawalKeys): MasternodeWithdrawalSigningKey | null {
-  if (keys.transferKeyInWallet) {
-    return 'transfer';
-  }
-  return keys.ownerKeyIndex === null ? null : 'owner';
-}
-
 export function MasternodeDetailScreen({ params }: ScreenProps) {
   const { managerId, walletId } = useSession();
   const node = masternodeOf(params.masternode);
@@ -62,17 +61,26 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
   const [keys, setKeys] = useState<MasternodeWithdrawalKeys | null>(null);
   const [voters, setVoters] = useState<string[] | null>(null);
   const [amount, setAmount] = useState('');
-  const [signingKey, setSigningKey] = useState<MasternodeWithdrawalSigningKey>('transfer');
+  const [signingKey, setSigningKey] = useState<SigningKeyChoice>('omitted');
   const [destination, setDestination] = useState('');
   const [unconfirmed, setUnconfirmed] = useState(false);
 
+  // What the keys, the key choice and the destination were loaded or typed
+  // for; `generation` counts the changes and clears the keys lookup.
+  const selection = [managerId, walletId, proTxHash, hint].join('\n');
+  const [selectedFor, setSelectedFor] = useState(selection);
+  const [generation, setGeneration] = useState(0);
+  if (selectedFor !== selection) {
+    setSelectedFor(selection);
+    setGeneration(count => count + 1);
+    setKeys(null);
+    setSigningKey('omitted');
+    setDestination('');
+  }
+
   const showKeys = (found: MasternodeWithdrawalKeys) => {
     setKeys(found);
-    setDestination(found.payoutAddress ?? '');
-    const preferred = preferredSigningKey(found);
-    if (preferred !== null) {
-      setSigningKey(preferred);
-    }
+    setSigningKey(found.preferredSigningKey ?? 'omitted');
   };
 
   return (
@@ -133,15 +141,23 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="masternodeWithdrawalKeys"
-        note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Local: no network, no seed."
+        note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Local: no network, no seed. Sets the claim's signingKey to the one the SDK prefers."
         run={() => masternodeWithdrawalKeys(managerId, walletId, proTxHash, numberArg(hint))}
         onSuccess={showKeys}
+        clearKey={generation}
       />
       {keys === null ? null : (
         <Section title="Withdrawal keys" testID="masternodeDetail-keys">
           <StatusRow testID="masternodeDetail-keys-owner" label="Owner key" value={keys.ownerKeyIndex === null ? 'not in wallet' : `index ${keys.ownerKeyIndex}`} />
           <StatusRow testID="masternodeDetail-keys-transfer" label="Payout key" value={keys.transferKeyInWallet ? 'in wallet' : 'not in wallet'} />
           <StatusRow testID="masternodeDetail-keys-payout" label="Payout address" value={keys.payoutAddress ?? '-'} />
+          <StatusRow testID="masternodeDetail-keys-canWithdraw" label="Can claim" value={keys.canWithdraw ? 'yes' : 'no'} />
+          <StatusRow
+            testID="masternodeDetail-keys-destination"
+            label="Destination"
+            value={keys.canChooseDestination ? 'any address' : 'payout address only'}
+          />
+          <StatusRow testID="masternodeDetail-keys-preferred" label="Signs with" value={keys.preferredSigningKey ?? '-'} />
         </Section>
       )}
 
@@ -168,16 +184,18 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="masternodeWithdraw"
-        note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Pays: the destination is sent only with the transfer key, as SwiftExampleApp does."
+        note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Pays: the destination is sent only with the transfer key, as SwiftExampleApp does; left empty, the SDK pays the registered payout address."
         run={() =>
           masternodeWithdraw(managerId, walletId, proTxHash, {
             amount,
-            signingKey,
+            ...(signingKey === 'omitted' ? {} : { signingKey }),
             ...(signingKey === 'transfer' && destination !== ''
               ? { destinationAddress: destination }
               : {}),
             ...(hint === '' ? {} : { ownerKeyIndexHint: numberArg(hint) }),
-          }).catch((error: unknown) => {
+            // Without a key the native module refuses the call (`bridge`),
+            // which is what this app is meant to show.
+          } as MasternodeWithdrawArgs).catch((error: unknown) => {
             if (isDashSdkError(error) && error.delivery === 'maybeSent') {
               setUnconfirmed(true);
             }

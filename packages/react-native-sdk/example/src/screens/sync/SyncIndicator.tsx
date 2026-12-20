@@ -3,17 +3,18 @@
  * while the session manager's SPV sync is connecting or syncing, the phase
  * and a thin bar of its overall progress. Fed by the `spvProgress` events
  * alone; it calls nothing, and shows nothing until SPV sends progress (see
- * `sync.ts` for when a manager's events start).
+ * `sync.ts` for when a manager's events start). What it shows belongs to the
+ * session's manager: it goes when that manager changes or is closed here.
  *
  * testIDs: `sync-indicator` (shown only while syncing), `sync-indicator-title`
  * and `sync-indicator-percent`.
  */
-import React, { useState } from 'react';
+import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { SpvSyncState } from '@dashevo/react-native-sdk';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
-import { percent, useManagerEvents } from './syncShared';
+import { percent, useManagerEvents, useManagerState } from './syncShared';
 
 /** The phase title SwiftExampleApp shows. */
 export function phaseTitle(state: SpvSyncState): string {
@@ -39,19 +40,18 @@ export function indicatorShown(state: SpvSyncState | null): boolean {
 export function SyncIndicator() {
   const { managerId } = useSession();
   const palette = usePalette();
-  const [state, setState] = useState<SpvSyncState | null>(null);
-  const [fraction, setFraction] = useState(0);
+  const [progress, setProgress] = useManagerState<{ state: SpvSyncState; fraction: number } | null>(null);
 
   useManagerEvents(managerId, event => {
     if (event.type === 'spvProgress') {
-      setState(event.overallState);
-      setFraction(event.overallPercentage);
+      setProgress({ state: event.overallState, fraction: event.overallPercentage });
     }
   });
 
-  if (state === null || !indicatorShown(state)) {
+  if (progress === null || !indicatorShown(progress.state)) {
     return null;
   }
+  const { state, fraction } = progress;
   const width = `${Math.min(Math.max(fraction, 0), 1) * 100}%` as const;
   return (
     <View testID="sync-indicator" style={[styles.bar, { backgroundColor: palette.surface, borderColor: palette.border }]}>

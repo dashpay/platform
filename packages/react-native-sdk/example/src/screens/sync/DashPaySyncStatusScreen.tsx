@@ -5,9 +5,10 @@
  * DashPay tab's Profiles screen, which the link below opens here.
  *
  * The status card is fed by the `dashPaySyncing` events and by the results of
- * the reads below.
+ * the reads below, for the session's manager only (it starts over when that
+ * manager changes or is closed here).
  */
-import React, { useState } from 'react';
+import React from 'react';
 import {
   dashPayLastSyncUnixSeconds,
   isDashPaySyncing,
@@ -17,14 +18,14 @@ import { Action } from '../../components/Action';
 import { Button, Section } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
 import { useSession } from '../../session';
-import { ago, StatusRow, useManagerEvents } from './syncShared';
+import { ago, StatusRow, useManagerEvents, useManagerState } from './syncShared';
 
 export function DashPaySyncStatusScreen() {
   const { managerId } = useSession();
   const { push } = useNavigation();
-  const [syncing, setSyncing] = useState<boolean | undefined>(undefined);
-  const [running, setRunning] = useState<boolean | undefined>(undefined);
-  const [lastSeconds, setLastSeconds] = useState<string | undefined>(undefined);
+  const [syncing, setSyncing] = useManagerState<boolean | undefined>(undefined);
+  const [running, setRunning] = useManagerState<boolean | undefined>(undefined);
+  const [lastSeconds, setLastSeconds] = useManagerState<string | undefined>(undefined);
 
   useManagerEvents(managerId, event => {
     if (event.type === 'dashPaySyncing') {
