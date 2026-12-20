@@ -24,7 +24,7 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// earlier table has `None`: it reads the state before every kind whose proof names keys that
 /// can be listed. A credit transfer, a top-up and a credit withdrawal are read as their
 /// balances, a batch of one document or token item as each key of the item, and the other
-/// kinds as cells, each key a value or absent, with the credit balance of the transition's
+/// kinds as entries, each key a value or absent, with the credit balance of the transition's
 /// owner when the proof carries it. A node proves the state before its block for the kinds
 /// its own generation reads, so only from this table on.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.

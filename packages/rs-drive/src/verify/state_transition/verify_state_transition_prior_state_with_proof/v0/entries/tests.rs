@@ -1,4 +1,4 @@
-//! The state before a state transition read as cells, for each kind the reader covers.
+//! The state before a state transition read as entries, for each kind the reader covers.
 
 use crate::drive::balances::balance_path_vec;
 use crate::drive::Drive;
@@ -52,7 +52,7 @@ use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::proof_result::{
-    CellState, StateCell, StateKey, StateTransitionProofGuarantee, StateTransitionProofOutcome,
+    EntryState, StateEntry, StateKey, StateTransitionProofGuarantee, StateTransitionProofOutcome,
     StateTransitionProofResult, StateValue,
 };
 use dpp::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
@@ -145,9 +145,9 @@ impl Fixture {
         )
     }
 
-    /// The cells the reader finds in the proof a node makes of `state_transition`, with the
+    /// The entries the reader finds in the proof a node makes of `state_transition`, with the
     /// owner's balance reported beside them.
-    fn cells(&self, state_transition: &StateTransition) -> (Vec<StateCell>, Option<u64>) {
+    fn entries(&self, state_transition: &StateTransition) -> (Vec<StateEntry>, Option<u64>) {
         let proof = self.proof(state_transition);
         let (root_hash, outcome) = self
             .read(state_transition, &proof)
@@ -167,10 +167,11 @@ impl Fixture {
             StateTransitionProofGuarantee::AffectedState
         );
         let owner_balance = outcome.owner_balance();
-        let StateTransitionProofResult::VerifiedStateCells(cells) = outcome.into_result() else {
-            panic!("expected cells");
+        let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
+        else {
+            panic!("expected entries");
         };
-        (cells, owner_balance)
+        (entries, owner_balance)
     }
 
     /// Stores what an address holds.
@@ -261,7 +262,7 @@ fn moderation_of(
     )
 }
 
-/// One state transition of each kind read as cells, with a name for failures.
+/// One state transition of each kind read as entries, with a name for failures.
 fn every_kind(fixture: &Fixture) -> Vec<(&'static str, StateTransition)> {
     let contract_id = fixture.contract.id();
     let inputs = BTreeMap::from([(ADDRESS_A, (1, 1000))]);
@@ -645,7 +646,7 @@ fn every_kind(fixture: &Fixture) -> Vec<(&'static str, StateTransition)> {
 }
 
 #[test]
-fn should_read_every_kind_as_cells_from_the_proof_a_node_makes() {
+fn should_read_every_kind_as_entries_from_the_proof_a_node_makes() {
     let fixture = Fixture::new();
     for (name, state_transition) in every_kind(&fixture) {
         assert!(
@@ -660,14 +661,14 @@ fn should_read_every_kind_as_cells_from_the_proof_a_node_makes() {
             "{name}"
         );
 
-        let (cells, _) = fixture.cells(&state_transition);
+        let (entries, _) = fixture.entries(&state_transition);
 
-        assert!(!cells.is_empty(), "{name}");
+        assert!(!entries.is_empty(), "{name}");
         // The fixture holds the contract and nothing else the transitions name
-        for cell in &cells {
+        for entry in &entries {
             assert!(
-                matches!(cell.state, CellState::Absent | CellState::Value(_)),
-                "{name}: {cell:?}"
+                matches!(entry.state, EntryState::Absent | EntryState::Value(_)),
+                "{name}: {entry:?}"
             );
         }
     }
@@ -685,21 +686,21 @@ fn should_read_the_funds_of_an_address_and_the_absence_of_another() {
         })
         .into();
 
-    let (cells, owner_balance) = fixture.cells(&transfer);
+    let (entries, owner_balance) = fixture.entries(&transfer);
 
     assert_eq!(
-        cells,
+        entries,
         vec![
-            StateCell {
+            StateEntry {
                 key: StateKey::AddressBalance { address: ADDRESS_A },
-                state: CellState::Value(StateValue::AddressFunds {
+                state: EntryState::Value(StateValue::AddressFunds {
                     nonce: 3,
                     balance: 1000,
                 }),
             },
-            StateCell {
+            StateEntry {
                 key: StateKey::AddressBalance { address: ADDRESS_B },
-                state: CellState::Absent,
+                state: EntryState::Absent,
             },
         ]
     );
@@ -731,27 +732,27 @@ fn should_read_the_balance_and_the_revision_of_an_identity() {
     )
     .into();
 
-    let (cells, _) = fixture.cells(&transfer);
+    let (entries, _) = fixture.entries(&transfer);
 
     // In the order the proof's query lists its keys
     assert_eq!(
-        cells,
+        entries,
         vec![
-            StateCell {
+            StateEntry {
                 key: StateKey::IdentityRevision {
                     identity_id: identity.id(),
                 },
-                state: CellState::Value(StateValue::Revision(identity.revision())),
+                state: EntryState::Value(StateValue::Revision(identity.revision())),
             },
-            StateCell {
+            StateEntry {
                 key: StateKey::AddressBalance { address: ADDRESS_B },
-                state: CellState::Absent,
+                state: EntryState::Absent,
             },
-            StateCell {
+            StateEntry {
                 key: StateKey::IdentityCreditBalance {
                     identity_id: identity.id(),
                 },
-                state: CellState::Value(StateValue::Credits(identity.balance())),
+                state: EntryState::Value(StateValue::Credits(identity.balance())),
             },
         ]
     );
@@ -784,16 +785,16 @@ fn should_read_a_contract_as_its_stored_bytes_with_its_owners_balance_beside_it(
         })
         .into();
 
-    let (cells, owner_balance) = fixture.cells(&update);
+    let (entries, owner_balance) = fixture.entries(&update);
 
-    // The owner's balance is reported as such, and is not among the cells
+    // The owner's balance is reported as such, and is not among the entries
     assert_eq!(owner_balance, Some(4321));
-    let [StateCell {
+    let [StateEntry {
         key: StateKey::Other { .. },
-        state: CellState::Value(StateValue::RawBytes(bytes)),
-    }] = cells.as_slice()
+        state: EntryState::Value(StateValue::RawBytes(bytes)),
+    }] = entries.as_slice()
     else {
-        panic!("expected the stored contract, got {cells:?}");
+        panic!("expected the stored contract, got {entries:?}");
     };
     assert!(!bytes.is_empty());
 }
@@ -811,18 +812,18 @@ fn should_read_the_nullifiers_a_shielded_transfer_spends_as_absent_before_it() {
         },
     ));
 
-    let (cells, _) = fixture.cells(&transfer);
+    let (entries, _) = fixture.entries(&transfer);
 
     assert_eq!(
-        cells,
+        entries,
         vec![
-            StateCell {
+            StateEntry {
                 key: StateKey::CreditPoolNullifier { nullifier: [4; 32] },
-                state: CellState::Absent,
+                state: EntryState::Absent,
             },
-            StateCell {
+            StateEntry {
                 key: StateKey::CreditPoolNullifier { nullifier: [5; 32] },
-                state: CellState::Absent,
+                state: EntryState::Absent,
             },
         ]
     );
@@ -854,14 +855,14 @@ fn should_read_a_contract_that_keeps_history_as_its_latest_revision() {
         .into();
 
     // Its proof names one key, the pointer to the latest revision, not the revisions
-    let (cells, _) = fixture.cells(&update);
+    let (entries, _) = fixture.entries(&update);
 
-    let [StateCell {
+    let [StateEntry {
         key: StateKey::Other { key, .. },
-        state: CellState::Value(StateValue::RawBytes(bytes)),
-    }] = cells.as_slice()
+        state: EntryState::Value(StateValue::RawBytes(bytes)),
+    }] = entries.as_slice()
     else {
-        panic!("expected the latest revision of the contract, got {cells:?}");
+        panic!("expected the latest revision of the contract, got {entries:?}");
     };
     assert_eq!(key, &vec![0]);
     assert!(!bytes.is_empty());
@@ -889,7 +890,7 @@ fn should_refuse_a_proof_of_other_keys_than_the_state_transitions() {
 }
 
 #[test]
-fn should_not_read_cells_from_a_node_before_the_version_that_introduces_the_proof() {
+fn should_not_read_entries_from_a_node_before_the_version_that_introduces_the_proof() {
     let fixture = Fixture::new();
     let before = PlatformVersion::get(15).expect("expected protocol version 15");
     let transfer: StateTransition =
@@ -939,12 +940,12 @@ fn should_read_the_state_before_a_restore_without_knowing_its_contract() {
     .expect("expected the proof to verify without a contract")
     .expect("expected the restore to be read");
 
-    let StateTransitionProofResult::VerifiedStateCells(cells) = outcome.into_result() else {
-        panic!("expected cells");
+    let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result() else {
+        panic!("expected entries");
     };
     // No record of the document's removal before it was removed
-    assert_eq!(cells.len(), 1);
-    assert_eq!(cells[0].state, CellState::Absent);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].state, EntryState::Absent);
 }
 
 #[test]
@@ -973,11 +974,11 @@ fn should_read_the_state_before_a_moderation_of_a_document_whose_type_keeps_hist
     .expect("expected the proof to verify")
     .expect("expected the moderation to be read");
 
-    let StateTransitionProofResult::VerifiedStateCells(cells) = outcome.into_result() else {
-        panic!("expected cells");
+    let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result() else {
+        panic!("expected entries");
     };
-    assert_eq!(cells.len(), 1);
-    assert_eq!(cells[0].state, CellState::Absent);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].state, EntryState::Absent);
 }
 
 #[test]
@@ -1010,7 +1011,7 @@ fn should_read_a_token_balance_a_pool_total_and_a_spent_nullifier() {
             )
             .expect("expected to store the pool");
     }
-    let cells_of = |state_transition: StateTransition| {
+    let entries_of = |state_transition: StateTransition| {
         let proof = fixture.proof(&state_transition);
         let (_, outcome) = Drive::verify_state_transition_prior_state_with_proof(
             &state_transition,
@@ -1022,10 +1023,11 @@ fn should_read_a_token_balance_a_pool_total_and_a_spent_nullifier() {
         )
         .expect("expected the proof to verify")
         .expect("expected the state transition to be read");
-        let StateTransitionProofResult::VerifiedStateCells(cells) = outcome.into_result() else {
-            panic!("expected cells");
+        let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
+        else {
+            panic!("expected entries");
         };
-        cells
+        entries
     };
 
     let unshield = StateTransition::TokenUnshieldWithShieldedFee(
@@ -1047,13 +1049,13 @@ fn should_read_a_token_balance_a_pool_total_and_a_spent_nullifier() {
         }),
     );
     assert_eq!(
-        cells_of(unshield),
-        vec![StateCell {
+        entries_of(unshield),
+        vec![StateEntry {
             key: StateKey::TokenBalance {
                 token_id,
                 identity_id: OTHER,
             },
-            state: CellState::Value(StateValue::TokenAmount(17)),
+            state: EntryState::Value(StateValue::TokenAmount(17)),
         }]
     );
 
@@ -1076,10 +1078,10 @@ fn should_read_a_token_balance_a_pool_total_and_a_spent_nullifier() {
         }),
     );
     assert_eq!(
-        cells_of(purchase),
-        vec![StateCell {
+        entries_of(purchase),
+        vec![StateEntry {
             key: StateKey::TokenPoolState { token_id },
-            state: CellState::Value(StateValue::TokenAmount(27)),
+            state: EntryState::Value(StateValue::TokenAmount(27)),
         }]
     );
 
@@ -1103,13 +1105,13 @@ fn should_read_a_token_balance_a_pool_total_and_a_spent_nullifier() {
     );
     // A spent nullifier is present, with nothing stored under it
     assert_eq!(
-        cells_of(transfer),
-        vec![StateCell {
+        entries_of(transfer),
+        vec![StateEntry {
             key: StateKey::TokenPoolNullifier {
                 token_id,
                 nullifier: [9; 32],
             },
-            state: CellState::Value(StateValue::RawBytes(vec![])),
+            state: EntryState::Value(StateValue::RawBytes(vec![])),
         }]
     );
 }

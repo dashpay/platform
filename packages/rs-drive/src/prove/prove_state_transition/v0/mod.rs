@@ -29,7 +29,7 @@ impl Drive {
     /// reads the state before, since reading it means listing the keys of the very query this
     /// prover proves. A credit transfer's two balances, a top-up's balance and revision, a
     /// credit withdrawal's balance, the keys a batch of one item names with the balance of its
-    /// owner, and the keys of the kinds read as cells.
+    /// owner, and the keys of the kinds read as entries.
     ///
     /// The answer is the reader's own, so the two cannot drift apart. Its only caller asks
     /// this together with the reader of the state before a block, which reads no kind before

@@ -22,9 +22,9 @@ use platform_value::Identifier;
 )]
 pub struct VerifiedBatchFinalState {
     pub items: Vec<BatchItemResult>,
-    /// Reserved for batch-wide cells. The signer's credit balance belongs
+    /// Reserved for batch-wide entries. The signer's credit balance belongs
     /// exclusively to `StateTransitionProofOutcome::owner_balance`.
-    pub batch_cells: Vec<StateCell>,
+    pub batch_entries: Vec<StateEntry>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -35,7 +35,7 @@ pub struct VerifiedBatchFinalState {
 pub struct BatchItemResult {
     pub item_index: u16,
     pub kind: BatchItemKind,
-    pub cells: Vec<StateCell>,
+    pub entries: Vec<StateEntry>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -43,9 +43,9 @@ pub struct BatchItemResult {
     feature = "serde-conversion",
     derive(serde::Serialize, serde::Deserialize)
 )]
-pub struct StateCell {
+pub struct StateEntry {
     pub key: StateKey,
-    pub state: CellState,
+    pub state: EntryState,
 }
 
 #[derive(Debug, PartialEq)]
@@ -54,7 +54,7 @@ pub struct StateCell {
     derive(serde::Serialize, serde::Deserialize)
 )]
 #[non_exhaustive]
-pub enum CellState {
+pub enum EntryState {
     Value(StateValue),
     Absent,
     /// The proved row commitment and its comparison with this item's values.
@@ -283,7 +283,7 @@ mod tests {
     fn should_only_report_affected_state_for_a_batch_snapshot() {
         let result = StateTransitionProofResult::VerifiedBatchFinalState(VerifiedBatchFinalState {
             items: vec![],
-            batch_cells: Vec::new(),
+            batch_entries: Vec::new(),
         });
         let outcome = StateTransitionProofOutcome::execution_proved(result)
             .with_owner_balance(Some(u64::MAX));

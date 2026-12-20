@@ -37,7 +37,7 @@ use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use dpp::state_transition::proof_result::{CellState, StateCell, StateKey, StateValue};
+use dpp::state_transition::proof_result::{EntryState, StateEntry, StateKey, StateValue};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
@@ -776,15 +776,15 @@ fn should_verify_a_document_as_absent_before_the_block_that_creates_it() {
     };
     assert_eq!(state.items.len(), 1);
     assert_eq!(
-        state.items[0].cells,
-        vec![StateCell {
+        state.items[0].entries,
+        vec![StateEntry {
             key: StateKey::Document {
                 contract_id: fixture.provider.0.id(),
                 document_type: "note".to_string(),
                 document_id: fixture.document.id(),
                 contested: false,
             },
-            state: CellState::Absent,
+            state: EntryState::Absent,
         }]
     );
 }
@@ -959,7 +959,7 @@ fn should_verify_the_funds_of_two_addresses_before_and_after_the_block_of_a_tran
     assert_eq!(after.get(&SENDER), Some(&Some((4, 400))));
     assert_eq!(after.get(&RECIPIENT), Some(&Some((0, 600))));
 
-    // And the state before it, as cells
+    // And the state before it, as entries
     let StateBeforeBlockVerification::Verified(before) = &verified.state_before_block else {
         panic!(
             "expected the state before the block, got {:?}",
@@ -968,22 +968,22 @@ fn should_verify_the_funds_of_two_addresses_before_and_after_the_block_of_a_tran
     };
     assert_eq!(before.metadata.height, BLOCK_HEIGHT - 1);
     assert_eq!(before.owner_balance, None);
-    let StateTransitionProofResult::VerifiedStateCells(cells) = &before.state else {
-        panic!("expected cells, got {:?}", before.state);
+    let StateTransitionProofResult::VerifiedStateEntries(entries) = &before.state else {
+        panic!("expected entries, got {:?}", before.state);
     };
     assert_eq!(
-        cells,
+        entries,
         &vec![
-            StateCell {
+            StateEntry {
                 key: StateKey::AddressBalance { address: SENDER },
-                state: CellState::Value(StateValue::AddressFunds {
+                state: EntryState::Value(StateValue::AddressFunds {
                     nonce: 3,
                     balance: 1000,
                 }),
             },
-            StateCell {
+            StateEntry {
                 key: StateKey::AddressBalance { address: RECIPIENT },
-                state: CellState::Absent,
+                state: EntryState::Absent,
             },
         ]
     );

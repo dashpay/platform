@@ -20,12 +20,12 @@ use dpp::version::PlatformVersion;
 mod batch;
 #[cfg(all(test, feature = "full"))]
 mod batch_tests;
-mod cells;
+mod entries;
 
 impl Drive {
     /// Credit transfers, top-ups and credit withdrawals of an identity, a batch of one
-    /// document or token item, and the kinds read as cells
-    /// ([`Self::state_transition_prior_state_is_read_as_cells_v0`]).
+    /// document or token item, and the kinds read as entries
+    /// ([`Self::state_transition_prior_state_is_read_as_entries_v0`]).
     ///
     /// A batch of several items is not read yet: a wait answers one with no state before its
     /// block, so a node that proved it would prove for nobody.
@@ -41,7 +41,7 @@ impl Drive {
                 | StateTransition::IdentityTopUp(_)
                 | StateTransition::IdentityCreditWithdrawal(_)
         ) || matches!(state_transition, StateTransition::Batch(batch) if batch.transitions_len() == 1)
-            || Self::state_transition_prior_state_is_read_as_cells_v0(state_transition)
+            || Self::state_transition_prior_state_is_read_as_entries_v0(state_transition)
     }
 
     pub(super) fn verify_state_transition_prior_state_with_proof_v0(
@@ -60,8 +60,8 @@ impl Drive {
         if !Self::producer_proves_the_state_before_a_block(query_platform_version)? {
             return Ok(None);
         }
-        if Self::state_transition_prior_state_is_read_as_cells_v0(state_transition) {
-            return Self::verify_cells_prior_state_with_proof_v0(
+        if Self::state_transition_prior_state_is_read_as_entries_v0(state_transition) {
+            return Self::verify_entries_prior_state_with_proof_v0(
                 state_transition,
                 proof,
                 known_contracts_provider_fn,

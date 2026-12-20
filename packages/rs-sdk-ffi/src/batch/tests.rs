@@ -25,7 +25,7 @@ use dash_sdk::dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dash_sdk::platform::transition::batch::{
-    BatchError, BatchItemKind, BatchItemResult, BatchRefusal, CellState, StateCell, StateKey,
+    BatchError, BatchItemKind, BatchItemResult, BatchRefusal, EntryState, StateEntry, StateKey,
     StateValue, VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
@@ -410,13 +410,13 @@ fn should_carry_a_typed_refusal_across_the_boundary() {
     destroy_mock_sdk_handle(sdk);
 }
 
-fn token_cell(amount: u64) -> StateCell {
-    StateCell {
+fn token_entry(amount: u64) -> StateEntry {
+    StateEntry {
         key: StateKey::TokenBalance {
             token_id: Identifier::new([5; 32]),
             identity_id: Identifier::new(OWNER),
         },
-        state: CellState::Value(StateValue::TokenAmount(amount)),
+        state: EntryState::Value(StateValue::TokenAmount(amount)),
     }
 }
 
@@ -426,55 +426,55 @@ fn result(receipt: Option<VerifiedTransactionReceipt>) -> StateTransitionWaitRes
             BatchItemResult {
                 item_index: 0,
                 kind: BatchItemKind::TokenMint,
-                cells: vec![token_cell(100)],
+                entries: vec![token_entry(100)],
             },
             BatchItemResult {
                 item_index: 1,
                 kind: BatchItemKind::DocumentReplace,
-                cells: vec![
-                    StateCell {
+                entries: vec![
+                    StateEntry {
                         key: StateKey::IndexOnly {
                             contract_id: Identifier::new([3; 32]),
                             document_type: "note".into(),
                             path: vec![vec![1, 2]],
                             key: vec![3],
                         },
-                        state: CellState::Commitment {
+                        state: EntryState::Commitment {
                             stored: [6; 32],
                             matches_item: false,
                         },
                     },
-                    StateCell {
+                    StateEntry {
                         key: StateKey::Document {
                             contract_id: Identifier::new([3; 32]),
                             document_type: "note".into(),
                             document_id: Identifier::new([9; 32]),
                             contested: false,
                         },
-                        state: CellState::Absent,
+                        state: EntryState::Absent,
                     },
                 ],
             },
             BatchItemResult {
                 item_index: 2,
                 kind: BatchItemKind::Other(42),
-                cells: vec![StateCell {
+                entries: vec![StateEntry {
                     key: StateKey::Other {
                         path: vec![vec![0xaa]],
                         key: vec![0xbb],
                     },
-                    state: CellState::Value(StateValue::Other {
+                    state: EntryState::Value(StateValue::Other {
                         tag: 7,
                         bytes: vec![0xcc],
                     }),
                 }],
             },
         ],
-        batch_cells: vec![StateCell {
+        batch_entries: vec![StateEntry {
             key: StateKey::IdentityCreditBalance {
                 identity_id: Identifier::new(OWNER),
             },
-            state: CellState::Other(vec![0xdd]),
+            state: EntryState::Other(vec![0xdd]),
         }],
     };
     StateTransitionWaitResult {
@@ -521,7 +521,7 @@ fn should_write_the_whole_outcome_in_wire_order_with_tags() {
         json!({
             "item_index": 0,
             "kind": {"type": "token_mint", "tag": 9},
-            "cells": [{
+            "entries": [{
                 "key": {"type": "token_balance", "tag": 2,
                         "token_id": b58([5; 32]), "identity_id": b58(OWNER)},
                 "state": {"type": "value", "tag": 0,
@@ -530,13 +530,16 @@ fn should_write_the_whole_outcome_in_wire_order_with_tags() {
         })
     );
     assert_eq!(
-        json["items"][1]["cells"][0]["state"],
+        json["items"][1]["entries"][0]["state"],
         json!({"type": "commitment", "tag": 2, "stored": hex::encode([6u8; 32]),
                "matches_item": false})
     );
-    assert_eq!(json["items"][1]["cells"][0]["key"]["path"], json!(["0102"]));
     assert_eq!(
-        json["items"][1]["cells"][1]["state"],
+        json["items"][1]["entries"][0]["key"]["path"],
+        json!(["0102"])
+    );
+    assert_eq!(
+        json["items"][1]["entries"][1]["state"],
         json!({"type": "absent", "tag": 1})
     );
     assert_eq!(
@@ -551,10 +554,10 @@ fn should_write_the_whole_outcome_in_wire_order_with_tags() {
         json!({"block_height": 42, "code": 0, "gas_used": 123})
     );
     assert_eq!(
-        json["batch_cells"][0],
+        json["batch_entries"][0],
         json!({
             "key": {"type": "identity_credit_balance", "tag": 10, "identity_id": b58(OWNER)},
-            "state": {"type": "other", "tag": OTHER_CELL_STATE_TAG, "bytes": "dd"},
+            "state": {"type": "other", "tag": OTHER_ENTRY_STATE_TAG, "bytes": "dd"},
         })
     );
     // The execution part says so when the node sent no receipt.
@@ -573,11 +576,11 @@ fn should_deliver_a_kind_the_sdk_does_not_model_as_other() {
         json!({"type": "other", "tag": OTHER_ITEM_KIND_TAG, "wire_tag": 42})
     );
     assert_eq!(
-        item["cells"][0]["key"],
+        item["entries"][0]["key"],
         json!({"type": "other", "tag": OTHER_STATE_KEY_TAG, "path": ["aa"], "key": "bb"})
     );
     assert_eq!(
-        item["cells"][0]["state"]["value"],
+        item["entries"][0]["state"]["value"],
         json!({"type": "other", "tag": OTHER_STATE_VALUE_TAG, "wire_tag": 7, "bytes": "cc"})
     );
     // Every typed tag differs from the tag of `other`, and from each other.

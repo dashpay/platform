@@ -1157,18 +1157,18 @@ fn snapshot() -> VerifiedBatchFinalState {
         .map(|(index, identity_id)| BatchItemResult {
             item_index: index as u16,
             kind: BatchItemKind::TokenMint,
-            cells: vec![StateCell {
+            entries: vec![StateEntry {
                 key: StateKey::TokenBalance {
                     token_id,
                     identity_id,
                 },
-                state: CellState::Value(StateValue::TokenAmount(100)),
+                state: EntryState::Value(StateValue::TokenAmount(100)),
             }],
         })
         .collect();
     VerifiedBatchFinalState {
         items,
-        batch_cells: vec![],
+        batch_entries: vec![],
     }
 }
 

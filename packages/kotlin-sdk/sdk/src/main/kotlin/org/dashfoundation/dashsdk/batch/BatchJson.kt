@@ -40,10 +40,10 @@ internal object BatchJson {
                     BatchItemResult(
                         item.field("item_index"),
                         item.field<JsonObject>("kind").itemKind(),
-                        item.cells("cells"),
+                        item.stateEntries("entries"),
                     )
                 },
-                batchCells = cells("batch_cells"),
+                batchEntries = stateEntries("batch_entries"),
                 guarantee = field<JsonObject>("guarantee").guarantee(),
                 ownerBalance = field("owner_balance"),
                 metadata = field("metadata"),
@@ -139,9 +139,9 @@ internal object BatchJson {
         else -> BatchItemKind.Other(id.first, this)
     }
 
-    private fun JsonObject.cells(name: String) = getValue(name).jsonArray.map { element ->
-        val cell = element.jsonObject
-        StateCell(cell.field<JsonObject>("key").key(), cell.field<JsonObject>("state").state())
+    private fun JsonObject.stateEntries(name: String) = getValue(name).jsonArray.map { element ->
+        val entry = element.jsonObject
+        StateEntry(entry.field<JsonObject>("key").key(), entry.field<JsonObject>("state").state())
     }
 
     private fun JsonObject.groupStatus() = when (field<JsonObject>("status").kind) {
@@ -177,11 +177,11 @@ internal object BatchJson {
         else -> StateKey.Other(id.first, this)
     }
 
-    private fun JsonObject.state(): CellState = when (val id = kind) {
-        0 to "value" -> CellState.Value(field<JsonObject>("value").stateValue())
-        1 to "absent" -> CellState.Absent
-        2 to "commitment" -> CellState.Commitment(field("stored"), field("matches_item"))
-        else -> CellState.Other(id.first, this)
+    private fun JsonObject.state(): EntryState = when (val id = kind) {
+        0 to "value" -> EntryState.Value(field<JsonObject>("value").stateValue())
+        1 to "absent" -> EntryState.Absent
+        2 to "commitment" -> EntryState.Commitment(field("stored"), field("matches_item"))
+        else -> EntryState.Other(id.first, this)
     }
 
     private fun JsonObject.stateValue(): StateValue = when (val id = kind) {

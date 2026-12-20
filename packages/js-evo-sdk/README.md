@@ -172,8 +172,8 @@ const intent = await sdk.batch.builder({ ownerId, balance, identityKey, signer }
 await intent.submit();
 const wait = await intent.wait();
 if (wait.result instanceof VerifiedBatchFinalState) {
-  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.cells);
-  console.log(wait.result.batchCells);
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
 }
 console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
 console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
@@ -192,8 +192,8 @@ credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
 from the state proof or a verified success receipt.
 
 A merged `VerifiedBatchFinalState` gives the affected state at `metadata.height`. Each
-`BatchItemResult` has its wire index, kind and cells. Shared cells appear in
-`batchCells`. A value may reflect a later item. Unknown kinds use `type: 'other'`
+`BatchItemResult` has its wire index, kind and entries. Shared entries appear in
+`batchEntries`. A value may reflect a later item. Unknown kinds use `type: 'other'`
 with the original numeric tag where available. Unknown keys retain their raw path
 and key. A single item keeps its ordinary proof under `result`.
 

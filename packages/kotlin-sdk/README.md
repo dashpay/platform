@@ -49,7 +49,7 @@ An app can fund the reserve once at registration or by transferring credits.
 `BatchError.InsufficientBalance` reports the required and available amounts.
 The SDK never splits the batch.
 
-Read `outcome.items` in signing order and `outcome.batchCells` as the final
+Read `outcome.items` in signing order and `outcome.batchEntries` as the final
 snapshot at `outcome.metadata.height`. Only the separate receipt proves
 execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
 execution unproved. The refusal's index and explanation are unverified node hints.

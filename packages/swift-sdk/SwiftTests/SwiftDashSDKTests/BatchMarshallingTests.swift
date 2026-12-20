@@ -27,11 +27,11 @@ final class BatchMarshallingTests: XCTestCase {
         {
           "items": [
             {"item_index": 0, "kind": {"type": "token_mint", "tag": 9},
-             "cells": [{"key": {"type": "token_balance", "tag": 2, "token_id": "\(token)", "identity_id": "\(owner)"},
+             "entries": [{"key": {"type": "token_balance", "tag": 2, "token_id": "\(token)", "identity_id": "\(owner)"},
                         "state": {"type": "value", "tag": 0,
                                   "value": {"type": "token_amount", "tag": 2, "amount": 100}}}]},
             {"item_index": 1, "kind": {"type": "document_create", "tag": 0},
-             "cells": [
+             "entries": [
                {"key": {"type": "index_only", "tag": 1, "contract_id": "\(contract)", "document_type": "note",
                         "path": ["0102"], "key": "ff"},
                 "state": {"type": "commitment", "tag": 2, "stored": "\(hex(6))", "matches_item": false}},
@@ -39,13 +39,13 @@ final class BatchMarshallingTests: XCTestCase {
                         "document_id": "\(b58(9))", "contested": false},
                 "state": {"type": "absent", "tag": 1}}]},
             {"item_index": 2, "kind": {"type": "token_set_price_for_direct_purchase", "tag": 18},
-             "cells": [{"key": {"type": "token_direct_purchase_price", "tag": 5, "token_id": "\(token)"},
+             "entries": [{"key": {"type": "token_direct_purchase_price", "tag": 5, "token_id": "\(token)"},
                         "state": {"type": "value", "tag": 0,
                                   "value": {"type": "token_pricing_schedule", "tag": 4,
                                             "pricing": {"type": "set_prices", "tag": 1,
                                                         "prices": [{"amount": 10, "price": 1000}]}}}}]}
           ],
-          "batch_cells": [
+          "batch_entries": [
             {"key": {"type": "identity_credit_balance", "tag": 10, "identity_id": "\(owner)"},
              "state": {"type": "value", "tag": 0, "value": {"type": "credits", "tag": 1, "credits": 18446744073709551615}}}
           ],
@@ -88,21 +88,21 @@ final class BatchMarshallingTests: XCTestCase {
         {
           "items": [
             {"item_index": 0, "kind": {"type": "other", "tag": 255, "wire_tag": 42},
-             "cells": [{"key": {"type": "other", "tag": 255, "path": ["aa"], "key": "bb"},
+             "entries": [{"key": {"type": "other", "tag": 255, "path": ["aa"], "key": "bb"},
                         "state": {"type": "value", "tag": 0,
                                   "value": {"type": "other", "tag": 255, "wire_tag": 7, "bytes": "cc"}}}]},
             {"item_index": 1, "kind": {"type": "future_kind", "tag": 99, "detail": {"a": [1, 2]}},
-             "cells": [{"key": {"type": "future_key", "tag": 42, "blob": "01"},
+             "entries": [{"key": {"type": "future_key", "tag": 42, "blob": "01"},
                         "state": {"type": "future_state", "tag": 3}},
                        {"key": {"type": "token_info", "tag": 3, "token_id": "\(Self.token)", "identity_id": "\(Self.owner)"},
                         "state": {"type": "value", "tag": 0, "value": {"type": "future_value", "tag": 12, "n": 5}}}]},
             {"item_index": 2, "kind": {"type": "token_mint", "tag": 77},
-             "cells": [{"key": {"type": "group_action_signer", "tag": 8, "contract_id": "\(Self.contract)",
+             "entries": [{"key": {"type": "group_action_signer", "tag": 8, "contract_id": "\(Self.contract)",
                                 "group_position": 0, "action_id": "\(Self.b58(7))",
                                 "status": {"type": "paused", "tag": 9}, "signer_id": "\(Self.owner)"},
                         "state": {"type": "other", "tag": 255, "bytes": "dd"}}]}
           ],
-          "batch_cells": [],
+          "batch_entries": [],
           "guarantee": {"type": "future_guarantee", "tag": 5},
           "owner_balance": null,
           "metadata": \(Self.metadataJSON),
@@ -113,26 +113,26 @@ final class BatchMarshallingTests: XCTestCase {
 
         // Rust's own `other` (tag 255) keeps its tag and its fields.
         XCTAssertEqual(result.items[0].kind, .other(BatchOtherValue(type: "other", tag: 255, fields: ["wire_tag": 42])))
-        XCTAssertEqual(result.items[0].cells[0].key,
+        XCTAssertEqual(result.items[0].entries[0].key,
                        .other(BatchOtherValue(type: "other", tag: 255, fields: ["path": ["aa"], "key": "bb"])))
-        XCTAssertEqual(result.items[0].cells[0].state,
+        XCTAssertEqual(result.items[0].entries[0].state,
                        .value(.other(BatchOtherValue(type: "other", tag: 255, fields: ["wire_tag": 7, "bytes": "cc"]))))
-        XCTAssertEqual(result.items[2].cells[0].state, .other(BatchOtherValue(type: "other", tag: 255, fields: ["bytes": "dd"])))
+        XCTAssertEqual(result.items[2].entries[0].state, .other(BatchOtherValue(type: "other", tag: 255, fields: ["bytes": "dd"])))
 
         // A type a newer Rust side adds arrives as `other` too, with its name,
         // tag and data, and nothing fails to decode.
         XCTAssertEqual(result.items[1].kind,
                        .other(BatchOtherValue(type: "future_kind", tag: 99, fields: ["detail": ["a": [1, 2]]])))
-        XCTAssertEqual(result.items[1].cells[0].key, .other(BatchOtherValue(type: "future_key", tag: 42, fields: ["blob": "01"])))
-        XCTAssertEqual(result.items[1].cells[0].state, .other(BatchOtherValue(type: "future_state", tag: 3, fields: [:])))
-        XCTAssertEqual(result.items[1].cells[1].state,
+        XCTAssertEqual(result.items[1].entries[0].key, .other(BatchOtherValue(type: "future_key", tag: 42, fields: ["blob": "01"])))
+        XCTAssertEqual(result.items[1].entries[0].state, .other(BatchOtherValue(type: "future_state", tag: 3, fields: [:])))
+        XCTAssertEqual(result.items[1].entries[1].state,
                        .value(.other(BatchOtherValue(type: "future_value", tag: 12, fields: ["n": 5]))))
         XCTAssertEqual(result.guarantee, .other(BatchOtherValue(type: "future_guarantee", tag: 5, fields: [:])))
 
         // A known name under a tag it never had is not that kind.
         XCTAssertEqual(result.items[2].kind, .other(BatchOtherValue(type: "token_mint", tag: 77, fields: [:])))
-        guard case .groupActionSigner(_, _, _, let status, _) = result.items[2].cells[0].key else {
-            return XCTFail("expected a group action signer key, got \(result.items[2].cells[0].key)")
+        guard case .groupActionSigner(_, _, _, let status, _) = result.items[2].entries[0].key else {
+            return XCTFail("expected a group action signer key, got \(result.items[2].entries[0].key)")
         }
         XCTAssertEqual(status, .other(BatchOtherValue(type: "paused", tag: 9, fields: [:])))
         XCTAssertNil(result.ownerBalance)
@@ -142,24 +142,24 @@ final class BatchMarshallingTests: XCTestCase {
         let proved = try BatchResult.decode(sdkJSON: Self.outcomeJSON(receipt: Self.receiptJSON))
 
         // The final state: one result per item, in wire order, each with its
-        // kind and cells; nothing split into documents and tokens.
+        // kind and entries; nothing split into documents and tokens.
         XCTAssertEqual(proved.items.map(\.itemIndex), [0, 1, 2])
         XCTAssertEqual(proved.items.map(\.kind), [.tokenMint, .documentCreate, .tokenSetPriceForDirectPurchase])
-        XCTAssertEqual(proved.items[0].cells, [StateCell(
+        XCTAssertEqual(proved.items[0].entries, [StateEntry(
             key: .tokenBalance(tokenId: Self.id(5), identityId: Self.id(1)),
             state: .value(.tokenAmount(100)))])
-        XCTAssertEqual(proved.items[1].cells, [
-            StateCell(
+        XCTAssertEqual(proved.items[1].entries, [
+            StateEntry(
                 key: .indexOnly(contractId: Self.id(3), documentType: "note", path: [Data([1, 2])], key: Data([0xff])),
                 state: .commitment(stored: Self.id(6), matchesItem: false)),
-            StateCell(
+            StateEntry(
                 key: .document(contractId: Self.id(3), documentType: "note", documentId: Self.id(9), contested: false),
                 state: .absent),
         ])
-        XCTAssertEqual(proved.items[2].cells[0].state, .value(.tokenPricingSchedule(.setPrices([
+        XCTAssertEqual(proved.items[2].entries[0].state, .value(.tokenPricingSchedule(.setPrices([
             TokenPriceTier(minimumAmount: 10, pricePerToken: 1000),
         ]))))
-        XCTAssertEqual(proved.batchCells, [StateCell(
+        XCTAssertEqual(proved.batchEntries, [StateEntry(
             key: .identityCreditBalance(identityId: Self.id(1)),
             state: .value(.credits(UInt64.max)))])
         XCTAssertEqual(proved.guarantee, .affectedState)
@@ -176,7 +176,7 @@ final class BatchMarshallingTests: XCTestCase {
         let unproved = try BatchResult.decode(sdkJSON: Self.outcomeJSON(receipt: "null"))
         XCTAssertNil(unproved.receipt)
         XCTAssertEqual(unproved.items, proved.items)
-        XCTAssertEqual(unproved.batchCells, proved.batchCells)
+        XCTAssertEqual(unproved.batchEntries, proved.batchEntries)
         XCTAssertEqual(unproved.guarantee, .affectedState)
         XCTAssertEqual(unproved.ownerBalance, proved.ownerBalance)
         XCTAssertEqual(unproved.metadata, proved.metadata)
@@ -233,10 +233,10 @@ final class BatchMarshallingTests: XCTestCase {
         func outcome(_ value: String) -> String {
             """
             {"items": [{"item_index": 0, "kind": {"type": "document_create", "tag": 0},
-                        "cells": [{"key": {"type": "document", "tag": 0, "contract_id": "\(Self.contract)",
+                        "entries": [{"key": {"type": "document", "tag": 0, "contract_id": "\(Self.contract)",
                                            "document_type": "note", "document_id": "\(Self.b58(9))", "contested": false},
                                    "state": {"type": "value", "tag": 0, "value": \(value)}}]}],
-             "batch_cells": [], "guarantee": {"type": "affected_state", "tag": 1}, "owner_balance": null,
+             "batch_entries": [], "guarantee": {"type": "affected_state", "tag": 1}, "owner_balance": null,
              "metadata": \(Self.metadataJSON), "receipt": null}
             """
         }
@@ -257,7 +257,7 @@ final class BatchMarshallingTests: XCTestCase {
         }
 
         let stored = try BatchResult.decode(sdkJSON: outcome(#"{"type": "document", "tag": 0, "document": {"title": "a"}}"#))
-        XCTAssertEqual(stored.items[0].cells[0].state, .value(.document(["title": "a"])))
+        XCTAssertEqual(stored.items[0].entries[0].state, .value(.document(["title": "a"])))
     }
 
     // MARK: Errors and the signed batch

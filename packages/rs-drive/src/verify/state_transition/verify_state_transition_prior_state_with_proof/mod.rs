@@ -18,7 +18,7 @@ impl Drive {
     /// The state before a block is proved and read from protocol version 16 on: at an earlier
     /// version the answer is `false` for every kind. Generation 0 reads the kinds whose proof
     /// names keys that can be listed: credit transfers, top-ups and credit withdrawals of an
-    /// identity, a batch of one document or token item, and the kinds read as cells:
+    /// identity, a batch of one document or token item, and the kinds read as entries:
     /// contract creates and updates, contract moderation and fee claims, key limits updates,
     /// the address and shielded transitions that create no identity, and masternode votes.
     ///
@@ -97,7 +97,7 @@ impl Drive {
     /// the proof and the state it holds, as the affected state: `VerifiedBalanceTransfer` for
     /// a credit transfer, `VerifiedPartialIdentity` for a top-up or a credit withdrawal, with
     /// `None` for a balance that does not exist, `VerifiedBatchFinalState` for a batch, and
-    /// `VerifiedStateCells` for the kinds read as cells. In the last two each key is a value
+    /// `VerifiedStateEntries` for the kinds read as entries. In the last two each key is a value
     /// or absent, and the credit balance of the transition's owner is reported beside them
     /// when the proof carries it.
     ///

@@ -227,7 +227,7 @@ pub enum StateTransitionProofResult {
     /// in the order the proof's query lists them. It is what the proof held at its block, with
     /// nothing compared with what the transition writes: the state before a state transition's
     /// block is read as this for the kinds that have no narrower result of their own.
-    VerifiedStateCells(Vec<StateCell>),
+    VerifiedStateEntries(Vec<StateEntry>),
 }
 
 /// The guarantee a verified state-transition proof establishes.
@@ -285,7 +285,7 @@ impl StateTransitionProofOutcome {
         if matches!(
             result,
             StateTransitionProofResult::VerifiedBatchFinalState(_)
-                | StateTransitionProofResult::VerifiedStateCells(_)
+                | StateTransitionProofResult::VerifiedStateEntries(_)
         ) {
             return Self::affected_state(result);
         }

@@ -42,7 +42,7 @@ pub struct StateBeforeBlock {
     /// The state of the keys in that block: `VerifiedBalanceTransfer` for a credit transfer,
     /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, where a balance that did
     /// not exist yet is `None`, `VerifiedBatchFinalState` for a batch of one document or
-    /// token item, and `VerifiedStateCells` for the other kinds that are read. In the last two
+    /// token item, and `VerifiedStateEntries` for the other kinds that are read. In the last two
     /// each key is a value or absent.
     pub state: StateTransitionProofResult,
     /// The credit balance of the transition's owner in that block, for the kinds whose proof
@@ -103,7 +103,7 @@ pub struct StateTransitionResultAroundBlock {
 /// The state before the block is read when the caller and the node that made the proof are
 /// both at protocol version 16 or later, for every kind whose proof names keys that can be
 /// listed: credit transfers, top-ups and credit withdrawals of an identity, a batch of one
-/// document or token item, and the kinds read as cells (contracts, moderation and fee
+/// document or token item, and the kinds read as entries (contracts, moderation and fee
 /// claims, key limits updates, address and shielded transitions, and masternode votes). For
 /// the kinds that prove every key of an identity (creating one, an identity update, a top-up
 /// from the shielded pool), and for any kind when the caller or that node is at an earlier

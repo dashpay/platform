@@ -1,5 +1,5 @@
 //! The state before a state transition whose proof names a set of keys that can be listed, read
-//! as one cell per key.
+//! as one entry per key.
 use crate::drive::address_funds::queries::CLEAR_ADDRESS_POOL_U8;
 use crate::drive::balances::balance_path_vec;
 use crate::drive::identity::IdentityRootStructure;
@@ -21,7 +21,7 @@ use crate::verify::RootHash;
 use dpp::address_funds::PlatformAddress;
 use dpp::prelude::Identifier;
 use dpp::state_transition::proof_result::{
-    CellState, StateCell, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     StateValue,
 };
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
@@ -36,7 +36,7 @@ use grovedb_query::error::Error as QueryError;
 mod tests;
 
 impl Drive {
-    /// The kinds read as cells: the ones whose proof names keys that follow from the
+    /// The kinds read as entries: the ones whose proof names keys that follow from the
     /// transition, and for some from a contract it names, whatever the state holds. A
     /// contract that keeps history is among them: its proof names the pointer to its latest
     /// revision, not the revisions.
@@ -50,7 +50,7 @@ impl Drive {
     /// reader answers `None`.
     ///
     /// The prover asks this too, to say which kinds it proves of a fixed set of keys.
-    pub(crate) fn state_transition_prior_state_is_read_as_cells_v0(
+    pub(crate) fn state_transition_prior_state_is_read_as_entries_v0(
         state_transition: &StateTransition,
     ) -> bool {
         matches!(
@@ -89,7 +89,7 @@ impl Drive {
     ///
     /// `None` when the keys cannot be listed, or are more than a query can name, or when the
     /// prover refuses the transition: nothing of the proof is read then.
-    pub(super) fn verify_cells_prior_state_with_proof_v0(
+    pub(super) fn verify_entries_prior_state_with_proof_v0(
         state_transition: &StateTransition,
         proof: &[u8],
         known_contracts_provider_fn: &ContractLookupFn,
@@ -143,12 +143,12 @@ impl Drive {
             };
 
         // In the order the query lists the keys, each once
-        let mut cells = Vec::with_capacity(facts.len());
+        let mut entries = Vec::with_capacity(facts.len());
         for terminal in terminals {
             let Some(element) = facts.remove(&terminal) else {
                 continue;
             };
-            cells.push(Self::state_cell(
+            entries.push(Self::state_entry(
                 state_transition,
                 terminal,
                 element.as_ref(),
@@ -158,7 +158,7 @@ impl Drive {
         Ok(Some((
             root_hash,
             StateTransitionProofOutcome::affected_state(
-                StateTransitionProofResult::VerifiedStateCells(cells),
+                StateTransitionProofResult::VerifiedStateEntries(entries),
             )
             .with_owner_balance(owner_balance),
         )))
@@ -204,28 +204,28 @@ impl Drive {
         Ok(Some((query, terminals)))
     }
 
-    /// The cell of one proved key. A key whose meaning follows from where it is stored is
+    /// The entry of one proved key. A key whose meaning follows from where it is stored is
     /// named and its value decoded, and a value of another shape than that key holds is
     /// refused. Any other key is given as its path and key, with the bytes of the item it
     /// holds.
-    fn state_cell(
+    fn state_entry(
         state_transition: &StateTransition,
         (path, key): Terminal,
         element: Option<&Element>,
         platform_version: &PlatformVersion,
-    ) -> Result<StateCell, Error> {
+    ) -> Result<StateEntry, Error> {
         let state_key = Self::state_key(state_transition, path, key)?;
         let state = match element {
-            None => CellState::Absent,
+            None => EntryState::Absent,
             Some(element) => match (&state_key, element) {
                 (StateKey::IdentityCreditBalance { .. }, element) => {
-                    CellState::Value(StateValue::Credits(amount(element)?))
+                    EntryState::Value(StateValue::Credits(amount(element)?))
                 }
                 (StateKey::TokenBalance { .. } | StateKey::TokenPoolState { .. }, element) => {
-                    CellState::Value(StateValue::TokenAmount(amount(element)?))
+                    EntryState::Value(StateValue::TokenAmount(amount(element)?))
                 }
                 (StateKey::IdentityRevision { .. }, Element::Item(bytes, _)) => {
-                    CellState::Value(StateValue::Revision(u64::from_be_bytes(
+                    EntryState::Value(StateValue::Revision(u64::from_be_bytes(
                         bytes
                             .as_slice()
                             .try_into()
@@ -236,7 +236,7 @@ impl Drive {
                     return Err(incorrect("expected an item for an identity revision"))
                 }
                 (StateKey::AddressBalance { .. }, Element::ItemWithSumItem(nonce, balance, _)) => {
-                    CellState::Value(StateValue::AddressFunds {
+                    EntryState::Value(StateValue::AddressFunds {
                         nonce: u32::from_be_bytes(
                             nonce
                                 .as_slice()
@@ -254,22 +254,22 @@ impl Drive {
                 (
                     StateKey::CreditPoolNullifier { .. } | StateKey::TokenPoolNullifier { .. },
                     Element::Item(bytes, _),
-                ) => CellState::Value(StateValue::RawBytes(bytes.clone())),
+                ) => EntryState::Value(StateValue::RawBytes(bytes.clone())),
                 (StateKey::CreditPoolNullifier { .. } | StateKey::TokenPoolNullifier { .. }, _) => {
                     return Err(incorrect("expected an item for a nullifier"))
                 }
                 (_, Element::Item(bytes, _)) => {
-                    CellState::Value(StateValue::RawBytes(bytes.clone()))
+                    EntryState::Value(StateValue::RawBytes(bytes.clone()))
                 }
                 // An element this reader has no value for is given whole, as GroveDB stores it
-                (_, element) => CellState::Other(
+                (_, element) => EntryState::Other(
                     element
                         .serialize(&platform_version.drive.grove_version)
                         .map_err(|e| Error::GroveDB(Box::new(e.into())))?,
                 ),
             },
         };
-        Ok(StateCell {
+        Ok(StateEntry {
             key: state_key,
             state,
         })

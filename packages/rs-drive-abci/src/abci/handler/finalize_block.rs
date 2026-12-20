@@ -1517,9 +1517,9 @@ mod tests {
         use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
         use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
-        use dpp::state_transition::proof_result::CellState;
+        use dpp::state_transition::proof_result::EntryState;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
-        use dpp::state_transition::proof_result::{StateCell, StateKey};
+        use dpp::state_transition::proof_result::{StateEntry, StateKey};
         use dpp::state_transition::StateTransition;
         use dpp::system_data_contracts::load_system_data_contract;
         use dpp::util::hash::hash_single;
@@ -2256,7 +2256,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_prove_the_state_before_a_registered_state_transition_read_as_cells() {
+        async fn should_prove_the_state_before_a_registered_state_transition_read_as_entries() {
             let platform = platform();
             let app = FullAbciApplication::new(&platform.platform);
             let platform_version = PlatformVersion::latest();
@@ -2299,20 +2299,20 @@ mod tests {
             .expect("expected the transfer to be read");
 
             assert_eq!(root_hash, root_before_block);
-            let StateTransitionProofResult::VerifiedStateCells(cells) = outcome.into_result()
+            let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
             else {
-                panic!("expected cells");
+                panic!("expected entries");
             };
             assert_eq!(
-                cells,
+                entries,
                 vec![
-                    StateCell {
+                    StateEntry {
                         key: StateKey::AddressBalance { address: sender },
-                        state: CellState::Absent,
+                        state: EntryState::Absent,
                     },
-                    StateCell {
+                    StateEntry {
                         key: StateKey::AddressBalance { address: recipient },
-                        state: CellState::Absent,
+                        state: EntryState::Absent,
                     },
                 ]
             );
@@ -2357,8 +2357,8 @@ mod tests {
                 panic!("expected the keys of a batch");
             };
             assert_eq!(state.items.len(), 1);
-            assert_eq!(state.items[0].cells.len(), 1);
-            assert_eq!(state.items[0].cells[0].state, CellState::Absent);
+            assert_eq!(state.items[0].entries.len(), 1);
+            assert_eq!(state.items[0].entries[0].state, EntryState::Absent);
         }
 
         #[tokio::test]

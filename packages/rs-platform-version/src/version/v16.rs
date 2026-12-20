@@ -1010,7 +1010,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     state a state transition's keys held at the block before the one that executed it, for
 ///     every kind whose proof names keys that can be listed: the balances a credit transfer, a
 ///     top-up and a credit withdrawal move; for a batch of one document or token item each key
-///     the item names; and as cells, each key a value or absent, for contract creates and
+///     the item names; and as entries, each key a value or absent, for contract creates and
 ///     updates, contract moderation and fee claims, key limits updates, the address and
 ///     shielded transitions that create no identity, and masternode votes. The credit balance
 ///     of the transition's owner is reported beside them when the proof carries it. Not read:

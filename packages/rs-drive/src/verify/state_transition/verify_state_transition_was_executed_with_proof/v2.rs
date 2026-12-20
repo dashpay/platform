@@ -54,8 +54,8 @@ use dpp::state_transition::batch_transition::document_create_transition::Documen
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::proof_result::{
     BatchItemResult,
-    CellState,
-    StateCell,
+    EntryState,
+    StateEntry,
     StateKey,
     StateTransitionProofOutcome,
     StateTransitionProofResult,
@@ -194,36 +194,36 @@ impl Drive {
             signer,
             platform_version,
         };
-        let mut cells_of_items = Vec::with_capacity(items.len());
+        let mut entries_of_items = Vec::with_capacity(items.len());
         for (index, (item, (contract, terminals))) in items.iter().zip(plan.items).enumerate() {
-            let mut cells = Vec::with_capacity(terminals.len());
+            let mut entries = Vec::with_capacity(terminals.len());
             for terminal in terminals {
                 let value = facts
                     .get(&terminal)
                     .ok_or(ProofError::IncompleteProof("missing item key"))?
                     .as_ref();
-                let cell = match item {
+                let entry = match item {
                     BatchedTransitionRef::Document(doc) => {
-                        snapshot.document_cell(doc, &contract, terminal, value)?
+                        snapshot.document_entry(doc, &contract, terminal, value)?
                     }
                     BatchedTransitionRef::Token(token) => {
-                        snapshot.token_cell(token, terminal, value)?
+                        snapshot.token_entry(token, terminal, value)?
                     }
                 };
-                cells.push(cell);
+                entries.push(entry);
             }
-            cells_of_items.push(BatchItemResult {
+            entries_of_items.push(BatchItemResult {
                 item_index: u16::try_from(index)
                     .map_err(|_| incorrect("batch item index overflow"))?,
                 kind: (*item).into(),
-                cells,
+                entries,
             });
         }
         Ok((
             root,
             VerifiedBatchFinalState {
-                items: cells_of_items,
-                batch_cells: Vec::new(),
+                items: entries_of_items,
+                batch_entries: Vec::new(),
             },
             balance,
         ))
@@ -245,19 +245,19 @@ impl Snapshot<'_> {
         Ok(StateValue::Document(Box::new(doc)))
     }
 
-    fn document_cell(
+    fn document_entry(
         &self,
         doc: &DocumentTransition,
         contract: &DataContract,
         (path, key): Terminal,
         element: Option<&Element>,
-    ) -> Result<StateCell, Error> {
+    ) -> Result<StateEntry, Error> {
         let contract_id = contract.id();
         let document_type = doc.document_type_name().clone();
         let document_id = doc.base().id();
         let ty = contract.document_type_for_name(&document_type)?;
         if !ty.index_only() {
-            return Ok(StateCell {
+            return Ok(StateEntry {
                 key: StateKey::Document {
                     contract_id,
                     document_type,
@@ -266,8 +266,8 @@ impl Snapshot<'_> {
                         == SingleDocumentDriveQueryContestedStatus::Contested,
                 },
                 state: match element {
-                    None => CellState::Absent,
-                    Some(value) => CellState::Value(self.decode_document(value, ty)?),
+                    None => EntryState::Absent,
+                    Some(value) => EntryState::Value(self.decode_document(value, ty)?),
                 },
             });
         }
@@ -278,9 +278,9 @@ impl Snapshot<'_> {
             key,
         };
         let Some(element) = element else {
-            return Ok(StateCell {
+            return Ok(StateEntry {
                 key,
-                state: CellState::Absent,
+                state: EntryState::Absent,
             });
         };
         let payload = match (element, index_only_proof_index(&ty)?.summable.is_some()) {
@@ -314,21 +314,21 @@ impl Snapshot<'_> {
         };
         let matches_item =
             stored == index_only_row_commitment(&projection, ty, self.platform_version)?;
-        Ok(StateCell {
+        Ok(StateEntry {
             key,
-            state: CellState::Commitment {
+            state: EntryState::Commitment {
                 stored,
                 matches_item,
             },
         })
     }
 
-    fn token_cell(
+    fn token_entry(
         &self,
         token: &TokenTransition,
         (path, key): Terminal,
         element: Option<&Element>,
-    ) -> Result<StateCell, Error> {
+    ) -> Result<StateEntry, Error> {
         let token_id = token.token_id();
         let id = token_id.to_buffer();
         // Classify the actual terminals of the shared query. In particular a history
@@ -396,8 +396,8 @@ impl Snapshot<'_> {
             StateKey::Other { path, key }
         };
         let state = match element {
-            None => CellState::Absent,
-            Some(element) => CellState::Value(match &state_key {
+            None => EntryState::Absent,
+            Some(element) => EntryState::Value(match &state_key {
                 StateKey::TokenBalance { .. } | StateKey::TokenPoolState { .. } => {
                     StateValue::TokenAmount(amount(element)?)
                 }
@@ -453,7 +453,7 @@ impl Snapshot<'_> {
                 _ => StateValue::RawBytes(element.as_item_bytes()?.to_vec()),
             }),
         };
-        Ok(StateCell {
+        Ok(StateEntry {
             key: state_key,
             state,
         })
