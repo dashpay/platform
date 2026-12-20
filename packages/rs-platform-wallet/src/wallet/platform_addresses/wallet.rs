@@ -585,8 +585,19 @@ impl PlatformAddressWallet {
                  identical to) the committed sync seed"
             );
         }
-        let p2pqkh_entries = self.with_rows_awaiting_storage(p2pqkh.entries);
+        let mut p2pqkh_entries = self.with_rows_awaiting_storage(p2pqkh.entries);
         let mut entries = outcome.entries;
+        if durably {
+            // The same for the `P2pqkh` rows the proof names, as the book holds them.
+            let carried: BTreeSet<P2pqkhAddressHash> =
+                p2pqkh_entries.iter().map(|entry| entry.hash).collect();
+            let rows = self.p2pqkh_book().entries(self.wallet_id);
+            p2pqkh_entries.extend(rows.into_iter().filter(|row| {
+                row.funds.is_some()
+                    && !carried.contains(&row.hash)
+                    && address_infos.contains_key(&PlatformAddress::P2pqkh(row.hash))
+            }));
+        }
         if durably {
             // Memory may be ahead of the disk: an earlier write of these rows, by this proof or
             // by a sync pass, may not have reached it, and then nothing is changed here. So the
