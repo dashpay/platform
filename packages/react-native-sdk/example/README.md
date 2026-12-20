@@ -66,9 +66,14 @@ ten.
    screen only other screens push), a `key` unique in the app, `title` and
    `Component`. Rows appear in registry order; a tab's sections in the order
    they first appear, areas in the order of `registry.ts`.
-3. A call whose result is a secret (a mnemonic, a private key) passes
+3. A query screen (a read of Platform state, as in the reference apps'
+   Platform Queries list) goes on the `settings` tab in section
+   `Platform queries`, and a screen that makes a state transition from the
+   reference apps' State Transitions list in section `State transitions`, so
+   each list holds every area's entries in one place.
+4. A call whose result is a secret (a mnemonic, a private key) passes
    `secret` to its `Action`, which masks the output until revealed.
-4. If a fill-in of the screen reads a result's shape (a list, an object),
+5. If a fill-in of the screen reads a result's shape (a list, an object),
    give `__tests__/Coverage.test.tsx` that result in
    `jest/results/<area>.ts`; every other call resolves `null` there.
 
