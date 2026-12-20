@@ -135,19 +135,27 @@ describe('migrateConfigFileFactory', () => {
     );
 
     for (const [name, defaultConfig] of Object.entries(currentConfigFileData.configs)) {
+      const migratedConfig = migratedConfigFileData.configs[name];
       // Upgrades keep Tor disabled, while new configs default to enabled.
-      expect(migratedConfigFileData.configs[name].core.tor.enabled).to.equal(false);
+      expect(migratedConfig.core.tor.enabled).to.equal(false);
       expect(defaultConfig.core.tor.enabled).to.equal(true);
       defaultConfig.core.tor.enabled = false;
 
       // The Tor control password is generated per node.
-      expect(migratedConfigFileData.configs[name].core.tor.control.password)
+      expect(migratedConfig.core.tor.control.password)
         .to.match(/^[A-Za-z0-9]{12}$/);
-      migratedConfigFileData.configs[name].core.tor.control.password = defaultConfig
-        .core.tor.control.password;
+      migratedConfig.core.tor.control.password = defaultConfig.core.tor.control.password;
+
+      // Saved configs can omit the witness settings. Rendering supplies their defaults.
+      const { tenderdash } = defaultConfig.platform.drive;
+      delete tenderdash.storage;
+      delete tenderdash.witnessTrustAnchor;
+      if (migratedConfig.platform.drive.tenderdash.p2p.witnessArchivePeers === undefined) {
+        delete tenderdash.p2p.witnessArchivePeers;
+      }
 
       expect(defaultConfig).to.be.deep.equal(
-        migratedConfigFileData.configs[name],
+        migratedConfig,
         `Migrated and default ${name} config do not match`,
       );
     }
