@@ -33,10 +33,15 @@ pub enum BatchIntentState {
 /// One signed attempt of a batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchIntentAttempt {
-    /// The transition id: the SHA-256 of the transaction bytes.
-    pub id: [u8; 32],
     /// Exact signed bytes, including any witness.
     pub raw: RawStateTransition,
+}
+
+impl BatchIntentAttempt {
+    /// The transition id is determined by the transaction bytes alone.
+    pub fn id(&self) -> [u8; 32] {
+        self.raw.id()
+    }
 }
 
 /// A batch that was signed: its attempts, in signing order, and what proofs established
@@ -56,7 +61,6 @@ impl SignedBatch {
             .attempts()
             .iter()
             .map(|attempt| BatchIntentAttempt {
-                id: attempt.id(),
                 raw: attempt.raw().clone(),
             })
             .collect();
@@ -71,7 +75,7 @@ impl SignedBatch {
         Self {
             intent_id: attempts
                 .first()
-                .map(|attempt| attempt.id)
+                .map(BatchIntentAttempt::id)
                 .unwrap_or_default(),
             attempts,
             state,
@@ -104,7 +108,7 @@ pub fn signed_batch_to_json(batch: &SignedBatch) -> Value {
         "attempts": batch
             .attempts
             .iter()
-            .map(|attempt| attempt_json(&attempt.raw, attempt.id))
+            .map(|attempt| attempt_json(&attempt.raw))
             .collect::<Vec<_>>(),
         "state": state,
     })

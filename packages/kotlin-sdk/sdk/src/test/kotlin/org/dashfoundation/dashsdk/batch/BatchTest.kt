@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -29,6 +30,21 @@ class BatchTest {
          "held_nonces":[{"contract_id":"contract","first":4,"last":5}],
          "consumed_nonces":[],"notes_spent_elsewhere":["cc"]}
     """.trimIndent()
+
+    @Test
+    fun shouldOmitSignedBytesFromDiagnostics() {
+        val transaction = "ff00abcd"
+        val witness = "0080cdef"
+        val attempt = BatchIntent.Attempt("aa", "split", transaction, witness)
+        val intent = BatchIntent("aa", listOf(attempt), BatchIntent.State.Unresolved)
+        val success = BatchJson.outcome(result()).copy(intent = intent)
+        val failure = BatchError.FailedAfterSigning("timeout", intent)
+        for (text in listOf(attempt.toString(), success.toString(), failure.toString())) {
+            assertFalse(text.contains(transaction))
+            assertFalse(text.contains(witness))
+        }
+        assertEquals("Attempt(id=aa, form=split)", attempt.toString())
+    }
 
     @Test
     fun shouldKeepTheSignedPairAndReadOlderRecords() {

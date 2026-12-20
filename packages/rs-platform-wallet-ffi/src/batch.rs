@@ -75,10 +75,7 @@ pub fn pending_batch_to_json(batch: &PendingBatch) -> Value {
         attempts: batch
             .attempts
             .iter()
-            .map(|attempt| BatchIntentAttempt {
-                id: attempt.id,
-                raw: attempt.raw(),
-            })
+            .map(|attempt| BatchIntentAttempt { raw: attempt.raw() })
             .collect(),
         state,
     });

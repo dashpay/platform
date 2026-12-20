@@ -1,8 +1,8 @@
 use super::*;
-use crate::dash_sdk_result_free;
 use crate::test_utils::test_utils::{
     create_mock_sdk_handle_at_latest_version, destroy_mock_sdk_handle,
 };
+use crate::{dash_sdk_result_free, dash_sdk_signer_destroy, DashSDKErrorCode};
 use std::ffi::CStr;
 
 unsafe fn take(mut result: DashSDKResult) -> Value {
@@ -85,13 +85,9 @@ fn should_delegate_invalid_submissions_to_the_sdk() {
     destroy_mock_sdk_handle(sdk);
 }
 
-#[test]
-fn should_retain_the_fallback_when_persistence_fails() {
+fn intent_inputs() -> (SDKWrapper, IdentityPublicKey, *mut SignerHandle, Vec<u8>) {
     use crate::batch::tests::{batch_version, critical_key};
-    use crate::{dash_sdk_signer_destroy, signer_handle_from_single_key};
-    use dash_sdk::dapi_client::transport::TransportError;
-    use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError};
-    use dash_sdk::dapi_grpc::{platform::v0::BroadcastStateTransitionRequest, tonic::Status};
+    use crate::signer_handle_from_single_key;
     use dash_sdk::dpp::dashcore::Network;
     use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     use dash_sdk::dpp::identity::Purpose;
@@ -100,14 +96,6 @@ fn should_retain_the_fallback_when_persistence_fails() {
     use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
     use simple_signer::SingleKeySigner;
-
-    unsafe extern "C" fn refuse(context: *mut c_void, text: *const c_char) -> bool {
-        let writes = &mut *context.cast::<Vec<Value>>();
-        if let Ok(value) = serde_json::from_slice(CStr::from_ptr(text).to_bytes()) {
-            writes.push(value);
-        }
-        false
-    }
 
     // Register both test versions before the SDK looks one up by number.
     batch_version();
@@ -130,6 +118,74 @@ fn should_retain_the_fallback_when_persistence_fails() {
     }
     .into();
     let bytes = unsigned.serialize_to_bytes().unwrap();
+    (wrapper, key, signer, bytes)
+}
+
+#[test]
+fn should_reject_null_intent_inputs_and_clear_the_sign_output() {
+    unsafe extern "C" fn refuse(_: *mut c_void, _: *const c_char) -> bool {
+        false
+    }
+
+    unsafe fn rejected(mut result: DashSDKResult) {
+        assert!(result.data.is_null());
+        assert!(!result.error.is_null());
+        assert_eq!((*result.error).code, DashSDKErrorCode::InvalidParameter);
+        dash_sdk_result_free(&mut result);
+        assert!(result.error.is_null());
+    }
+
+    let (mut wrapper, key, signer, bytes) = intent_inputs();
+    let sdk = ptr::from_mut(&mut wrapper).cast();
+    let key = ptr::from_ref(&key).cast();
+    let unsigned = bytes.as_ptr();
+    let mut intent = ptr::null_mut();
+    unsafe {
+        let sign = |sdk, unsigned, key, signer, out| {
+            dash_sdk_identity_intent_sign(sdk, unsigned, bytes.len(), key, signer, ptr::null(), out)
+        };
+        rejected(sign(sdk, unsigned, key, signer, ptr::null_mut()));
+        take(sign(sdk, unsigned, key, signer, &mut intent));
+        assert!(!intent.is_null());
+        for (sdk, unsigned, key, signer) in [
+            (ptr::null_mut(), unsigned, key, signer.cast_const()),
+            (sdk, ptr::null(), key, signer.cast_const()),
+            (sdk, unsigned, ptr::null(), signer.cast_const()),
+            (sdk, unsigned, key, ptr::null()),
+        ] {
+            for mut out in [intent, ptr::null_mut()] {
+                rejected(sign(sdk, unsigned, key, signer, &mut out));
+                assert!(out.is_null());
+            }
+        }
+
+        let submit = |sdk, intent, signer, persist| {
+            dash_sdk_identity_intent_submit(sdk, intent, signer, persist, ptr::null_mut())
+        };
+        rejected(submit(ptr::null_mut(), intent, signer, Some(refuse)));
+        rejected(submit(sdk, ptr::null_mut(), signer, Some(refuse)));
+        rejected(submit(sdk, intent, ptr::null(), Some(refuse)));
+        rejected(submit(sdk, intent, signer, None));
+        dash_sdk_identity_intent_destroy(intent);
+        dash_sdk_signer_destroy(signer);
+    }
+}
+
+#[test]
+fn should_retain_the_fallback_when_persistence_fails() {
+    use dash_sdk::dapi_client::transport::TransportError;
+    use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError};
+    use dash_sdk::dapi_grpc::{platform::v0::BroadcastStateTransitionRequest, tonic::Status};
+
+    unsafe extern "C" fn refuse(context: *mut c_void, text: *const c_char) -> bool {
+        let writes = &mut *context.cast::<Vec<Value>>();
+        if let Ok(value) = serde_json::from_slice(CStr::from_ptr(text).to_bytes()) {
+            writes.push(value);
+        }
+        false
+    }
+
+    let (mut wrapper, key, signer, bytes) = intent_inputs();
     let mut intent = ptr::null_mut();
     let first = unsafe {
         take(dash_sdk_identity_intent_sign(

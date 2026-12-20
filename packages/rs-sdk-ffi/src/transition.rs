@@ -17,9 +17,9 @@ use std::ffi::{c_char, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::{ptr, slice};
 
-pub(crate) fn attempt_json(raw: &RawStateTransition, id: [u8; 32]) -> Value {
+pub(crate) fn attempt_json(raw: &RawStateTransition) -> Value {
     json!({
-        "id": hex::encode(id),
+        "id": hex::encode(raw.id()),
         "form": match raw.form() {
             StateTransitionForm::Split => "split",
             StateTransitionForm::Legacy => "legacy",
@@ -83,12 +83,13 @@ pub unsafe extern "C" fn dash_sdk_transition_pair(
 ) -> DashSDKResult {
     result(|| {
         let raw = pair(transaction, transaction_len, witness, witness_len)?;
-        Ok(attempt_json(&raw, raw.id()))
+        Ok(attempt_json(&raw))
     })
 }
 
-/// Broadcast the exact supplied bytes once through the SDK. Success returns
-/// the pair JSON, without proving inclusion. Free with `dash_sdk_result_free`.
+/// Broadcast the exact supplied bytes through the SDK. Transport retries reuse
+/// the same pair. Success returns the pair JSON without proving inclusion.
+/// Free with `dash_sdk_result_free`.
 ///
 /// # Safety
 /// Keep the SDK alive and buffers readable as for `dash_sdk_transition_pair`.
@@ -109,7 +110,7 @@ pub unsafe extern "C" fn dash_sdk_transition_broadcast(
         wrapper
             .runtime
             .try_block_on(raw.broadcast(&wrapper.sdk, None))??;
-        Ok(attempt_json(&raw, raw.id()))
+        Ok(attempt_json(&raw))
     })
 }
 
@@ -135,7 +136,7 @@ pub unsafe extern "C" fn dash_sdk_verified_transition_receipt(
         let receipt = wrapper
             .runtime
             .try_block_on(wrapper.sdk.verified_transition_receipt(&raw, None))??;
-        let mut value = attempt_json(&raw, raw.id());
+        let mut value = attempt_json(&raw);
         value["receipt"] = receipt_to_json(&receipt);
         Ok(value)
     })
@@ -189,7 +190,7 @@ pub unsafe extern "C" fn dash_sdk_identity_intent_sign(
                 wrapper.sdk.version(),
             ))??;
         let first = intent.first_attempt();
-        let value = attempt_json(first, first.id());
+        let value = attempt_json(first);
         *out = Box::into_raw(Box::new(IdentityIntentHandle(intent)));
         Ok(value)
     })
@@ -211,7 +212,7 @@ pub unsafe extern "C" fn dash_sdk_identity_intent_attempt(
         } else {
             intent.current_attempt()
         };
-        Ok(attempt_json(raw, raw.id()))
+        Ok(attempt_json(raw))
     })
 }
 
@@ -256,7 +257,7 @@ pub unsafe extern "C" fn dash_sdk_identity_intent_submit(
                 StateTransitionProofGuarantee::ExecutionProved,
                 None,
                 move |raw| {
-                    let value = attempt_json(raw, raw.id());
+                    let value = attempt_json(raw);
                     async move {
                         let text = CString::new(value.to_string())
                             .map_err(|e| Error::Generic(e.to_string()))?;
@@ -268,7 +269,7 @@ pub unsafe extern "C" fn dash_sdk_identity_intent_submit(
                 },
             ))??;
         let raw = intent.current_attempt();
-        let mut value = attempt_json(raw, raw.id());
+        let mut value = attempt_json(raw);
         value["receipt"] = receipt_to_json(&wait.receipt);
         Ok(value)
     })

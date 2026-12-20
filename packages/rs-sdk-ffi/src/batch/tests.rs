@@ -889,23 +889,21 @@ fn should_report_a_batch_that_failed_after_it_was_signed() {
 
 #[test]
 fn should_write_one_envelope_for_every_failure_after_signing() {
+    let split = RawStateTransition {
+        transaction: vec![255, 1],
+        witness: Some(vec![2]),
+    };
+    let legacy = RawStateTransition {
+        transaction: vec![0, 1],
+        witness: None,
+    };
+    let split_id = split.id();
+    let legacy_id = legacy.id();
     let signed = SignedBatch {
-        intent_id: [1; 32],
+        intent_id: split_id,
         attempts: vec![
-            BatchIntentAttempt {
-                id: [1; 32],
-                raw: RawStateTransition {
-                    transaction: vec![255, 1],
-                    witness: Some(vec![2]),
-                },
-            },
-            BatchIntentAttempt {
-                id: [2; 32],
-                raw: RawStateTransition {
-                    transaction: vec![0, 1],
-                    witness: None,
-                },
-            },
+            BatchIntentAttempt { raw: split },
+            BatchIntentAttempt { raw: legacy },
         ],
         state: BatchIntentState::Unresolved,
     };
@@ -913,10 +911,10 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     assert_eq!(
         intent,
         json!({
-            "intent_id": hex::encode([1u8; 32]),
+            "intent_id": hex::encode(split_id),
             "attempts": [
-                {"id": hex::encode([1u8; 32]), "form": "split", "transaction": "ff01", "witness": "02"},
-                {"id": hex::encode([2u8; 32]), "form": "legacy", "transaction": "0001", "witness": null},
+                {"id": hex::encode(split_id), "form": "split", "transaction": "ff01", "witness": "02"},
+                {"id": hex::encode(legacy_id), "form": "legacy", "transaction": "0001", "witness": null},
             ],
             "state": {"type": "unresolved", "tag": 0},
         })
@@ -935,7 +933,7 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     assert_eq!(refused["intent"], Value::Null);
     let paid = SignedBatch {
         state: BatchIntentState::Included {
-            attempt_id: [2; 32],
+            attempt_id: legacy_id,
             receipt: VerifiedTransactionReceipt {
                 block_height: 42,
                 code: 10431,
@@ -946,7 +944,7 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     };
     assert_eq!(
         signed_batch_to_json(&paid)["state"],
-        json!({"type": "included", "tag": 1, "attempt_id": hex::encode([2u8; 32]),
+        json!({"type": "included", "tag": 1, "attempt_id": hex::encode(legacy_id),
                "receipt": {"block_height": 42, "code": 10431, "gas_used": 9}})
     );
     let consumed = SignedBatch {

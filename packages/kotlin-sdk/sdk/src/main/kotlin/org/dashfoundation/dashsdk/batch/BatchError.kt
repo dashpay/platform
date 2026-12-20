@@ -36,6 +36,8 @@ data class BatchIntent(
         /** Older records may have only id and form. */
         val transaction: ByteArray? get() = transactionHex?.hexToByteArray()
         val witness: ByteArray? get() = witnessHex?.hexToByteArray()
+
+        override fun toString(): String = "Attempt(id=$id, form=$form)"
     }
 
     @Serializable
