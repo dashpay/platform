@@ -84,8 +84,13 @@ else
 fi
 
 # No usage reports and no update check from a test run (Maestro reads the
-# first as set to anything, the other two only as `true`). The driver's first
-# start on a fresh emulator or simulator can be slow: milliseconds.
+# first as set to anything, the other two only as `true`).
+#
+# MAESTRO_DRIVER_STARTUP_TIMEOUT is how long, in milliseconds, Maestro waits
+# for its driver on the device to start. Maestro 2.13.0 reads it on both
+# platforms: the Android driver (default 15 s), which a fresh emulator can
+# exceed, and the iOS XCTest driver (default 120 s). Three minutes covers
+# both.
 export MAESTRO_CLI_NO_ANALYTICS=1
 export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
 export MAESTRO_DISABLE_UPDATE_CHECK=true

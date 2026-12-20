@@ -329,6 +329,14 @@ runs, `--app <apk or .app>` to install that build first, and
 `e2e/output/`), where a failure also leaves the device's log. Maestro needs
 Java 17 or later (`JAVA_HOME`).
 
+Unlock the device first: Maestro does not enter a screen-lock PIN. On a Mac,
+Maestro lists the iOS simulators (`xcrun simctl list`) also for an Android
+run, so a `simctl` that hangs (see "On iOS" below) holds an Android run
+before its first step too. Repair Xcode's first-launch setup, or for an
+Android run put an `xcrun` first on `PATH` that answers
+`simctl` with `{"devicetypes":[],"runtimes":[],"devices":{},"pairs":{}}`
+and passes everything else to `/usr/bin/xcrun`.
+
 The Release builds:
 
 ```bash
@@ -360,7 +368,9 @@ reports in seconds (`xcodebuild -checkFirstLaunchStatus` exits with 69;
 
 **In CI,** `.github/workflows/react-native-example-smoke.yml` runs it nightly
 and by hand (`workflow_dispatch`, with a choice of platform), never on pull
-requests. The Android job builds the Kotlin SDK's x86_64 library in the dev
+requests. Each job runs `npm test` and `maestro check-syntax` before its
+native builds, so a flow out of step with the app fails in a minute. The
+Android job builds the Kotlin SDK's x86_64 library in the dev
 profile, as the Kotlin SDK's nightly does, whose Cargo cache it reuses; a
 dispatch can ask for the release profile. The Android profiles keep
 `panic = unwind`, so a debug assertion that fires fails its call instead of

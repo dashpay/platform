@@ -78,7 +78,26 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Before the builds, so a flow Maestro cannot read fails in seconds.
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+
+      - name: Install the package's and the example's npm dependencies
+        working-directory: packages/react-native-sdk
+        run: |
+          set -euo pipefail
+          npm ci
+          cd example
+          npm ci
+
+      # The checks below run before the native builds, so a flow that names
+      # a testID the app no longer renders (SmokeFlow.test.tsx) or that
+      # Maestro cannot read fails in a minute rather than after the builds.
+      - name: Run the example's tests (the smoke flow's testID check included)
+        working-directory: packages/react-native-sdk/example
+        run: npm test
+
       - name: Install Maestro and check the flow's syntax
         working-directory: packages/react-native-sdk/example
         run: |
@@ -159,19 +178,6 @@ jobs:
           ./gradlew :sdk:publishToMavenLocal -PsdkVersion="$DASH_SDK_ANDROID_VERSION" -PallowMissingJni
           AAR="$HOME/.m2/repository/org/dashj/dash-sdk-android/$DASH_SDK_ANDROID_VERSION/dash-sdk-android-$DASH_SDK_ANDROID_VERSION.aar"
           unzip -l "$AAR" | grep -E ' jni/x86_64/libdash_sdk_jni\.so$'
-
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '24.14.1'
-
-      - name: Install the package's and the example's npm dependencies
-        working-directory: packages/react-native-sdk
-        run: |
-          set -euo pipefail
-          npm ci
-          cd example
-          npm ci
 
       # Release bundles the JavaScript into the APK, so no Metro runs. It is
       # signed with the Android SDK's debug key (app/build.gradle), which
@@ -262,6 +268,18 @@ jobs:
         timeout-minutes: 5
         run: node e2e/ios-simulator.js preflight
 
+      - name: Install the package's and the example's npm dependencies
+        working-directory: packages/react-native-sdk/example
+        run: |
+          (cd .. && npm ci)
+          npm ci
+
+      # Before the native builds, as in the Android job: a flow that names a
+      # testID the app no longer renders fails here in a minute.
+      - name: Run the example's tests (the smoke flow's testID check included)
+        working-directory: packages/react-native-sdk/example
+        run: npm test
+
       - name: Set up JDK 17 (Maestro)
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
@@ -335,13 +353,11 @@ jobs:
           fi
           pod --version
 
-      - name: Install npm dependencies and pods
+      - name: Vendor the Swift SDK and install the pods
         working-directory: packages/react-native-sdk/example
         env:
           LANG: en_US.UTF-8
         run: |
-          (cd .. && npm ci)
-          npm ci
           # The Swift SDK sources and the xcframework built above, into the
           # package's ios/vendor/, which its pod vendors.
           npm run prepare:ios:local
