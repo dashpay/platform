@@ -470,12 +470,15 @@ describe('asset-lock Node RPC construction', () => {
     assert.throws(() => rpc.responseDeserialize(responseCrossingV0), RangeError);
 
     const unterminatedCredits = Buffer.from([
-      0x0a, 0x05, 0x0a, 0x03, 0x10, 0x80, 0x80,
+      0x0a, 0x07, 0x0a, 0x05, 0x10, 0x80, 0x80, 0x80, 0x80, 0x80,
     ]);
     const unterminatedMetadata = Buffer.from([
-      0x0a, 0x11, 0x0a, 0x03, 0x10, 0x80, 0x80,
-      0x1a, 0x0a, 0x08, 0x80, 0x80, 0x80, 0x80,
-      0x20, 0x80, 0x80, 0x80, 0x80,
+      0x0a, 0x0c, 0x0a, 0x03, 0x10, 0x80, 0x00,
+      0x1a, 0x05, 0x08, 0x80, 0x80, 0x80, 0x80,
+    ]);
+    const unterminatedTimeMs = Buffer.from([
+      0x0a, 0x0c, 0x0a, 0x03, 0x10, 0x80, 0x00,
+      0x1a, 0x05, 0x20, 0x80, 0x80, 0x80, 0x80,
     ]);
     const terminatedMetadata = Buffer.from([
       0x0a, 0x11, 0x0a, 0x03, 0x10, 0x80, 0x00,
@@ -484,6 +487,7 @@ describe('asset-lock Node RPC construction', () => {
     ]);
     assert.throws(() => platformMessages.GetAssetLockOutpointInfoResponse.decode(unterminatedCredits), /unterminated uint64/);
     assert.throws(() => platformMessages.GetAssetLockOutpointInfoResponse.decode(unterminatedMetadata), /unterminated uint64/);
+    assert.throws(() => platformMessages.GetAssetLockOutpointInfoResponse.decode(unterminatedTimeMs), /unterminated uint64/);
     assert.throws(() => rpc.responseDeserialize(unterminatedCredits), RangeError);
     const validResponse = rpc.responseDeserialize(terminatedMetadata);
     assert.equal(validResponse.v0.assetLockOutpointInfo.remainingCredits, '0');
