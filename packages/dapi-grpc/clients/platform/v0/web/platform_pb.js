@@ -14420,7 +14420,8 @@ proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.toObje
  */
 proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.toObject = function(includeInstance, msg) {
   var f, obj = {
-    stateTransition: msg.getStateTransition_asB64()
+    stateTransition: msg.getStateTransition_asB64(),
+    witness: msg.getWitness_asB64()
   };
 
   if (includeInstance) {
@@ -14461,6 +14462,10 @@ proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.deserializeBinar
       var value = /** @type {!Uint8Array} */ (reader.readBytes());
       msg.setStateTransition(value);
       break;
+    case 2:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setWitness(value);
+      break;
     default:
       reader.skipField();
       break;
@@ -14494,6 +14499,13 @@ proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.serializeBinaryT
   if (f.length > 0) {
     writer.writeBytes(
       1,
+      f
+    );
+  }
+  f = message.getWitness_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      2,
       f
     );
   }
@@ -14539,6 +14551,48 @@ proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.getSta
  */
 proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.setStateTransition = function(value) {
   return jspb.Message.setProto3BytesField(this, 1, value);
+};
+
+
+/**
+ * optional bytes witness = 2;
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.getWitness = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 2, ""));
+};
+
+
+/**
+ * optional bytes witness = 2;
+ * This is a type-conversion wrapper around `getWitness()`
+ * @return {string}
+ */
+proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.getWitness_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getWitness()));
+};
+
+
+/**
+ * optional bytes witness = 2;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getWitness()`
+ * @return {!Uint8Array}
+ */
+proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.getWitness_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getWitness()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest} returns this
+ */
+proto.org.dash.platform.dapi.v0.BroadcastStateTransitionRequest.prototype.setWitness = function(value) {
+  return jspb.Message.setProto3BytesField(this, 2, value);
 };
 
 

@@ -238,7 +238,12 @@ enum KeyPurpose {
   VOTING = 5;
 }
 
-message BroadcastStateTransitionRequest { bytes state_transition = 1; }
+message BroadcastStateTransitionRequest {
+  // state_transition_hash is SHA-256 of this field alone.
+  bytes state_transition = 1;
+  // Omitted for a legacy transaction.
+  bytes witness = 2;
+}
 
 message BroadcastStateTransitionResponse {}
 
