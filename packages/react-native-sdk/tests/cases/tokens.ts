@@ -8,6 +8,8 @@ import type { BatchIntent } from '../../src/types';
 import type {
   BatchResult,
   ExecuteBatchArgs,
+  GetTokenPreProgrammedDistributionsArgs,
+  StoredTokenHistoryEvent,
   TokenBurnArgs,
   TokenClaimArgs,
   TokenCoSignConfigUpdateArgs,
@@ -130,6 +132,27 @@ const storedToken = {
   hasDistribution: false,
   createdAtMs: '1766000000000',
   lastUpdatedAtMs: '1766000000000',
+};
+
+/** The largest start time the public type allows: iOS takes it, Android refuses it. */
+const lateStart: GetTokenPreProgrammedDistributionsArgs = { tokenId: T, startTimeMs: '18446744073709551615' };
+
+/** One stored history row of `storedToken`, as native returns it. */
+const storedHistoryEvent: StoredTokenHistoryEvent = {
+  id: '3f2a1c9e-0000-4000-8000-000000000001',
+  eventType: 'mint',
+  transactionId: null,
+  blockHeight: '12',
+  coreBlockHeight: null,
+  fromIdentity: null,
+  toIdentity: I,
+  performedByIdentity: I,
+  amount: '100',
+  balanceBefore: '0',
+  balanceAfter: '100',
+  eventDescription: null,
+  eventTimestampMs: '1766000000000',
+  createdAtMs: '1766000000001',
 };
 
 /** A batch of every item kind, with the optional fields given where the SDKs take them. */
@@ -265,7 +288,21 @@ export const cases: ForwardCase[] = [
   // Stored rows
   forward('storedTokens', [M], 'storedTokens', [M], [storedToken]),
   forward('storedTokenBalances', [M, I], 'storedTokenBalances', [M, I], []),
-  forward('storedTokenHistoryEvents', [M, storedToken.rowId], 'storedTokenHistoryEvents', [M, storedToken.rowId], []),
+  forward(
+    'storedTokenHistoryEvents',
+    [M, storedToken.rowId],
+    'storedTokenHistoryEvents',
+    [M, storedToken.rowId],
+    [storedHistoryEvent],
+  ),
+  forward(
+    'storedTokenHistoryEvents',
+    [M, storedToken.rowId],
+    'storedTokenHistoryEvents',
+    [M, storedToken.rowId],
+    [],
+    "a token row of another network: native's empty list unchanged",
+  ),
 
   // Token ids
   forward('calculateTokenId', [M, C, 0], 'calculateTokenId', [M, C, 0], T),
@@ -361,6 +398,14 @@ export const cases: ForwardCase[] = [
     'getTokenPreProgrammedDistributions',
     [M, { tokenId: T, startTimeMs: '0', startRecipientIncluded: false, limit: 5 }],
     '[]',
+  ),
+  forward(
+    'getTokenPreProgrammedDistributions',
+    [M, lateStart],
+    'getTokenPreProgrammedDistributions',
+    [M, lateStart],
+    '[]',
+    'a start time above 2^63 - 1 is passed unchanged; Android refuses it natively',
   ),
   forward('getGroupInfo', [M, C, 0], 'getGroupInfo', [M, C, 0], '{"members":{}}'),
   forward(
