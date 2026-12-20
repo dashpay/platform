@@ -9267,6 +9267,7 @@ dependencies = [
  "js-sys",
  "once_cell",
  "platform-value",
+ "platform-version",
  "rand 0.8.8",
  "rs-dapi-client",
  "rs-sdk-trusted-context-provider",

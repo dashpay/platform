@@ -8,5 +8,7 @@ mod broadcast_tests;
 pub mod contract;
 pub mod document;
 pub mod identity;
+pub(crate) mod identity_intent;
+mod raw;
 pub mod token;
 pub mod wait_result;

@@ -351,6 +351,34 @@ unused portion stays available after success. For `Refused` or `MissingDetail`,
 inspect `error.refusal.receipt` and `provedIncludedPaid`. A node's consensus
 detail, message and item index are unverified hints.
 
+### Transaction and witness bytes
+
+`RawStateTransition` holds a `transaction` and an optional `witness` as
+`Uint8Array` values. Its `id()` returns the Rust-computed SHA-256 of the
+transaction bytes. `StateTransition.toSplitForm(platformVersion, signingKeyType?)`
+serializes a transition already signed for split form.
+
+`broadcastRawStateTransition(raw, settings?)` sends the stored bytes.
+`waitForRawStateTransition(raw, guarantee?, settings?)` and
+`broadcastRawStateTransitionAndWait(raw, guarantee?, settings?)` return the
+same verified result as the existing full-transition waits. They default to
+`ExecutionProved` and can accept `AffectedState` explicitly. Omit the witness
+for legacy transactions. `verifiedTransitionReceipt(raw, settings?)` checks
+inclusion and the result for the exact transaction bytes and can also use a
+transaction whose witness is unavailable. It returns `undefined` when the
+SDK has no verified receipt.
+
+Use `signIdentityTransition(transition, key, signer)` for a transition
+authorized by one identity key. Persist the returned intent's `firstAttempt`
+before calling `submitWithBeforeFallbackSend(signer, persistAttempt)`.
+The callback receives the legacy pair if Rust needs to switch forms. Store
+that pair alongside the original and resolve the callback only after the
+write succeeds. If the callback rejects, the intent retains the same pair
+as `currentAttempt` and retries the callback on the next submission.
+For a batch, `await intent.attempts()` returns copies of all signed pairs
+retained by Rust. `WasmSdkError.isWitnessesForbidden` exposes the SDK's
+classification for raw sends.
+
 ### Giving up a DPNS name
 
 From protocol version 15 the identity holding a DPNS name can throw it away, one of two ways. `name` is the label (`alice`) or the full name (`alice.dash`); `identityKey` and `signer` are the same as for `dpnsRegisterName`.

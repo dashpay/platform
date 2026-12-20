@@ -1,3 +1,4 @@
+use super::RawStateTransitionWasm;
 use crate::core::private_key::PrivateKeyWasm;
 use crate::enums::keys::key_type::KeyTypeWasm;
 use crate::enums::keys::purpose::PurposeWasm;
@@ -7,6 +8,7 @@ use crate::identifier::{IdentifierLikeJs, IdentifierWasm};
 use crate::identity::public_key::IdentityPublicKeyWasm;
 use crate::impl_wasm_type_info;
 use crate::mock_bls::MockBLS;
+use crate::version::PlatformVersionLikeJs;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::identity::{KeyID, KeyType};
 use dpp::platform_value::BinaryData;
@@ -40,6 +42,7 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{
     StateTransition, StateTransitionIdentitySigned, StateTransitionSigningOptions,
 };
@@ -72,6 +75,24 @@ impl From<&StateTransitionWasm> for StateTransition {
 
 #[wasm_bindgen(js_class = StateTransition)]
 impl StateTransitionWasm {
+    /// Serialize an already split-signed transition into its transaction and witness bytes.
+    #[wasm_bindgen(js_name = toSplitForm)]
+    pub fn to_split_form(
+        &self,
+        #[wasm_bindgen(js_name = platformVersion)] platform_version: PlatformVersionLikeJs,
+        #[wasm_bindgen(js_name = signingKeyType)] signing_key_type: Option<KeyTypeWasm>,
+    ) -> WasmDppResult<RawStateTransitionWasm> {
+        let platform_version = platform_version.try_into()?;
+        Ok(
+            RawStateTransition::split(
+                &self.0,
+                signing_key_type.map(Into::into),
+                &platform_version,
+            )?
+            .into(),
+        )
+    }
+
     #[wasm_bindgen(js_name = "sign")]
     pub fn sign(
         &mut self,

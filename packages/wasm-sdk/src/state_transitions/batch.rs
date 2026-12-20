@@ -31,7 +31,8 @@ use wasm_dpp2::utils::{
     try_from_options_with, try_to_array, try_to_string, try_to_u64, try_vec_to_fixed_bytes,
 };
 use wasm_dpp2::{
-    DocumentWasm, IdentifierWasm, IdentityPublicKeyWasm, IdentitySignerWasm, StateTransitionWasm,
+    DocumentWasm, IdentifierWasm, IdentityPublicKeyWasm, IdentitySignerWasm,
+    RawStateTransitionWasm, StateTransitionWasm,
 };
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -221,6 +222,7 @@ type Reply<T> = oneshot::Sender<Result<T, BatchError>>;
 
 enum Command {
     Submit(Reply<()>),
+    Attempts(Reply<Vec<RawStateTransitionWasm>>),
     Wait(Reply<StateTransitionWaitResult>),
     Resolve(Reply<Option<VerifiedTransactionReceipt>>),
     Reconcile(Reply<()>),
@@ -263,6 +265,11 @@ impl BatchIntentWasm {
 
     pub async fn submit(&self) -> Result<(), BatchErrorWasm> {
         self.request(Command::Submit).await
+    }
+
+    /// Copies of the signed pairs retained by Rust, in signing order.
+    pub async fn attempts(&self) -> Result<Vec<RawStateTransitionWasm>, BatchErrorWasm> {
+        self.request(Command::Attempts).await
     }
 
     /// Wait again on the same signed bytes. A singleton keeps its original proof type.
@@ -330,6 +337,14 @@ impl WasmSdk {
                 match command {
                     Command::Submit(reply) => {
                         let _ = reply.send(intent.submit(&signer, None, None).await);
+                    }
+                    Command::Attempts(reply) => {
+                        let attempts = intent
+                            .attempts()
+                            .iter()
+                            .map(|attempt| attempt.raw().clone().into())
+                            .collect();
+                        let _ = reply.send(Ok(attempts));
                     }
                     Command::Wait(reply) => {
                         let _ = reply.send(intent.wait().await);

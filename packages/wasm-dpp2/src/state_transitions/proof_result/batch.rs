@@ -30,6 +30,20 @@ impl From<StateTransitionProofGuarantee> for ProofGuaranteeWasm {
     }
 }
 
+impl TryFrom<ProofGuaranteeWasm> for StateTransitionProofGuarantee {
+    type Error = crate::error::WasmDppError;
+
+    fn try_from(value: ProofGuaranteeWasm) -> Result<Self, Self::Error> {
+        match value {
+            ProofGuaranteeWasm::ExecutionProved => Ok(Self::ExecutionProved),
+            ProofGuaranteeWasm::AffectedState => Ok(Self::AffectedState),
+            ProofGuaranteeWasm::__Invalid => Err(Self::Error::invalid_argument(
+                "unknown state transition proof guarantee",
+            )),
+        }
+    }
+}
+
 #[wasm_bindgen(js_name = VerifiedBatchFinalState, getter_with_clone)]
 #[derive(Clone)]
 pub struct VerifiedBatchFinalStateWasm {
