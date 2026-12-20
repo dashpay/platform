@@ -59,6 +59,9 @@ export function WalletScreen() {
     setManagerId,
     setWalletId,
     setIdentityId,
+    managerNetworks,
+    recordManagerNetwork,
+    forgetManagerNetwork,
     filesDirectory,
   } = session;
 
@@ -69,9 +72,19 @@ export function WalletScreen() {
     useState<(typeof CONTEXT_PROVIDERS)[number]>('omitted');
   const [iosStorePath, setIosStorePath] = useState('');
 
-  // Follows the network chosen for openManager until edited.
+  // Follows the network the session's manager was opened for (the session
+  // keeps it across visits), else the network chosen for openManager, until
+  // edited.
   const [editedDbPath, setEditedDbPath] = useState<string | null>(null);
-  const dbPath = editedDbPath ?? suggestedShieldedPath(filesDirectory, network);
+  const dbPath =
+    editedDbPath ??
+    suggestedShieldedPath(
+      filesDirectory,
+      managerNetworks[managerId] ?? network,
+    );
+  // Bumped when createWallet succeeds: generateMnemonic's output drops the
+  // phrase, as the mnemonic field does.
+  const [generatedClears, setGeneratedClears] = useState(0);
 
   const [wordCount, setWordCount] = useState('');
   const [phrase, setPhrase] = useState('');
@@ -87,8 +100,10 @@ export function WalletScreen() {
       <Action
         call="openManager"
         note="Fills managerId."
-        run={() =>
-          openManager(
+        run={() => {
+          // Each press records its own network for the id it gets back.
+          const requested = network;
+          return openManager(
             withoutOmitted<OpenManagerOptions>({
               network,
               androidKeySecurityPolicy:
@@ -96,8 +111,11 @@ export function WalletScreen() {
               contextProvider: chosen<ContextProvider>(contextProvider),
               iosStorePath: optionalText(iosStorePath),
             }),
-          )
-        }
+          ).then(id => {
+            recordManagerNetwork(id, requested);
+            return id;
+          });
+        }}
         onSuccess={setManagerId}
       >
         <ChoiceField
@@ -133,7 +151,14 @@ export function WalletScreen() {
       <Action
         call="closeManager"
         note="Uses managerId."
-        run={() => closeManager(managerId)}
+        run={() => {
+          const closing = managerId;
+          // The result is shown as native returned it.
+          return closeManager(closing).then(result => {
+            forgetManagerNetwork(closing);
+            return result;
+          });
+        }}
       />
 
       <Action
@@ -164,6 +189,7 @@ export function WalletScreen() {
         call="generateMnemonic"
         note="Fills createWallet's mnemonic. The phrase is a secret: its output is masked until revealed."
         secret
+        clearKey={generatedClears}
         run={() => generateMnemonic(requiredNumberArg(wordCount))}
         onSuccess={setMnemonic}
       >
@@ -208,6 +234,7 @@ export function WalletScreen() {
           // screen as soon as the wallet exists. A failed call keeps it, to
           // try again.
           setMnemonic('');
+          setGeneratedClears(count => count + 1);
         }}
       >
         <TextField
