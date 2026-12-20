@@ -29,7 +29,9 @@ describe('modules', () => {
   });
 
   it('should not declare one method name in two specs', () => {
-    const names = specs.flatMap((spec) => [...spec.methods, ...spec.emitters]);
+    // Emitters are left out: every module that sends events names its
+    // emitter `onEvent`, which `registerEmitter` and the mocks expect.
+    const names = specs.flatMap((spec) => spec.methods);
     const repeated = names.filter((name, index) => names.indexOf(name) !== index);
 
     expect(repeated).toStrictEqual([]);
