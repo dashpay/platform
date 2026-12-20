@@ -108,11 +108,15 @@ struct EmptyParams {}
 #[derive(Debug, Serialize)]
 struct BroadcastTxParams<'a> {
     tx: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    witness: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
 struct CheckTxParams<'a> {
     tx: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    witness: Option<&'a str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -715,7 +719,7 @@ where
 const METHOD_ERROR_CODE: i64 = -32603;
 
 /// The message of an error a Tenderdash RPC method itself returned.
-fn method_error(error: &DapiError) -> Option<&str> {
+pub(crate) fn method_error(error: &DapiError) -> Option<&str> {
     match error {
         DapiError::TenderdashClientError(status) if status.code == METHOD_ERROR_CODE => {
             status.message.as_deref().map(str::trim)
@@ -936,17 +940,27 @@ impl TenderdashClient {
     }
 
     /// Broadcast a transaction to the Tenderdash network
-    pub async fn broadcast_tx(&self, tx: String) -> DAPIResult<BroadcastTxResponse> {
+    pub async fn broadcast_tx(
+        &self,
+        tx: &str,
+        witness: Option<&str>,
+    ) -> DAPIResult<BroadcastTxResponse> {
         trace!("Broadcasting transaction to Tenderdash: {} bytes", tx.len());
-        let params = BroadcastTxParams { tx: tx.as_str() };
+        let params = BroadcastTxParams {
+            tx,
+            witness: witness.filter(|bytes| !bytes.is_empty()),
+        };
         let request = JsonRpcRequest::new("broadcast_tx_sync", params);
 
         self.post(&request).await
     }
 
     /// Check a transaction without adding it to the mempool
-    pub async fn check_tx(&self, tx: String) -> DAPIResult<CheckTxResponse> {
-        let params = CheckTxParams { tx: tx.as_str() };
+    pub async fn check_tx(&self, tx: &str, witness: Option<&str>) -> DAPIResult<CheckTxResponse> {
+        let params = CheckTxParams {
+            tx,
+            witness: witness.filter(|bytes| !bytes.is_empty()),
+        };
         let request = JsonRpcRequest::new("check_tx", params);
 
         self.post(&request).await
@@ -1617,5 +1631,21 @@ mod tests {
             read,
             vec![(2183417, 2, 9), (2183416, 0, 9), (2183415, -1, 8)]
         );
+    }
+
+    #[test]
+    fn should_accept_optional_tenderdash_witness_fields() {
+        let tx = json!({"tx":"AQ==","witness":"Ag==","witness_not_held":false});
+        assert_eq!(
+            serde_json::from_value::<ResultUnconfirmedTx>(tx.clone())
+                .unwrap()
+                .tx,
+            "AQ=="
+        );
+        assert_eq!(serde_json::from_value::<ResultTx>(tx).unwrap().tx, "AQ==");
+        serde_json::from_value::<ResultStatus>(
+            json!({"sync_info":{"witness_base":"1","validated_base":"2"}}),
+        )
+        .unwrap();
     }
 }

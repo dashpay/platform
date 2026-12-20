@@ -6,6 +6,9 @@
  * duplicate detection, following the JavaScript DAPI implementation.
  */
 
+use crate::clients::tenderdash_client::{
+    is_missing_from_index, is_missing_from_mempool, method_error,
+};
 use crate::error::DapiError;
 use crate::services::PlatformServiceImpl;
 use crate::services::platform_service::TenderdashStatus;
@@ -22,7 +25,7 @@ use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetStatusRequest,
     GetStatusResponse,
 };
-use dpp::state_transition;
+use dpp::state_transition::split_form::validate_broadcast_size;
 use dpp::version::{PLATFORM_VERSIONS, PlatformVersion};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -53,13 +56,14 @@ impl PlatformServiceImpl {
     ) -> Result<BroadcastStateTransitionResponse, DapiError> {
         let source = SourceKey::of_request(&request);
         let BroadcastStateTransitionRequest {
+            witness,
             state_transition: tx,
         } = request.into_inner();
 
         validate_state_transition_not_empty(&tx)?;
         // Bytes no known version admits are refused without waiting for the
         // status lookup.
-        validate_state_transition_bytes_size(&tx, MOST_PERMISSIVE_SIZE_VERSION)?;
+        validate_state_transition_bytes_size(&tx, &witness, MOST_PERMISSIVE_SIZE_VERSION)?;
         // While every known version has the same limits, the active one
         // cannot change either check, so a broadcast does not wait for it.
         let active_version = if KNOWN_LIMITS_ARE_UNIFORM {
@@ -67,10 +71,8 @@ impl PlatformServiceImpl {
         } else {
             self.active_version().await
         };
-        validate_state_transition_bytes_size(
-            &tx,
-            active_version.unwrap_or(MOST_PERMISSIVE_SIZE_VERSION),
-        )?;
+        let version = active_version.unwrap_or(MOST_PERMISSIVE_SIZE_VERSION);
+        validate_state_transition_bytes_size(&tx, &witness, version)?;
 
         let txid = Sha256::digest(&tx).to_vec();
         let txid_hex = hex::encode(&txid);
@@ -80,7 +82,7 @@ impl PlatformServiceImpl {
                 .shielded_proof_failure_budget
                 .try_reserve(
                     source,
-                    orchard_action_count(&tx, bundle_action_limit(active_version)),
+                    orchard_action_count(&tx, bundle_action_limit(active_version), version),
                 )
                 .map_err(|retry_after| {
                     debug!(
@@ -94,7 +96,9 @@ impl PlatformServiceImpl {
             None => None,
         };
 
-        let result = self.broadcast_to_tenderdash(&tx, &txid, &txid_hex).await;
+        let result = self
+            .broadcast_to_tenderdash(&tx, &witness, &txid, &txid_hex)
+            .await;
 
         if let Some(reservation) = reservation {
             if matches!(
@@ -115,6 +119,7 @@ impl PlatformServiceImpl {
     async fn broadcast_to_tenderdash(
         &self,
         tx: &[u8],
+        witness: &[u8],
         txid: &[u8],
         txid_hex: &str,
     ) -> Result<BroadcastStateTransitionResponse, DapiError> {
@@ -123,10 +128,14 @@ impl PlatformServiceImpl {
         async move {
             // Convert to base64 for Tenderdash RPC
             let tx_base64 = BASE64_STANDARD.encode(tx);
+            let witness_base64 = (!witness.is_empty()).then(|| BASE64_STANDARD.encode(witness));
 
             // Attempt to broadcast the transaction; note that both Ok and Err can contain
             // information about the broadcast result, so we need to handle both.
-            let error_result = match self.tenderdash_client.broadcast_tx(tx_base64.clone()).await {
+            let error_result = match self.tenderdash_client
+                .broadcast_tx(&tx_base64, witness_base64.as_deref())
+                .await
+            {
                 Ok(broadcast_result) => {
                     if broadcast_result.code == 0 {
                         trace!(
@@ -160,7 +169,8 @@ impl PlatformServiceImpl {
                         map_broadcast_error(broadcast_result.code, &error_message, info)
                     }
                 }
-                Err(DapiError::TenderdashClientError(e)) => DapiError::TenderdashClientError(e),
+                // A JSON-RPC cache hit has no stored refusal. Return its code
+                // directly. Only the legacy ABCI message needs a second CheckTx.
                 Err(error) => {
                     tracing::debug!(
                         error = %error,
@@ -172,7 +182,9 @@ impl PlatformServiceImpl {
             };
 
             let response: Result<BroadcastStateTransitionResponse, DapiError> = match error_result {
-                DapiError::AlreadyExists(_) => self.handle_duplicate_transaction(tx, txid).await,
+                DapiError::AlreadyExists(_) => self
+                    .handle_duplicate_transaction(&tx_base64, witness_base64.as_deref(), txid)
+                    .await,
                 e => Err(e),
             };
 
@@ -191,7 +203,8 @@ impl PlatformServiceImpl {
     /// Handle duplicate transaction scenarios
     async fn handle_duplicate_transaction(
         &self,
-        st_bytes: &[u8],
+        tx_base64: &str,
+        witness_base64: Option<&str>,
         txid: &[u8],
     ) -> Result<BroadcastStateTransitionResponse, DapiError> {
         let txid_base64 = BASE64_STANDARD.encode(txid);
@@ -205,17 +218,9 @@ impl PlatformServiceImpl {
                     "state transition already in mempool".to_string(),
                 ));
             }
-            Err(DapiError::TenderdashClientError(status)) => {
-                let is_not_found = status
-                    .message
-                    .as_deref()
-                    .map(|message| message.contains("not found"))
-                    .unwrap_or(false);
-
-                if !is_not_found {
-                    return Err(DapiError::TenderdashClientError(status));
-                }
-            }
+            Err(error)
+                if is_missing_from_mempool(&error)
+                    || method_error(&error) == Some("tx not found") => {}
             Err(DapiError::NotFound(_)) => {}
             Err(e) => return Err(e),
         }
@@ -229,6 +234,7 @@ impl PlatformServiceImpl {
                     ));
                 }
             }
+            Err(error) if is_missing_from_index(&error) => {}
             Err(DapiError::NotFound(e)) => {
                 tracing::trace!(
                     error = %e,
@@ -239,8 +245,11 @@ impl PlatformServiceImpl {
         }
 
         // If not in mempool and not in chain, re-validate with CheckTx
-        let st_base64 = BASE64_STANDARD.encode(st_bytes);
-        match self.tenderdash_client.check_tx(st_base64).await {
+        match self
+            .tenderdash_client
+            .check_tx(tx_base64, witness_base64)
+            .await
+        {
             Ok(check_response) => {
                 if check_response.code != 0 {
                     let val = serde_json::to_value(check_response)?;
@@ -249,7 +258,7 @@ impl PlatformServiceImpl {
 
                 // CheckTx passes but ST was removed from block - this is a bug
                 debug!(
-                    tx_bytes = hex::encode(st_bytes),
+                    tx = txid_base64,
                     "State transition is passing CheckTx but removed from the block by proposer; potential bug, please report",
                 );
 
@@ -389,11 +398,15 @@ fn validate_state_transition_not_empty(tx: &[u8]) -> Result<(), DapiError> {
 
 fn validate_state_transition_bytes_size(
     tx: &[u8],
+    witness: &[u8],
     platform_version: &PlatformVersion,
 ) -> Result<(), DapiError> {
-    if let Err(e) = state_transition::validate_state_transition_bytes_size(tx, platform_version) {
+    if let Err(e) = validate_broadcast_size(tx, witness, platform_version) {
         let max_size = e.max_size_bytes();
-        debug!(actual = tx.len(), max_size, "State transition is too large");
+        debug!(
+            actual = tx.len() + witness.len(),
+            max_size, "State transition is too large"
+        );
         return Err(DapiError::InvalidArgument(format!(
             "State Transition exceeds maximum size of {max_size} bytes"
         )));
@@ -417,7 +430,7 @@ fn proof_failure_budget_refusal(retry_after: Duration) -> DapiError {
 
 /// Convert Tenderdash broadcast error details into a structured `DapiError`.
 fn map_broadcast_error(code: u32, error_message: &str, info: Option<&str>) -> DapiError {
-    // TODO: prefer code over message when possible
+    // ABCI result codes are separate from the negative JSON-RPC error codes.
     tracing::trace!(
         "broadcast_state_transition: Classifying broadcast error {}: {}",
         code,
@@ -452,15 +465,19 @@ mod tests {
     use dpp::platform_value::{BinaryData, Identifier};
     use dpp::serialization::PlatformSerializable;
     use dpp::shielded::SerializedAction;
-    use dpp::state_transition::StateTransition;
     use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
     use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
+    use dpp::state_transition::split_form::RawStateTransition;
+    use dpp::state_transition::{self, StateTransition};
+    use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
+    use rs_dapi_client::transport::TransportError;
     use serde_json::{Value, json};
     use std::collections::VecDeque;
     use std::net::Ipv4Addr;
     use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
+    use tonic::Code;
     use tonic::metadata::MetadataValue;
 
     #[test]
@@ -488,9 +505,9 @@ mod tests {
         let mut version = PlatformVersion::latest().clone();
         version.system_limits.max_state_transition_size = 100;
 
-        assert!(validate_state_transition_bytes_size(&[2; 100], &version).is_ok());
+        assert!(validate_state_transition_bytes_size(&[2; 100], &[], &version).is_ok());
         assert!(matches!(
-            validate_state_transition_bytes_size(&[2; 101], &version),
+            validate_state_transition_bytes_size(&[2; 101], &[], &version),
             Err(DapiError::InvalidArgument(message)) if message.contains("maximum size of 100 bytes")
         ));
     }
@@ -504,7 +521,7 @@ mod tests {
             for tag in [0, 1, 2] {
                 let tx = vec![tag; 100_000];
                 assert_eq!(
-                    validate_state_transition_bytes_size(&tx, version).is_ok(),
+                    validate_state_transition_bytes_size(&tx, &[], version).is_ok(),
                     admits && tag < 2
                 );
             }
@@ -709,6 +726,7 @@ mod tests {
         });
         let err = service
             .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: vec![2u8; 32],
             }))
             .await
@@ -756,6 +774,7 @@ mod tests {
         });
         let err = service
             .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: vec![2u8; 32],
             }))
             .await
@@ -790,6 +809,7 @@ mod tests {
         });
         let err = service
             .broadcast_state_transition_impl(Request::new(BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: vec![2u8; 32],
             }))
             .await
@@ -818,6 +838,7 @@ mod tests {
 
     struct StubTenderdashState {
         methods_seen: Mutex<Vec<String>>,
+        params: Mutex<Vec<Value>>,
         replies: Mutex<VecDeque<Value>>,
     }
 
@@ -837,6 +858,7 @@ mod tests {
         async fn start(replies: Vec<Value>) -> Self {
             let state = Arc::new(StubTenderdashState {
                 methods_seen: Mutex::new(Vec::new()),
+                params: Mutex::new(Vec::new()),
                 replies: Mutex::new(replies.into()),
             });
             let app =
@@ -869,12 +891,14 @@ mod tests {
                                     .lock()
                                     .expect("methods lock")
                                     .push(method);
+                                state.params.lock().unwrap().push(body["params"].clone());
                                 let mut reply = state
                                     .replies
                                     .lock()
                                     .expect("replies lock")
                                     .pop_front()
                                     .expect("scripted Tenderdash reply");
+                                reply["jsonrpc"] = json!("2.0");
                                 reply["id"] = id;
                                 Json(reply)
                             },
@@ -904,7 +928,7 @@ mod tests {
         }
     }
 
-    fn action_bearing_shield_from_identity_bytes() -> Vec<u8> {
+    fn action_bearing_shield_from_identity() -> StateTransition {
         let action = SerializedAction {
             nullifier: [1; 32],
             rk: [2; 32],
@@ -913,24 +937,30 @@ mod tests {
             cv_net: [5; 32],
             spend_auth_sig: [6; 64],
         };
-        let transition = StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(
+        StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(
             ShieldFromIdentityTransitionV0 {
                 identity_id: Identifier::from([7; 32]),
                 amount: 1_000,
                 actions: vec![action.clone(), action],
                 anchor: [8; 32],
-                proof: vec![9; 64],
+                proof: vec![9; 7_264], // Two-action Orchard proof.
                 binding_signature: [10; 64],
                 nonce: 1,
                 user_fee_increase: 0,
                 signature_public_key_id: 1,
                 signature: BinaryData::new(vec![11; 65]),
             },
-        ));
-        let bytes = transition
+        ))
+    }
+
+    fn action_bearing_shield_from_identity_bytes() -> Vec<u8> {
+        let bytes = action_bearing_shield_from_identity()
             .serialize_to_bytes()
             .expect("serialize ShieldFromIdentity transition");
-        assert_eq!(orchard_action_count(&bytes, bundle_action_limit(None)), 2);
+        assert_eq!(
+            orchard_action_count(&bytes, bundle_action_limit(None), PlatformVersion::latest()),
+            2
+        );
         bytes
     }
 
@@ -939,6 +969,7 @@ mod tests {
         forwarded_ip: &str,
     ) -> Request<BroadcastStateTransitionRequest> {
         let mut request = Request::new(BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: tx,
         });
         request.metadata_mut().insert(
@@ -1085,10 +1116,12 @@ mod tests {
         ];
 
         for (reply, expected_code, expected_reset, expected_substr) in direct_cases {
+            let expected_metadata_code = (reply["error"]["code"] == -32002).then_some("-32002");
             let stub = StubTenderdash::start(vec![reply]).await;
             let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
             let status = service
                 .broadcast_state_transition(Request::new(BroadcastStateTransitionRequest {
+                    witness: Vec::new(),
                     state_transition: tx.clone(),
                 }))
                 .await
@@ -1108,7 +1141,11 @@ mod tests {
                     .and_then(|value| value.to_str().ok()),
                 expected_reset
             );
-            assert!(status.metadata().get("code").is_none());
+            let actual_code = status
+                .metadata()
+                .get("code")
+                .map(|code| code.to_str().unwrap());
+            assert_eq!(actual_code, expected_metadata_code);
             assert_eq!(stub.methods_seen(), vec!["broadcast_tx_sync"]);
         }
 
@@ -1165,6 +1202,7 @@ mod tests {
             let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
             let status = service
                 .broadcast_state_transition(Request::new(BroadcastStateTransitionRequest {
+                    witness: Vec::new(),
                     state_transition: tx.clone(),
                 }))
                 .await
@@ -1188,6 +1226,131 @@ mod tests {
             assert_eq!(
                 stub.methods_seen(),
                 vec!["broadcast_tx_sync", "unconfirmed_tx", "tx", "check_tx"]
+            );
+            let params = stub.state.params.lock().unwrap();
+            assert_eq!(params[0], json!({"tx":BASE64_STANDARD.encode(&tx)}));
+            assert_eq!(params[3], params[0]);
+        }
+    }
+
+    #[test]
+    fn should_apply_combined_wire_limit_to_split_transitions() {
+        let pair = RawStateTransition::split(
+            &action_bearing_shield_from_identity(),
+            None,
+            &TEST_PLATFORM_V8,
+        )
+        .unwrap();
+        let witness = pair.witness.unwrap();
+        let mut version = PlatformVersion::latest().clone();
+        version.system_limits.max_state_transition_size =
+            (pair.transaction.len() + witness.len()) as u64;
+        assert!(
+            validate_state_transition_bytes_size(&pair.transaction, &witness, &version).is_ok()
+        );
+        version.system_limits.max_state_transition_size -= 1;
+        assert!(matches!(
+            validate_state_transition_bytes_size(&pair.transaction, &witness, &version),
+            Err(DapiError::InvalidArgument(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn should_charge_split_proof_work_and_forward_both_fields_on_legacy_duplicate() {
+        let stub = StubTenderdash::start(vec![
+            json!({"result":{"code":1,"data":"tx already exists in cache"}}),
+            json!({"error":{"code":-32603,"message":"transaction ABCD not found"}}),
+            json!({"error":{"code":-32603,"message":"tx (ABCD) not found, err: %!w(<nil>)"}}),
+            json!({"result":{"code":INVALID_SHIELDED_PROOF_CODE,"data":"invalid proof"}}),
+        ])
+        .await;
+        let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+        let pair = RawStateTransition::split(
+            &action_bearing_shield_from_identity(),
+            None,
+            &TEST_PLATFORM_V8,
+        )
+        .unwrap();
+        let expected = json!({
+            "tx": BASE64_STANDARD.encode(&pair.transaction),
+            "witness": BASE64_STANDARD.encode(pair.witness.as_ref().unwrap())
+        });
+        let hash = BASE64_STANDARD.encode(pair.id());
+        assert_eq!(
+            orchard_action_count(
+                &pair.transaction,
+                bundle_action_limit(None),
+                PlatformVersion::latest()
+            ),
+            2
+        );
+        let mut request = broadcast_request_from_source(pair.transaction, "203.0.113.10");
+        request.get_mut().witness = pair.witness.unwrap();
+        let status = service
+            .broadcast_state_transition(request)
+            .await
+            .unwrap_err();
+        assert_eq!(status.metadata().get("code").unwrap(), "40902");
+        let params = stub.state.params.lock().unwrap();
+        assert_eq!(params[0], expected);
+        assert_eq!(params[1]["hash"], hash);
+        assert_eq!(params[3], expected);
+        assert!(
+            service
+                .shielded_proof_failure_budget
+                .source_debt(SourceKey::V4(Ipv4Addr::new(203, 0, 113, 10)))
+                > Duration::ZERO
+        );
+    }
+
+    #[tokio::test]
+    async fn should_map_tenderdash_codes_before_message_and_preserve_data() {
+        for (code, expected) in [
+            (-32000, Code::AlreadyExists),
+            (-32001, Code::InvalidArgument),
+            (-32002, Code::ResourceExhausted),
+            (-32003, Code::DeadlineExceeded),
+            (-32004, Code::ResourceExhausted),
+            (-32005, Code::DeadlineExceeded),
+            (-32006, Code::AlreadyExists),
+            (-32007, Code::InvalidArgument),
+            (-32008, Code::FailedPrecondition),
+            (-32009, Code::NotFound),
+        ] {
+            let stub = StubTenderdash::start(vec![json!({
+                "error": {"code": code, "message": "Tx already exists in cache", "data": "12345"}
+            })])
+            .await;
+            let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+            let status = service
+                .broadcast_state_transition(broadcast_request_from_source(vec![1], "203.0.113.11"))
+                .await
+                .unwrap_err();
+            assert_eq!(status.code(), expected);
+            assert_eq!(
+                status.metadata().get("code").unwrap().to_str().unwrap(),
+                code.to_string()
+            );
+            let bytes = status
+                .metadata()
+                .get_bin("drive-error-data-bin")
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            let details: Value = ciborium::from_reader(bytes.as_ref()).unwrap();
+            assert_eq!(details["message"], "Tx already exists in cache");
+            assert_eq!(details["data"], "12345");
+            assert_eq!(
+                details["committed_height"].as_u64(),
+                (code == -32006).then_some(12345)
+            );
+            assert_eq!(stub.methods_seen(), ["broadcast_tx_sync"]);
+            assert_eq!(stub.state.params.lock().unwrap()[0], json!({"tx":"AQ=="}));
+            let transport = TransportError::Grpc(status);
+            assert_eq!(transport.tenderdash_code().unwrap() as i32, code);
+            assert_eq!(
+                transport.committed_height(),
+                (code == -32006).then_some(12345)
             );
         }
     }

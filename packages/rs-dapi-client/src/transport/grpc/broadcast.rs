@@ -1,10 +1,37 @@
 //! Classification belongs to the broadcast transport, never to generic reads.
 use crate::transport::{RequestErrorClassification, TransportError};
-use crate::CanRetry;
+use crate::{CanRetry, TenderdashErrorCode};
+use dapi_grpc::platform::COMMITTED_HEIGHT_HEADER;
 use dapi_grpc::tonic::{Code, ConnectError};
 use std::error::Error;
 
 const PROCESSING_REJECTION: &str = "State Transition processing error. Please report faulty state transition and try to create a new state transition with different hash as a workaround.";
+
+impl TransportError {
+    /// Typed Tenderdash refusal. Require both fields so unrelated statuses
+    /// cannot trigger a change of transaction form.
+    pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
+        let Self::Grpc(status) = self;
+        let code: i32 = status.metadata().get("code")?.to_str().ok()?.parse().ok()?;
+        let kind = TenderdashErrorCode::try_from(code).ok()?;
+        (kind.grpc_code() == status.code()).then_some(kind)
+    }
+
+    /// Commit height reported by the node. This is a hint, not an inclusion proof.
+    pub fn committed_height(&self) -> Option<u64> {
+        if self.tenderdash_code()? != TenderdashErrorCode::TxAlreadyCommitted {
+            return None;
+        }
+        let Self::Grpc(status) = self;
+        status
+            .metadata()
+            .get(COMMITTED_HEIGHT_HEADER)?
+            .to_str()
+            .ok()?
+            .parse()
+            .ok()
+    }
+}
 
 pub(super) fn classify_error(error: &TransportError) -> RequestErrorClassification {
     let TransportError::Grpc(status) = error;
@@ -30,6 +57,22 @@ pub(super) fn classify_error(error: &TransportError) -> RequestErrorClassificati
         .contains_key("dash-serialized-consensus-error-bin")
     {
         return definite(false);
+    }
+    if let Some(code) = error.tenderdash_code() {
+        return match code {
+            TenderdashErrorCode::TxAlreadyExists | TenderdashErrorCode::TxAlreadyCommitted => {
+                uncertain(false)
+            }
+            TenderdashErrorCode::Timeout
+            | TenderdashErrorCode::BroadcastConfirmationNotReceived => uncertain(true),
+            TenderdashErrorCode::MempoolIsFull | TenderdashErrorCode::TooManyRequests => {
+                definite(true)
+            }
+            TenderdashErrorCode::TxTooLarge
+            | TenderdashErrorCode::TxMalformed
+            | TenderdashErrorCode::WitnessesForbidden
+            | TenderdashErrorCode::WitnessNotHeld => definite(false),
+        };
     }
     let message = status
         .message()
@@ -98,5 +141,61 @@ mod tests {
             assert!(!outcome.possibly_accepted);
             assert!(outcome.retry);
         }
+    }
+
+    #[test]
+    fn should_distinguish_broadcast_outcomes_without_matching_prose() {
+        for (code, kind, grpc, accepted, retry) in [
+            (
+                "-32000",
+                TenderdashErrorCode::TxAlreadyExists,
+                Code::AlreadyExists,
+                true,
+                false,
+            ),
+            (
+                "-32006",
+                TenderdashErrorCode::TxAlreadyCommitted,
+                Code::AlreadyExists,
+                true,
+                false,
+            ),
+            (
+                "-32007",
+                TenderdashErrorCode::TxMalformed,
+                Code::InvalidArgument,
+                false,
+                false,
+            ),
+            (
+                "-32008",
+                TenderdashErrorCode::WitnessesForbidden,
+                Code::FailedPrecondition,
+                false,
+                false,
+            ),
+        ] {
+            let mut status = Status::new(grpc, "opaque");
+            status
+                .metadata_mut()
+                .insert("code", MetadataValue::from_static(code));
+            status
+                .metadata_mut()
+                .insert("dash-committed-height", 12345u64.into());
+            let error = TransportError::Grpc(status);
+            assert_eq!(error.tenderdash_code(), Some(kind));
+            assert_eq!(
+                error.committed_height(),
+                (code == "-32006").then_some(12345)
+            );
+            let outcome = classify_error(&error);
+            assert_eq!(outcome.possibly_accepted, accepted);
+            assert_eq!(outcome.retry, retry);
+        }
+        assert_eq!(
+            TransportError::Grpc(Status::failed_precondition("Witnesses forbidden"))
+                .tenderdash_code(),
+            None
+        );
     }
 }
