@@ -22,6 +22,7 @@ class DashSdkPackage : BaseReactPackage() {
     private val modules = listOf(
         Module(NativeDashSdkSpec.NAME, DashSdkModule::class.java, ::DashSdkModule),
         Module(NativeDashSdkWalletSpec.NAME, DashSdkWalletModule::class.java, ::DashSdkWalletModule),
+        Module(NativeDashSdkIdentitiesSpec.NAME, DashSdkIdentitiesModule::class.java, ::DashSdkIdentitiesModule),
         Module(NativeDashSdkContractsSpec.NAME, DashSdkContractsModule::class.java, ::DashSdkContractsModule),
         Module(NativeDashSdkVotingSpec.NAME, DashSdkVotingModule::class.java, ::DashSdkVotingModule),
         Module(NativeDashSdkAddressesSpec.NAME, DashSdkAddressesModule::class.java, ::DashSdkAddressesModule),
