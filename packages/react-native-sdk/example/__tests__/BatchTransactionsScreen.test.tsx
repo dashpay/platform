@@ -3,7 +3,9 @@
  * list, and the reference apps' guard holds. A batch that may still execute
  * shows so first, and neither its items nor a new batch are offered until a
  * resolution proves it can no longer execute; a failure that signed nothing
- * leaves the items to send again.
+ * leaves the items to send again. The top says that no batch executes today;
+ * the app checks no item count and shows the SDK's refusal as it came, and a
+ * press while an earlier one is still being sent makes no call.
  *
  * @format
  */
@@ -16,6 +18,7 @@ import {
   output,
   press,
   renderApp,
+  settle,
   shownTestIds,
   text,
   type,
@@ -81,6 +84,115 @@ async function composeTwoTransfers(): Promise<void> {
   await type('batchItem-amount-input', '1');
   await press('batchItem-add-button');
 }
+
+test('should say at the top that no batch executes today, and still pass a list of any length to the SDK', async () => {
+  expect(text('batch-limit-note')).toContain('max_transitions_in_documents_batch is 1');
+  expect(text('batch-limit-note')).toContain('10412');
+  expect(text('batch-store-note')).toContain('configureShielded');
+  expect(text('batch-store-note')).toContain('bindShielded');
+  const minimum = batchRejection({
+    code: 2,
+    batchMayStillExecute: false,
+    message: 'a batch takes at least 2 items; send one item with its own call',
+  });
+  nativeModule.executeBatch.mockRejectedValue(minimum);
+
+  // No item at all: the app checks no count, the SDK does.
+  await press('executeBatch-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    executeBatch: [['m', 'w', { identityId: IDENTITY, items: [], userFeeIncrease: undefined }]],
+  });
+  // Every field as native sent it; the output leaves out a null batchIntent.
+  expect(output('executeBatch')).toStrictEqual({
+    call: 1,
+    ok: false,
+    error: {
+      kind: 'DashSdkError',
+      domain: 'wallet',
+      code: 2,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: null,
+      retryable: false,
+      batchMayStillExecute: false,
+      message: 'a batch takes at least 2 items; send one item with its own call',
+    },
+  });
+  expect(text('batch-mayStillExecute-status')).toBe('no');
+});
+
+test('should show the protocol limit refusal of two items as it came, and leave the items to send again', async () => {
+  const limit = batchRejection({
+    code: 6,
+    consensusCode: 10412,
+    consensusKind: 'basic',
+    delivery: 'notSent',
+    batchMayStillExecute: false,
+    message: 'batch refused: Amount of document transitions must be less or equal to 1',
+  });
+  nativeModule.executeBatch.mockRejectedValue(limit);
+  await composeTwoTransfers();
+
+  await press('executeBatch-button');
+
+  expect(nativeCalls().executeBatch).toMatchObject([
+    ['m', 'w', { identityId: IDENTITY, items: [{ amount: '18446744073709551615' }, { amount: '1' }] }],
+  ]);
+  expect(output('executeBatch')).toStrictEqual({
+    call: 1,
+    ok: false,
+    error: {
+      kind: 'DashSdkError',
+      domain: 'wallet',
+      code: 6,
+      consensusCode: 10412,
+      consensusKind: 'basic',
+      delivery: 'notSent',
+      retryable: false,
+      batchMayStillExecute: false,
+      message: 'batch refused: Amount of document transitions must be less or equal to 1',
+    },
+  });
+  expect(text('batch-mayStillExecute-status')).toBe('no');
+  expect(shownTestIds().has('batch-doNotResign')).toBe(false);
+  expect(shownTestIds().has('batch-composer-section')).toBe(true);
+});
+
+test('should make no second native call while the first press of executeBatch is pending', async () => {
+  let reject: (error: unknown) => void = () => undefined;
+  nativeModule.executeBatch
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, rejectWith) => {
+          reject = rejectWith;
+        }),
+    )
+    .mockResolvedValueOnce(BATCH_RESULT);
+  await composeTwoTransfers();
+
+  await press('executeBatch-button');
+  await press('executeBatch-button');
+
+  expect(nativeCalls().executeBatch).toHaveLength(1);
+  expect(output('executeBatch')).toMatchObject({
+    call: 2,
+    ok: false,
+    error: { message: expect.stringContaining('is still being sent') },
+  });
+  expect(text('executeBatch-status')).toBe('running');
+
+  // The first press settles with nothing signed: the flag is cleared, and
+  // the next press reaches the SDK.
+  await settle(() => reject(batchRejection({ batchMayStillExecute: false })));
+  expect(text('executeBatch-status')).toBe('error');
+  expect(output('executeBatch')).toMatchObject({ call: 1, ok: false });
+
+  await press('executeBatch-button');
+
+  expect(nativeCalls().executeBatch).toHaveLength(2);
+  expect(text('executeBatch-status')).toBe('ok');
+});
 
 test('should send the composed items to executeBatch as one list, and never sign them again once executed', async () => {
   nativeModule.executeBatch.mockResolvedValue(BATCH_RESULT);

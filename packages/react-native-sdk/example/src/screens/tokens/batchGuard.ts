@@ -85,6 +85,14 @@ export function holds(
   return !settled.some(record => record.intentId === intentId && !record.mayStillExecute);
 }
 
+/**
+ * Why a press of `executeBatch` makes no call while an earlier press is
+ * still being sent: until that one settles, nothing says whether its items
+ * were signed.
+ */
+export const SENDING_REFUSAL =
+  'refused by the example app: the batch of an earlier press is still being sent. Wait for its result; it decides whether these items may be signed again.';
+
 /** Why `executeBatch` is refused now, or `null` when it may be pressed. */
 export function refusal(
   attempt: BatchAttempt | null,

@@ -6,12 +6,21 @@
  * the wallet still holds unresolved (`listPendingBatches`), and settle one by
  * proof (`resolvePendingBatch`).
  *
- * Whether the last batch may still execute is shown first
+ * At the top, `batch-limit-note` says that no batch executes today (no
+ * protocol version accepts a documents batch of more than one transition,
+ * and both SDKs take at least two items) and `batch-store-note` that the
+ * calls need the wallet's shielded binding. The button still makes the call,
+ * so the refusal comes from the SDK and `executeBatch-output` shows it as it
+ * came; the app checks no item count.
+ *
+ * Whether the last batch may still execute is shown next
  * (`batch-mayStillExecute-status`, and the warning `batch-doNotResign`).
  * While it may, its items are never offered for signing again, together or
  * one by one, and no new batch is offered until a proof settles it
- * (`batchGuard.ts`). The signing identity is `batch-identityId-input`, the
- * session's by default; the wallet is the session's.
+ * (`batchGuard.ts`). A press while an earlier one is still being sent makes
+ * no call: the outcome of that one decides. The signing identity is
+ * `batch-identityId-input`, the session's by default; the wallet is the
+ * session's.
  */
 import React, { useRef, useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
@@ -33,6 +42,7 @@ import {
   failedAttempt,
   holds,
   refusal,
+  SENDING_REFUSAL,
   shortId,
   stateText,
 } from './batchGuard';
@@ -222,6 +232,10 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
   const [userFeeIncrease, setUserFeeIncrease] = useState('');
   const [attempt, setAttempt] = useState<BatchAttempt | null>(null);
   const [result, setResult] = useState<BatchResult | null>(null);
+  // Set synchronously before the native call and cleared when it settles:
+  // `attempt` changes only then, so a second press before that would sign
+  // the same items again.
+  const sending = useRef(false);
 
   const holding = holds(attempt, settled, pendingReadCount);
   const sent = attempt !== null && attempt.itemsSent;
@@ -236,6 +250,24 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
   return (
     <>
+      <Section title="No batch executes today" testID="batch-notice-section">
+        <Text testID="batch-limit-note" style={[styles.notice, { color: palette.error }]}>
+          No protocol version released so far accepts a documents batch of more than one transition
+          (max_transitions_in_documents_batch is 1 in every one), and both SDKs take at least two
+          items. So the SDK refuses every batch, before signing anything, until a protocol version
+          raises that limit: fewer than two items with Rust's minimum, two or more with consensus
+          code 10412 (MaxDocumentsTransitionsExceededError), each with batchMayStillExecute false.
+          The button still makes the call; executeBatch's output shows the refusal as it came.
+        </Text>
+        <Text testID="batch-store-note" style={[styles.notice, { color: palette.text }]}>
+          The batch calls need the wallet's durable pending-batch store, which comes from its
+          shielded binding: run configureShielded (Wallets &gt; Manager and wallets, before
+          loadWallets) and bindShielded for this wallet (Wallets &gt; Shielded pool) first, after
+          every launch. Without it each call here rejects with wallet code 110
+          (PendingBatchStoreUnavailable; executeBatch on iOS with a null code).
+        </Text>
+      </Section>
+
       <Section
         title="Last batch: may it still execute?"
         note="The SDK's verdict (DashSdkError.batchMayStillExecute, or the result's intent.mayStillExecute). An error that is not a batch error is read as yes."
@@ -465,23 +497,30 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 
       <Action
         call="executeBatch"
-        note="Signs the whole list once with the wallet's key choice and sends it. Tap an item above to remove it before sending."
+        note="Passes the whole list to the SDK, which refuses it today (see the top). Once a protocol version accepts batches, the wallet signs it once with its key choice and sends it. Tap an item above to remove it before sending."
         run={() => {
+          if (sending.current) {
+            return Promise.reject(new Error(SENDING_REFUSAL));
+          }
           const why = refusal(attempt, settled, pendingReads.current);
           if (why !== null) {
             return Promise.reject(new Error(why));
           }
-          return executeBatch(managerId, walletId, {
+          const args = {
             identityId: signer,
             items,
             userFeeIncrease: numberArg(userFeeIncrease),
-          }).then(
+          };
+          sending.current = true;
+          return executeBatch(managerId, walletId, args).then(
             value => {
+              sending.current = false;
               setAttempt(executedAttempt(value, pendingReads.current));
               setResult(value);
               return value;
             },
             (error: unknown) => {
+              sending.current = false;
               setAttempt(failedAttempt(error, pendingReads.current));
               setResult(null);
               throw error;
@@ -525,6 +564,10 @@ export function BatchTransactionsScreen({ params }: ScreenProps) {
 }
 
 const styles = StyleSheet.create({
+  notice: {
+    fontSize: 14,
+    marginTop: 4,
+  },
   verdict: {
     fontSize: 22,
     fontWeight: '700',
