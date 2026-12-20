@@ -127,24 +127,7 @@ describe('identities', () => {
 
   it('should pass a prepared key set to a resume whole, with the slot that derived it', async () => {
     const native = nativeModuleOf('DashSdkIdentities');
-    const set: NewIdentityKeySet = {
-      identityIndex: 2,
-      keys: [
-        {
-          keyId: 0,
-          keyType: 0,
-          purpose: 0,
-          securityLevel: 0,
-          publicKey: '02'.concat('ab'.repeat(32)),
-          readOnly: false,
-          contractBounds: null,
-          totalBudget: null,
-          expiresAt: null,
-        },
-      ],
-      takesClassicalDashPayKeys: false,
-      fundingMinimumCredits: '1000',
-    };
+    const set = preparedKeySet(2);
     native.prepareNewIdentityKeys.mockResolvedValueOnce(set);
     native.resumeIdentityWithAssetLock.mockResolvedValueOnce('bb'.repeat(32));
 
@@ -152,12 +135,74 @@ describe('identities', () => {
     await api.resumeIdentityWithAssetLock('m', 'aa'.repeat(32), {
       outPointTxid: 'ee'.repeat(32),
       outPointVout: 0,
-      identityIndex: 3,
+      identityIndex: prepared.identityIndex,
       keySet: prepared,
     });
 
     const args = native.resumeIdentityWithAssetLock.mock.calls[0][2];
     expect(args.keySet).toBe(set);
+    expect(args.identityIndex).toBe(2);
+  });
+
+  it('should forward a key set of another slot than identityIndex unchanged and reject with the bridge refusal', async () => {
+    // The contract both native modules keep: `keySet.identityIndex` must be
+    // `identityIndex`. iOS refuses a mismatch itself, because the Swift call
+    // takes one slot for the lock and the keys; on Android the Kotlin SDK
+    // refuses it against the tracked lock. Either way the refusal is a
+    // `bridge` error before the lock is used, and TypeScript picks neither
+    // slot: it forwards both as given.
+    const native = nativeModuleOf('DashSdkIdentities');
+    const message = 'args.keySet.identityIndex does not match args.identityIndex: '
+      + 'the Swift call takes one slot for the lock and the keys';
+    native.resumeIdentityWithAssetLock.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message,
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        message,
+      },
+    });
+    const set = preparedKeySet(2);
+
+    const error = await api.resumeIdentityWithAssetLock('m', 'aa'.repeat(32), {
+      outPointTxid: 'ee'.repeat(32),
+      outPointVout: 0,
+      identityIndex: 3,
+      keySet: set,
+    }).catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({ domain: 'bridge', code: null, retryable: false });
+    const args = native.resumeIdentityWithAssetLock.mock.calls[0][2];
     expect(args.identityIndex).toBe(3);
+    expect(args.keySet).toBe(set);
+    expect(args.keySet.identityIndex).toBe(2);
   });
 });
+
+/** A key set as `prepareNewIdentityKeys` returns it for `identityIndex`. */
+function preparedKeySet(identityIndex: number): NewIdentityKeySet {
+  return {
+    identityIndex,
+    keys: [
+      {
+        keyId: 0,
+        keyType: 0,
+        purpose: 0,
+        securityLevel: 0,
+        publicKey: '02'.concat('ab'.repeat(32)),
+        readOnly: false,
+        contractBounds: null,
+        totalBudget: null,
+        expiresAt: null,
+      },
+    ],
+    takesClassicalDashPayKeys: false,
+    fundingMinimumCredits: '1000',
+  };
+}

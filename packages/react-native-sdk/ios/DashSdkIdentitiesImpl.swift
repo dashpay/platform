@@ -216,6 +216,10 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }
     }
 
+    /// The Swift call takes one slot, `identityIndex`, for the lock and the
+    /// keys. A `keySet` derived at another slot is refused with a bridge
+    /// error before any SDK call, as the Kotlin SDK refuses it on Android:
+    /// the glue does not pick one of the two slots.
     @objc(resumeIdentityWithAssetLock:walletId:args:resolve:reject:)
     public func resumeIdentityWithAssetLock(
         _ managerId: Any?, walletId: Any?, args: Any?,
@@ -223,13 +227,17 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
     ) {
         guard let input = DashSdkCalls.read(reject, {
             let given = try Arguments.Object(args, "args")
-            return (
-                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
-                txid: try given.read.id("outPointTxid"),
-                vout: try given.read.number("outPointVout"),
-                identityIndex: try given.read.number("identityIndex"),
-                // The keys' own slot is read; the Swift call takes none.
-                keySet: try Arguments.registrationKeySet(given.fields["keySet"], given.path("keySet")))
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            let txid = try given.read.id("outPointTxid")
+            let vout = try given.read.number("outPointVout")
+            let identityIndex = try given.read.number("identityIndex")
+            let keySet = try Arguments.registrationKeySet(given.fields["keySet"], given.path("keySet"))
+            guard keySet.identityIndex == identityIndex else {
+                throw DashSdkBridgeError(
+                    "\(given.path("keySet")).identityIndex does not match \(given.path("identityIndex")): "
+                        + "the Swift call takes one slot for the lock and the keys")
+            }
+            return (ids: ids, txid: txid, vout: vout, identityIndex: identityIndex, keys: keySet.keys)
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
@@ -237,7 +245,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
                 outPointTxid: input.txid,
                 outPointVout: input.vout,
                 identityIndex: input.identityIndex,
-                identityPubkeys: input.keySet.keys,
+                identityPubkeys: input.keys,
                 signer: Self.signer(found.entry))
             return DashSdkMarshal.hex(identityId)
         }

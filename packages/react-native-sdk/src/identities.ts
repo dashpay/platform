@@ -171,8 +171,10 @@ export interface ResumeIdentityWithAssetLockArgs {
   identityIndex: number;
   /**
    * The identity's own keys only, without a DashPay pair, with the slot that
-   * derived them. Android passes that slot to the Kotlin SDK apart from
-   * `identityIndex`, which refuses keys of another slot than the lock's.
+   * derived them, which must be `identityIndex`. Android passes that slot to
+   * the Kotlin SDK apart from `identityIndex`, which refuses keys of another
+   * slot than the lock's; iOS refuses a slot other than `identityIndex`
+   * itself, as the Swift call takes one slot for both.
    */
   keySet: RegistrationKeySet;
 }
@@ -559,9 +561,14 @@ export function trackedAssetLocks(
  * {@link prepareNewIdentityKeys} for the lock's slot, without a DashPay pair:
  * a spent lock funds only the keys it was built for.
  *
+ * `keySet.identityIndex` must equal `identityIndex` on both platforms, and a
+ * mismatch is refused with a `bridge` error before the lock is used.
+ *
  * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:)`
- * with `keySet.keys`; `keySet.identityIndex` is read, and the Swift call takes
- * no slot of the keys. Android: the lock of that outpoint in
+ * with `keySet.keys`. The Swift call takes one slot for the lock and the
+ * keys, so the module refuses a `keySet.identityIndex` other than
+ * `identityIndex` itself, before any SDK call, rather than pick one of the
+ * two. Android: the lock of that outpoint in
  * `trackedIdentityRecoveryAssetLocks(walletId)` (a `bridge` error when there
  * is none), then `identityRegistration.resumeWithExistingAssetLock(walletHandle,
  * lock, identityIndex, RegistrationKeySet(keySet.identityIndex, keySet.keys),
