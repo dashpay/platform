@@ -8,8 +8,12 @@
  *
  * 1. The slot: the one typed, or the wallet's next unused one, one past the
  *    highest identity index the SDK stored for the wallet
- *    (`storedIdentities`) and the slots registrations, claims and reclaims of
- *    this session still hold, else 0.
+ *    (`storedIdentities`), the slot of every registration lock the SDK still
+ *    tracks and has not consumed (`trackedAssetLocks`: a funded registration
+ *    that did not finish, which only that slot can resume, even after a
+ *    restart) and the slots registrations, claims and reclaims of this
+ *    session still hold, else 0. A failed read fails the preparation; it is
+ *    never taken as an empty list.
  * 2. The identity's own keys, as Rust decides them for the network's
  *    protocol version, each private key stored by the SDK:
  *    `prepareNewIdentityKeys`, its rows kept unchanged.
@@ -28,12 +32,14 @@ import {
   deriveAndStoreIdentityKey,
   prepareNewIdentityKeys,
   storedIdentities,
+  trackedAssetLocks,
 } from '@dashevo/react-native-sdk';
-import type { IdentityKey } from '@dashevo/react-native-sdk';
+import type { IdentityKey, TrackedAssetLock } from '@dashevo/react-native-sdk';
 import {
   DASHPAY_CONTRACT_ID,
   DASHPAY_DOCUMENT_TYPE,
 } from '../identities/CreateIdentityScreen';
+import { isResumable } from '../identities/format';
 
 /** DPP numbers of the classical DashPay pair's keys. */
 const ECDSA_SECP256K1 = 0;
@@ -61,6 +67,32 @@ export interface PreparedIdentityKeys {
 /** One past the highest used slot, else 0. */
 export function nextUnusedSlot(used: readonly number[]): number {
   return used.length === 0 ? 0 : Math.max(...used) + 1;
+}
+
+/** The lock's funding type for an identity registration. */
+const REGISTRATION_FUNDING = 0;
+
+/**
+ * The slots the wallet's tracked registration locks hold: a registration
+ * lock not yet consumed (a live status, or recovered from chain) still funds
+ * the identity at its `registrationIndex`, and a resume takes only that
+ * slot. The Kotlin SDK lists only such live locks; the Swift SDK lists every
+ * lock, so the funding type and status are read on both. (The Swift SDK's
+ * `trackedAssetLocks(for:)` itself answers no locks when its own read fails;
+ * this app cannot tell that apart from none.)
+ */
+export function registrationLockSlots(locks: readonly TrackedAssetLock[]): number[] {
+  return locks
+    .filter(lock => lock.fundingType === REGISTRATION_FUNDING && isResumable(lock))
+    .map(lock => lock.registrationIndex);
+}
+
+/** `rows` when the read gave a list; a read that gave none fails the preparation. */
+function listed<T>(call: string, rows: T[]): T[] {
+  if (!Array.isArray(rows)) {
+    throw new Error(`${call} gave no list, so the next unused slot is not known; type a slot`);
+  }
+  return rows;
 }
 
 /**
@@ -101,9 +133,13 @@ export async function prepareIdentityKeys(
 ): Promise<PreparedIdentityKeys> {
   let slot = options.slot;
   if (slot === undefined) {
-    const rows = await storedIdentities(managerId, walletId);
+    const [rows, locks] = await Promise.all([
+      storedIdentities(managerId, walletId),
+      trackedAssetLocks(managerId, walletId),
+    ]);
     slot = nextUnusedSlot([
-      ...(Array.isArray(rows) ? rows.map(row => row.identityIndex) : []),
+      ...listed('storedIdentities', rows).map(row => row.identityIndex),
+      ...registrationLockSlots(listed('trackedAssetLocks', locks)),
       ...options.held,
       ...heldSlots(managerId, walletId),
     ]);

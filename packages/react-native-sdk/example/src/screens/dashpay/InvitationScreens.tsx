@@ -376,7 +376,7 @@ type IdentityKeys = PreparedIdentityKeys['keys'];
 
 /** What the prepare steps do, the part both share. */
 const PREPARE_NOTE =
-  "This app's step, not a package call: it takes the typed slot or the wallet's next unused one (storedIdentities), then the identity's own keys as Rust decides them, each private key stored by the SDK (prepareNewIdentityKeys). No private key reaches JavaScript.";
+  "This app's step, not a package call: it takes the typed slot or the wallet's next unused one, past its stored identities (storedIdentities) and its unconsumed registration locks (trackedAssetLocks), then the identity's own keys as Rust decides them, each private key stored by the SDK (prepareNewIdentityKeys). No private key reaches JavaScript.";
 
 /**
  * The slots registrations started on the Identities screens still hold for
