@@ -29,7 +29,6 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { Action } from '../components/Action';
 import { ChoiceField, Section, TextField } from '../components/fields';
-import { toJsonText } from '../format';
 import {
   jsonArg,
   numberListArg,
@@ -217,7 +216,8 @@ export function ShieldedScreen() {
         }
         onSuccess={review => {
           if (review?.recipient) {
-            setTipExpectedRecipient(toJsonText(review.recipient));
+            // One line: the field is a single-line input.
+            setTipExpectedRecipient(JSON.stringify(review.recipient));
           }
         }}
       >
@@ -282,7 +282,6 @@ export function ShieldedScreen() {
           value={tipExpectedRecipient}
           onChangeText={setTipExpectedRecipient}
           placeholder='{"identityId": "…", "address": "…"}'
-          multiline
         />
         <TextField
           testID="sendShieldedTip-contactIdentityId-input"

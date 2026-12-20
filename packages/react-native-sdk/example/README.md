@@ -63,6 +63,12 @@ is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
 from its account field, or `{ kind: 'identity', identityId }` with the
 session's `identityId`.
 
+**Mnemonics.** Use disposable test mnemonics only, never one that holds real
+funds: this is a development app, and the phrase crosses the JavaScript
+bridge as plain text. The `createWallet` field masks it (single line,
+`secureTextEntry`, no autofill) and is cleared once the call succeeds; a
+failed call keeps it, to try again.
+
 The one suggested value is `configureShielded`'s `dbPath`:
 `<files folder>/shielded-<network>.db`, following the network chosen for
 `openManager` until it is edited. The files folder is the iOS Documents
@@ -76,8 +82,11 @@ launch as the root component's `filesDirectory` prop
 { "call": 3, "ok": true, "value": "…" }
 ```
 
-`value` is left out when the call returns nothing, and is `null` when it
-returns `null`. `call` numbers the presses of that button: every press makes a
+`value` is what native resolved, unchanged: left out for `undefined`, `null`
+for `null`. A call that returns nothing differs by platform: the iOS module
+resolves `nil`, which reaches JavaScript as `undefined`, so `value` is left
+out; the Android module resolves `null`, so the output shows `"value": null`.
+`call` numbers the presses of that button: every press makes a
 call, also while an earlier one is still running, and the output is that of
 the last call to end. A failure shows every field of the `DashSdkError`:
 
@@ -138,9 +147,10 @@ is one entry in `src/screens/index.ts`; each call on it is an `Action`
 
 The package's own (see its README): iOS 18 and an Apple silicon Mac for the
 simulator (the simulator library is arm64 only); Android API 29 and a 64-bit
-device or emulator (`arm64-v8a` or `x86_64`). Then Node 22.11 or later, Xcode
-and CocoaPods, and JDK 17 with an Android SDK that has platform 36 and NDK
-27.1.
+device or emulator (`arm64-v8a` or `x86_64`). Then Node 22.13 or a later 22,
+24.3 or a later 24, or 25 or later (`^22.13.0 || ^24.3.0 || >=25.0.0`, what
+both React Native 0.86 and the package accept), Xcode and CocoaPods, and JDK
+17 with an Android SDK that has platform 36 and NDK 27.1.
 
 ## Install
 

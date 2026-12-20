@@ -7,6 +7,7 @@
  * @format
  */
 
+import { TextInput } from 'react-native';
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
 import { SCREENS } from '../src/screens';
 import {
@@ -219,6 +220,24 @@ test('createWallet passes the mnemonic as typed, leaves out empty fields, and fi
     createWallet: [['m', { mnemonic: ' some words ', birthHeight: 0 }]],
   });
   expect(inputValue('session-walletId-input')).toBe(WALLET_ID);
+  // The phrase is cleared once the wallet exists.
+  expect(inputValue('createWallet-mnemonic-input')).toBe('');
+});
+
+test('the mnemonic field is masked, single line, and kept after a failed call', async () => {
+  const field = allByTestId('createWallet-mnemonic-input').find(
+    candidate => candidate.type === TextInput,
+  );
+  expect(field?.props.secureTextEntry).toBe(true);
+  expect(field?.props.multiline).toBeFalsy();
+
+  nativeModule.createWallet.mockRejectedValue(new Error('refused'));
+  await type('createWallet-mnemonic-input', 'some words');
+  await press('createWallet-button');
+
+  expect(text('createWallet-status')).toBe('error');
+  expect(inputValue('createWallet-mnemonic-input')).toBe('some words');
+  expect(inputValue('session-walletId-input')).toBe('');
 });
 
 test('number fields reach native unchanged, invalid and missing ones included', async () => {
@@ -240,16 +259,29 @@ test('number fields reach native unchanged, invalid and missing ones included', 
   expect(inputValue('session-identityId-input')).toBe(IDENTITY_ID);
 });
 
-test('a null result is shown as null, a void one without a value', async () => {
+test('results are shown as native resolved them: undefined leaves value out, null shows it', async () => {
   nativeModule.resolveName.mockResolvedValue(null);
+  // A call that returns nothing: the iOS module resolves `nil`, which
+  // reaches JavaScript as undefined; the Android module resolves `null`.
   nativeModule.startDashPaySync.mockResolvedValue(undefined);
+  nativeModule.stopDashPaySync.mockResolvedValue(null);
 
   await type('resolveName-name-input', 'nobody');
   await press('resolveName-button');
   await press('startDashPaySync-button');
+  await press('stopDashPaySync-button');
 
-  expect(output('resolveName')).toEqual({ call: 1, ok: true, value: null });
-  expect(output('startDashPaySync')).toEqual({ call: 1, ok: true });
+  expect(output('resolveName')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: null,
+  });
+  expect(output('startDashPaySync')).toStrictEqual({ call: 1, ok: true });
+  expect(output('stopDashPaySync')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: null,
+  });
 });
 
 test('profile calls use the session ids and the screen fields', async () => {

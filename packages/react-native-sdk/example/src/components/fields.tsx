@@ -44,14 +44,18 @@ export function TextField({
   value,
   onChangeText,
   placeholder,
-  multiline = false,
+  secret = false,
 }: {
   testID: string;
   label: string;
   value: string;
   onChangeText: (text: string) => void;
   placeholder?: string;
-  multiline?: boolean;
+  /**
+   * Masks the text (`secureTextEntry`, single line) and keeps it out of the
+   * keyboard's and the system's autofill, for a recovery phrase.
+   */
+  secret?: boolean;
 }) {
   const palette = usePalette();
   return (
@@ -64,7 +68,8 @@ export function TextField({
         onChangeText={onChangeText}
         placeholder={placeholder}
         placeholderTextColor={palette.idle}
-        multiline={multiline}
+        secureTextEntry={secret}
+        textContentType={secret ? 'none' : undefined}
         autoCapitalize="none"
         autoCorrect={false}
         spellCheck={false}
@@ -72,7 +77,6 @@ export function TextField({
         importantForAutofill="no"
         style={[
           styles.input,
-          multiline ? styles.multiline : null,
           {
             color: palette.text,
             backgroundColor: palette.inputBackground,
@@ -192,10 +196,6 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     fontFamily: monospace,
     fontSize: 13,
-  },
-  multiline: {
-    minHeight: 64,
-    textAlignVertical: 'top',
   },
   choices: {
     flexDirection: 'row',
