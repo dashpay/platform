@@ -9,9 +9,7 @@ use dash_sdk::platform::transition::batch::{
     BatchBuilder, BatchBundleSigner, BatchError, BatchIntent, BatchItem, DocumentAction,
     PersistedBatchNonceResolution, SplitBatchTransport, VerifiedTransactionReceipt,
 };
-use dash_sdk::platform::transition::broadcast::{
-    BroadcastStateTransition, StateTransitionWaitResult,
-};
+use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
 use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::Fetch;
@@ -425,7 +423,7 @@ impl IdentityWallet {
             .attached_batch_store
             .admit(store, &batch)
             .await?;
-        let result = raw.broadcast(sdk, None).await;
+        let result = sdk.broadcast_raw_in_version(&raw, None, version).await;
         drop(admitted);
         drop(lifecycle);
         match result {

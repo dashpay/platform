@@ -10,6 +10,7 @@ use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dpp::prelude::Identifier;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
+use dpp::util::hash::hash_single;
 use drive_proof_verifier::types::blocks::BlockTransaction;
 
 use super::{
@@ -783,4 +784,32 @@ async fn should_keep_an_operation_a_rebroadcast_may_have_sent_when_the_first_sen
         "{withdrawn:?}"
     );
     assert!(fixture.is_open_as(id, OperationState::Dispatched));
+}
+
+#[tokio::test]
+async fn should_replay_with_the_recorded_decoder_after_an_sdk_upgrade() {
+    let fixture = Fixture::new().await;
+    let id = inserted(
+        &*fixture.store,
+        operation(fixture.wallet_id, "intent", &[gate(1)]),
+    );
+    // PV13 accepted a trailing byte. The PV14 decoder requires exact consumption.
+    let mut saved = attempt();
+    saved.protocol_version = 13;
+    saved.bytes.push(0);
+    saved.hash = hash_single(&saved.bytes);
+    fixture.store.record_attempt(id, saved).unwrap();
+    fixture.store.claim_dispatch(id, now()).unwrap();
+
+    // Getting as far as transport requires decoding with the stored version
+    // on every dispatch. A local codec error is classified as maybe delivered.
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&sdk_without_addresses(), &fixture.wallet, id)
+        .await
+        .unwrap();
+    assert!(
+        matches!(delivery, BroadcastDelivery::NeverDelivered(_)),
+        "{delivery:?}"
+    );
 }

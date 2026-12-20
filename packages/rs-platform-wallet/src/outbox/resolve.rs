@@ -242,7 +242,7 @@ impl Outbox {
         if record.state != OperationState::Dispatched {
             return Err(ResolveError::NotDispatched(id));
         }
-        let (raw, transition) = latest_transition(&record)?;
+        let (raw, transition, version) = latest_transition(&record)?;
         // Noted before the dispatch: from here the first send, should it
         // still be running and end with nothing sent, cannot withdraw the
         // record. A record withdrawn first is not found, and nothing is sent.
@@ -254,9 +254,14 @@ impl Outbox {
                 | OutboxStoreError::Unreadable(_)
                 | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
             })?;
-        Ok(broadcast_stored_checked(sdk, &transition, &raw, None, || {
-            Ok::<_, std::convert::Infallible>(())
-        })
+        Ok(broadcast_stored_checked(
+            sdk,
+            &transition,
+            &raw,
+            None,
+            || Ok::<_, std::convert::Infallible>(()),
+            version,
+        )
         .await
         .unwrap_or_else(|stop| match stop.error {}))
     }
@@ -341,7 +346,7 @@ impl Outbox {
             }
         }
 
-        let (_, transition) = latest_transition(record)?;
+        let (_, transition, _) = latest_transition(record)?;
         let outcome = match source.outcome(&transition).await {
             Ok(TransitionOutcome::CannotExecute(reason)) => OperationState::CannotLand {
                 reason: match reason {
@@ -390,7 +395,14 @@ impl Outbox {
 /// The transition of the operation's latest attempt, from its stored bytes.
 fn latest_transition(
     record: &PendingOperation,
-) -> Result<(RawStateTransition, StateTransition), ResolveError> {
+) -> Result<
+    (
+        RawStateTransition,
+        StateTransition,
+        &'static PlatformVersion,
+    ),
+    ResolveError,
+> {
     let invalid = || ResolveError::NotReplayable(record.id);
     let attempt = record.attempts.last().ok_or_else(invalid)?;
     let raw = RawStateTransition {
@@ -402,5 +414,5 @@ fn latest_transition(
     }
     let version = PlatformVersion::get(attempt.protocol_version).map_err(|_| invalid())?;
     let transition = decode_submission(&raw, version).map_err(|_| invalid())?;
-    Ok((raw, transition))
+    Ok((raw, transition, version))
 }

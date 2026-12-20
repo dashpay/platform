@@ -17,6 +17,7 @@ use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::{
     DapiClientError, DapiRequestExecutor, ExecutionError, RequestSettings, TenderdashErrorCode,
@@ -34,6 +35,17 @@ pub trait SplitBatchTransport: Send + Sync {
         raw: &RawStateTransition,
         settings: PutSettings,
     ) -> Result<(), Error>;
+
+    /// Use the signing version for any local checks. A relay that only
+    /// forwards bytes needs no version-specific behavior.
+    async fn broadcast_pair_in_version(
+        &self,
+        raw: &RawStateTransition,
+        settings: PutSettings,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        self.broadcast_pair(raw, settings).await
+    }
 }
 
 #[async_trait]
@@ -43,7 +55,17 @@ impl SplitBatchTransport for Sdk {
         raw: &RawStateTransition,
         settings: PutSettings,
     ) -> Result<(), Error> {
-        let request = checked_raw_broadcast_request(raw, self.version())?;
+        self.broadcast_pair_in_version(raw, settings, self.version())
+            .await
+    }
+
+    async fn broadcast_pair_in_version(
+        &self,
+        raw: &RawStateTransition,
+        settings: PutSettings,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let request = checked_raw_broadcast_request(raw, platform_version)?;
         let settings = self
             .dapi_client_settings
             .override_by(settings.request_settings);
@@ -224,7 +246,7 @@ impl<'a> BatchIntent<'a> {
             let relay = relay.unwrap_or(self.sdk);
             match track_admission(
                 &mut self.possibly_admitted,
-                relay.broadcast_pair(&attempt.raw, settings),
+                relay.broadcast_pair_in_version(&attempt.raw, settings, self.plan.platform_version),
             )
             .await
             {
@@ -274,7 +296,7 @@ impl<'a> BatchIntent<'a> {
             .wait_verified(
                 self.sdk,
                 Some(self.settings),
-                WaitPolicy::for_intent(self.sdk.version()),
+                WaitPolicy::for_intent(self.plan.platform_version),
             )
             .await;
         let receipt = match &wait {

@@ -457,14 +457,21 @@ impl Outbox {
         // it inside the check, so a send cancelled while a dispatch is in
         // flight leaves the record dispatched.
         let unclaimed = &mut reservation.withdraw_on_drop;
-        let delivery = broadcast_stored_checked(sdk, &state_transition, &raw, settings, || {
-            if !*unclaimed {
-                return Ok(());
-            }
-            self.store.claim_dispatch(id, now())?;
-            *unclaimed = false;
-            Ok::<(), OutboxStoreError>(())
-        })
+        let delivery = broadcast_stored_checked(
+            sdk,
+            &state_transition,
+            &raw,
+            settings,
+            || {
+                if !*unclaimed {
+                    return Ok(());
+                }
+                self.store.claim_dispatch(id, now())?;
+                *unclaimed = false;
+                Ok::<(), OutboxStoreError>(())
+            },
+            version,
+        )
         .await;
         let claimed = !reservation.withdraw_on_drop;
 

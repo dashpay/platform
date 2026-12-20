@@ -13,6 +13,7 @@ use crate::platform::transition::broadcast_request::{
 use crate::platform::transition::identity_intent::IdentityTransitionIntent;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::transfer::TransferToIdentity;
+use crate::platform::types::epoch::current_epoch_probe_query;
 use crate::platform::Fetch;
 use crate::sdk::test::expect_epoch_refresh;
 use crate::{Error, Sdk, SdkBuilder};
@@ -37,6 +38,7 @@ use dapi_grpc::platform::v0::{
 use dapi_grpc::tonic::metadata::MetadataValue;
 use dapi_grpc::tonic::{Code, Status};
 use dpp::address_funds::AddressWitness;
+use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dpp::consensus::basic::document::BatchDocumentEraseError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
@@ -2733,4 +2735,112 @@ async fn should_preserve_unconfirmed_indexed_batch_refusals() {
     assert!(
         matches!(intent.submit(&signer, None, None).await, Err(BatchError::Sdk(e)) if e.is_state_transition_result_unconfirmed())
     );
+}
+
+#[tokio::test]
+async fn should_replay_after_a_proved_epoch_probe_even_when_confirmation_fails() {
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let (mut key, signer) = signer();
+    key.set_purpose(Purpose::TRANSFER);
+    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &TEST_PLATFORM_V8)
+        .await
+        .unwrap();
+
+    // Only the genesis probe has an answer. Its proved metadata suffices to
+    // select the codec even though the current epoch cannot be confirmed.
+    let protocol_version = TEST_PLATFORM_V8.protocol_version;
+    sdk.mock().set_response_protocol_version(protocol_version);
+    sdk.mock()
+        .expect_fetch(
+            current_epoch_probe_query(),
+            Some(ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+                index: 0,
+                first_block_time: 0,
+                first_block_height: 0,
+                first_core_block_height: 0,
+                fee_multiplier_permille: 0,
+                protocol_version,
+            })),
+        )
+        .await
+        .unwrap();
+    let version = sdk.retained_submission_version(&raw, None).await;
+    assert_eq!(sdk.protocol_version_number(), protocol_version);
+    assert_eq!(version.unwrap().protocol_version, protocol_version);
+}
+
+#[tokio::test]
+async fn should_replay_with_the_signing_version_for_batch_wait_requests() {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let mut signing_version = version();
+    signing_version
+        .drive
+        .methods
+        .prove
+        .prove_batch_state_transition = None;
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(9999)
+        .build_at(&sdk, &key, &signer, None, &signing_version)
+        .await
+        .unwrap();
+    let raw = intent.attempts()[0].raw().clone();
+    let request = raw.broadcast_request_for_state_transition().unwrap();
+    let wait = raw.wait_for_state_transition_result_request().unwrap();
+    {
+        let mut dapi = sdk.mock_dapi().lock().await;
+        dapi.expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+            .unwrap();
+        dapi.expect(
+            &wait,
+            &Ok(response(WaitForStateTransitionResultResponse::default())),
+        )
+        .unwrap();
+    }
+    // The empty answer cannot establish execution. Count the V0 requests to
+    // distinguish the signing version from the SDK's V1 receipt policy.
+    intent.wait().await.unwrap_err();
+    assert_eq!(sdk.mock_dapi().lock().await.request_count(&wait), 1);
+    let require = StateTransitionProofGuarantee::AffectedState;
+    sdk.wait_for_raw_outcome_in_version(&raw, require, None, &signing_version)
+        .await
+        .unwrap_err();
+    sdk.broadcast_and_wait_raw_in_version(&raw, require, None, &signing_version)
+        .await
+        .unwrap_err();
+    let dapi = sdk.mock_dapi().lock().await;
+    assert_eq!(dapi.request_count(&request), 1);
+    assert_eq!(dapi.request_count(&wait), 3);
+}
+
+#[tokio::test]
+async fn should_replay_with_the_signing_limits_on_an_explicit_sdk_relay() {
+    let sdk = sdk(0).await;
+    let (mut key, signer) = signer();
+    key.set_purpose(Purpose::TRANSFER);
+    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &TEST_PLATFORM_V8)
+        .await
+        .unwrap();
+    let request = raw.broadcast_request_for_state_transition().unwrap();
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+        .unwrap();
+    let relay: &dyn SplitBatchTransport = &sdk;
+    let mut limited = TEST_PLATFORM_V8;
+    limited.system_limits.max_state_transition_size = raw.transaction.len() as u64 - 1;
+    relay
+        .broadcast_pair_in_version(&raw, PutSettings::default(), &limited)
+        .await
+        .unwrap_err();
+    assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 0);
+    relay
+        .broadcast_pair_in_version(&raw, PutSettings::default(), &TEST_PLATFORM_V8)
+        .await
+        .unwrap();
+    assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 1);
 }

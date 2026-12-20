@@ -168,6 +168,12 @@ fn batch_version() -> &'static PlatformVersion {
         });
         version.dpp.methods.archive_fee = Some(0);
         version.fee_version = FEE_VERSION5;
+        let mut upgraded = version.clone();
+        upgraded.protocol_version += 1;
+        upgraded
+            .dpp
+            .state_transition_serialization_versions
+            .split_form = None;
         vec![
             TEST_PLATFORM_V2,
             TEST_PLATFORM_V3,
@@ -176,6 +182,7 @@ fn batch_version() -> &'static PlatformVersion {
             TEST_PLATFORM_V7,
             TEST_PLATFORM_V8,
             version,
+            upgraded,
         ]
     });
     versions
@@ -1979,25 +1986,7 @@ async fn should_refuse_a_pool_deposit_its_store_cannot_record() {
     assert!(store.unresolved_batches().await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
-    let store = InMemoryPendingBatchStore::default();
-    let (intent_id, raw) = {
-        let sdk = batch_sdk(0).await;
-        let wallet = wallet_on(&sdk).await;
-        let identity = wallet.identity();
-        let relay = Forbidden(AtomicUsize::new(0));
-        let batch = identity
-            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
-            .await
-            .unwrap();
-        (batch.record().intent_id, batch.record().attempts[0].raw())
-    };
-    let mut sdk = SdkBuilder::new_mock()
-        .with_initial_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
-    let network_at = batch_version().protocol_version;
+async fn expect_network_version(sdk: &mut Sdk, network_at: u32) {
     let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
         index: 0,
         first_block_time: 0,
@@ -2029,6 +2018,28 @@ async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
         )
         .await
         .expect("expects the epoch refresh");
+}
+
+#[tokio::test]
+async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
+    let store = InMemoryPendingBatchStore::default();
+    let (intent_id, raw) = {
+        let sdk = batch_sdk(0).await;
+        let wallet = wallet_on(&sdk).await;
+        let identity = wallet.identity();
+        let relay = Forbidden(AtomicUsize::new(0));
+        let batch = identity
+            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
+            .await
+            .unwrap();
+        (batch.record().intent_id, batch.record().attempts[0].raw())
+    };
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let network_at = batch_version().protocol_version;
+    expect_network_version(&mut sdk, network_at).await;
     sdk.mock()
         .expect_fetch((OWNER, CONTRACT), Some(IdentityContractNonceFetcher(0)))
         .await
@@ -2237,4 +2248,46 @@ async fn should_block_batch_retry_during_teardown_and_refuse_the_old_generation(
             .await,
         0
     );
+}
+
+#[tokio::test]
+async fn should_replay_with_the_validated_codec_when_sdk_advances_during_admission() {
+    let store = InMemoryPendingBatchStore::default();
+    let record = {
+        let sdk = batch_sdk(0).await;
+        let wallet = wallet_on(&sdk).await;
+        let relay = Forbidden(AtomicUsize::new(0));
+        wallet
+            .identity()
+            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
+            .await
+            .unwrap()
+            .into_record()
+    };
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(batch_version())
+        .build()
+        .unwrap();
+    let upgraded = batch_version().protocol_version + 1;
+    expect_network_version(&mut sdk, upgraded).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let raw = record.attempts[0].raw();
+    let request = BroadcastStateTransitionRequest {
+        state_transition: raw.transaction.clone(),
+        witness: raw.witness.clone().unwrap(),
+    };
+    let answers = Answers::new();
+    answers.save(&request, &Ok(response(BroadcastStateTransitionResponse {})));
+    answers.load(&sdk);
+
+    // The generation guard stops dispatch just after the retained bytes are validated.
+    let guard = identity.core.generation().teardown_guard().await;
+    let mut retry = Box::pin(identity.retry_pending_batch(&OWNER, record.intent_id, &store));
+    assert!(futures::poll!(&mut retry).is_pending());
+    assert_eq!(sdk.refresh_protocol_version().await.unwrap(), upgraded);
+    assert!(raw.decode(None, sdk.version()).is_err());
+    drop(guard);
+    retry.await.unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 1);
 }

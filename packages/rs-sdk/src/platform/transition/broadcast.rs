@@ -425,7 +425,9 @@ impl BroadcastStateTransition for StateTransition {
     ) -> Result<StateTransitionWaitResult, Error> {
         let (submission, broadcast) = TransitionSubmission::submit(self, sdk, settings).await?;
         check_broadcast_for_wait(broadcast)?;
-        submission.wait_after_send(sdk, require, settings).await
+        submission
+            .wait_after_send(sdk, require, settings, sdk.version())
+            .await
     }
 }
 
@@ -449,12 +451,68 @@ impl Sdk {
             let (_, failure) = self
                 .refresh_protocol_version_or_failure(settings.map(|s| s.request_settings))
                 .await;
+            // The proved probe may have supplied the codec before the
+            // subsequent epoch confirmation failed.
+            let version = self.version();
+            if version
+                .dpp
+                .state_transition_serialization_versions
+                .split_form
+                .is_some()
+            {
+                return Ok(version);
+            }
             if let Some(error) = failure {
                 return Err(error);
             }
-            return Ok(self.version());
+            return Ok(version);
         }
         Ok(version)
+    }
+
+    /// Validate a retained pair under its construction rules and send its exact bytes.
+    pub async fn broadcast_raw_in_version(
+        &self,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let transition = decode_submission(raw, platform_version)?;
+        let request = checked_raw_broadcast_request(raw, platform_version)?;
+        TransitionSubmission::submit_request(&transition, request, self, settings)
+            .await?
+            .1
+    }
+
+    /// Wait on a retained transaction ID using its construction version for
+    /// decoding and request selection. The proof still authenticates its own
+    /// producer version under the SDK's current verification rules.
+    pub async fn wait_for_raw_outcome_in_version(
+        &self,
+        raw: &RawStateTransition,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransitionWaitResult, Error> {
+        let transition = decode_submission(raw, platform_version)?;
+        let policy = WaitPolicy::for_transition(&transition, require, platform_version);
+        TransitionSubmission::from_request(
+            &transition,
+            raw.broadcast_request_for_state_transition()?,
+        )
+        .wait_verified(self, settings, policy)
+        .await
+    }
+
+    /// Broadcast and wait using the same retained version across dispatch and retries.
+    pub async fn broadcast_and_wait_raw_in_version(
+        &self,
+        raw: &RawStateTransition,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransitionWaitResult, Error> {
+        broadcast_and_wait_at(raw, self, require, settings, None, platform_version).await
     }
 }
 
@@ -462,11 +520,7 @@ impl Sdk {
 impl BroadcastStateTransition for RawStateTransition {
     async fn broadcast(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error> {
         let version = sdk.retained_submission_version(self, settings).await?;
-        let transition = decode_submission(self, version)?;
-        let request = checked_raw_broadcast_request(self, version)?;
-        TransitionSubmission::submit_request(&transition, request, sdk, settings)
-            .await?
-            .1
+        sdk.broadcast_raw_in_version(self, settings, version).await
     }
 
     async fn wait_for_outcome(
@@ -476,13 +530,8 @@ impl BroadcastStateTransition for RawStateTransition {
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error> {
         let version = sdk.retained_submission_version(self, settings).await?;
-        let transition = decode_submission(self, version)?;
-        TransitionSubmission::from_request(
-            &transition,
-            self.broadcast_request_for_state_transition()?,
-        )
-        .wait_for_outcome(sdk, require, settings)
-        .await
+        sdk.wait_for_raw_outcome_in_version(self, require, settings, version)
+            .await
     }
 
     async fn broadcast_and_wait_for_outcome(
@@ -492,7 +541,8 @@ impl BroadcastStateTransition for RawStateTransition {
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error> {
         let version = sdk.retained_submission_version(self, settings).await?;
-        broadcast_and_wait_at(self, sdk, require, settings, None, version).await
+        sdk.broadcast_and_wait_raw_in_version(self, require, settings, version)
+            .await
     }
 }
 
@@ -518,7 +568,9 @@ pub(super) async fn broadcast_and_wait_at(
         Some(history) => track_admission(history, dispatch).await?,
         None => dispatch.await?,
     };
-    submission.wait_after_send(sdk, require, settings).await
+    submission
+        .wait_after_send(sdk, require, settings, platform_version)
+        .await
 }
 
 impl TransitionSubmission<'_> {
@@ -527,8 +579,9 @@ impl TransitionSubmission<'_> {
         sdk: &Sdk,
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
+        platform_version: &PlatformVersion,
     ) -> Result<StateTransitionWaitResult, Error> {
-        let policy = WaitPolicy::for_transition(self.transition, require, sdk.version());
+        let policy = WaitPolicy::for_transition(self.transition, require, platform_version);
         self.wait_verified(sdk, settings, policy)
             .await
             .map_err(|error| {

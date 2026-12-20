@@ -5,6 +5,7 @@ use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
 pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
     err.is_definite_consensus_refusal()
@@ -136,11 +137,12 @@ pub(crate) async fn broadcast_stored_checked<E>(
     raw: &RawStateTransition,
     settings: Option<PutSettings>,
     check: impl FnMut() -> Result<(), E>,
+    platform_version: &PlatformVersion,
 ) -> Result<BroadcastDelivery, DispatchStopped<E>> {
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
     track_delivery_checked(transition, dispatches, check, || {
-        raw.broadcast(sdk, Some(single_dispatch))
+        sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
     })
     .await
 }
