@@ -301,6 +301,7 @@ fn fixture_signed_as_for_document(
     };
     (
         BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: transition.serialize_to_bytes().unwrap(),
         },
         response,
