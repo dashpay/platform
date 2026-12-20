@@ -1,6 +1,7 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.util.Date
+import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenHistoryEventEntity
@@ -42,6 +43,23 @@ internal object TokensMarshal {
             throw BridgeException("$field is not an unsigned decimal string")
         }
         return text.toULongOrNull() ?: throw BridgeException("$field does not fit in an unsigned 64-bit integer")
+    }
+
+    /**
+     * An unsigned 64-bit quantity the Kotlin SDK takes as a signed `Long`:
+     * from 0 to 2^63 - 1. A larger value ([ulong] still refuses one beyond
+     * 2^64 - 1) is refused with a `bridge` error naming that limit, rather
+     * than wrapped: the Kotlin SDK cannot carry it, and its JNI layer clamps
+     * a negative `Long` to 0, so a wrapped value would ask for something else.
+     */
+    fun signedLong(text: String, field: String): Long {
+        val value = ulong(text, field)
+        if (value > Long.MAX_VALUE.toULong()) {
+            throw BridgeException(
+                "$field must be at most ${Long.MAX_VALUE} on Android: the Kotlin SDK takes it as a signed 64-bit Long",
+            )
+        }
+        return value.toLong()
     }
 
     /** The base58 text the Kotlin SDK's query calls take for a 32-byte id. */
@@ -332,6 +350,19 @@ internal object TokensMarshal {
         "lastUpdatedMs" to millis(row.lastUpdated),
         "lastSyncedAtMs" to row.lastSyncedAt?.let(::millis),
     )
+
+    /**
+     * Whether the stored token row [token] is on the manager's network
+     * [networkRaw], read as `TokenDao.getTokensByNetwork` (so `storedTokens`)
+     * reads it: through the `networkRaw` of the token's contract row
+     * [contract]. History rows carry no network of their own and the Kotlin
+     * SDK's `observeHistoryByToken` is not scoped to one, so this decides
+     * whether a token row's stored history is the manager's. A token or
+     * contract row that is not stored is on no network.
+     */
+    fun storedTokenOnNetwork(token: TokenEntity?, contract: DataContractEntity?, networkRaw: Int): Boolean =
+        token != null && contract != null && contract.id.contentEquals(token.contractId) &&
+            contract.networkRaw == networkRaw
 
     /** `StoredTokenHistoryEvent`: one [TokenHistoryEventEntity] row as stored. */
     fun storedHistoryEvent(row: TokenHistoryEventEntity): Map<String, Any?> = mapOf(
