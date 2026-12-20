@@ -284,7 +284,9 @@ test('a generated phrase is dropped from generateMnemonic once createWallet succ
   await press('createWallet-button');
   expect(text('createWallet-status')).toBe('error');
   expect(text('generateMnemonic-status')).toBe('ok');
-  expect(allByTestId('generateMnemonic-reveal-button').length).toBeGreaterThan(0);
+  expect(allByTestId('generateMnemonic-reveal-button').length).toBeGreaterThan(
+    0,
+  );
 
   await press('createWallet-button');
   expect(text('createWallet-status')).toBe('ok');
@@ -293,7 +295,7 @@ test('a generated phrase is dropped from generateMnemonic once createWallet succ
   expect(allByTestId('generateMnemonic-reveal-button')).toHaveLength(0);
 });
 
-test('configureShielded suggests the open manager\'s network after the screen is left and opened again', async () => {
+test("configureShielded suggests the open manager's network after the screen is left and opened again", async () => {
   nativeModule.openManager.mockResolvedValue('manager-main');
   await open('wallet');
   await press('openManager-network-mainnet');
@@ -312,6 +314,66 @@ test('configureShielded suggests the open manager\'s network after the screen is
   expect(inputValue('configureShielded-dbPath-input')).toBe(
     `${FILES}/shielded-testnet.db`,
   );
+});
+
+test("overlapping openManager and closeManager calls keep each manager's own network", async () => {
+  let resolveMain: (id: string) => void = () => undefined;
+  let resolveTest: (id: string) => void = () => undefined;
+  nativeModule.openManager
+    .mockReturnValueOnce(
+      new Promise<string>(resolve => {
+        resolveMain = resolve;
+      }),
+    )
+    .mockReturnValueOnce(
+      new Promise<string>(resolve => {
+        resolveTest = resolve;
+      }),
+    );
+  await open('wallet');
+  await press('openManager-network-mainnet');
+  await press('openManager-button');
+  await press('openManager-network-testnet');
+  await press('openManager-button');
+
+  // The mainnet open ends last: its id fills the session, with its network.
+  await settle(() => resolveTest('manager-test'));
+  await settle(() => resolveMain('manager-main'));
+  expect(inputValue('session-managerId-input')).toBe('manager-main');
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-mainnet.db`,
+  );
+
+  // Closing the other manager leaves this one's network recorded.
+  nativeModule.closeManager.mockResolvedValue(null);
+  await type('session-managerId-input', 'manager-test');
+  await press('closeManager-button');
+  await type('session-managerId-input', 'manager-main');
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-mainnet.db`,
+  );
+});
+
+test('a generateMnemonic still running when createWallet succeeds is dropped when it ends', async () => {
+  const phrase = 'abandon '.repeat(11).concat('about');
+  let resolvePhrase: (value: string) => void = () => undefined;
+  nativeModule.generateMnemonic.mockReturnValueOnce(
+    new Promise<string>(resolve => {
+      resolvePhrase = resolve;
+    }),
+  );
+  nativeModule.createWallet.mockResolvedValue(WALLET_ID);
+  await open('wallet');
+  await type('session-managerId-input', 'm');
+
+  await press('generateMnemonic-button');
+  await type('createWallet-mnemonic-input', 'typed words');
+  await press('createWallet-button');
+  await settle(() => resolvePhrase(phrase));
+
+  expect(text('generateMnemonic-status')).toBe('idle');
+  expect(text('generateMnemonic-output')).toBe('');
+  expect(inputValue('createWallet-mnemonic-input')).toBe('');
 });
 
 test('validateMnemonic passes the phrase as typed, from a masked field', async () => {
@@ -480,9 +542,12 @@ test('the event log on the Sync home subscribes, shows events as they came, and 
     syncing: true,
   };
 
+  // One addListener subscribes to every module that sends events, and the
+  // sync indicator above the tabs holds its own subscription.
+  const before = subscriptionCount();
   await press('events-subscribe-button');
   expect(text('events-status')).toBe('subscriptions: 1');
-  expect(subscriptionCount()).toBe(1);
+  expect(subscriptionCount()).toBeGreaterThan(before);
 
   await settle(() => emitNativeEvent(event));
   expect(text('events-count')).toBe('received: 1');
@@ -492,7 +557,7 @@ test('the event log on the Sync home subscribes, shows events as they came, and 
 
   await press('events-unsubscribe-button');
   expect(text('events-status')).toBe('subscriptions: 0');
-  expect(subscriptionCount()).toBe(0);
+  expect(subscriptionCount()).toBe(before);
   await settle(() => emitNativeEvent(event));
   expect(text('events-count')).toBe('received: 1');
 
