@@ -318,10 +318,20 @@ elsewhere than the network it was given.
   manager is creating a wallet, `deleteWallet` rejects on iOS and waits on
   Android.
 - A **contact request** is the pair of identity ids it is between.
-- The mnemonic crosses the bridge once, from JavaScript to native, in
-  `createWallet`. It never comes back: no call returns it. Both SDKs keep an
-  encrypted copy (Keychain on iOS, Keystore-wrapped storage on Android) and
-  read it for signing, and `deleteWallet` removes it. Signers stay native.
+- A wallet's mnemonic crosses the bridge from JavaScript to native in
+  `createWallet`. Both SDKs keep an encrypted copy (Keychain on iOS,
+  Keystore-wrapped storage on Android) and read it for signing, and
+  `deleteWallet` removes it. Signers stay native.
+- `generateMnemonic` returns a new recovery phrase to JavaScript in plain
+  text, and `validateMnemonic` takes one from JavaScript. That copy is the
+  host's to protect: never log it, show it only behind the host's own gate,
+  and drop every reference to it once the wallet is created or the user
+  leaves the flow.
+- Two wallet calls return secrets the SDKs store, for reveal screens only:
+  `walletMnemonic` (a wallet's stored mnemonic) and `coreAddressPrivateKey`
+  (one Core address's private key). The same rules apply: call them only
+  after the host has authenticated the device owner, never log the value,
+  and drop it when the screen goes away.
 - When `createWallet` rejects, the wallet is normally gone again. If its
   removal was refused too, the rejection's `message` says so and a wallet
   without a stored mnemonic may remain: `loadWallets` lists it and

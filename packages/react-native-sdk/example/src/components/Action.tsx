@@ -18,8 +18,11 @@
  * A call whose result is a secret (a mnemonic, a private key) sets `secret`:
  * a result it resolved with is masked until `<call>-reveal-button` is
  * pressed, and masked again when the next call ends. Errors are not masked.
+ * A screen drops a shown result for good by changing `clearKey`: the output
+ * empties and the status returns to `idle` (a press still in flight shows
+ * its result when it ends).
  */
-import React, { ReactNode, useRef, useState } from 'react';
+import React, { ReactNode, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { failureText, successText } from '../format';
 import { useInFlightTracker } from '../inflight';
@@ -34,6 +37,7 @@ export function Action<T>({
   run,
   onSuccess,
   secret = false,
+  clearKey,
   children,
 }: {
   /** The SDK function this section calls; the prefix of its testIDs. */
@@ -45,6 +49,8 @@ export function Action<T>({
   run: () => Promise<T>;
   /** Called with the value of a call that resolved, after it is shown. */
   onSuccess?: (value: T) => void;
+  /** Each change clears the last result and hides it again. */
+  clearKey?: number;
   children?: ReactNode;
 }) {
   const palette = usePalette();
@@ -56,6 +62,16 @@ export function Action<T>({
     text: string;
   } | null>(null);
   const [revealed, setRevealed] = useState(false);
+
+  const firstClearKey = useRef(clearKey);
+  useEffect(() => {
+    if (clearKey === firstClearKey.current) {
+      return;
+    }
+    firstClearKey.current = clearKey;
+    setRevealed(false);
+    setLast(null);
+  }, [clearKey]);
 
   const press = () => {
     presses.current += 1;

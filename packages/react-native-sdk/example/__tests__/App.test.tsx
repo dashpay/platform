@@ -272,6 +272,48 @@ test('generateMnemonic passes the word count, masks the phrase until revealed, a
   expect(inputValue('createWallet-mnemonic-input')).toBe(phrase);
 });
 
+test('a generated phrase is dropped from generateMnemonic once createWallet succeeds, and kept when it fails', async () => {
+  const phrase = 'abandon '.repeat(11).concat('about');
+  nativeModule.generateMnemonic.mockResolvedValue(phrase);
+  nativeModule.createWallet.mockRejectedValueOnce(new Error('store failed'));
+  nativeModule.createWallet.mockResolvedValueOnce(WALLET_ID);
+  await open('wallet');
+  await type('session-managerId-input', 'm');
+
+  await press('generateMnemonic-button');
+  await press('createWallet-button');
+  expect(text('createWallet-status')).toBe('error');
+  expect(text('generateMnemonic-status')).toBe('ok');
+  expect(allByTestId('generateMnemonic-reveal-button').length).toBeGreaterThan(0);
+
+  await press('createWallet-button');
+  expect(text('createWallet-status')).toBe('ok');
+  expect(text('generateMnemonic-status')).toBe('idle');
+  expect(text('generateMnemonic-output')).toBe('');
+  expect(allByTestId('generateMnemonic-reveal-button')).toHaveLength(0);
+});
+
+test('configureShielded suggests the open manager\'s network after the screen is left and opened again', async () => {
+  nativeModule.openManager.mockResolvedValue('manager-main');
+  await open('wallet');
+  await press('openManager-network-mainnet');
+  await press('openManager-button');
+
+  await press('back-button');
+  await press('open-wallet');
+
+  expect(inputValue('session-managerId-input')).toBe('manager-main');
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-mainnet.db`,
+  );
+
+  nativeModule.closeManager.mockResolvedValue(null);
+  await press('closeManager-button');
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-testnet.db`,
+  );
+});
+
 test('validateMnemonic passes the phrase as typed, from a masked field', async () => {
   nativeModule.validateMnemonic.mockResolvedValue(false);
   await open('wallet');
