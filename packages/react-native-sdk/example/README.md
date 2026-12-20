@@ -267,10 +267,103 @@ module never shows a prompt.
 ```bash
 npm run typecheck
 npm run lint
-npx prettier --check src __tests__ jest
+npx prettier --check src __tests__ jest e2e
 npm test             # jest, the native module mocked
 ```
 
 `__tests__/Coverage.test.tsx` reads the package's exports and fails when a
 call has no button, or a button on more than one tab; it also presses every
 button once and checks it makes exactly one native call of the same name.
+`__tests__/SmokeFlow.test.tsx` renders the app and fails when the smoke test
+below names a testID the app does not render.
+
+## Smoke test
+
+`e2e/smoke.yaml` drives the installed app on an emulator or a simulator
+against testnet, through the package and the real SDKs, with no mocks. The
+same flow runs on Android and iOS:
+
+1. Launches a Release build with no data of an earlier run. Its JavaScript
+   is bundled: no Metro runs. On iOS it also resets the simulator's
+   Keychain, every app's (Maestro's `clearKeychain`), since the Swift SDK
+   keeps the mnemonic there: run it on a simulator of its own.
+2. Subscribes to the event stream. The app does not call `addListener` at
+   launch: the flow presses `events-subscribe-button`.
+3. `openManager` on testnet, with `androidKeySecurityPolicy` `deviceBound`, so
+   nothing waits for a biometric prompt on a headless emulator (iOS ignores
+   it).
+4. `configureShielded` with the suggested path.
+5. `createWallet` with the mnemonic in `DASH_SMOKE_MNEMONIC`.
+6. `searchNames` for names starting with `a`, then `resolveName` of the first
+   one, which must return the identity the search listed.
+7. `bindShielded` of account 0 and `syncShieldedNow`, and waits for a shielded
+   event in the Wallet screen's event log and for the pass to end; then
+   `shieldedBalance`.
+8. `deleteWallet` and `closeManager`.
+
+Every call must end `ok`. On a failure Maestro saves a screenshot, which
+shows the call's output under its status.
+
+It is driven by [Maestro](https://maestro.dev), at the version
+`e2e/install-maestro.sh` pins with its checksum. One YAML flow serves both
+platforms: Maestro's `id` selector matches the testID, which React Native gives
+Android as the resource id and iOS as the accessibility identifier. It needs
+no test target and no change to the app, it drives the Release build as
+installed, and it installs as one checksum-pinned download that runs on
+Java 17. Detox needs its own native test build on each platform, Appium a
+server, drivers and a client, and XCUITest with Espresso two suites to keep
+in step.
+
+To run it, build and install a Release build (the README sections above
+build the SDKs; the app's own build is below), boot one emulator or
+simulator, then:
+
+```bash
+npm run e2e:install-maestro          # once: into e2e/.maestro (git-ignored)
+npm run e2e:smoke -- android         # or: ios
+```
+
+`e2e/run-smoke.sh` takes `--device <adb serial or UDID>` when more than one
+runs, `--app <apk or .app>` to install that build first, and
+`--output <dir>` for Maestro's JUnit report and debug output (default
+`e2e/output/`), where a failure also leaves the device's log. Maestro needs
+Java 17 or later (`JAVA_HOME`).
+
+The Release builds:
+
+```bash
+# Android, for an emulator of the Mac's architecture (x86_64 elsewhere)
+cd android
+./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+# app/build/outputs/apk/release/app-release.apk, signed with the debug key
+
+# iOS, after the pods (see iOS above)
+cd ios
+xcodebuild -workspace DashSdkExample.xcworkspace -scheme DashSdkExample \
+  -configuration Release -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+  -derivedDataPath build build
+# build/Build/Products/Release-iphonesimulator/DashSdkExample.app
+```
+
+**The mnemonic.** `DASH_SMOKE_MNEMONIC` is the phrase `createWallet` restores.
+Left unset, it is BIP-39's first test vector (`abandon` eleven times, then
+`about`), which is public. Use only a disposable phrase that holds no funds:
+the flow only reads, but the phrase crosses the JavaScript bridge as text.
+
+**On iOS,** `e2e/ios-simulator.js` creates, boots and deletes simulators with
+a time limit on every `simctl` call. Run `node e2e/ios-simulator.js
+preflight` first on a new machine: a CoreSimulator that does not match the
+installed Xcode makes `simctl` hang instead of failing, which the preflight
+reports in seconds (`xcodebuild -checkFirstLaunchStatus` exits with 69;
+`sudo xcodebuild -runFirstLaunch` installs it).
+
+**In CI,** `.github/workflows/react-native-example-smoke.yml` runs it nightly
+and by hand (`workflow_dispatch`, with a choice of platform), never on pull
+requests. The Android job builds the Kotlin SDK's x86_64 library in the dev
+profile, as the Kotlin SDK's nightly does, whose Cargo cache it reuses; a
+dispatch can ask for the release profile. The Android profiles keep
+`panic = unwind`, so a debug assertion that fires fails its call instead of
+ending the app. The iOS job runs on the self-hosted macOS runner and builds
+the xcframework in the release profile: `dev-ios` aborts the app on a debug
+assertion.

@@ -11,7 +11,9 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "jest",
-    "prepare:ios:local": "npm --prefix .. run prepare:ios -- --local"
+    "prepare:ios:local": "npm --prefix .. run prepare:ios -- --local",
+    "e2e:install-maestro": "bash e2e/install-maestro.sh",
+    "e2e:smoke": "bash e2e/run-smoke.sh"
   },
   "dependencies": {
     "@dashevo/react-native-sdk": "file:..",
