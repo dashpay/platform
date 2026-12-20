@@ -154,8 +154,13 @@ impl<C: CoreRPCLike> Platform<C> {
             if !probe.is_valid() {
                 return Ok(probe.errors);
             }
-            let anchor =
-                check_batch_anchors(view.batch()?, platform.drive, &mut reads, platform_version)?;
+            let anchor = check_batch_anchors(
+                view.batch()?,
+                view.form,
+                platform.drive,
+                &mut reads,
+                platform_version,
+            )?;
             if !anchor.is_valid() {
                 return Ok(anchor.errors);
             }

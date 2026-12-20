@@ -214,10 +214,13 @@ fn should_refuse_malformed_items_without_panicking() {
     let mut missing = mint(&contract);
     missing.as_object_mut().unwrap().remove("amount");
     refused(json!([missing]));
-    refused(
-        json!([{"kind": "token_burn", "contract_id": contract, "token_position": 0,
-                    "amount": 1, "group": {"position": 0, "proposer": false}}]),
-    );
+    let missing_action = json!([mint(&contract), {
+        "kind": "token_burn", "contract_id": contract, "token_position": 0,
+        "amount": 1, "group": {"position": 0, "proposer": false}
+    }]);
+    assert!(matches!(batch_items_from_json(&missing_action.to_string()),
+        Err(FFIError::InvalidParameter(message)) if message.contains("batch item 1") && message.contains("action")
+    ));
     refused(json!([{"kind": "document_create", "contract_id": contract,
                     "document_type": "note", "properties": {}, "entropy": "abcd"}]));
     assert!(batch_items_from_json("not json").is_err());

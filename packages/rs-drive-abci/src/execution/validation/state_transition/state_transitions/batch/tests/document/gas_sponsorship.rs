@@ -110,6 +110,7 @@ pub(crate) mod gas_sponsorship_tests {
     }
 
     mod archive_settlement;
+    mod pv16;
 
     impl Sponsorship {
         /// A card game whose `card` creation and replacement offer `offered` for the gas, a contract owner
@@ -1181,10 +1182,9 @@ pub(crate) mod gas_sponsorship_tests {
         let SuccessfulExecution { fee_result, .. } = &covered else {
             panic!("{covered:?}")
         };
-        // The signer pays for the envelope even when one sponsor covers every item.
         assert!(fee_result.archive_fee > 0);
-        assert_eq!(user, fee_result.archive_fee);
-        assert_eq!(sponsor, fee_result.processing_fee + fee_result.storage_fee);
+        assert_eq!(user, 0);
+        assert_eq!(sponsor, fee_result.checked_total_fee().unwrap());
     }
 
     #[tokio::test]

@@ -375,6 +375,16 @@ impl IdentityWallet {
     /// back over this one.
     pub async fn resolve_pending_batch(
         &self,
+        batch: PendingBatch,
+        store: &dyn PendingBatchStore,
+    ) -> Result<PendingBatch, PlatformWalletError> {
+        self.settle_pending_batch(batch, store)
+            .await
+            .map_err(|error| PlatformWalletError::PendingBatchResolution(Box::new(error)))
+    }
+
+    async fn settle_pending_batch(
+        &self,
         mut batch: PendingBatch,
         store: &dyn PendingBatchStore,
     ) -> Result<PendingBatch, PlatformWalletError> {

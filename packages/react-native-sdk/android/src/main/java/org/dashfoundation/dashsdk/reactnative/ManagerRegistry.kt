@@ -239,7 +239,12 @@ internal class ManagerRegistry<S, M>(
         }
     }
 
-    /** The process's storage, built on first use; refuses a request of another policy. Under [lock]. */
+    /**
+     * The process's storage, built on first use; refuses a request of another
+     * policy. Under [lock]. The check lasts as long as the process: after a
+     * restart the first open may name another policy, and identity keys
+     * stored under the earlier one can then no longer be decrypted.
+     */
     private fun storageFor(request: KeySecurityPolicy?): S {
         val requested = request ?: backend.defaultPolicy()
         val held = storage
@@ -248,7 +253,7 @@ internal class ManagerRegistry<S, M>(
                 throw BridgeException(
                     "androidKeySecurityPolicy '${OpenOptions.policyName(requested)}' differs from " +
                         "'${OpenOptions.policyName(held.policy)}', the policy of this process's wallet " +
-                        "storage: the policy is fixed per install",
+                        "storage: the policy is fixed per process",
                 )
             }
             return held.storage

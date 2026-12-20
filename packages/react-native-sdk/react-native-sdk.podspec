@@ -36,6 +36,17 @@ Pod::Spec.new do |s|
   s.frameworks          = "SystemConfiguration"
   s.vendored_frameworks = "ios/vendor/DashSDKFFI.xcframework"
 
+  # DashSDKFFI.xcframework has one simulator slice, ios-arm64-simulator, so
+  # neither this pod nor the app that links it can be built for an x86_64
+  # simulator. Without these, a build for a generic iOS Simulator destination
+  # also builds x86_64 and fails: compiling this pod ("no such module
+  # 'DashSDKFFI'") or linking the app ("Undefined symbols for architecture
+  # x86_64"). Set on the app target too, so a host needs no Podfile hook of
+  # its own. Set before install_modules_dependencies, which merges its
+  # settings into this hash.
+  s.pod_target_xcconfig  = { "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64" }
+  s.user_target_xcconfig = { "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64" }
+
   # React Native's helper adds React-Core, the codegen output and the new
   # architecture settings a Turbo Module needs.
   install_modules_dependencies(s)

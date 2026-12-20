@@ -1,5 +1,8 @@
 use crate::error::{execution::ExecutionError, Error};
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
 use crate::execution::validation::state_transition::authorization::{
     ExecutionInput, TransitionForm,
 };
@@ -17,6 +20,7 @@ use dpp::state_transition::StateTransition;
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
+use drive::state_transition_action::batch::BatchTransitionAction;
 use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeMap;
 
@@ -96,6 +100,14 @@ impl BatchItemView {
                 ))?;
             if mode == ValidationMode::RecheckTx {
                 if let StateTransitionAction::BatchAction(batch) = action {
+                    // The transformer resolves one read per contract only for a group-bound
+                    // authentication key. Recheck skips the bounds check that normally bills it.
+                    let BatchTransitionAction::V0(action) = batch;
+                    for resolved in action.contract_group_memberships.values() {
+                        context.add_operation(ValidationOperation::PrecalculatedOperation(
+                            resolved.fee.clone(),
+                        ));
+                    }
                     if let Err(error) = batch.validate_action_fee_agreements()? {
                         return Ok(ConsensusValidationResult::new_with_error(error));
                     }
