@@ -2,11 +2,12 @@
 
 A React Native 0.86 app (new architecture, iOS and Android) that calls
 `@dashevo/react-native-sdk` from this checkout. Its five screens hold a button
-for each of the package's 42 calls, and the Wallet screen the event stream:
+for each of the package's 44 calls, and the Wallet screen the event stream:
 
 - **Wallet**: `openManager`, `closeManager`, `configureShielded`,
-  `loadWallets`, `createWallet`, `deleteWallet`, `walletIdentityIds`,
-  `discoverIdentities`, and the event stream (`addListener`).
+  `loadWallets`, `createWallet`, `deleteWallet`, `unlockWallet`, `lockWallet`,
+  `walletIdentityIds`, `discoverIdentities`, and the event stream
+  (`addListener`).
 - **Names**: `resolveName`, `searchNames`.
 - **Profiles**: `getOwnProfile`, `getContactProfile`, `fetchProfile`,
   `paymentAddressString`, and the DashPay sync (`startDashPaySync`,
@@ -65,9 +66,15 @@ session's `identityId`.
 
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
-bridge as plain text. The `createWallet` field masks it (single line,
-`secureTextEntry`, no autofill) and is cleared once the call succeeds; a
-failed call keeps it, to try again.
+bridge as plain text. The `createWallet` and `unlockWallet` fields mask it
+(single line, `secureTextEntry`, no autofill) and are cleared once the call
+succeeds; a failed call keeps it, to try again.
+
+`createWallet`'s `mnemonicStorage` choice is left out, `stored` or
+`hostHeld`. A `hostHeld` wallet has no stored mnemonic: after the app is
+started again (or the manager closed and opened), `loadWallets` lists it,
+calls that need the mnemonic reject, and `unlockWallet` with the same phrase
+makes them work again. `lockWallet` wipes the phrase from memory.
 
 The one suggested value is `configureShielded`'s `dbPath`:
 `<files folder>/shielded-<network>.db`, following the network chosen for

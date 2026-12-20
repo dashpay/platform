@@ -211,6 +211,12 @@ public struct PlatformWalletShutdownMetrics: Sendable {
 /// `PlatformWalletManager.deleteWallet` on the calling thread.
 typealias RemoveWalletCall = (Handle, UnsafePointer<FFIByteTuple32>?) -> PlatformWalletFFIResult
 
+/// Rust's uncached check that a resolver's seed is the wallet's
+/// (`platform_wallet_verify_seed_binds_to_wallet`), run by
+/// `PlatformWalletManager.unlockWallet(_:mnemonic:)` on a phrase before it is
+/// held.
+typealias SeedBindingCheckCall = (Handle, UnsafeMutablePointer<MnemonicResolverHandle>?) -> PlatformWalletFFIResult
+
 /// Native entry points used by the production teardown orchestration, plus
 /// the SPV start that shares the SPV lifecycle queue with the SPV stop.
 ///
@@ -896,6 +902,17 @@ public class PlatformWalletManager: ObservableObject {
     /// tests give it a Keychain service of their own.
     internal var walletDeletionStorage = WalletStorage()
 
+    /// Test seam for the native check behind [`unlockWallet(_:mnemonic:)`];
+    /// same contract as [`nativeTeardownCalls`].
+    internal var nativeSeedBindingCheckCall: SeedBindingCheckCall =
+        platform_wallet_verify_seed_binds_to_wallet
+
+    /// Where [`unlockWallet(_:mnemonic:)`] holds a phrase and
+    /// [`lockWallet(walletId:)`] and [`shutdown()`] forget one. Production
+    /// keeps the app's (`WalletStorage()`), which every resolver of the SDK
+    /// reads; tests give it a Keychain service of their own.
+    internal var heldMnemonicStorage = WalletStorage()
+
     /// Async wallet creates in flight on every manager of the process, from
     /// admission to the end of their main-actor epilogue. Their native create
     /// writes the new wallet's rows off the main actor, so [`deleteWallet`]
@@ -1178,6 +1195,10 @@ public class PlatformWalletManager: ObservableObject {
         drainingNativeHandle = h
         handle = NULL_HANDLE
         isConfigured = false
+        // A mnemonic a host handed over is held for its wallet's session with
+        // this manager: it ends here, so a host that shuts the manager down
+        // leaves no phrase in memory. Stored mnemonics stay.
+        forgetHeldMnemonicsOfLoadedWallets()
         // Balance updates are dropped from here on; the held ones describe
         // a native manager that is going away.
         shieldedBalances = [:]
@@ -2602,18 +2623,102 @@ public class PlatformWalletManager: ObservableObject {
         return try unlockWalletFromKeychainAfterManagerCheck(wallet)
     }
 
-    private func unlockWalletFromKeychainAfterManagerCheck(_ wallet: ManagedPlatformWallet) throws -> Bool {
+    /// Hand over the mnemonic of a loaded wallet for this process: the way a
+    /// wallet whose mnemonic a host wallet keeps in its own store (nothing in
+    /// the Keychain) gets it back after an app start. The phrase is held in
+    /// memory (`WalletStorage.holdMnemonic(_:for:)`) until
+    /// [`lockWallet(walletId:)`], [`deleteWallet(walletId:)`] or this
+    /// manager's [`shutdown()`], and the wallet is then unlocked as
+    /// [`unlockWalletFromKeychain(_:)`] unlocks a stored one (the deferred
+    /// contact-crypto drain runs in the background).
+    ///
+    /// The phrase is held only once Rust's seed-binding check has passed for
+    /// it, run against a resolver that answers with this phrase alone, so no
+    /// other call can read a phrase that has not passed. The mnemonic of
+    /// another wallet throws `PlatformWalletError.invalidParameter` (Rust's
+    /// `SeedMismatch`); text Rust cannot derive from throws Rust's error for
+    /// that. Either way nothing is held, and a mnemonic already held for the
+    /// wallet stays.
+    ///
+    /// Calling it for a wallet with a stored mnemonic is allowed: the held
+    /// phrase is then the one read, from memory, until `lockWallet`; the
+    /// Keychain item is untouched.
+    ///
+    /// - Throws: `PlatformWalletError` when the manager is not configured, the
+    ///   phrase is refused, or the unlock after the hold fails (the verified
+    ///   phrase then stays held).
+    public func unlockWallet(_ wallet: ManagedPlatformWallet, mnemonic: String) throws {
+        try unlockWallet(wallet, mnemonic: mnemonic, passphrase: nil)
+    }
+
+    /// [`unlockWallet(_:mnemonic:)`] for a wallet created with a BIP-39
+    /// passphrase: the two are checked and held together. `nil` and `""` are
+    /// no passphrase.
+    public func unlockWallet(
+        _ wallet: ManagedPlatformWallet,
+        mnemonic: String,
+        passphrase: String?
+    ) throws {
+        try ensureConfigured()
+        let walletId = wallet.walletId
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be 32 bytes, got \(walletId.count)"
+            )
+        }
+        let storage = heldMnemonicStorage
+        let check = nativeSeedBindingCheckCall
+        let walletHandle = wallet.handle
+        try storage.holdMnemonicOnceVerified(mnemonic, passphrase: passphrase, for: walletId) { candidate in
+            // Uncached on purpose: the marker on the wallet row describes the
+            // phrase read so far, not this one.
+            let resolver = MnemonicResolver(storage: candidate)
+            try withExtendedLifetime(resolver) {
+                try check(walletHandle, resolver.handle).check()
+            }
+        }
+        _ = try unlockWalletFromKeychainAfterManagerCheck(wallet, storage: storage)
+    }
+
+    /// Wipe and drop the mnemonic held for `walletId` (from
+    /// [`unlockWallet(_:mnemonic:)`] or a host's `holdMnemonic`). The wallet
+    /// stays loaded; calls that need its mnemonic then fail as for a wallet
+    /// that has none, until the next `unlockWallet`. A stored mnemonic is
+    /// untouched, so a wallet whose mnemonic is in the Keychain keeps
+    /// signing. A call already reading the phrase finishes with its copy.
+    ///
+    /// - Returns: whether a mnemonic was held.
+    @discardableResult
+    public func lockWallet(walletId: Data) -> Bool {
+        heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
+    }
+
+    /// Forgets the held mnemonic of every wallet this manager has loaded, as
+    /// `shutdown()` does. Stored mnemonics, and phrases held for wallets this
+    /// manager has not loaded, stay.
+    func forgetHeldMnemonicsOfLoadedWallets() {
+        let storage = heldMnemonicStorage
+        for walletId in wallets.keys {
+            storage.forgetHeldMnemonic(for: walletId)
+        }
+    }
+
+    private func unlockWalletFromKeychainAfterManagerCheck(
+        _ wallet: ManagedPlatformWallet,
+        storage: WalletStorage = WalletStorage()
+    ) throws -> Bool {
         // Step 1 in full, side-effect-free. A watch-only wallet has nothing
         // to unlock and nothing to drain for.
-        guard try verifySeedBindingAfterManagerCheck(wallet, storage: WalletStorage()) == .verified else {
+        guard try verifySeedBindingAfterManagerCheck(wallet, storage: storage) == .verified else {
             return false
         }
 
         let walletId = wallet.walletId
         let walletHandle = wallet.handle
         // Resolver-backed signer for the drain: the mnemonic is fetched from
-        // the Keychain inside the resolver vtable Rust-side; no resident seed.
-        let coreSigner = MnemonicResolver()
+        // the Keychain (or held memory) inside the resolver vtable Rust-side,
+        // from the store the check above read; no resident seed.
+        let coreSigner = MnemonicResolver(storage: storage)
 
         // Heal pre-breadcrumb identity keys so they sign via the resolver
         // (derive-sign-destroy) rather than the stored scalar. Idempotent and
@@ -3116,6 +3221,10 @@ public class PlatformWalletManager: ObservableObject {
         }
 
         wallets.removeValue(forKey: walletId)
+        // A held phrase belongs to the loaded wallet, which is gone; the
+        // deletion below derives nothing, so even its retry does not need it.
+        // A stored mnemonic is deleted at the end, as before.
+        heldMnemonicStorage.forgetHeldMnemonic(for: walletId)
         // Drop the needs-unlock banner state immediately so a re-created wallet
         // with the same deterministic id doesn't inherit a stale banner (the
         // poller would also prune it, but not until the next tick).

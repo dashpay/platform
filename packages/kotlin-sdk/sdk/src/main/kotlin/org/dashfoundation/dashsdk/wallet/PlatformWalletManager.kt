@@ -32,6 +32,7 @@ import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
+import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPoolNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPurchaseNative
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
@@ -1233,6 +1234,15 @@ class PlatformWalletManager(
      *   (mnemonic writes target the never-lock-bound alias, which no lock
      *   state can deny).
      *
+     * @param mnemonicStorage where the mnemonic lives after this call.
+     *   [MnemonicStorage.STORED] (the default) is everything above.
+     *   [MnemonicStorage.HOST_HELD] writes no mnemonic: the phrase is held in
+     *   memory for this process ([WalletStorage.holdsMnemonic]), so the
+     *   Keystore is not asked and a locked device cannot refuse the create.
+     *   After a process restart the wallet loads without a mnemonic until
+     *   [unlockWalletWithMnemonic] hands it over again. When the create fails
+     *   and the wallet is removed again, the held phrase is forgotten.
+     *
      * Holds [walletLifecycleLock] for the whole call, rollback included, so a
      * [removeWallet] on any manager of the process waits for it and then
      * sees the rows it wrote.
@@ -1242,7 +1252,18 @@ class PlatformWalletManager(
         name: String? = null,
         createDefaultAccounts: Boolean = true,
         birthHeight: UInt? = null,
+        mnemonicStorage: MnemonicStorage = MnemonicStorage.STORED,
     ): ManagedPlatformWallet = walletLifecycleLock.withLock { withContext(Dispatchers.IO) {
+        val hostHeld = mnemonicStorage == MnemonicStorage.HOST_HELD
+        // Keeps the phrase where [mnemonicStorage] says: in the Keystore-wrapped
+        // store, or in memory for a host that stores it itself.
+        suspend fun keepMnemonic(walletId: ByteArray) {
+            if (hostHeld) {
+                walletStorage.holdMnemonic(walletId, mnemonic)
+            } else {
+                walletStorage.storeMnemonic(walletId, mnemonic)
+            }
+        }
         // Fail-fast pre-check BEFORE the native create: on a locked device
         // whose MASTER_ALIAS key is lock-bound (setUnlockedDeviceRequired)
         // the storeMnemonic step below is guaranteed to be denied, which
@@ -1253,8 +1274,9 @@ class PlatformWalletManager(
         // Failing here instead means no native wallet was created, no Room
         // rows were written, and there is nothing to roll back — the typed
         // KeystoreDeviceLockedException tells the caller to retry after
-        // unlock.
-        walletStorage.ensureMasterKeyNotLockBlocked(operation = "createWallet")
+        // unlock. A host-held mnemonic is never written, so there is nothing
+        // the Keystore could deny.
+        if (!hostHeld) walletStorage.ensureMasterKeyNotLockBlocked(operation = "createWallet")
         // Caller-allocated out-buffers: the JNI side validates both BEFORE
         // the native create so no fallible allocation follows the
         // persistence commit (a post-commit publish failure would strand
@@ -1283,8 +1305,8 @@ class PlatformWalletManager(
         )
         var mnemonicStored = false
         try {
-            // Store the mnemonic keyed by the id the FFI just derived.
-            walletStorage.storeMnemonic(walletId, mnemonic)
+            // Keep the mnemonic keyed by the id the FFI just derived.
+            keepMnemonic(walletId)
             mnemonicStored = true
 
             // Persist the display name onto the Room row the persistence
@@ -1340,14 +1362,14 @@ class PlatformWalletManager(
                 // disposition either way instead of silently abandoning
                 // the rows behind the creation error alone.
                 if (!mnemonicStored) {
-                    mnemonicStored =
-                        runCatching { walletStorage.storeMnemonic(walletId, mnemonic) }.isSuccess
+                    mnemonicStored = runCatching { keepMnemonic(walletId) }.isSuccess
                 }
                 if (!mnemonicStored) {
                     // Neither copy of the phrase is durable. Seedless rows
                     // must not survive if they can possibly be removed —
                     // retry the cascade once before reporting.
                     if (runCatching { persistenceHandler.deleteWalletData(walletId) }.isSuccess) {
+                        if (hostHeld) walletStorage.forgetHeldMnemonic(walletId)
                         managed.close()
                         throw t
                     }
@@ -1364,8 +1386,13 @@ class PlatformWalletManager(
                     // just set, or every identity-key store against this
                     // wallet fails until process restart or a re-import.
                     runCatching { walletStorage.clearTombstone(walletId) }
-                    "the mnemonic is stored, so the wallet stays recoverable — " +
-                        "retry cleanup via removeWallet"
+                    if (hostHeld) {
+                        "the host holds the mnemonic, so the wallet stays usable — " +
+                            "retry cleanup via removeWallet"
+                    } else {
+                        "the mnemonic is stored, so the wallet stays recoverable — " +
+                            "retry cleanup via removeWallet"
+                    }
                 } else {
                     "the mnemonic could NOT be stored either — this exception " +
                         "carries the phrase as the last remaining copy; back it " +
@@ -1396,6 +1423,10 @@ class PlatformWalletManager(
             // would erase a healthy wallet's seed. A wallet-less entry is
             // exactly what the orphan-mnemonic recovery flow surfaces on
             // next launch (recover / keep / delete — the user decides).
+            // A host-held phrase is the opposite case: the host has the
+            // durable copy, and this wallet is gone, so the copy in memory
+            // goes with it.
+            if (hostHeld) walletStorage.forgetHeldMnemonic(walletId)
             managed.close()
             throw t
         }
@@ -4279,6 +4310,62 @@ class PlatformWalletManager(
         return true
     }
 
+    /**
+     * Hand over the mnemonic of a wallet whose mnemonic the host holds
+     * ([MnemonicStorage.HOST_HELD]), after a process start: the phrase is kept
+     * in memory until [lockWallet], [removeWallet] or this manager's close, and
+     * the wallet is unlocked as
+     * [unlockWalletFromKeystore] unlocks a stored one (the deferred
+     * contact-crypto drain runs in the background).
+     *
+     * The phrase is held only once Rust has confirmed it reproduces this
+     * wallet's key material ([holdMnemonicOnceVerified]). A phrase of another
+     * wallet, another network or not a mnemonic at all throws, and then
+     * nothing is held: a mnemonic already held for the wallet stays.
+     *
+     * Calling it for a wallet with a stored mnemonic is allowed: the held
+     * phrase is then the one read, from memory, until [lockWallet].
+     *
+     * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:)`.
+     *
+     * @throws DashSdkError when the phrase is refused or the check cannot run.
+     */
+    suspend fun unlockWalletWithMnemonic(managed: ManagedPlatformWallet, mnemonic: String) {
+        withContext(Dispatchers.IO) {
+            holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic) { candidate ->
+                val resolver = MnemonicNative.createResolver(candidate)
+                try {
+                    // Gated for the reason the verify in
+                    // [unlockWalletFromKeystore] is: the wallet handle belongs
+                    // to the caller's scope.
+                    teardownGate.op {
+                        mapNativeErrors {
+                            DashpayNative.verifySeedBindsToWallet(managed.handle, resolver)
+                        }
+                    }
+                } finally {
+                    MnemonicNative.destroyResolver(resolver)
+                }
+            }
+        }
+        unlockWalletFromKeystore(managed)
+    }
+
+    /**
+     * Wipe and drop the mnemonic the host handed over for [walletId]
+     * ([MnemonicStorage.HOST_HELD], [unlockWalletWithMnemonic]). The wallet
+     * stays loaded; calls that need its mnemonic then fail as for a wallet
+     * that has none, until the next [unlockWalletWithMnemonic]. A stored
+     * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
+     * keeps signing. A call already reading the phrase finishes with it.
+     *
+     * @return whether a mnemonic was held.
+     */
+    fun lockWallet(walletId: ByteArray): Boolean {
+        require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        return walletStorage.forgetHeldMnemonic(walletId)
+    }
+
     private inline fun updateUnlockStatus(
         key: String,
         transform: (DashPayUnlockStatus) -> DashPayUnlockStatus,
@@ -4511,6 +4598,10 @@ class PlatformWalletManager(
 
             // Drop wallet wrappers we handed out; each still self-destructs
             // via its own Cleaner, but clearing avoids stale handles.
+            // A mnemonic the host handed over is held for the wallet's session
+            // with this manager: it ends here, so a host that closes the
+            // manager leaves no phrase in memory. Stored mnemonics stay.
+            _wallets.value.values.forEach { runCatching { walletStorage.forgetHeldMnemonic(it.walletId) } }
             _wallets.value.values.forEach { runCatching { it.close() } }
             _wallets.value = emptyMap()
         }

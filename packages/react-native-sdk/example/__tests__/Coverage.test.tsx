@@ -44,6 +44,8 @@ const WIRING: Record<string, readonly string[]> = {
     'loadWallets',
     'createWallet',
     'deleteWallet',
+    'unlockWallet',
+    'lockWallet',
     'walletIdentityIds',
     'discoverIdentities',
   ],
@@ -126,9 +128,9 @@ beforeEach(async () => {
 
 afterEach(unmountApp);
 
-test('the package exports 42 calls besides addListener', () => {
+test('the package exports 44 calls besides addListener', () => {
   expect(SDK_CALLS).toContain('addListener');
-  expect(SDK_CALLS.filter(name => name !== 'addListener')).toHaveLength(42);
+  expect(SDK_CALLS.filter(name => name !== 'addListener')).toHaveLength(44);
 });
 
 test('every call of the package has a button, on exactly one tab, and addListener the event log', () => {

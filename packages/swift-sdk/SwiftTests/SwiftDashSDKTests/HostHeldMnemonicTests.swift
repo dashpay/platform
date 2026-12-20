@@ -1,0 +1,515 @@
+import DashSDKFFI
+import Security
+import XCTest
+
+@testable import SwiftDashSDK
+
+/// Mnemonics a host wallet holds itself instead of storing them in the
+/// Keychain: they live in `WalletStorage`'s process memory, every mnemonic
+/// read finds them first without the Keychain, and
+/// `PlatformWalletManager.unlockWallet(_:mnemonic:)` holds one only after
+/// Rust's seed-binding check returned for it.
+///
+/// Tests that need real Keychain items (a stored copy beside a held one)
+/// skip where the Keychain is not usable; the others never write it.
+@MainActor
+final class HostHeldMnemonicTests: XCTestCase {
+
+    // Canonical BIP-39 test vectors.
+    private let mnemonic =
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+    private let otherMnemonic =
+        "legal winner thank year wave sausage worth useful legal winner thank yellow"
+    private let passphrase = "TREZOR"
+    private let walletId = Data(repeating: 0x41, count: 32)
+    private let otherWalletId = Data(repeating: 0x42, count: 32)
+
+    /// A storage over a Keychain service of this test's own, whose held
+    /// phrases and items for both wallet ids are removed afterwards.
+    private func makeStorage() -> WalletStorage {
+        let service = "org.dashfoundation.tests.held.\(UUID().uuidString)"
+        let storage = WalletStorage(keychainService: service)
+        let ids = [walletId, otherWalletId]
+        addTeardownBlock {
+            for id in ids {
+                try? storage.deletePassphrase(for: id)
+                try? storage.deleteMnemonic(for: id)
+            }
+        }
+        return storage
+    }
+
+    /// `makeStorage()`, skipped where the Keychain cannot be written.
+    private func makeKeychainStorage() throws -> WalletStorage {
+        let storage = makeStorage()
+        do {
+            try storage.storeMnemonic("probe", for: otherWalletId)
+        } catch WalletStorageError.keychainError(let status) {
+            throw XCTSkip("the Keychain is not available here (OSStatus \(status))")
+        }
+        try storage.deleteMnemonic(for: otherWalletId)
+        return storage
+    }
+
+    // MARK: - WalletStorage
+
+    func testShouldReadAHeldMnemonicWithoutAKeychainItem() throws {
+        let storage = makeStorage()
+
+        storage.holdMnemonic(mnemonic, for: walletId)
+
+        XCTAssertTrue(storage.holdsMnemonic(for: walletId))
+        XCTAssertTrue(storage.hasMnemonic(for: walletId))
+        XCTAssertEqual(storage.mnemonicAvailability(for: walletId), .present)
+        XCTAssertEqual(try storage.retrieveMnemonicUTF8Bytes(for: walletId), Data(mnemonic.utf8))
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+        XCTAssertNil(try storage.retrievePassphraseUTF8Bytes(for: walletId), "held without a passphrase")
+        // Another wallet is not answered with it.
+        XCTAssertFalse(storage.holdsMnemonic(for: otherWalletId))
+        XCTAssertNotEqual(storage.mnemonicAvailability(for: otherWalletId), .present)
+        XCTAssertThrowsError(try storage.retrieveMnemonicUTF8Bytes(for: otherWalletId))
+    }
+
+    func testShouldNotListAHeldMnemonicAsStored() throws {
+        let storage = try makeKeychainStorage()
+
+        storage.holdMnemonic(mnemonic, for: walletId)
+
+        XCTAssertEqual(try storage.listWalletIdsWithMnemonic(), [])
+    }
+
+    func testShouldReadTheHeldMnemonicBeforeAStoredOne() throws {
+        let storage = try makeKeychainStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+
+        storage.holdMnemonic(otherMnemonic, for: walletId)
+
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), otherMnemonic)
+    }
+
+    func testShouldForgetAHeldMnemonicAndKeepTheStoredOne() throws {
+        let storage = try makeKeychainStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        storage.holdMnemonic(otherMnemonic, for: walletId)
+
+        XCTAssertTrue(storage.forgetHeldMnemonic(for: walletId))
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        XCTAssertFalse(storage.forgetHeldMnemonic(for: walletId), "nothing is held any more")
+        XCTAssertTrue(storage.hasMnemonic(for: walletId))
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+    }
+
+    func testShouldLeaveAWalletWithoutAMnemonicOnceItsHeldOneIsForgotten() {
+        let storage = makeStorage()
+        storage.holdMnemonic(mnemonic, for: walletId)
+
+        storage.forgetHeldMnemonic(for: walletId)
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        XCTAssertFalse(storage.hasMnemonic(for: walletId))
+        XCTAssertThrowsError(try storage.retrieveMnemonicUTF8Bytes(for: walletId))
+        XCTAssertNil(storage.mnemonicKeychainStamp(for: walletId))
+        XCTAssertNil(storage.seedKeychainStamp(for: walletId))
+    }
+
+    func testShouldReplaceAHeldMnemonicOnANewHold() throws {
+        let storage = makeStorage()
+        storage.holdMnemonic(mnemonic, for: walletId)
+
+        storage.holdMnemonic(otherMnemonic, for: walletId)
+
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), otherMnemonic)
+    }
+
+    /// The seed-binding cache binds its marker to the stamp, so a marker of
+    /// one held phrase must never pass for the next one, even the same text.
+    func testShouldDrawANewStampOnEveryHold() throws {
+        let storage = makeStorage()
+        var stamps = Set<String>()
+        for phrase in [mnemonic, otherMnemonic, mnemonic] {
+            storage.holdMnemonic(phrase, for: walletId)
+            let stamp = try XCTUnwrap(storage.mnemonicKeychainStamp(for: walletId))
+            XCTAssertEqual(storage.seedKeychainStamp(for: walletId), stamp, "one stamp covers the held entry")
+            stamps.insert(stamp)
+        }
+        storage.holdMnemonic(mnemonic, passphrase: passphrase, for: walletId)
+        stamps.insert(try XCTUnwrap(storage.seedKeychainStamp(for: walletId)))
+
+        XCTAssertEqual(stamps.count, 4)
+    }
+
+    func testShouldAnswerThePassphraseFromTheHeldEntry() throws {
+        let storage = makeStorage()
+
+        storage.holdMnemonic(mnemonic, passphrase: passphrase, for: walletId)
+        XCTAssertEqual(try storage.retrievePassphraseUTF8Bytes(for: walletId), Data(passphrase.utf8))
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+
+        storage.holdMnemonic(mnemonic, passphrase: "", for: walletId)
+        XCTAssertNil(try storage.retrievePassphraseUTF8Bytes(for: walletId), "empty is no passphrase")
+
+        storage.holdMnemonic(mnemonic, passphrase: passphrase, for: walletId)
+        storage.holdMnemonic(mnemonic, for: walletId)
+        XCTAssertNil(try storage.retrievePassphraseUTF8Bytes(for: walletId), "a new hold replaces both")
+    }
+
+    /// A held phrase is never derived with a passphrase stored for another
+    /// phrase: that would be the keys of a third wallet.
+    func testShouldNeverPairAHeldMnemonicWithAStoredPassphrase() throws {
+        let storage = try makeKeychainStorage()
+        try storage.storeMnemonic(mnemonic, passphrase: passphrase, for: walletId)
+
+        storage.holdMnemonic(mnemonic, for: walletId)
+        XCTAssertNil(try storage.retrievePassphraseUTF8Bytes(for: walletId))
+
+        // Forgotten, the stored pair answers again.
+        storage.forgetHeldMnemonic(for: walletId)
+        XCTAssertEqual(try storage.retrievePassphraseUTF8Bytes(for: walletId), Data(passphrase.utf8))
+    }
+
+    func testShouldDeleteTheHeldAndTheStoredMnemonic() throws {
+        let storage = try makeKeychainStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        storage.holdMnemonic(mnemonic, for: walletId)
+
+        try storage.deleteMnemonic(for: walletId)
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        XCTAssertFalse(storage.hasMnemonic(for: walletId))
+    }
+
+    func testShouldDropAHeldMnemonicOnDeleteWithoutAKeychainItem() throws {
+        let storage = makeStorage()
+        storage.holdMnemonic(mnemonic, for: walletId)
+
+        // The Keychain half of the delete may fail where there is no
+        // Keychain; the held copy is gone before it runs.
+        try? storage.deleteMnemonic(for: walletId)
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+    }
+
+    func testShouldKeepHeldMnemonicsOfOneKeychainServiceFromAnother() throws {
+        let first = makeStorage()
+        let second = makeStorage()
+
+        first.holdMnemonic(mnemonic, for: walletId)
+
+        XCTAssertFalse(second.holdsMnemonic(for: walletId))
+        XCTAssertNotEqual(second.mnemonicAvailability(for: walletId), .present)
+        XCTAssertFalse(second.forgetHeldMnemonic(for: walletId))
+        XCTAssertTrue(first.holdsMnemonic(for: walletId), "the other service's forget did not reach it")
+    }
+
+    /// `WalletStorage` instances are made ad hoc (every `MnemonicResolver()`
+    /// makes one), so a phrase held through one is read through another of
+    /// the same service.
+    func testShouldShareHeldMnemonicsBetweenInstancesOfAService() throws {
+        let service = "org.dashfoundation.tests.held.\(UUID().uuidString)"
+        let holder = WalletStorage(keychainService: service)
+        addTeardownBlock { holder.forgetHeldMnemonic(for: Data(repeating: 0x41, count: 32)) }
+
+        holder.holdMnemonic(mnemonic, for: walletId)
+
+        XCTAssertEqual(try WalletStorage(keychainService: service).retrieveMnemonic(for: walletId), mnemonic)
+    }
+
+    func testShouldDeriveTheKeysOfTheHeldMnemonicThroughTheResolver() throws {
+        let storage = makeStorage()
+
+        storage.holdMnemonic(mnemonic, passphrase: passphrase, for: walletId)
+        let resolved = try deriveThroughResolver(storage: storage, walletId: walletId)
+        XCTAssertEqual(
+            resolved.publicKey,
+            try derivePublicKeyDirectly(mnemonic: mnemonic, path: resolved.path, passphrase: passphrase))
+
+        storage.holdMnemonic(mnemonic, for: walletId)
+        XCTAssertEqual(
+            try deriveThroughResolver(storage: storage, walletId: walletId).publicKey,
+            try derivePublicKeyDirectly(mnemonic: mnemonic, path: resolved.path, passphrase: nil))
+
+        storage.forgetHeldMnemonic(for: walletId)
+        XCTAssertThrowsError(try deriveThroughResolver(storage: storage, walletId: walletId))
+    }
+
+    // MARK: - holdMnemonicOnceVerified
+
+    func testShouldHoldAMnemonicOnlyAfterTheCheckReturned() throws {
+        let storage = makeStorage()
+        var heldDuringCheck: Bool?
+        var shownToCheck: String?
+        var candidate: WalletStorage?
+
+        try storage.holdMnemonicOnceVerified(mnemonic, passphrase: nil, for: walletId) { given in
+            heldDuringCheck = storage.holdsMnemonic(for: walletId)
+            shownToCheck = try given.retrieveMnemonic(for: walletId)
+            candidate = given
+        }
+
+        // While Rust checks the phrase no other call can read it.
+        XCTAssertEqual(heldDuringCheck, false)
+        XCTAssertEqual(shownToCheck, mnemonic)
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+        // The check's own copy is gone once it returned.
+        XCTAssertEqual(candidate?.holdsMnemonic(for: walletId), false)
+    }
+
+    func testShouldShowTheCheckThisMnemonicAlone() throws {
+        let storage = try makeKeychainStorage()
+        // A stored phrase and passphrase of another wallet under the same id
+        // must not reach the check.
+        try storage.storeMnemonic(otherMnemonic, passphrase: passphrase, for: walletId)
+        try storage.storeMnemonic(otherMnemonic, for: otherWalletId)
+
+        try storage.holdMnemonicOnceVerified(mnemonic, passphrase: nil, for: walletId) { given in
+            XCTAssertEqual(try given.retrieveMnemonic(for: walletId), mnemonic)
+            XCTAssertNil(try given.retrievePassphraseUTF8Bytes(for: walletId))
+            XCTAssertThrowsError(try given.retrieveMnemonicUTF8Bytes(for: otherWalletId)) { error in
+                guard case WalletStorageError.mnemonicNotFound = error else {
+                    return XCTFail("expected mnemonicNotFound, got \(error)")
+                }
+            }
+            XCTAssertEqual(given.mnemonicAvailability(for: otherWalletId), .absent)
+            XCTAssertNil(given.seedKeychainStamp(for: otherWalletId))
+        }
+    }
+
+    func testShouldShowTheCheckThePassphraseHeldWithTheMnemonic() throws {
+        let storage = makeStorage()
+
+        try storage.holdMnemonicOnceVerified(mnemonic, passphrase: passphrase, for: walletId) { given in
+            XCTAssertEqual(try given.retrievePassphraseUTF8Bytes(for: walletId), Data(passphrase.utf8))
+        }
+
+        XCTAssertEqual(try storage.retrievePassphraseUTF8Bytes(for: walletId), Data(passphrase.utf8))
+    }
+
+    func testShouldHoldNothingWhenTheCheckRefusesTheMnemonic() {
+        let storage = makeStorage()
+        let refusal = PlatformWalletError.invalidParameter("seed mismatch")
+
+        XCTAssertThrowsError(
+            try storage.holdMnemonicOnceVerified(otherMnemonic, passphrase: nil, for: walletId) { _ in
+                throw refusal
+            }
+        ) { error in
+            guard case PlatformWalletError.invalidParameter = error else {
+                return XCTFail("expected the check's error, got \(error)")
+            }
+        }
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+    }
+
+    func testShouldKeepTheMnemonicAlreadyHeldWhenTheCheckRefusesAnother() throws {
+        let storage = makeStorage()
+        storage.holdMnemonic(mnemonic, for: walletId)
+        let stamp = storage.mnemonicKeychainStamp(for: walletId)
+
+        XCTAssertThrowsError(
+            try storage.holdMnemonicOnceVerified(otherMnemonic, passphrase: nil, for: walletId) { _ in
+                throw PlatformWalletError.invalidParameter("seed mismatch")
+            })
+
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+        XCTAssertEqual(storage.mnemonicKeychainStamp(for: walletId), stamp)
+    }
+
+    // MARK: - PlatformWalletManager
+
+    /// A manager with no native manager behind it, whose native wallet create
+    /// returns `walletId` with a zero handle, and whose held phrases go to a
+    /// Keychain service of this test's own.
+    private func makeManager(
+        storage: WalletStorage,
+        check: @escaping SeedBindingCheckCall
+    ) -> PlatformWalletManager {
+        let step: PlatformWalletNativeTeardownCalls.Call = { _ in
+            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+        let manager = PlatformWalletManager.makeForTesting(
+            handle: 42,
+            calls: PlatformWalletNativeTeardownCalls(
+                spvStop: step,
+                platformAddressSyncStop: step,
+                shieldedSyncStop: step,
+                dashPaySyncStop: step,
+                dpnsSyncStop: step,
+                destroy: step
+            )
+        )
+        let walletId = walletId
+        manager.nativeCreateCalls = PlatformWalletNativeCreateCalls(
+            createFromMnemonic: { _, _ in
+                // A zero handle, so `ManagedPlatformWallet.deinit` can never
+                // release a live entry of the process-global Rust registry.
+                (PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil),
+                 NULL_HANDLE,
+                 walletId)
+            }
+        )
+        manager.nativeSeedBindingCheckCall = check
+        manager.heldMnemonicStorage = storage
+        return manager
+    }
+
+    nonisolated private static func result(_ code: PlatformWalletFFIResultCode) -> PlatformWalletFFIResult {
+        PlatformWalletFFIResult(code: code, message: nil)
+    }
+
+    func testShouldRefuseAMnemonicTheCheckRefusesAndHoldNothing() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_INVALID_PARAMETER)
+        }
+        let wallet = try await manager.createWallet(mnemonic: mnemonic, network: .testnet)
+        storage.holdMnemonic(mnemonic, for: walletId)
+
+        XCTAssertThrowsError(try manager.unlockWallet(wallet, mnemonic: otherMnemonic)) { error in
+            guard case PlatformWalletError.invalidParameter = error else {
+                return XCTFail("expected Rust's seed mismatch, got \(error)")
+            }
+        }
+
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic, "the held one stays")
+        // The refused phrase is no mismatch of the wallet's own seed.
+        XCTAssertNotEqual(manager.dashPayUnlockStatus[walletId]?.seedMismatch, true)
+        await manager.shutdown()
+    }
+
+    /// The check runs against a resolver Rust reads the candidate through,
+    /// before the shared store holds it. Derives through the very resolver
+    /// handle the check is given.
+    func testShouldShowRustTheCandidateBeforeHoldingIt() async throws {
+        let storage = makeStorage()
+        let walletId = walletId
+        let mnemonic = mnemonic
+        var heldDuringCheck: Bool?
+        var derivedDuringCheck: (publicKey: Data, path: String)?
+        let manager = makeManager(storage: storage) { _, resolverHandle in
+            heldDuringCheck = storage.holdsMnemonic(for: walletId)
+            derivedDuringCheck = try? Self.derive(resolverHandle: resolverHandle, walletId: walletId)
+            return Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+        let wallet = try await manager.createWallet(mnemonic: mnemonic, network: .testnet)
+
+        // What runs after the hold is `unlockWalletFromKeychain`'s verify on
+        // the real native call, which knows no wallet with a zero handle: it
+        // throws, and the verified phrase stays held.
+        XCTAssertThrowsError(try manager.unlockWallet(wallet, mnemonic: mnemonic)) { error in
+            if case PlatformWalletError.invalidParameter = error {
+                XCTFail("the phrase passed the check; got \(error)")
+            }
+        }
+
+        XCTAssertEqual(heldDuringCheck, false)
+        let derived = try XCTUnwrap(derivedDuringCheck, "the check's resolver answered")
+        XCTAssertEqual(
+            derived.publicKey,
+            try derivePublicKeyDirectly(mnemonic: mnemonic, path: derived.path, passphrase: nil))
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+        await manager.shutdown()
+    }
+
+    func testShouldWipeOnlyTheHeldMnemonicOnLock() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+        storage.holdMnemonic(mnemonic, for: walletId)
+
+        XCTAssertTrue(manager.lockWallet(walletId: walletId))
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        XCTAssertFalse(manager.lockWallet(walletId: walletId), "nothing is held any more")
+        await manager.shutdown()
+    }
+
+    func testShouldKeepAStoredMnemonicOnLock() async throws {
+        let storage = try makeKeychainStorage()
+        let manager = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        storage.holdMnemonic(otherMnemonic, for: walletId)
+
+        manager.lockWallet(walletId: walletId)
+
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+        await manager.shutdown()
+    }
+
+    func testShouldForgetTheHeldMnemonicsOfItsWalletsOnShutdown() async throws {
+        let storage = makeStorage()
+        let manager = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+        _ = try await manager.createWallet(mnemonic: mnemonic, network: .testnet)
+        storage.holdMnemonic(mnemonic, for: walletId)
+        // A wallet this manager has not loaded keeps its held phrase.
+        storage.holdMnemonic(otherMnemonic, for: otherWalletId)
+
+        await manager.shutdown()
+
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+        XCTAssertTrue(storage.holdsMnemonic(for: otherWalletId))
+    }
+
+    // MARK: - Derivation helpers
+
+    /// The ECDSA identity authentication key at a fixed slot, as Rust derives
+    /// it from what `storage` hands a `MnemonicResolver`.
+    private func deriveThroughResolver(
+        storage: WalletStorage, walletId: Data
+    ) throws -> (publicKey: Data, path: String) {
+        let resolver = MnemonicResolver(storage: storage)
+        return try withExtendedLifetime(resolver) {
+            try Self.derive(resolverHandle: resolver.handle, walletId: walletId)
+        }
+    }
+
+    nonisolated private static func derive(
+        resolverHandle: UnsafeMutablePointer<MnemonicResolverHandle>?, walletId: Data
+    ) throws -> (publicKey: Data, path: String) {
+        var key = DerivedIdentityKeyFFI()
+        defer { dash_sdk_derived_identity_key_free(&key) }
+        let result = walletId.withUnsafeBytes { walletBytes -> PlatformWalletFFIResult in
+            dash_sdk_derive_identity_key_of_type_at_slot_with_resolver(
+                Network.testnet.ffiValue,
+                walletBytes.bindMemory(to: UInt8.self).baseAddress,
+                resolverHandle,
+                KeyType.ecdsaSecp256k1.rawValue,
+                3,
+                2,
+                nil,
+                0,
+                &key
+            )
+        }
+        try result.check()
+        guard let data = key.public_key_data, let path = key.derivation_path else {
+            throw PlatformWalletError.nullPointer("derived key without data")
+        }
+        return (Data(bytes: data, count: Int(key.public_key_data_len)), String(cString: path))
+    }
+
+    /// The compressed public key at `path`, from the FFI that takes the
+    /// phrase and the passphrase as arguments: no resolver involved.
+    private func derivePublicKeyDirectly(mnemonic: String, path: String, passphrase: String?) throws -> Data {
+        var secretKey = [UInt8](repeating: 0, count: 32)
+        var chainCode = [UInt8](repeating: 0, count: 32)
+        var publicKey = [UInt8](repeating: 0, count: 33)
+        let result = mnemonic.withCString { mnemonicPtr -> PlatformWalletFFIResult in
+            KeyDerivation.withOptionalCString(passphrase) { passphrasePtr in
+                path.withCString { pathPtr in
+                    platform_wallet_derive_ext_priv_key_from_mnemonic(
+                        mnemonicPtr, passphrasePtr, Network.testnet.ffiValue, pathPtr,
+                        &secretKey, &chainCode, &publicKey)
+                }
+            }
+        }
+        try result.check()
+        return Data(publicKey)
+    }
+}

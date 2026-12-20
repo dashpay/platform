@@ -161,11 +161,13 @@ build.
   rejecting.
 - **A wallet** is its 32-byte wallet id, and **a contact request** the pair of identity ids it
   is between.
-- **The mnemonic** crosses the bridge once, from JavaScript to native, in `createWallet`. No
-  call returns it. Both SDKs keep an encrypted copy (Keychain on iOS, Keystore-wrapped
-  storage on Android) and read it to sign; `deleteWallet` removes it. Signers stay native.
-  The module does not generate mnemonics: the wallet passes one it generated or the user
-  restored.
+- **The mnemonic** crosses the bridge from JavaScript to native in `createWallet`. No call
+  returns it. By default both SDKs keep an encrypted copy (Keychain on iOS, Keystore-wrapped
+  storage on Android) and read it to sign; `deleteWallet` removes it. A wallet that keeps the
+  mnemonic in its own store can ask for no copy instead (see
+  [A mnemonic the wallet keeps itself](#a-mnemonic-the-wallet-keeps-itself)). Signers stay
+  native. The module does not generate mnemonics: the wallet passes one it generated or the
+  user restored.
 
 ## Opening a wallet
 
@@ -198,6 +200,39 @@ const identities = [...known, ...found];
   refused too, the rejection's `message` says so, and a wallet without a stored mnemonic may
   remain. Call `loadWallets` before creating the wallet again; `deleteWallet` removes such a
   wallet.
+
+### A mnemonic the wallet keeps itself
+
+A wallet that already holds the mnemonic in its own encrypted store does not need the SDK's
+copy. `createWallet` with `mnemonicStorage: 'hostHeld'` writes none: the native module holds
+the phrase in memory only, and the wallet hands it over again after each start.
+
+```typescript
+import { createWallet, loadWallets, lockWallet, unlockWallet } from '@dashevo/react-native-sdk';
+
+// First run.
+const walletId = await createWallet(manager, { mnemonic, mnemonicStorage: 'hostHeld' });
+
+// Every later start, and after every closeManager.
+const [storedWalletId] = await loadWallets(manager);
+await unlockWallet(manager, storedWalletId, mnemonic);
+
+// When the user signs out of the wallet but the manager stays open.
+await lockWallet(manager, storedWalletId);
+```
+
+- `unlockWallet` holds the phrase only after Rust has confirmed it is this wallet's. Another
+  wallet's mnemonic rejects with `wallet` code 2, text that is no mnemonic with `wallet`
+  code 6, and then nothing is held.
+- Until `unlockWallet`, calls that derive or sign from the mnemonic reject as for a wallet
+  that has none (`wallet` code 6 on Android). `loadWallets`, the syncs and the name and
+  profile reads need no mnemonic and keep working.
+- The phrase stays in native memory until `lockWallet`, `deleteWallet`, `closeManager` or the
+  end of the process. It is not asked for per operation: Rust reads it through a synchronous
+  native callback that JavaScript cannot answer.
+- Identity private keys are still stored by the SDKs, in the Keychain and in Keystore-wrapped
+  storage, under either setting.
+- A held mnemonic is read from memory, so a locked device does not refuse that read.
 
 ## Names and profiles
 

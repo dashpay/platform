@@ -58,6 +58,8 @@ test('every screen and its tab render with their testIDs', () => {
     'loadWallets',
     'createWallet',
     'deleteWallet',
+    'unlockWallet',
+    'lockWallet',
     'walletIdentityIds',
     'discoverIdentities',
     'resolveName',
@@ -222,6 +224,49 @@ test('createWallet passes the mnemonic as typed, leaves out empty fields, and fi
   expect(inputValue('session-walletId-input')).toBe(WALLET_ID);
   // The phrase is cleared once the wallet exists.
   expect(inputValue('createWallet-mnemonic-input')).toBe('');
+});
+
+test('createWallet passes mnemonicStorage only when one is chosen', async () => {
+  nativeModule.createWallet.mockResolvedValue(WALLET_ID);
+
+  await type('session-managerId-input', 'm');
+  await type('createWallet-mnemonic-input', 'some words');
+  await press('createWallet-mnemonicStorage-hostHeld');
+  await press('createWallet-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    createWallet: [
+      ['m', { mnemonic: 'some words', mnemonicStorage: 'hostHeld' }],
+    ],
+  });
+});
+
+test('unlockWallet passes the mnemonic as typed, masks it, and clears it once it succeeds', async () => {
+  const field = allByTestId('unlockWallet-mnemonic-input').find(
+    candidate => candidate.type === TextInput,
+  );
+  expect(field?.props.secureTextEntry).toBe(true);
+
+  await type('session-managerId-input', 'm');
+  await type('session-walletId-input', WALLET_ID);
+  nativeModule.unlockWallet.mockRejectedValueOnce(new Error('refused'));
+  await type('unlockWallet-mnemonic-input', ' some words ');
+  await press('unlockWallet-button');
+
+  expect(text('unlockWallet-status')).toBe('error');
+  expect(inputValue('unlockWallet-mnemonic-input')).toBe(' some words ');
+
+  await press('unlockWallet-button');
+  await press('lockWallet-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    unlockWallet: [
+      ['m', WALLET_ID, ' some words '],
+      ['m', WALLET_ID, ' some words '],
+    ],
+    lockWallet: [['m', WALLET_ID]],
+  });
+  expect(inputValue('unlockWallet-mnemonic-input')).toBe('');
 });
 
 test('the mnemonic field is masked, single line, and kept after a failed call', async () => {

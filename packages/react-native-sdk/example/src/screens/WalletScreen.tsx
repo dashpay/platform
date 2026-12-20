@@ -10,12 +10,16 @@ import {
   deleteWallet,
   discoverIdentities,
   loadWallets,
+  lockWallet,
   openManager,
+  unlockWallet,
   walletIdentityIds,
 } from '@dashevo/react-native-sdk';
 import type {
   AndroidKeySecurityPolicy,
   ContextProvider,
+  CreateWalletOptions,
+  MnemonicStorage,
   Network,
   OpenManagerOptions,
 } from '@dashevo/react-native-sdk';
@@ -28,6 +32,7 @@ import { useSession } from '../session';
 const NETWORKS = ['testnet', 'mainnet'] as const;
 const KEY_POLICIES = ['omitted', 'deviceBound', 'authGated'] as const;
 const CONTEXT_PROVIDERS = ['omitted', 'adaptive', 'trusted'] as const;
+const MNEMONIC_STORAGES = ['omitted', 'stored', 'hostHeld'] as const;
 
 /** `'omitted'` leaves the option out of the call, so the SDK's default applies. */
 function chosen<T extends string>(choice: T | 'omitted'): T | undefined {
@@ -69,6 +74,10 @@ export function WalletScreen() {
   const [mnemonic, setMnemonic] = useState('');
   const [walletName, setWalletName] = useState('');
   const [birthHeight, setBirthHeight] = useState('');
+  const [mnemonicStorage, setMnemonicStorage] =
+    useState<(typeof MNEMONIC_STORAGES)[number]>('omitted');
+
+  const [unlockMnemonic, setUnlockMnemonic] = useState('');
 
   const [startIndex, setStartIndex] = useState('');
   const [gapLimit, setGapLimit] = useState('');
@@ -157,8 +166,9 @@ export function WalletScreen() {
         run={() =>
           createWallet(
             managerId,
-            withoutOmitted({
+            withoutOmitted<CreateWalletOptions>({
               mnemonic,
+              mnemonicStorage: chosen<MnemonicStorage>(mnemonicStorage),
               name: optionalText(walletName),
               birthHeight: numberArg(birthHeight),
             }),
@@ -166,7 +176,8 @@ export function WalletScreen() {
         }
         onSuccess={createdWalletId => {
           setWalletId(createdWalletId);
-          // The SDK keeps its own encrypted copy; the phrase leaves the
+          // The SDK keeps its own encrypted copy, or the native module holds
+          // the phrase for a host-held wallet; either way it leaves the
           // screen as soon as the wallet exists. A failed call keeps it, to
           // try again.
           setMnemonic('');
@@ -178,6 +189,13 @@ export function WalletScreen() {
           value={mnemonic}
           onChangeText={setMnemonic}
           secret
+        />
+        <ChoiceField
+          testID="createWallet-mnemonicStorage"
+          label="mnemonicStorage (hostHeld: nothing is stored; unlockWallet after each start)"
+          options={MNEMONIC_STORAGES}
+          value={mnemonicStorage}
+          onChange={setMnemonicStorage}
         />
         <TextField
           testID="createWallet-name-input"
@@ -197,6 +215,27 @@ export function WalletScreen() {
         call="deleteWallet"
         note="Uses managerId and walletId."
         run={() => deleteWallet(managerId, walletId)}
+      />
+
+      <Action
+        call="unlockWallet"
+        note="Uses managerId and walletId. Hands a hostHeld wallet's mnemonic over again after loadWallets; a mnemonic of another wallet is refused. Disposable test mnemonics only."
+        run={() => unlockWallet(managerId, walletId, unlockMnemonic)}
+        onSuccess={() => setUnlockMnemonic('')}
+      >
+        <TextField
+          testID="unlockWallet-mnemonic-input"
+          label="mnemonic (masked; cleared once the call succeeds)"
+          value={unlockMnemonic}
+          onChangeText={setUnlockMnemonic}
+          secret
+        />
+      </Action>
+
+      <Action
+        call="lockWallet"
+        note="Uses managerId and walletId. Wipes the mnemonic held in memory; a stored one stays."
+        run={() => lockWallet(managerId, walletId)}
       />
 
       <Action
