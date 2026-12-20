@@ -4,6 +4,7 @@ import com.facebook.react.bridge.JavaOnlyArray
 import com.facebook.react.bridge.JavaOnlyMap
 import java.util.Date
 import org.dashfoundation.dashsdk.persistence.UInt64Value
+import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenHistoryEventEntity
@@ -14,6 +15,7 @@ import org.dashfoundation.dashsdk.tokens.TokenConfigUpdateOutcome
 import org.dashfoundation.dashsdk.tokens.TokenDistributionType
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -86,6 +88,26 @@ class TokensMarshalTest {
         refused("args.amount is not an unsigned decimal string") { args("amount", "1e3").ulong("amount") }
         refused("args.amount must be a string") { args("amount", 5.0).ulong("amount") }
         refused("args.amount is missing") { args().ulong("amount") }
+    }
+
+    @Test
+    fun shouldReadAStartTimeUpToTwoToTheSixtyThreeMinusOneAndRefuseALargerOneNamingTheLimit() {
+        assertEquals(Long.MAX_VALUE, args("startTimeMs", "9223372036854775807").optLong("startTimeMs"))
+        assertEquals(0L, args("startTimeMs", "0").optLong("startTimeMs"))
+        assertNull(args().optLong("startTimeMs"))
+        refused(
+            "args.startTimeMs must be at most 9223372036854775807 on Android: " +
+                "the Kotlin SDK takes it as a signed 64-bit Long",
+        ) { args("startTimeMs", "9223372036854775808").optLong("startTimeMs") }
+        refused(
+            "args.startTimeMs must be at most 9223372036854775807 on Android: " +
+                "the Kotlin SDK takes it as a signed 64-bit Long",
+        ) { args("startTimeMs", "18446744073709551615").optLong("startTimeMs") }
+        refused("args.startTimeMs does not fit in an unsigned 64-bit integer") {
+            args("startTimeMs", "18446744073709551616").optLong("startTimeMs")
+        }
+        refused("args.startTimeMs is not an unsigned decimal string") { args("startTimeMs", "-1").optLong("startTimeMs") }
+        refused("args.startTimeMs must be a string") { args("startTimeMs", 5.0).optLong("startTimeMs") }
     }
 
     @Test
@@ -383,6 +405,27 @@ class TokensMarshalTest {
         assertEquals(identityHex, event["performedByIdentity"])
         assertEquals("7", event["eventTimestampMs"])
         assertTrue(event.containsKey("toIdentity"))
+    }
+
+    @Test
+    fun shouldPutAStoredTokenRowOnTheNetworkOfItsContractRowOnly() {
+        val contractId = Marshal.bytes(actionHex, "id")
+        val token = TokenEntity(
+            id = contractId + byteArrayOf(0, 0, 0, 0),
+            contractId = contractId,
+            position = 0,
+            name = "coin",
+            baseSupply = "100",
+            decimals = 0,
+        )
+        fun contract(id: ByteArray, networkRaw: Int) =
+            DataContractEntity(id = id, name = "c", serializedContract = ByteArray(0), networkRaw = networkRaw)
+
+        assertTrue(TokensMarshal.storedTokenOnNetwork(token, contract(contractId, 1), 1))
+        assertFalse(TokensMarshal.storedTokenOnNetwork(token, contract(contractId, 0), 1))
+        assertFalse(TokensMarshal.storedTokenOnNetwork(token, null, 1))
+        assertFalse(TokensMarshal.storedTokenOnNetwork(null, contract(contractId, 1), 1))
+        assertFalse(TokensMarshal.storedTokenOnNetwork(token, contract(Marshal.bytes(recipientHex, "id"), 1), 1))
     }
 
     @Test
