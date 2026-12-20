@@ -34,10 +34,25 @@
  *
  * A call only one SDK has rejects on the other platform with a `bridge`
  * error saying so; its doc comment names the platform.
+ *
+ * **Batch transactions** (`executeBatch`) sign a list of document and token
+ * items once and execute it all or nothing. A failed batch rejects with the
+ * signed batch in `DashSdkError.batchIntent` and whether it may still
+ * execute in `batchMayStillExecute`. A batch that may still execute must
+ * never be signed again, its items neither together nor one by one.
  */
 import NativeDashSdkTokens from './NativeDashSdkTokens';
 import { call } from './internal/call';
-import type { Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
+import type {
+  BatchIntent,
+  BatchOtherValue,
+  BatchReceipt,
+  Hex,
+  IdentityId,
+  ManagerId,
+  UInt64String,
+  WalletId,
+} from './types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1333,4 +1348,369 @@ export function getGroupActionSigners(managerId: ManagerId, args: GetGroupAction
  */
 export function getContractGroupInfo(managerId: ManagerId, contractGroupId: Hex): Promise<ContractGroupInfo | null> {
   return call(() => NativeDashSdkTokens.getContractGroupInfo(managerId, contractGroupId));
+}
+
+// ---------------------------------------------------------------------------
+// Batch transactions
+// ---------------------------------------------------------------------------
+
+/** Who pays a document item's gas fees (Swift `BatchItem.GasFeesPaidBy`, Kotlin `GasFeesPaidBy`). */
+export type BatchGasFeesPaidBy = 'documentOwner' | 'contractOwner' | 'preferContractOwner';
+
+/** The token payment a document item agrees to (`BatchItem.TokenPaymentInfo`, Kotlin `TokenPaymentInfo`). */
+export interface BatchTokenPayment {
+  tokenContractPosition: number;
+  /** The contract of the paying token; omitted or `null` for the document's own contract. */
+  paymentTokenContractId?: Hex | null;
+  minimumTokenCost?: UInt64String | null;
+  maximumTokenCost?: UInt64String | null;
+  /** Omitted: the SDKs' default, `documentOwner`. */
+  gasFeesPaidBy?: BatchGasFeesPaidBy;
+}
+
+/**
+ * A group action a token item takes part in (Swift
+ * `BatchItem.GroupActionInfo`, Kotlin `GroupActionInfo`): propose a new
+ * action of the group at `position` (Rust computes its id), or confirm the
+ * action `actionId`.
+ */
+export type BatchGroupAction =
+  | { kind: 'propose'; position: number }
+  | { kind: 'confirm'; position: number; actionId: Hex };
+
+/** A token's direct purchase price: one price per token, or a price per token for each tier. */
+export type BatchTokenPricing =
+  | { kind: 'singlePrice'; price: UInt64String }
+  | { kind: 'setPrices'; tiers: TokenPriceTier[] };
+
+/** The document an item other than a create acts on. */
+interface BatchDocumentTarget {
+  contractId: Hex;
+  documentType: string;
+  documentId: Hex;
+  payment?: BatchTokenPayment | null;
+}
+
+/** The token an item acts on. */
+interface BatchTokenTarget {
+  contractId: Hex;
+  tokenPosition: number;
+}
+
+/**
+ * One item of an atomic batch (Swift `BatchItem`, Kotlin
+ * `org.dashfoundation.dashsdk.batch.BatchItem`), with the inputs its
+ * single-item call takes. Ids are hex; native passes them to the SDKs in
+ * their own forms. The contract nonce is never an input: Rust reserves the
+ * nonces of a batch as one range. Rust and Platform judge every input.
+ *
+ * `properties` is the document's properties as JSON object text, which the
+ * SDK reads (Swift `BatchJSONValue.object(json:)`, Kotlin
+ * `JsonObject`), so that 64-bit integers keep every digit.
+ */
+export type BatchItem =
+  | {
+      kind: 'documentCreate';
+      contractId: Hex;
+      documentType: string;
+      properties: string;
+      /** 32 bytes that fix the document id; omitted or `null`: Rust draws them at random. */
+      entropy?: Hex | null;
+      payment?: BatchTokenPayment | null;
+      /** The most a contested document pays into the contest it joins. */
+      contestFund?: UInt64String | null;
+    }
+  | ({ kind: 'documentReplace'; properties: string } & BatchDocumentTarget)
+  | ({ kind: 'documentDelete' } & BatchDocumentTarget)
+  | ({ kind: 'documentTransfer'; recipientId: IdentityId } & BatchDocumentTarget)
+  | ({ kind: 'documentUpdatePrice'; price: UInt64String } & BatchDocumentTarget)
+  | ({ kind: 'documentPurchase'; price: UInt64String } & BatchDocumentTarget)
+  | ({
+      kind: 'tokenMint';
+      amount: UInt64String;
+      /** Omitted or `null`: the signer, or the token's new-tokens destination. */
+      recipientId?: IdentityId | null;
+      publicNote?: string | null;
+      group?: BatchGroupAction | null;
+    } & BatchTokenTarget)
+  | ({
+      kind: 'tokenBurn';
+      amount: UInt64String;
+      publicNote?: string | null;
+      group?: BatchGroupAction | null;
+    } & BatchTokenTarget)
+  | ({
+      kind: 'tokenTransfer';
+      amount: UInt64String;
+      recipientId: IdentityId;
+      publicNote?: string | null;
+    } & BatchTokenTarget)
+  | ({
+      kind: 'tokenFreeze' | 'tokenUnfreeze' | 'tokenDestroyFrozenFunds';
+      /** The identity whose balance is frozen, unfrozen or destroyed (the SDKs' `identityId`). */
+      frozenIdentityId: IdentityId;
+      publicNote?: string | null;
+      group?: BatchGroupAction | null;
+    } & BatchTokenTarget)
+  | ({
+      kind: 'tokenClaim';
+      distribution: TokenDistributionType;
+      publicNote?: string | null;
+    } & BatchTokenTarget)
+  | ({
+      kind: 'tokenEmergencyAction';
+      action: 'pause' | 'resume';
+      publicNote?: string | null;
+      group?: BatchGroupAction | null;
+    } & BatchTokenTarget)
+  | ({
+      kind: 'tokenSetPrice';
+      /** Required; `null` stops direct purchases. */
+      pricing: BatchTokenPricing | null;
+      publicNote?: string | null;
+      group?: BatchGroupAction | null;
+    } & BatchTokenTarget)
+  | ({
+      kind: 'tokenDirectPurchase';
+      amount: UInt64String;
+      /** The most the buyer pays in total, in credits. */
+      totalAgreedPrice: UInt64String;
+    } & BatchTokenTarget);
+
+/** Arguments of {@link executeBatch}. */
+export interface ExecuteBatchArgs {
+  /** The signing identity, held by the wallet the call names. */
+  identityId: IdentityId;
+  /** The batch, in wire order: all of it goes to Rust as one list. */
+  items: BatchItem[];
+  /** The fee increase for the whole batch. Omitted: the SDKs' default, 0. */
+  userFeeIncrease?: number;
+}
+
+/** Whether a group action is still collecting signatures. */
+export type BatchGroupActionStatus = { type: 'active' } | { type: 'closed' } | BatchOtherValue;
+
+/**
+ * The kind of an item result (`BatchItemKind`): the typed kinds by name, or
+ * a kind this SDK version does not model. A batch result can name kinds an
+ * item list cannot (an index-only delete, the pool kinds).
+ */
+export type BatchItemKind =
+  | {
+      type:
+        | 'documentCreate'
+        | 'documentReplace'
+        | 'documentDelete'
+        | 'documentTransfer'
+        | 'documentUpdatePrice'
+        | 'documentPurchase'
+        | 'documentIndexOnlyDelete'
+        | 'documentErase'
+        | 'tokenBurn'
+        | 'tokenMint'
+        | 'tokenTransfer'
+        | 'tokenFreeze'
+        | 'tokenUnfreeze'
+        | 'tokenDestroyFrozenFunds'
+        | 'tokenClaim'
+        | 'tokenEmergencyAction'
+        | 'tokenConfigUpdate'
+        | 'tokenDirectPurchase'
+        | 'tokenSetPriceForDirectPurchase'
+        | 'tokenShield'
+        | 'tokenUnshield'
+        | 'tokenShieldedTransfer'
+        | 'tokenMintToPool'
+        | 'tokenBurnFromPool'
+        | 'tokenClaimToPool'
+        | 'tokenDirectPurchaseToPool';
+    }
+  | BatchOtherValue;
+
+/** What an entry's key is, in domain terms (`StateKey`). Ids are hex. */
+export type BatchStateKey =
+  | { type: 'document'; contractId: Hex; documentType: string; documentId: Hex; contested: boolean }
+  /** An `indexOnly` document's index entry: its path segments and key, hex. */
+  | { type: 'indexOnly'; contractId: Hex; documentType: string; path: Hex[]; key: Hex }
+  | { type: 'tokenBalance'; tokenId: Hex; identityId: IdentityId }
+  | { type: 'tokenInfo'; tokenId: Hex; identityId: IdentityId }
+  | { type: 'tokenHistoryDocument'; tokenId: Hex; documentType: string; documentId: Hex }
+  | { type: 'tokenDirectPurchasePrice'; tokenId: Hex }
+  | { type: 'tokenPoolNullifier'; tokenId: Hex; nullifier: Hex }
+  | { type: 'tokenPoolState'; tokenId: Hex }
+  | {
+      type: 'groupActionSigner';
+      contractId: Hex;
+      groupPosition: number;
+      actionId: Hex;
+      status: BatchGroupActionStatus;
+      signerId: IdentityId;
+    }
+  | { type: 'groupActionStatus'; contractId: Hex; groupPosition: number; actionId: Hex }
+  | { type: 'identityCreditBalance'; identityId: IdentityId }
+  | BatchOtherValue;
+
+/** A token's direct purchase price as the proof shows it. */
+export type BatchPricingSchedule =
+  | { type: 'singlePrice'; price: UInt64String }
+  | { type: 'setPrices'; tiers: TokenPriceTier[] }
+  | BatchOtherValue;
+
+/** A value read from the proof (`StateValue`). */
+export type BatchStateValue =
+  /** A document, as the SDK's JSON text. */
+  | { type: 'document'; json: string }
+  | { type: 'credits'; credits: UInt64String }
+  | { type: 'tokenAmount'; amount: UInt64String }
+  | { type: 'tokenInfo'; frozen: boolean }
+  | { type: 'tokenPricingSchedule'; pricing: BatchPricingSchedule }
+  /** A group member's power, and the group's total when the proof authenticates it. */
+  | { type: 'groupSignerPower'; memberPower: number; totalPower: number | null }
+  | { type: 'groupActionStatus'; status: BatchGroupActionStatus }
+  | { type: 'rawBytes'; bytes: Hex }
+  | BatchOtherValue;
+
+/** What the proof shows at an entry's key (`EntryState`). */
+export type BatchEntryState =
+  | { type: 'value'; value: BatchStateValue }
+  | { type: 'absent' }
+  /** The key stores a commitment: the stored one, and whether it equals the item's own. */
+  | { type: 'commitment'; stored: Hex; matchesItem: boolean }
+  | BatchOtherValue;
+
+/** One key the merged proof names, and what it shows there. */
+export interface BatchStateEntry {
+  key: BatchStateKey;
+  state: BatchEntryState;
+}
+
+/** The final state the proof shows for one item. */
+export interface BatchItemResult {
+  /** The item's position in the batch as signed. */
+  itemIndex: number;
+  kind: BatchItemKind;
+  entries: BatchStateEntry[];
+}
+
+/** The response metadata the quorum signature binds. */
+export interface BatchResponseMetadata {
+  /** The height the final state speaks for. */
+  height: UInt64String;
+  coreChainLockedHeight: number;
+  epoch: number;
+  timeMs: UInt64String;
+  protocolVersion: number;
+  chainId: string;
+}
+
+/**
+ * The verified outcome of an executed batch (`BatchResult`), in two parts
+ * that are never folded into one: the final state the merged proof shows at
+ * `metadata.height` (one result per item in wire order, the batch's own
+ * entries, the proof's guarantee and the signer's balance), which by itself
+ * does not show that this batch executed; and the `receipt` that proves the
+ * block holding it and its result code, `null` when the answer carried none.
+ */
+export interface BatchResult {
+  items: BatchItemResult[];
+  /** Keys of the batch as a whole (the signer's credit balance). */
+  batchEntries: BatchStateEntry[];
+  /** What the state proof establishes: a batch's merged proof gives `affectedState`. */
+  guarantee: { type: 'executionProved' } | { type: 'affectedState' } | BatchOtherValue;
+  /** The signer's credit balance the proof shows. */
+  ownerBalance: UInt64String | null;
+  metadata: BatchResponseMetadata;
+  receipt: BatchReceipt | null;
+  /**
+   * The wallet's record of the batch. Both SDKs return one from the wallet
+   * call; `null` only where the SDK's result has none.
+   */
+  intent: BatchIntent | null;
+}
+
+/**
+ * Signs, sends and waits for one atomic batch of document and token items,
+ * signed by `args.identityId`, an identity the wallet holds. All items go to
+ * Rust as one list, in order, in one call: the wallet chooses the signing
+ * key, reserves the nonces, checks the balance floor, signs once, sends,
+ * verifies the outcome and keeps a record of the batch until a proof
+ * resolves it. The batch executes all or nothing. A batch takes at least
+ * two items, as both SDKs say: one item keeps the typed result of its own
+ * call.
+ *
+ * **A batch that may still execute must never be signed again**, its items
+ * neither together nor one by one. A failure rejects with the signed batch
+ * in `DashSdkError.batchIntent` (when the SDK read one) and the SDK's
+ * verdict in `batchMayStillExecute`; while that is `true`, list the batch
+ * with {@link listPendingBatches} and settle it with
+ * {@link resolvePendingBatch}, never by signing it again. A `null`
+ * `batchIntent` does not show that nothing was signed. A rejection with
+ * `batchMayStillExecute` `null` is not a batch error (for example an id that
+ * is not hex, refused before the call); after the call started, such an
+ * error does not show that nothing was sent either (the Kotlin SDK says any
+ * failure during or after submission may mean the batch was sent): read the
+ * pending batches before signing anything again.
+ *
+ * On iOS a batch error other than a failed resolution has no Rust result
+ * code and no `delivery` (the Swift SDK's `BatchError` keeps neither), and
+ * a refusal's `consensusCode` and `consensusKind` are the node's unproved
+ * hint (`BatchRefusal.hint`; `consensusKind` is `null` when the node gave no
+ * family the Swift SDK names). On Android the generic fields are those of
+ * the SDK error the batch error wraps (`BatchException.underlying`).
+ *
+ * iOS: `ManagedPlatformWallet.executeBatch(_:identityId:userFeeIncrease:signer:)`
+ * with the manager's `KeychainSigner`. Android:
+ * `PlatformWalletManager.executeBatch(walletId, identityId, items, userFeeIncrease)`.
+ */
+export function executeBatch(managerId: ManagerId, walletId: WalletId, args: ExecuteBatchArgs): Promise<BatchResult> {
+  return call(() => NativeDashSdkTokens.executeBatch(managerId, walletId, args)) as Promise<BatchResult>;
+}
+
+/**
+ * The batches `identityId` signed that no proof has resolved yet, oldest
+ * first, read from the wallet's durable store, also after a restart. Every
+ * listed batch may still execute: its nonces stay reserved, and its items
+ * must never be signed again until {@link resolvePendingBatch} settles it.
+ * Reading the list signs and sends nothing. Read it before signing a new
+ * batch, as the reference apps do.
+ *
+ * iOS: `ManagedPlatformWallet.listPendingBatches(identityId:)`. Android:
+ * `PlatformWalletManager.listPendingBatches(walletId, identityId)`.
+ */
+export function listPendingBatches(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<BatchIntent[]> {
+  return call(() => NativeDashSdkTokens.listPendingBatches(managerId, walletId, identityId)) as Promise<
+    BatchIntent[]
+  >;
+}
+
+/**
+ * Reconciles one stored batch by proof, without signing or sending
+ * anything. Call it only after the call that submitted the batch has
+ * returned. The returned record's `state` says what was proved: `included`
+ * (with the receipt), `firstNonceConsumed`, or `unresolved`, when nothing
+ * was proved yet: the batch may still execute, so resolve it again later and
+ * **never sign it again**. A resolved record leaves the store, so it is no
+ * longer listed.
+ *
+ * A failure rejects with `batchMayStillExecute` (Rust classes every failed
+ * resolution as possibly sent: a missing record does not establish that the
+ * batch did not execute) and the stored record in `batchIntent` when Rust
+ * returned it.
+ *
+ * iOS: `ManagedPlatformWallet.resolvePendingBatch(identityId:intentId:)`.
+ * Android: `PlatformWalletManager.resolvePendingBatch(walletId, identityId, intentId)`.
+ */
+export function resolvePendingBatch(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  intentId: Hex,
+): Promise<BatchIntent> {
+  return call(() => NativeDashSdkTokens.resolvePendingBatch(managerId, walletId, identityId, intentId)) as Promise<
+    BatchIntent
+  >;
 }

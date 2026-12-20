@@ -315,4 +315,21 @@ RCT_EXPORT_MODULE(DashSdkTokens)
   [_impl getContractGroupInfo:managerId contractGroupId:contractGroupId resolve:resolve reject:reject];
 }
 
+// MARK: - Batch transactions
+
+- (void)executeBatch:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl executeBatch:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)listPendingBatches:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl listPendingBatches:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)resolvePendingBatch:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId intentId:(NSString *)intentId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl resolvePendingBatch:managerId walletId:walletId identityId:identityId intentId:intentId resolve:resolve reject:reject];
+}
+
 @end

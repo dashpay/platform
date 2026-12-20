@@ -388,6 +388,8 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
+| `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |
+| `batchMayStillExecute` | For a failed batch call: whether the batch may still execute, as the SDK error says (iOS `BatchError.mayStillExecute`, Android `BatchException.mayStillExecute`); `null` for every other error |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
 again. The codes are the SDKs' own; this package does not map them.
@@ -427,6 +429,17 @@ recipient:
 `reviewShieldedTip`'s `unresolved` is not part of that rule. `true` means a
 saved payment to the recipient may still execute. `false` does not mean an
 earlier payment failed, and it does not cover a tip that is still being sent.
+
+A batch (`executeBatch`) whose `batchMayStillExecute` is `true` must never
+be signed again, its items neither together nor one by one, until
+`resolvePendingBatch` proves what became of it. A `null` `batchIntent` does
+not show that nothing was signed (the SDK may not have been able to read the
+outcome), and after a batch call started, a rejection that is not a batch
+error (`batchMayStillExecute` `null`) does not show that nothing was sent
+either: read `listPendingBatches` before signing anything again. On iOS a
+batch error other than a failed resolution has no Rust `code` and no
+`delivery`, as the Swift SDK's `BatchError` keeps neither; on Android the
+other fields are those of the SDK error the batch error wraps.
 
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection

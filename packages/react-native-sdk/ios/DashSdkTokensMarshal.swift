@@ -173,6 +173,13 @@ struct DashSdkTokensArgs {
         return try object(key)
     }
 
+    /// A present object, or `nil` for `null` (see `nullableUInt64`): a
+    /// batch item's `pricing`, whose `null` stops direct purchases.
+    func nullableObject(_ key: String) throws -> DashSdkTokensArgs? {
+        guard has(key) else { throw DashSdkBridgeError("\(path(key)) is required (null for none)") }
+        return try optionalObject(key)
+    }
+
     /// A list of objects.
     func objects(_ key: String) throws -> [DashSdkTokensArgs] {
         guard let given = DashSdkArguments.given(field(key)) else {

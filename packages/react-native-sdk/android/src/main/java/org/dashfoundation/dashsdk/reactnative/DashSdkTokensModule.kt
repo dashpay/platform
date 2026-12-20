@@ -5,6 +5,9 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.flow.first
+import org.dashfoundation.dashsdk.batch.executeBatch
+import org.dashfoundation.dashsdk.batch.listPendingBatches
+import org.dashfoundation.dashsdk.batch.resolvePendingBatch
 import org.dashfoundation.dashsdk.tokens.Groups
 import org.dashfoundation.dashsdk.tokens.TokenConfigChange
 
@@ -701,6 +704,52 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
             entry(managerId).sdk.groups.contractGroupInfo(TokensMarshal.base58(group))
                 ?.let { map(TokensMarshal.contractGroupInfo(it)) }
         }
+
+    // ── Batch transactions ─────────────────────────────────────────────
+
+    /**
+     * `PlatformWalletManager.executeBatch(walletId, identityId, items, userFeeIncrease)`.
+     * A failure is the SDK's `BatchException`, whose signed batch and
+     * `mayStillExecute` the rejection carries ([ErrorInfo.ofBatch]).
+     */
+    override fun executeBatch(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
+        calls.run(promise) {
+            val walletBytes = walletIdBytes(walletId)
+            val given = TokensArgs.of(args, "args")
+            val identity = given.id("identityId")
+            val items = BatchMarshal.items(given)
+            val feeIncrease = given.optUInt16("userFeeIncrease")
+            val manager = manager(managerId)
+            // An omitted fee increase leaves the Kotlin SDK's own default.
+            val result = if (feeIncrease == null) {
+                manager.executeBatch(walletBytes, identity, items)
+            } else {
+                manager.executeBatch(walletBytes, identity, items, feeIncrease.toUShort())
+            }
+            map(BatchMarshal.result(result))
+        }
+
+    /** `PlatformWalletManager.listPendingBatches(walletId, identityId)`. */
+    override fun listPendingBatches(managerId: String?, walletId: String?, identityId: String?, promise: Promise) =
+        calls.run(promise) {
+            val walletBytes = walletIdBytes(walletId)
+            val identity = identityIdBytes(identityId, "identityId")
+            array(manager(managerId).listPendingBatches(walletBytes, identity).map(BatchMarshal::intent))
+        }
+
+    /** `PlatformWalletManager.resolvePendingBatch(walletId, identityId, intentId)`, the intent id as hex. */
+    override fun resolvePendingBatch(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        intentId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val walletBytes = walletIdBytes(walletId)
+        val identity = identityIdBytes(identityId, "identityId")
+        val intent = Marshal.bytes(Marshal.present(intentId, "intentId"), "intentId", TokensMarshal.ID_LENGTH)
+        map(BatchMarshal.intent(manager(managerId).resolvePendingBatch(walletBytes, identity, Marshal.hex(intent))))
+    }
 
     companion object {
         const val NAME = NativeDashSdkTokensSpec.NAME

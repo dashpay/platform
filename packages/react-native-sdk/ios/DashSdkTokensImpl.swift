@@ -1004,4 +1004,70 @@ public final class DashSdkTokensImpl: NSObject, Sendable {
             return try DashSdkTokensMarshal.contractGroupInfo(info)
         }
     }
+
+    // MARK: - Batch transactions
+
+    /// `ManagedPlatformWallet.executeBatch(_:identityId:userFeeIncrease:signer:)`.
+    /// A failure is the SDK's `BatchError`, whose signed batch and
+    /// `mayStillExecute` the rejection carries (`DashSdkErrors`).
+    @objc(executeBatch:walletId:args:resolve:reject:)
+    public func executeBatch(
+        _ managerId: Any?, walletId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let (ids, call) = try Self.walletCall(managerId, walletId, args)
+            return (ids: ids, identity: try call.id("identityId"), items: try DashSdkBatchMarshal.items(call),
+                    feeIncrease: try call.optionalUInt16("userFeeIncrease"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let wallet = try DashSdkCalls.wallet(entry, input.ids.wallet)
+            // An omitted fee increase leaves the Swift SDK's own default.
+            let result: BatchResult
+            if let feeIncrease = input.feeIncrease {
+                result = try await wallet.executeBatch(
+                    input.items, identityId: input.identity, userFeeIncrease: feeIncrease,
+                    signer: Self.signer(entry))
+            } else {
+                result = try await wallet.executeBatch(
+                    input.items, identityId: input.identity, signer: Self.signer(entry))
+            }
+            return DashSdkBatchMarshal.result(result)
+        }
+    }
+
+    /// `ManagedPlatformWallet.listPendingBatches(identityId:)`.
+    @objc(listPendingBatches:walletId:identityId:resolve:reject:)
+    public func listPendingBatches(
+        _ managerId: Any?, walletId: Any?, identityId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId), identity: try Self.identity(identityId))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let records = try await DashSdkCalls.wallet(entry, input.ids.wallet)
+                .listPendingBatches(identityId: input.identity)
+            return records.map(DashSdkBatchMarshal.intent)
+        }
+    }
+
+    /// `ManagedPlatformWallet.resolvePendingBatch(identityId:intentId:)`.
+    @objc(resolvePendingBatch:walletId:identityId:intentId:resolve:reject:)
+    public func resolvePendingBatch(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, intentId: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            (ids: try DashSdkCalls.managerAndWallet(managerId, walletId), identity: try Self.identity(identityId),
+             intent: try DashSdkCalls.id(intentId, "intentId"))
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let entry = try DashSdkCalls.entry(input.ids.manager)
+            let record = try await DashSdkCalls.wallet(entry, input.ids.wallet)
+                .resolvePendingBatch(identityId: input.identity, intentId: input.intent)
+            return DashSdkBatchMarshal.intent(record)
+        }
+    }
 }

@@ -328,6 +328,26 @@ export interface Spec extends TurboModule {
   getGroupActions(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string | null>;
   getGroupActionSigners(managerId: string, args: CodegenTypes.UnsafeObject): Promise<string | null>;
   getContractGroupInfo(managerId: string, contractGroupId: string): Promise<NativeContractGroupInfo | null>;
+
+  // Batch transactions: the results' tagged unions are not codegen shapes,
+  // so they cross as objects (`BatchResult`, `BatchIntent` of `tokens.ts`
+  // and `types.ts`).
+  executeBatch(
+    managerId: string,
+    walletId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<CodegenTypes.UnsafeObject>;
+  listPendingBatches(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<Array<CodegenTypes.UnsafeObject>>;
+  resolvePendingBatch(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    intentId: string,
+  ): Promise<CodegenTypes.UnsafeObject>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('DashSdkTokens');

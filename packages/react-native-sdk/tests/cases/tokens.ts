@@ -4,7 +4,10 @@
  */
 import { C, forward, I, M, W } from '../helpers/forwarding';
 import type { ForwardCase } from '../helpers/forwarding';
+import type { BatchIntent } from '../../src/types';
 import type {
+  BatchResult,
+  ExecuteBatchArgs,
   TokenBurnArgs,
   TokenClaimArgs,
   TokenCoSignConfigUpdateArgs,
@@ -127,6 +130,115 @@ const storedToken = {
   hasDistribution: false,
   createdAtMs: '1766000000000',
   lastUpdatedAtMs: '1766000000000',
+};
+
+/** A batch of every item kind, with the optional fields given where the SDKs take them. */
+const batch: ExecuteBatchArgs = {
+  identityId: I,
+  items: [
+    {
+      kind: 'documentCreate',
+      contractId: C,
+      documentType: 'note',
+      properties: '{"message":"hi","count":18446744073709551615}',
+      entropy: 'ef'.repeat(32),
+      payment: { tokenContractPosition: 0, maximumTokenCost: '10', gasFeesPaidBy: 'contractOwner' },
+      contestFund: '1000',
+    },
+    { kind: 'documentReplace', contractId: C, documentType: 'note', documentId: A, properties: '{}' },
+    { kind: 'documentDelete', contractId: C, documentType: 'note', documentId: A, payment: null },
+    { kind: 'documentTransfer', contractId: C, documentType: 'note', documentId: A, recipientId: R },
+    { kind: 'documentUpdatePrice', contractId: C, documentType: 'note', documentId: A, price: '5' },
+    { kind: 'documentPurchase', contractId: C, documentType: 'note', documentId: A, price: '5' },
+    { kind: 'tokenMint', contractId: C, tokenPosition: 0, amount: '1', group: { kind: 'propose', position: 1 } },
+    { kind: 'tokenBurn', contractId: C, tokenPosition: 0, amount: '1', publicNote: 'burn' },
+    { kind: 'tokenTransfer', contractId: C, tokenPosition: 0, amount: '1', recipientId: R },
+    {
+      kind: 'tokenFreeze',
+      contractId: C,
+      tokenPosition: 0,
+      frozenIdentityId: R,
+      group: { kind: 'confirm', position: 1, actionId: A },
+    },
+    { kind: 'tokenUnfreeze', contractId: C, tokenPosition: 0, frozenIdentityId: R },
+    { kind: 'tokenDestroyFrozenFunds', contractId: C, tokenPosition: 0, frozenIdentityId: R },
+    { kind: 'tokenClaim', contractId: C, tokenPosition: 0, distribution: 'perpetual' },
+    { kind: 'tokenEmergencyAction', contractId: C, tokenPosition: 0, action: 'pause' },
+    {
+      kind: 'tokenSetPrice',
+      contractId: C,
+      tokenPosition: 0,
+      pricing: { kind: 'setPrices', tiers: [{ minimumAmount: '1', pricePerToken: '100' }] },
+    },
+    { kind: 'tokenSetPrice', contractId: C, tokenPosition: 0, pricing: null },
+    { kind: 'tokenDirectPurchase', contractId: C, tokenPosition: 0, amount: '10', totalAgreedPrice: '900' },
+  ],
+};
+
+/** A batch the wallet signed and holds, as native sends it. */
+const pendingIntent: BatchIntent = {
+  intentId: A,
+  attempts: [{ id: A, form: 'split' }],
+  state: { type: 'unresolved' },
+  mayStillExecute: true,
+  neverSent: null,
+  wallet: {
+    identityId: I,
+    firstContract: C,
+    nonces: [{ contractId: C, first: '7', last: '8' }],
+    heldNonces: [{ contractId: C, first: '7', last: '8' }],
+    consumedNonces: [],
+    notesSpentElsewhere: [],
+  },
+};
+
+const includedIntent: BatchIntent = {
+  ...pendingIntent,
+  state: {
+    type: 'included',
+    attemptId: A,
+    receipt: { blockHeight: '18446744073709551615', code: 0, gasUsed: '-1' },
+  },
+  mayStillExecute: false,
+  neverSent: false,
+};
+
+const batchResult: BatchResult = {
+  items: [
+    {
+      itemIndex: 0,
+      kind: { type: 'documentCreate' },
+      entries: [
+        {
+          key: { type: 'document', contractId: C, documentType: 'note', documentId: A, contested: false },
+          state: { type: 'value', value: { type: 'document', json: '{"message":"hi"}' } },
+        },
+      ],
+    },
+    {
+      itemIndex: 1,
+      kind: { type: 'other', tag: 255, json: '{"tag":255,"type":"other","wire_tag":40}' },
+      entries: [{ key: { type: 'tokenBalance', tokenId: T, identityId: I }, state: { type: 'absent' } }],
+    },
+  ],
+  batchEntries: [
+    {
+      key: { type: 'identityCreditBalance', identityId: I },
+      state: { type: 'value', value: { type: 'credits', credits: '18446744073709551615' } },
+    },
+  ],
+  guarantee: { type: 'affectedState' },
+  ownerBalance: '1000',
+  metadata: {
+    height: '42',
+    coreChainLockedHeight: 7,
+    epoch: 3,
+    timeMs: '1766000000000',
+    protocolVersion: 16,
+    chainId: 'dashmate_local',
+  },
+  receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
+  intent: includedIntent,
 };
 
 /** The calls of `tokens.ts`, over the native module `DashSdkTokens`. */
@@ -279,4 +391,26 @@ export const cases: ForwardCase[] = [
     description: null,
   }),
   forward('getContractGroupInfo', [M, A], 'getContractGroupInfo', [M, A], null, 'Android, no such group'),
+
+  // Batch transactions
+  forward('executeBatch', [M, W, batch], 'executeBatch', [M, W, batch], batchResult),
+  forward(
+    'executeBatch',
+    [M, W, { ...batch, userFeeIncrease: 2 }],
+    'executeBatch',
+    [M, W, { ...batch, userFeeIncrease: 2 }],
+    { ...batchResult, receipt: null, ownerBalance: null },
+    'a fee increase, and an answer without a receipt',
+  ),
+  forward('listPendingBatches', [M, W, I], 'listPendingBatches', [M, W, I], [pendingIntent]),
+  forward('listPendingBatches', [M, W, I], 'listPendingBatches', [M, W, I], [], 'nothing pending'),
+  forward('resolvePendingBatch', [M, W, I, A], 'resolvePendingBatch', [M, W, I, A], includedIntent),
+  forward(
+    'resolvePendingBatch',
+    [M, W, I, A],
+    'resolvePendingBatch',
+    [M, W, I, A],
+    pendingIntent,
+    'nothing proved yet',
+  ),
 ];

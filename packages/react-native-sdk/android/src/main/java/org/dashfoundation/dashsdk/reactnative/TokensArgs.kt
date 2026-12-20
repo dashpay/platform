@@ -108,6 +108,15 @@ internal class TokensArgs(private val map: ReadableMap, val path: String) {
 
     fun optObj(key: String): TokensArgs? = if (present(key)) obj(key) else null
 
+    /**
+     * A present object, or `null` for `null` (see [nullableULong]): a batch
+     * item's `pricing`, whose `null` stops direct purchases.
+     */
+    fun nullableObj(key: String): TokensArgs? {
+        if (!map.hasKey(key)) throw BridgeException("${name(key)} is missing (null for none)")
+        return optObj(key)
+    }
+
     /** A list of objects. */
     fun objList(key: String): List<TokensArgs> {
         if (!present(key)) throw missing(key)
