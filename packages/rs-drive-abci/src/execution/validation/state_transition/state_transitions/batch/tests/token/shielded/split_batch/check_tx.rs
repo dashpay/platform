@@ -222,6 +222,33 @@ async fn should_release_a_reservation_when_a_recheck_refuses_the_pair() {
     ));
     fail_recheck(&replacement);
     assert!(submit(&original, FirstTimeCheck).unwrap().is_valid());
+
+    // A smaller block budget evicts the pair without caching a permanent rejection.
+    let mut limited = v.clone();
+    limited.drive_abci.methods.engine.check_tx = 0;
+    limited.consensus.max_witness_bytes = 1;
+    for level in [FirstTimeCheck, Recheck] {
+        let result = check(
+            &platform,
+            &original.transaction,
+            original.witness.as_deref().unwrap(),
+            level,
+            &limited,
+        )
+        .unwrap();
+        assert_eq!(
+            result.errors.first().map(|e| e.code()),
+            Some(10602),
+            "{result:?}"
+        );
+        let data = result.data.unwrap();
+        assert_eq!(data.gas_wanted, 0);
+        assert_eq!(data.item_index, None);
+        assert!(verifier
+            .rejected_split(original.id(), v.protocol_version)
+            .is_none());
+    }
+    assert!(submit(&replacement, FirstTimeCheck).unwrap().is_valid());
 }
 
 #[tokio::test]
