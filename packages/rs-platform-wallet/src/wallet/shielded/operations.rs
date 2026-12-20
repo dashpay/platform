@@ -22,8 +22,8 @@ use super::store::{
 };
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
-    broadcast_tracking_delivery, broadcast_tracking_delivery_checked, broadcast_tracking_endpoint,
-    broadcast_was_refused, carries_consensus_rejection, BroadcastDelivery,
+    broadcast_tracking_delivery_checked, broadcast_tracking_endpoint, broadcast_was_refused,
+    carries_consensus_rejection, BroadcastDelivery,
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
@@ -137,7 +137,7 @@ pub fn shield_fee_reserve_credits(platform_version: &PlatformVersion) -> WalletR
 /// Keep the processing and storage cushion separate from the one archive
 /// charge. A key hash does not identify its scheme or whether the signer
 /// will supply the stored-key form, so budget the largest full PQ witness.
-pub fn shield_fee_reserve_for_inputs(
+pub(crate) fn shield_fee_reserve_for_inputs(
     addresses: impl IntoIterator<Item = PlatformAddress>,
     platform_version: &PlatformVersion,
 ) -> WalletResult<Credits> {
@@ -386,6 +386,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     let id = SubwalletId::new(wallet_id, account);
 
     let version = sdk.version();
+    ensure_plan_version_matches_network(sdk, version)?;
     let base = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, version)
         .map_err(PlatformWalletError::shielded_build)?;
     // For caller-supplied script or PQ addresses only the signer knows
@@ -407,6 +408,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         .await
         .map_err(|error| map_shield_input_fetch_error(&error))?;
 
+    ensure_version_unchanged(sdk, version, None)?;
     let mut inputs_with_nonce: BTreeMap<PlatformAddress, (u32, Credits)> = BTreeMap::new();
     for (addr, (nonce, credits)) in fetched {
         let next_nonce = nonce.checked_add(1).ok_or_else(|| {
@@ -439,12 +441,12 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         prover,
         memo,
         Some(keys.outgoing_viewing_key.clone()),
-        sdk.version(),
+        version,
     )
     .await
     .map_err(PlatformWalletError::shielded_build)?;
 
-    let fee = signed_shield_fee(&state_transition, sdk.version())?;
+    let fee = signed_shield_fee(&state_transition, version)?;
     if fee > claimed_fee {
         // Drive consumes the principal first and charges input zero's
         // remaining balance. Verify that residue without signing twice.
@@ -453,6 +455,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
             .await
             .map_err(|error| map_shield_input_fetch_error(&error))?;
     }
+    ensure_version_unchanged(sdk, version, None)?;
     trace!("Shield credits: state transition built, broadcasting...");
     let network = sdk.network;
 
@@ -507,6 +510,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         &pending_entry,
         &state_transition,
         describe,
+        version,
     )
     .await?;
     info!(
@@ -528,12 +532,36 @@ async fn broadcast_shield<S, D>(
     pending_entry: &Option<ShieldedActivityEntry>,
     state_transition: &StateTransition,
     describe: D,
+    platform_version: &PlatformVersion,
 ) -> WalletResult<()>
 where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
 {
-    let delivery = broadcast_tracking_delivery(sdk, state_transition, None).await;
+    let delivery = match broadcast_tracking_delivery_checked(sdk, state_transition, None, || {
+        ensure_version_unchanged(sdk, platform_version, None)
+    })
+    .await
+    {
+        Ok(delivery) => delivery,
+        Err(stopped) if stopped.may_have_been_delivered => {
+            // An earlier attempt may still execute. Keep waiting for its proof.
+            BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Config(stopped.error.to_string()))
+        }
+        Err(stopped) => {
+            record_activity_status(
+                store,
+                persister,
+                wallet_id,
+                id,
+                pending_entry,
+                ShieldedActivityStatus::Failed,
+                None,
+            )
+            .await;
+            return Err(stopped.error);
+        }
+    };
     let no_inputs = BTreeMap::new();
     settle_shield(
         store,

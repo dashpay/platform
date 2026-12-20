@@ -273,7 +273,7 @@ fn should_reserve_archive_for_large_pq_shield() {
         .map(|i| (PlatformAddress::P2pqkh([i; 32]), 1_000_000_000))
         .collect();
     let plan = plan_shield_inputs(candidates, PlatformVersion::latest()).unwrap();
-    // Even the full ML-DSA witnesses alone exceed the old two-action reserve.
+    // The archive must cover at least the full ML-DSA witnesses.
     assert!(plan.preflight.fee_reserve_credits >= 7 * 5270 * 6750);
     let chosen = plan
         .select_inputs(plan.preflight.max_shieldable_credits)
@@ -283,6 +283,21 @@ fn should_reserve_archive_for_large_pq_shield() {
         chosen.values().sum::<u64>() + plan.preflight.fee_reserve_credits,
         7_000_000_000
     );
+}
+
+#[test]
+fn should_match_the_full_shield_template_at_the_input_limit() {
+    let pv = PlatformVersion::latest();
+    let addresses = (0..max_address_inputs()).map(|i| {
+        if i % 2 == 0 {
+            indexed_addr(i)
+        } else {
+            PlatformAddress::P2pqkh([i as u8; 32])
+        }
+    });
+    let reserve = shield_fee_reserve_for_inputs(addresses.clone(), pv).unwrap();
+    let plan = plan_shield_inputs(addresses.map(|a| (a, 2 * reserve)).collect(), pv).unwrap();
+    assert_eq!(plan.preflight.fee_reserve_credits, reserve);
 }
 
 #[test]

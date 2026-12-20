@@ -1,6 +1,5 @@
 //! Orchestrated platform-address funding from a Core asset lock.
 
-use super::archive_reserve::archive_fee_of_size;
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, AssetLockFunding, ExistingLockAuthority, FundingResolution,
     ResolvedFunding,
@@ -16,6 +15,7 @@ use dashcore::OutPoint;
 use dpp::address_funds::fee_strategy::AddressFundsFeeStrategyStep;
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressWitness, PlatformAddress};
 use dpp::balances::credits::CREDITS_PER_DUFF;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
@@ -436,18 +436,23 @@ fn needs_compact_funding_proof(
         })?
         .value;
     let fee = address_funding_fee(proof, outputs, 0, platform_version)?;
-    Ok(available < required_lock_duffs(outputs, fee, platform_version)?)
+    if available >= required_lock_duffs(outputs, fee)? {
+        return Ok(false);
+    }
+    // Waiting only helps if the compact proof brings the lock within budget.
+    let compact = address_funding_fee(
+        &PlatformWallet::fallback_proof(),
+        outputs,
+        0,
+        platform_version,
+    )?;
+    Ok(available >= required_lock_duffs(outputs, compact)?)
 }
 
 fn required_lock_duffs(
     outputs: &BTreeMap<PlatformAddress, Option<Credits>>,
     fee: Credits,
-    platform_version: &PlatformVersion,
 ) -> WalletResult<u64> {
-    // Older schedules enforce only the static minimum at lock creation.
-    if platform_version.dpp.methods.archive_fee.is_none() {
-        return Ok(ceil_credits_to_duffs(fee));
-    }
     super::checked_sum_credits(outputs.values().flatten().copied().chain([fee]))
         .map(ceil_credits_to_duffs)
 }
@@ -459,8 +464,8 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
 ) -> WalletResult<AssetLockFunding> {
     let fee = address_funding_fee_reserve(0, outputs.len(), platform_version)
         .map_err(|error| funding.refused_before_funding(error))?;
-    let required = required_lock_duffs(outputs, fee, platform_version)
-        .map_err(|error| funding.refused_before_funding(error))?;
+    let required =
+        required_lock_duffs(outputs, fee).map_err(|error| funding.refused_before_funding(error))?;
     match funding {
         AssetLockFunding::FromWalletBalance {
             amount_duffs,
@@ -574,22 +579,23 @@ fn address_funding_fee(
     let bytes = StateTransition::from(transition)
         .serialize_to_bytes()
         .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))?;
+    let archive = archive_fee(ArchiveBytes::legacy(bytes.len() as u64), platform_version)
+        .map_err(dash_sdk::Error::Protocol)?;
     floor
-        .checked_add(archive_fee_of_size(bytes.len() as u64, platform_version))
+        .checked_add(archive)
         .ok_or(PlatformWalletError::InputSumOverflow)
 }
 
 pub(crate) fn minimum_address_funding_asset_lock_duffs(
     output_count: usize,
     platform_version: &PlatformVersion,
-) -> u64 {
+) -> WalletResult<u64> {
     address_funding_fee_reserve(
         ADDRESS_FUNDING_FROM_ASSET_LOCK_INPUT_COUNT,
         output_count,
         platform_version,
     )
     .map(ceil_credits_to_duffs)
-    .unwrap_or(u64::MAX)
 }
 
 fn ceil_credits_to_duffs(credits: Credits) -> u64 {

@@ -415,25 +415,31 @@ fn address_funding_floor_rounds_credits_up_to_duffs() {
 #[test]
 fn should_preserve_the_static_address_funding_floor_before_archive_fees() {
     assert_eq!(
-        minimum_address_funding_asset_lock_duffs(1, PlatformVersion::get(15).unwrap()),
+        minimum_address_funding_asset_lock_duffs(1, PlatformVersion::get(15).unwrap()).unwrap(),
         56_000
     );
     assert_eq!(
-        minimum_address_funding_asset_lock_duffs(2, PlatformVersion::get(15).unwrap()),
+        minimum_address_funding_asset_lock_duffs(2, PlatformVersion::get(15).unwrap()).unwrap(),
         62_000
     );
 }
 
 fn funding_outputs() -> BTreeMap<PlatformAddress, Option<Credits>> {
     BTreeMap::from([
-        (PlatformAddress::P2pqkh([1; 32]), Some(1_000_000)),
+        (PlatformAddress::P2pqkh([1; 32]), Some(1_000_001)),
         (PlatformAddress::P2pqkh([2; 32]), None),
     ])
 }
 
+fn fresh_funding_minimum() -> u64 {
+    let outputs = funding_outputs();
+    let reserve = address_funding_fee_reserve(0, outputs.len(), PlatformVersion::latest()).unwrap();
+    (reserve + outputs.values().flatten().sum::<Credits>()).div_ceil(CREDITS_PER_DUFF)
+}
+
 #[test]
 fn fresh_asset_lock_floor_rejects_undersized_exact_amount() {
-    let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION) + 1_000;
+    let required = fresh_funding_minimum();
     let funding = AssetLockFunding::FromWalletBalance {
         amount_duffs: required - 1,
         account_index: 0,
@@ -461,7 +467,7 @@ fn fresh_asset_lock_floor_rejects_undersized_exact_amount() {
 
 #[test]
 fn fresh_asset_lock_floor_accepts_exact_minimum() {
-    let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION) + 1_000;
+    let required = fresh_funding_minimum();
     let funding = AssetLockFunding::FromWalletBalance {
         amount_duffs: required,
         account_index: 0,
@@ -486,7 +492,7 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
 
 #[test]
 fn address_funding_floor_is_installed_for_fresh_drain_builds() {
-    let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION) + 1_000;
+    let required = fresh_funding_minimum();
     let funding = AssetLockFunding::DrainAccountBalance {
         account: AssetLockFundingAccount::Bip44 {
             account_index: ChildIndex::ZERO,
@@ -511,7 +517,7 @@ fn address_funding_floor_is_installed_for_fresh_drain_builds() {
 
 #[test]
 fn address_funding_floor_preserves_higher_fresh_drain_floor() {
-    let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION) + 1_000;
+    let required = fresh_funding_minimum();
     let higher_floor = required + 1;
     let funding = AssetLockFunding::DrainAccountBalance {
         account: AssetLockFundingAccount::Bip44 {
@@ -572,7 +578,7 @@ async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
         )
         .await
         .unwrap();
-    let required = minimum_address_funding_asset_lock_duffs(1, wallet.sdk().version());
+    let required = minimum_address_funding_asset_lock_duffs(1, wallet.sdk().version()).unwrap();
     let mut addresses = BTreeMap::new();
     addresses.insert(address, None);
 
@@ -630,7 +636,8 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
         .platform()
         .fund_from_asset_lock(
             AssetLockFunding::FromWalletBalance {
-                amount_duffs: minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION),
+                amount_duffs: minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION)
+                    .unwrap(),
                 account_index: 0,
                 max_fee_duffs: None,
             },
@@ -675,7 +682,8 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_exte
         .platform()
         .fund_from_asset_lock_external(
             AssetLockFunding::FromWalletBalance {
-                amount_duffs: minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION),
+                amount_duffs: minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION)
+                    .unwrap(),
                 account_index: 0,
                 max_fee_duffs: None,
             },
@@ -735,7 +743,8 @@ async fn fund_own_address_on(
     assert_eq!(address.is_p2pqkh(), post_quantum);
     assert_eq!(address.is_p2pkh(), !post_quantum);
     let amount_duffs = minimum_address_funding_asset_lock_duffs(1, PlatformVersion::latest())
-        .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()));
+        .unwrap()
+        .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()).unwrap());
     let platform = platform_address_wallet_in(
         Arc::new(sdk),
         Arc::clone(wallet.wallet_manager()),
@@ -891,7 +900,8 @@ async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_
                 amount_duffs: minimum_address_funding_asset_lock_duffs(
                     1,
                     PlatformVersion::latest(),
-                ),
+                )
+                .unwrap(),
                 account_index: 0,
                 max_fee_duffs: None,
             },
@@ -1446,16 +1456,53 @@ fn should_reserve_archive_for_large_instant_proof() {
         reserve
             > 62_000_000 + proof_bytes as u64 * pv.fee_version.archive.transaction_credit_per_byte
     );
-    let required = ceil_credits_to_duffs(reserve + 1_000_000);
+    let required = required_lock_duffs(&outputs, reserve).unwrap();
     assert!(needs_compact_funding_proof(&proof, &outputs, pv).unwrap());
     assert!(needs_compact_funding_proof(&large_instant_proof(required - 1), &outputs, pv).unwrap());
     assert!(!needs_compact_funding_proof(&large_instant_proof(required), &outputs, pv).unwrap());
     assert!(
         !needs_compact_funding_proof(&proof, &outputs, PlatformVersion::get(15).unwrap()).unwrap()
     );
-    assert!(minimum_address_funding_asset_lock_duffs(2, pv) + 1_000 < 100_000);
+    assert!(fresh_funding_minimum() < 100_000);
     assert_eq!(
         address_funding_fee(&proof, &outputs, 0, PlatformVersion::get(15).unwrap()).unwrap(),
         62_000_000
+    );
+}
+
+#[test]
+fn should_include_explicit_outputs_in_the_pv15_lock_floor() {
+    let pv = PlatformVersion::get(15).unwrap();
+    let outputs = BTreeMap::from([(p2pkh(1), Some(1_000_001)), (p2pkh(2), None)]);
+    let funding = |amount_duffs| AssetLockFunding::FromWalletBalance {
+        amount_duffs,
+        account_index: 0,
+        max_fee_duffs: None,
+    };
+    assert_matches!(
+        enforce_asset_lock_amount_covers_address_funding_floor(funding(63_000), &outputs, pv),
+        Err(PlatformWalletError::AssetLockInsufficientFunds {
+            required: 63_001,
+            ..
+        })
+    );
+    enforce_asset_lock_amount_covers_address_funding_floor(funding(63_001), &outputs, pv).unwrap();
+}
+
+#[test]
+fn should_skip_the_wait_when_even_the_compact_proof_is_too_expensive() {
+    let pv = PlatformVersion::latest();
+    let outputs = funding_outputs();
+    let compact = address_funding_fee(&PlatformWallet::fallback_proof(), &outputs, 0, pv).unwrap();
+    let minimum = required_lock_duffs(&outputs, compact).unwrap();
+    assert!(!needs_compact_funding_proof(&large_instant_proof(minimum - 1), &outputs, pv).unwrap());
+    assert!(needs_compact_funding_proof(&large_instant_proof(minimum), &outputs, pv).unwrap());
+}
+
+#[test]
+fn should_propagate_invalid_address_funding_counts() {
+    assert_matches!(
+        minimum_address_funding_asset_lock_duffs(usize::MAX, PlatformVersion::latest()),
+        Err(PlatformWalletError::InvalidParameter(_))
     );
 }
