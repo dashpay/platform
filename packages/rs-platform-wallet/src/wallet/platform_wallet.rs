@@ -48,7 +48,7 @@ use super::platform_addresses::PlatformAddressWallet;
 #[cfg(feature = "shielded")]
 use super::shielded::note_selection::ensure_positive_amount;
 #[cfg(feature = "shielded")]
-use super::shielded::operations::shield_fee_reserve_credits;
+use super::shielded::operations::{shield_fee_reserve_credits, shield_fee_reserve_for_inputs};
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
@@ -70,6 +70,8 @@ use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 #[cfg(feature = "shielded")]
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+#[cfg(feature = "shielded")]
+use dpp::version::PlatformVersion;
 #[cfg(feature = "shielded")]
 use {
     super::identity::network::{
@@ -146,8 +148,7 @@ pub struct ShieldedShieldPreflight {
     pub account_balance_credits: Credits,
     /// Sum of the lexicographically earliest representable candidate set.
     pub usable_balance_credits: Credits,
-    /// Balance retained on input 0 for the transition fee — the versioned
-    /// [`shield_fee_reserve_credits`] value the plan was computed with.
+    /// Balance retained on input 0 including archive fees for the selected inputs.
     pub fee_reserve_credits: Credits,
     /// Maximum claim accepted by the wallet's deterministic selector:
     /// `usable_balance_credits - fee_reserve_credits`, floored at zero.
@@ -239,37 +240,56 @@ fn checked_credit_sum<'a>(
 #[cfg(feature = "shielded")]
 fn plan_shield_inputs(
     mut candidates: Vec<(PlatformAddress, Credits)>,
-    fee_reserve: Credits,
-    min_input_amount: Credits,
-    max_address_inputs: usize,
+    platform_version: &PlatformVersion,
 ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
     candidates.sort_by_key(|(address, _)| *address);
-
+    let limits = &platform_version.dpp.state_transitions;
+    let min_input_amount = limits.address_funds.min_input_amount;
+    let max_address_inputs = usize::from(limits.max_address_inputs);
     let account_balance_credits =
         checked_credit_sum(candidates.iter().map(|(_, balance)| balance))?;
-    let viable_input_0 = candidates
-        .iter()
-        .position(|(_, balance)| *balance > fee_reserve);
-    let usable_candidates: Vec<(PlatformAddress, Credits)> = viable_input_0
-        .map(|index| {
-            // Keep the fee-bearing input 0 regardless of its post-reserve base
-            // capacity: the shield fee is added to its requested claim before
-            // structure validation. Later addresses get no fee addition, so a
-            // full balance below `min_input_amount` can never form a valid
-            // input and must not inflate preflight capacity. Finally, truncate
-            // the deterministic sequence before deriving capacity so Max can
-            // always be represented by a protocol-valid input count.
-            std::iter::once(candidates[index])
-                .chain(
-                    candidates[index + 1..]
-                        .iter()
-                        .copied()
-                        .filter(|(_, balance)| *balance >= min_input_amount),
-                )
-                .take(max_address_inputs)
-                .collect()
-        })
-        .unwrap_or_default();
+    let single_reserve = shield_fee_reserve_credits(platform_version)?;
+    let mut fee_reserve = single_reserve;
+    let mut usable_candidates = Vec::new();
+    for (address, balance) in candidates {
+        if usable_candidates.len() == max_address_inputs {
+            break;
+        }
+        if usable_candidates.is_empty() {
+            // The fee is added to the first claim before structure validation.
+            fee_reserve = if matches!(address, PlatformAddress::P2pkh(_)) {
+                single_reserve
+            } else {
+                shield_fee_reserve_for_inputs([address], platform_version)?
+            };
+            if balance > fee_reserve {
+                usable_candidates.push((address, balance));
+            }
+            continue;
+        }
+        if balance < min_input_amount {
+            continue;
+        }
+        let reserve = shield_fee_reserve_for_inputs(
+            usable_candidates.iter().map(|(a, _)| *a).chain([address]),
+            platform_version,
+        )?;
+        // An extra witness must pay for itself and the fee payer must
+        // still have a positive claim after reserving the entire fee.
+        if balance > reserve.saturating_sub(fee_reserve) && usable_candidates[0].1 > reserve {
+            usable_candidates.push((address, balance));
+            fee_reserve = reserve;
+        } else if usable_candidates[0].1 <= reserve {
+            // A barely viable first address must not hide a larger payer.
+            let next = shield_fee_reserve_for_inputs([address], platform_version)?;
+            let current = checked_credit_sum(usable_candidates.iter().map(|(_, b)| b))?;
+            if balance.saturating_sub(next) > current.saturating_sub(fee_reserve) {
+                usable_candidates.clear();
+                usable_candidates.push((address, balance));
+                fee_reserve = next;
+            }
+        }
+    }
     let usable_balance_credits =
         checked_credit_sum(usable_candidates.iter().map(|(_, balance)| balance))?;
     let max_shieldable_credits = usable_balance_credits.saturating_sub(fee_reserve);

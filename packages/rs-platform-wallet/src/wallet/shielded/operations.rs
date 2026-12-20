@@ -51,12 +51,14 @@ use dash_sdk::platform::transition::broadcast::{
     token_unshield_with_shielded_fee_requirement, transition_protocol_requirement,
     BroadcastStateTransition,
 };
+use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::identity_create_from_shielded_pool::identity_create_from_shielded_pool_transition_at;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::address_funds::{
-    AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, OrchardAddress, PlatformAddress,
+    AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, AddressWitness, OrchardAddress,
+    PlatformAddress,
 };
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::accessors::v1::DataContractV1Getters;
@@ -71,7 +73,7 @@ use dpp::identity::identity_nonce::{
 };
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{AddressNonce, Identifier, IdentityNonce};
 use dpp::shielded::builder::{
@@ -87,11 +89,13 @@ use dpp::shielded::builder::{
     check_unshield_output_address, IdentityCreateFromShieldedPoolBuildResult, OrchardProver,
     ShieldedFeePayer, SpendableNote, TokenPoolSpender,
 };
+use dpp::shielded::shielded_transition_archive_fee;
 use dpp::shielded::{compute_minimum_shielded_fee, compute_shielded_identity_balance_write_fee};
 use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shielded_withdrawal_transition::accessors::ShieldedWithdrawalTransitionAccessorsV0;
 use dpp::state_transition::unshield_transition::accessors::UnshieldTransitionAccessorsV0;
 use dpp::state_transition::{StateTransition, StateTransitionType};
@@ -124,22 +128,81 @@ const SHIELD_NUM_ACTIONS: usize = 2;
 
 const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
 
-/// Versioned balance the shield planner keeps unclaimed on the
-/// lexicographically first (fee-paying) input.
-///
-/// The preflight and the execution path both derive capacity from this one value, so it directly
-/// sets three host-visible numbers: the viability threshold an address must exceed to serve as
-/// input 0, the account's `max_shieldable_credits`, and the residue a Max shield leaves transparent
-/// (`reserve − actual fee`). Deriving it from the versioned fee formula keeps all three tracking
-/// fee-constant bumps instead of freezing a magic number that overstates the fee and understates
-/// capacity.
+/// Max reserve for a single classical input. Use the input-aware quote
+/// for a selection with more inputs or post-quantum witnesses.
 pub fn shield_fee_reserve_credits(platform_version: &PlatformVersion) -> WalletResult<Credits> {
+    shield_fee_reserve_for_inputs([PlatformAddress::P2pkh([0; 20])], platform_version)
+}
+
+/// Keep the processing and storage cushion separate from the one archive
+/// charge. A key hash does not identify its scheme or whether the signer
+/// will supply the stored-key form, so budget the largest full PQ witness.
+pub fn shield_fee_reserve_for_inputs(
+    addresses: impl IntoIterator<Item = PlatformAddress>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
     let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, platform_version)
         .map_err(PlatformWalletError::shielded_build)?;
+    let archive = shield_archive_reserve(addresses, platform_version)?;
     fee.checked_mul(SHIELD_FEE_RESERVE_MULTIPLIER)
+        .and_then(|base| base.checked_add(archive))
         .ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError("shield fee reserve overflows u64".to_string())
         })
+}
+
+fn shield_archive_reserve(
+    addresses: impl IntoIterator<Item = PlatformAddress>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    if platform_version.dpp.methods.archive_fee.is_none() {
+        return Ok(0);
+    }
+    let inputs: BTreeMap<_, _> = addresses
+        .into_iter()
+        .map(|address| (address, (AddressNonce::MAX, Credits::MAX)))
+        .collect();
+    let input_witnesses = inputs
+        .keys()
+        .map(|address| {
+            AddressWitness::unsigned_placeholder(address, Some(KeyType::SLH_DSA_SHA2_128S))
+                .ok_or_else(|| {
+                    PlatformWalletError::ShieldedBuildError("unknown shield witness size".into())
+                })
+        })
+        .collect::<WalletResult<_>>()?;
+    let template = ShieldTransitionV0 {
+        inputs,
+        actions: vec![note_selection::largest_action(); SHIELD_NUM_ACTIONS],
+        amount: Credits::MAX,
+        anchor: [0; 32],
+        proof: vec![],
+        binding_signature: [0; 64],
+        fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+        user_fee_increase: 0,
+        input_witnesses,
+    };
+    shielded_transition_archive_fee(
+        &template.into(),
+        StateTransitionForm::Legacy,
+        platform_version,
+    )
+    .map_err(PlatformWalletError::shielded_build)
+}
+
+fn signed_shield_fee(
+    transition: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> WalletResult<Credits> {
+    let base = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, platform_version)
+        .map_err(PlatformWalletError::shielded_build)?;
+    if platform_version.dpp.methods.archive_fee.is_none() {
+        return Ok(base);
+    }
+    let bytes = transition
+        .serialize_to_bytes()
+        .map_err(PlatformWalletError::shielded_build)?;
+    with_archive(base, bytes.len(), platform_version).map_err(PlatformWalletError::shielded_build)
 }
 
 fn addresses_not_enough_funds(
@@ -322,11 +385,23 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     } = resolve_shield_recipient(keys, recipient)?;
     let id = SubwalletId::new(wallet_id, account);
 
-    let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, sdk.version())
+    let version = sdk.version();
+    let base = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, version)
         .map_err(PlatformWalletError::shielded_build)?;
-    let inputs = reserve_shield_fee_on_input_0(inputs, fee)?;
-
-    use dash_sdk::platform::transition::fetch_inputs_with_nonce;
+    // For caller-supplied script or PQ addresses only the signer knows
+    // the witness form. Check their exact archive cost after signing.
+    let archive = if inputs
+        .keys()
+        .all(|a| matches!(a, PlatformAddress::P2pkh(_)))
+    {
+        shield_archive_reserve(inputs.keys().copied(), version)?
+    } else {
+        0
+    };
+    let claimed_fee = base
+        .checked_add(archive)
+        .ok_or(PlatformWalletError::InputSumOverflow)?;
+    let inputs = reserve_shield_fee_on_input_0(inputs, claimed_fee)?;
 
     let fetched = fetch_inputs_with_nonce(sdk, &inputs)
         .await
@@ -369,6 +444,15 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     .await
     .map_err(PlatformWalletError::shielded_build)?;
 
+    let fee = signed_shield_fee(&state_transition, sdk.version())?;
+    if fee > claimed_fee {
+        // Drive consumes the principal first and charges input zero's
+        // remaining balance. Verify that residue without signing twice.
+        let required = reserve_shield_fee_on_input_0(inputs, fee - claimed_fee)?;
+        fetch_inputs_with_nonce(sdk, &required)
+            .await
+            .map_err(|error| map_shield_input_fetch_error(&error))?;
+    }
     trace!("Shield credits: state transition built, broadcasting...");
     let network = sdk.network;
 
@@ -3383,9 +3467,51 @@ mod shield_input_fetch_error_tests {
 mod reserve_shield_fee_tests {
     use super::*;
     use dpp::version::LATEST_PLATFORM_VERSION;
+    use grovedb_commitment_tree::Proof;
 
     fn addr(b: u8) -> PlatformAddress {
         PlatformAddress::P2pkh([b; 20])
+    }
+
+    #[test]
+    fn should_price_full_and_stored_pq_witnesses_in_the_signed_shield() {
+        let pv = PlatformVersion::latest();
+        let address = PlatformAddress::P2pqkh([1; 32]);
+        let base = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, pv).unwrap();
+        let quote = shield_fee_reserve_for_inputs([address], pv).unwrap();
+        for key_type in [KeyType::ML_DSA_65, KeyType::SLH_DSA_SHA2_128S] {
+            let full = AddressWitness::unsigned_placeholder(&address, Some(key_type)).unwrap();
+            let AddressWitness::P2pqkh { ref signature, .. } = full else {
+                unreachable!()
+            };
+            let stored = AddressWitness::P2pqkhStoredKey {
+                key_type,
+                signature: signature.clone(),
+            };
+            let price = |witness| {
+                let transition: StateTransition = ShieldTransitionV0 {
+                    inputs: BTreeMap::from([(address, (1, 1_000_000_000))]),
+                    actions: vec![note_selection::largest_action(); SHIELD_NUM_ACTIONS],
+                    amount: 100_000_000,
+                    anchor: [0; 32],
+                    proof: vec![0; Proof::expected_proof_size(SHIELD_NUM_ACTIONS)],
+                    binding_signature: [0; 64],
+                    fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                    user_fee_increase: 0,
+                    input_witnesses: vec![witness],
+                }
+                .into();
+                let fee = signed_shield_fee(&transition, pv).unwrap();
+                let bytes = transition.serialize_to_bytes().unwrap().len() as u64;
+                assert_eq!(
+                    fee,
+                    base + bytes * pv.fee_version.archive.transaction_credit_per_byte
+                );
+                assert!(quote >= base + fee);
+                fee
+            };
+            assert!(price(full) > price(stored));
+        }
     }
 
     #[test]
