@@ -20,8 +20,10 @@ export interface DashSdkErrorJson {
   consensusKind: unknown;
   delivery: unknown;
   retryable: unknown;
-  batchIntent: unknown;
-  batchMayStillExecute: unknown;
+  /** Only when the error carries a batch record. */
+  batchIntent?: unknown;
+  /** Only for a batch error. */
+  batchMayStillExecute?: unknown;
   message: string;
 }
 
@@ -52,8 +54,10 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
       consensusKind: error.consensusKind,
       delivery: error.delivery,
       retryable: error.retryable,
-      batchIntent: error.batchIntent,
-      batchMayStillExecute: error.batchMayStillExecute,
+      ...(error.batchIntent === null ? {} : { batchIntent: error.batchIntent }),
+      ...(error.batchMayStillExecute === null
+        ? {}
+        : { batchMayStillExecute: error.batchMayStillExecute }),
       message: error.message,
     };
   }

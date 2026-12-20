@@ -58,8 +58,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.consensusKind = info.consensusKind;
     this.delivery = info.delivery;
     this.retryable = info.retryable;
-    this.batchIntent = info.batchIntent;
-    this.batchMayStillExecute = info.batchMayStillExecute;
+    this.batchIntent = info.batchIntent ?? null;
+    this.batchMayStillExecute = info.batchMayStillExecute ?? null;
     this.cause = cause;
   }
 

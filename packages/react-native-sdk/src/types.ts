@@ -547,9 +547,12 @@ export interface DashSdkErrorInfo {
    * `BatchError.intent`, Android `BatchException.error.intent`. `null` for
    * every other error, and for a batch error that carries no intent. A
    * `null` here never shows that nothing was signed: read
-   * `batchMayStillExecute`.
+   * `batchMayStillExecute`. Both native modules always set it; it is
+   * optional here only so that an error object built without it (code
+   * written before the field existed) still type-checks: read a missing
+   * value as `null`. `DashSdkError.batchIntent` is never missing.
    */
-  batchIntent: BatchIntent | null;
+  batchIntent?: BatchIntent | null;
   /**
    * For a batch error, whether the batch may still execute, as the SDK
    * error says: iOS `BatchError.mayStillExecute`, Android
@@ -557,9 +560,10 @@ export interface DashSdkErrorInfo {
    * never be signed again, its items neither together nor one by one, until
    * `resolvePendingBatch` proves what became of it. `null` for an error that
    * is not a batch error; after a batch call such an error does not show
-   * that nothing was sent either (see `executeBatch`).
+   * that nothing was sent either (see `executeBatch`). Optional in this
+   * type for the same reason as `batchIntent`; `DashSdkError` always has it.
    */
-  batchMayStillExecute: boolean | null;
+  batchMayStillExecute?: boolean | null;
 }
 
 /** The result of a block that holds a transaction, as its proof shows it (`VerifiedTransactionReceipt`). */
