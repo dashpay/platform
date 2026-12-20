@@ -32,9 +32,9 @@ export function parseOutPoint(
 /**
  * Whether a stored lock is listed as resumable: broadcast, InstantSend-locked,
  * chain-locked or recovered from chain (statuses 1 to 3 and 5). Built (0) was
- * never sent and consumed (4) is finished. The rule of the reference apps'
- * `isVisibleAsResumable` (`PersistentAssetLockDisplay.swift`) and
- * `AssetLockDao.observeResumableTopUpsByFundingType`.
+ * never sent; consumed (4) and drain-completed (6) are finished. The rule of
+ * the reference apps' `isVisibleAsResumable` (`PersistentAssetLockDisplay.swift`)
+ * and `AssetLockDao.observeResumableTopUpsByFundingType`.
  */
 export function isVisibleAsResumable(status: number): boolean {
   return (status >= 1 && status <= 3) || status === 5;

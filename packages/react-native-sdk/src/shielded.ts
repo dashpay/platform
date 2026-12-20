@@ -107,7 +107,7 @@ export type ShieldedIdentityKeyBounds =
  * One public key of an identity to register: Swift
  * `ManagedPlatformWallet.IdentityPubkey`, Kotlin `IdentityPubkey`. The
  * numbers are the protocol's: `keyType` as rs-dpp numbers `KeyType`
- * (0 ECDSA_SECP256K1 ... 12 ML_DSA_44), `purpose` (0 AUTHENTICATION ...
+ * (0 ECDSA_SECP256K1 ... 13 ML_KEM_768_ECDH_P384), `purpose` (0 AUTHENTICATION ...
  * 6 OWNER) and `securityLevel` (0 MASTER ... 3 MEDIUM).
  */
 export interface ShieldedIdentityKey {
@@ -201,7 +201,7 @@ export interface ShieldedResumeFundFromAssetLockArgs {
 export interface ShieldedAssetLock {
   /** `<txid in display order>:<vout>`, the row's key. */
   outPoint: string;
-  /** The SDK's stored status: 0 built, 1 broadcast, 2 InstantSend-locked, 3 chain-locked, 4 consumed, 5 recovered from chain. */
+  /** The SDK's stored status: 0 built, 1 broadcast, 2 InstantSend-locked, 3 chain-locked, 4 consumed, 5 recovered from chain, 6 drain-completed. */
   status: number;
   amountDuffs: UInt64String;
   /** The Core account the lock was funded from. */

@@ -466,3 +466,32 @@ describe('lists and fill-ins', () => {
     await settle(() => call.resolve(null));
   });
 });
+
+describe('event log', () => {
+  test("should show the shielded module's events in the Sync home event log until it unsubscribes", async () => {
+    const event = {
+      type: 'shieldedSeedProgress',
+      managerId: 'm',
+      walletId: WALLET,
+      operationId: 'seed-1',
+      batchIndex: '0',
+      batchesTotalEstimate: '16',
+      poolNotesNow: '12',
+      target: '250',
+    };
+
+    // The log subscribes with addListener, which reaches DashSdkShielded's
+    // emitter only if shielded.ts registered it.
+    await press('events-subscribe-button');
+    expect(text('events-status')).toBe('subscriptions: 1');
+    await settle(() => emitNativeEvent(event, 'DashSdkShielded'));
+    expect(text('events-count')).toBe('received: 1');
+    expect(JSON.parse(text('events-output'))).toEqual([
+      { received: 1, subscription: 1, event },
+    ]);
+
+    await press('events-unsubscribe-button');
+    await settle(() => emitNativeEvent(event, 'DashSdkShielded'));
+    expect(text('events-count')).toBe('received: 1');
+  });
+});
