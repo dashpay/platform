@@ -3,10 +3,12 @@ use std::collections::BTreeMap;
 use std::io::BufReader;
 use crate::verify::with_proved_root_on_budget_exceeded;
 use crate::drive::balances::balance_path_vec;
+use crate::verify::state_transition::state_transition_execution_path_queries::state_transition::{
+    created_key_ids, updated_key_ids,
+};
 use crate::drive::identity::{identity_key_tree_path_vec, identity_path_vec, IdentityRootStructure};
 use dpp::identity::{Identity, IdentityV0};
 use dpp::serialization::PlatformDeserializableUntrusted;
-use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use grovedb::query_result_type::PathKeyOptionalElementTrio;
 use grovedb::{GroveDb, PathQuery};
@@ -1632,21 +1634,10 @@ impl Drive {
                 let (root_hash, identity) = if names_identity_keys {
                     // The keys the update adds and the ones it disables: every one of them
                     // exists once the update executed
-                    let key_ids: Vec<KeyID> = identity_update_transition
-                        .public_keys_to_add()
-                        .iter()
-                        .map(|key| key.id())
-                        .chain(
-                            identity_update_transition
-                                .public_key_ids_to_disable()
-                                .iter()
-                                .copied(),
-                        )
-                        .collect();
                     let (root_hash, identity) = verify_identity_named_keys(
                         proof,
                         identity_update_transition.identity_id().into_buffer(),
-                        &key_ids,
+                        &updated_key_ids(identity_update_transition),
                         false,
                         carries_owner_balance,
                         platform_version,
@@ -2832,10 +2823,9 @@ impl Drive {
                 );
 
                 let mut identity_pq = if names_identity_keys {
-                    let key_ids: Vec<KeyID> = st.public_keys().iter().map(|key| key.id()).collect();
                     Drive::identity_named_keys_query(
                         &identity_id,
-                        &key_ids,
+                        &created_key_ids(st.public_keys()),
                         true,
                         &platform_version.drive.grove_version,
                     )?
@@ -4209,11 +4199,10 @@ fn verify_created_identity_named_keys(
     is_proof_subset: bool,
     platform_version: &PlatformVersion,
 ) -> Result<(RootHash, Option<Identity>), Error> {
-    let key_ids: Vec<KeyID> = public_keys.iter().map(|key| key.id()).collect();
     let (root_hash, partial) = verify_identity_named_keys(
         proof,
         identity_id,
-        &key_ids,
+        &created_key_ids(public_keys),
         true,
         is_proof_subset,
         platform_version,

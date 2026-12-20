@@ -53,6 +53,7 @@ use dpp::state_transition::identity_top_up_from_shielded_pool_transition::access
 use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_topup_transition::accessors::IdentityTopUpTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
+use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::masternode_vote_transition::accessors::MasternodeVoteTransitionAccessorsV0;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
@@ -74,9 +75,21 @@ use dpp::voting::votes::Vote;
 use grovedb::PathQuery;
 use platform_version::version::PlatformVersion;
 
-/// The ids of the keys an identity is created with.
-fn created_key_ids(public_keys: &[IdentityPublicKeyInCreation]) -> Vec<KeyID> {
+/// The ids of the keys an identity is created with: the keys the proof of its create names.
+/// The prover and every reader of the proof take them from here.
+pub(crate) fn created_key_ids(public_keys: &[IdentityPublicKeyInCreation]) -> Vec<KeyID> {
     public_keys.iter().map(|key| key.id()).collect()
+}
+
+/// The ids of the keys the proof of an identity update names: the ones it adds, then the ones
+/// it disables. The prover and every reader of the proof take them from here.
+pub(crate) fn updated_key_ids(update: &IdentityUpdateTransition) -> Vec<KeyID> {
+    update
+        .public_keys_to_add()
+        .iter()
+        .map(|key| key.id())
+        .chain(update.public_key_ids_to_disable().iter().copied())
+        .collect()
 }
 
 fn contract_ids_to_non_historical_path_query(contract_ids: &[Identifier]) -> PathQuery {
@@ -194,15 +207,9 @@ impl Drive {
             }
             // The keys the update adds and the ones it disables, with the revision it bumps
             StateTransition::IdentityUpdate(st) if names_identity_keys => {
-                let key_ids: Vec<KeyID> = st
-                    .public_keys_to_add()
-                    .iter()
-                    .map(|key| key.id())
-                    .chain(st.public_key_ids_to_disable().iter().copied())
-                    .collect();
                 Drive::identity_named_keys_query(
                     &st.identity_id().to_buffer(),
-                    &key_ids,
+                    &updated_key_ids(st),
                     false,
                     grove_version,
                 )?
