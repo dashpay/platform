@@ -72,6 +72,7 @@
         "DashSdkNames": "DashSdkNames",
         "DashSdkPlatform": "DashSdkPlatform",
         "DashSdkShielded": "DashSdkShielded",
+        "DashSdkSync": "DashSdkSync",
         "DashSdkTokens": "DashSdkTokens",
         "DashSdkVoting": "DashSdkVoting",
         "DashSdkWallet": "DashSdkWallet"

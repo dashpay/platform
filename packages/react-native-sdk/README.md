@@ -451,6 +451,18 @@ sends them. On Android the read starts only with `startDashPaySync`, or with
 Neither SDK announces an incoming contact request. Run `syncContactRequests`
 or `dashPaySyncNow` and read `contactLists`.
 
+Core SPV sync (`startSpv`, `stopSpv`) and the Platform address balance sync
+(`startPlatformAddressSync`, `syncPlatformAddressNow`) are started from
+`sync.ts` too, and so are their status reads and those of the shielded and
+DashPay syncs. Their events (`spvProgress`, `spvTip`,
+`platformAddressSyncWalletResult`, `platformAddressSyncCompleted`; see
+`SyncEvent`) come from the native module `DashSdkSync`, which forwards a
+manager's events from the first call of `sync.ts` that names that manager.
+`resetPlatformAddressSyncState` and `clearShielded` reset what the SDK holds
+in memory and leave the SDK's stored rows as they are: both SDKs leave those
+to the host, and this package never writes the SDKs' stores. The masternode
+calls of `sync.ts` are iOS only: the Kotlin SDK has none.
+
 The Platform address balances of `addresses.ts` (`platformAddresses`,
 `platformAddressBalances`, `platformAddressTotalCredits`) are what the last
 Platform address sync stored. Run `syncPlatformAddressNow`, or start

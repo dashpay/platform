@@ -128,6 +128,7 @@ fill in a handle or a field, which stays editable:
 | `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
 | `parseShieldedTipAmount` | `sendShieldedTip`'s `amount`, with the credits returned |
 | `reviewShieldedTip` | `sendShieldedTip`'s `expectedRecipient`, with the JSON of the `recipient` returned |
+| `masternodeWithdrawalKeys` | `masternodeWithdraw`'s `signingKey`, with the result's `preferredSigningKey` (the Swift SDK's choice; `omitted` when it names none). Its `destinationAddress` stays empty, so the SDK pays the registered payout address unless one is typed. Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint` clears the keys, the key and the destination |
 
 **Fields.** Text is passed exactly as typed, the empty string included. An
 optional field left empty is left out of the call, so the SDK applies its own
@@ -158,9 +159,12 @@ started again (or the manager closed and opened), `loadWallets` lists it,
 calls that need the mnemonic reject, and `unlockWalletWithMnemonic` with the
 same phrase makes them work again. `lockWallet` wipes the phrase from memory.
 
-The one suggested value is `configureShielded`'s `dbPath`:
-`<files folder>/shielded-<network>.db`, following the network chosen for
-`openManager` until it is edited. The files folder is the iOS Documents
+The suggested values are `configureShielded`'s `dbPath`,
+`<files folder>/shielded-<network>.db`, and `startSpv`'s `dataDir`,
+`<files folder>/SPV/<network>`, each following the network of the open
+manager until it is edited. The rescan buttons of `rescanSpvFilters` fill
+its `fromHeight` with a height counted back from the SPV progress shown, as
+SwiftExampleApp does. The files folder is the iOS Documents
 directory or Android's `Context.getFilesDir()`, passed by the native side at
 launch as the root component's `filesDirectory` prop
 (`ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).
