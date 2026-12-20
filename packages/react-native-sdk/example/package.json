@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@dashevo/react-native-sdk": "file:..",
+    "qrcode-generator": "2.0.4",
     "react": "19.2.3",
     "react-native": "0.86.3",
     "react-native-safe-area-context": "^5.5.2"
