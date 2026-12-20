@@ -105,7 +105,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             it.optCount("offset")
             it.optDecimal("startAtMs")
         }
-        throw BridgeException(Unavailable.onAndroid("fetchDataContractHistory", "data contract history query"))
+        throw BridgeException(Unavailable.onAndroid("fetchDataContractHistory", "SDK.dataContractGetHistory"))
     }
 
     /** Not available: the Kotlin SDK has no multiple-contract query. */
@@ -113,7 +113,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         calls.run(promise) {
             Marshal.present(managerId, "managerId")
             ContractsArgs.strings(contractIds, "contractIds")
-            throw BridgeException(Unavailable.onAndroid("fetchDataContracts", "multiple data contract query"))
+            throw BridgeException(Unavailable.onAndroid("fetchDataContracts", "SDK.dataContractGetMultiple"))
         }
 
     /** `Sdk.contracts.fetchByRange(limit, startAfter, startAt, idsOnly)`. */
@@ -606,7 +606,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
     ) = calls.run(promise) {
         readWalletCall(managerId, walletId)
         identityIdBytes(contractId, "contractId")
-        throw BridgeException(Unavailable.onAndroid("contractFeeClaimEligibility", "contract fee claims"))
+        throw BridgeException(Unavailable.onAndroid("contractFeeClaimEligibility", "ManagedPlatformWallet.contractFeeClaimEligibility"))
     }
 
     /** Not available: the Kotlin SDK has no contract fee claims. */
@@ -617,7 +617,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             given.id("claimantIdentityId")
             given.id("contractId")
             given.string("pot")
-            throw BridgeException(Unavailable.onAndroid("claimContractFees", "contract fee claims"))
+            throw BridgeException(Unavailable.onAndroid("claimContractFees", "ManagedPlatformWallet.claimContractFees"))
         }
 
     /** Not available: the Kotlin SDK has no moderation offer. */
@@ -629,7 +629,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
     ) = calls.run(promise) {
         readWalletCall(managerId, walletId)
         identityIdBytes(contractId, "contractId")
-        throw BridgeException(Unavailable.onAndroid("contractModerationOffer", "contract moderation offer"))
+        throw BridgeException(Unavailable.onAndroid("contractModerationOffer", "ManagedPlatformWallet.contractModerationOffer"))
     }
 
     /** Not available: the Kotlin SDK has no moderation writes. */
@@ -643,7 +643,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             given.string("action")
             given.optDecimal("suspendUntilMs")
             readReason(given.obj("reason"))
-            throw BridgeException(Unavailable.onAndroid("moderateContractUser", "contract user moderation"))
+            throw BridgeException(Unavailable.onAndroid("moderateContractUser", "ManagedPlatformWallet.moderateContractUser"))
         }
 
     /** Not available: the Kotlin SDK has no moderation writes. */
@@ -651,7 +651,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         calls.run(promise) {
             readWalletCall(managerId, walletId)
             readModeratedDocument(args)
-            throw BridgeException(Unavailable.onAndroid("deleteContractDocument", "moderator document deletion"))
+            throw BridgeException(Unavailable.onAndroid("deleteContractDocument", "ManagedPlatformWallet.deleteContractDocument"))
         }
 
     /** Not available: the Kotlin SDK has no moderation writes. */
@@ -663,7 +663,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             given.id("contractId")
             given.string("documentTypeName")
             given.bytes("documentBytes")
-            throw BridgeException(Unavailable.onAndroid("restoreContractDocument", "moderator document restore"))
+            throw BridgeException(Unavailable.onAndroid("restoreContractDocument", "ManagedPlatformWallet.restoreContractDocument"))
         }
 
     /** Not available: the Kotlin SDK has no moderation writes. */
@@ -676,7 +676,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         readWalletCall(managerId, walletId)
         readModeratedDocument(args).string("fieldsJson")
         throw BridgeException(
-            Unavailable.onAndroid("changeContractDocumentFields", "moderator document field change"),
+            Unavailable.onAndroid("changeContractDocumentFields", "ManagedPlatformWallet.changeContractDocumentFields"),
         )
     }
 
@@ -690,7 +690,10 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         readWalletCall(managerId, walletId)
         readModeratedDocument(args)
         throw BridgeException(
-            Unavailable.onAndroid("proposeSettledContractDocumentDeletion", "settled document deletion proposal"),
+            Unavailable.onAndroid(
+                "proposeSettledContractDocumentDeletion",
+                "ManagedPlatformWallet.proposeSettledContractDocumentDeletion",
+            ),
         )
     }
 
@@ -706,7 +709,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         given.id("moderatorIdentityId")
         given.id("contractId")
         given.id("actionId")
-        throw BridgeException(Unavailable.onAndroid("approveContractTeamAction", "team action approval"))
+        throw BridgeException(Unavailable.onAndroid("approveContractTeamAction", "ManagedPlatformWallet.approveContractTeamAction"))
     }
 
     // ── Private document entries ───────────────────────────────────────

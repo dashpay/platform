@@ -122,7 +122,7 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) != nil else { return }
         DashSdkCalls.run(resolve, reject) {
             throw DashSdkCalls.unavailableOnIOS(
-                "fetchDataContractWithSerialization", "public data contract fetch with serialization")
+                "fetchDataContractWithSerialization", "Contracts.fetchWithSerialization")
         }
     }
 

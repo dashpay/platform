@@ -352,7 +352,7 @@ export function ContractQueriesScreen() {
     <>
       <Section
         title="Contract"
-        note="getDataContract is under Contracts > Load a contract, getDocuments under Contracts > Documents, getDocument under Contracts > Document actions."
+        note="getDataContract is under Contracts > Load a contract, getDocuments under Contracts > Documents, getDocument under State transitions > Document transitions (the price lookup)."
       >
         <TextField
           testID="queries-contracts-contractId-input"

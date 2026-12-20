@@ -338,7 +338,18 @@ export const cases: ForwardCase[] = [
     [M, W, { moderatorIdentityId: I, contractId: C, targetIdentityId: D, action: 'suspend', suspendUntilMs: '1700000000000', reason }],
     'moderateContractUser',
     [M, W, { moderatorIdentityId: I, contractId: C, targetIdentityId: D, action: 'suspend', suspendUntilMs: '1700000000000', reason }],
-    { contractId: B58, identityId: DOC, status: { lists: [], banned: null, banReason: null, suspendedUntilMs: null, suspensionReason: null, warnings: null } },
+    {
+      contractId: B58,
+      identityId: DOC,
+      status: {
+        lists: [],
+        banned: null,
+        banReason: null,
+        suspendedUntilMs: null,
+        suspensionReason: null,
+        warnings: null,
+      },
+    },
   ),
   forward(
     'deleteContractDocument',

@@ -1,8 +1,10 @@
 /**
  * Contracts, documents and moderation (the package's `contracts.ts`), under
- * Settings as in the reference apps: the Contracts section, and the data
- * contract, document and GroveDB queries in the Platform queries section.
- * The detail screens have no row; the lists push them.
+ * Settings as in the reference apps: browsing contracts, documents, private
+ * entries and moderation in the Contracts section, registering and updating
+ * contracts and the document transitions in State transitions, and the data
+ * contract, document and GroveDB queries in Platform queries. The detail
+ * screens have no row; the lists push them.
  *
  * This area's screens, in the order its rows appear. See "Adding a screen"
  * in the README.
@@ -36,6 +38,7 @@ import {
 
 const SECTION = 'Contracts';
 const QUERIES = 'Platform queries';
+const TRANSITIONS = 'State transitions';
 
 export const screens: readonly ScreenEntry[] = [
   {
@@ -54,16 +57,16 @@ export const screens: readonly ScreenEntry[] = [
   },
   {
     tab: 'settings',
-    section: SECTION,
+    section: TRANSITIONS,
     key: 'contracts-register',
-    title: 'Register a contract',
+    title: 'Register a data contract',
     Component: RegisterContractScreen,
   },
   {
     tab: 'settings',
-    section: SECTION,
+    section: TRANSITIONS,
     key: 'contracts-update',
-    title: 'Update a contract',
+    title: 'Update a data contract',
     Component: UpdateContractScreen,
   },
   {
@@ -75,23 +78,23 @@ export const screens: readonly ScreenEntry[] = [
   },
   {
     tab: 'settings',
-    section: SECTION,
+    section: TRANSITIONS,
     key: 'contracts-document-create',
     title: 'Create a document',
     Component: CreateDocumentScreen,
   },
   {
     tab: 'settings',
-    section: SECTION,
+    section: TRANSITIONS,
     key: 'contracts-document-actions',
-    title: 'Document actions',
+    title: 'Document transitions',
     Component: DocumentActionsScreen,
   },
   {
     tab: 'settings',
-    section: SECTION,
+    section: QUERIES,
     key: 'contracts-aggregate',
-    title: 'Count, sum and average',
+    title: 'Count, sum and average documents',
     Component: AggregateDocumentsScreen,
   },
   {

@@ -886,9 +886,7 @@ export function documentPropertyConstraints(
   serializedContract: Hex,
   documentType: string,
 ): Promise<DocumentPropertyConstraint[]> {
-  return call(() =>
-    NativeDashSdkContracts.documentPropertyConstraints(managerId, serializedContract, documentType),
-  );
+  return call(() => NativeDashSdkContracts.documentPropertyConstraints(managerId, serializedContract, documentType));
 }
 
 /**
@@ -1029,9 +1027,14 @@ export function documentLifecycle(
   documentType: string,
   documentId: string,
 ): Promise<DocumentLifecycle | null> {
-  return call(() =>
-    NativeDashSdkContracts.documentLifecycle(managerId, contractId, documentType, documentId),
-  ) as Promise<DocumentLifecycle | null>;
+  return call(
+    () => NativeDashSdkContracts.documentLifecycle(
+      managerId,
+      contractId,
+      documentType,
+      documentId,
+    ) as Promise<DocumentLifecycle | null>,
+  );
 }
 
 /**
@@ -1132,9 +1135,7 @@ export function eraseDocument(
   walletId: WalletId,
   args: EraseDocumentArgs,
 ): Promise<DocumentEraseOutcome> {
-  return call(() =>
-    NativeDashSdkContracts.eraseDocument(managerId, walletId, args),
-  ) as Promise<DocumentEraseOutcome>;
+  return call(() => NativeDashSdkContracts.eraseDocument(managerId, walletId, args)) as Promise<DocumentEraseOutcome>;
 }
 
 /**
@@ -1200,9 +1201,14 @@ export function contractModerationStatus(
   identityId: string,
   lists?: ContractModerationList[],
 ): Promise<ContractModerationStatus | null> {
-  return call(() =>
-    NativeDashSdkContracts.contractModerationStatus(managerId, contractId, identityId, lists ?? null),
-  ) as Promise<ContractModerationStatus | null>;
+  return call(
+    () => NativeDashSdkContracts.contractModerationStatus(
+      managerId,
+      contractId,
+      identityId,
+      lists ?? null,
+    ) as Promise<ContractModerationStatus | null>,
+  );
 }
 
 /**
@@ -1218,9 +1224,7 @@ export function contractModerationEntries(
   list: ContractModerationList,
   options?: ContractModerationPageOptions,
 ): Promise<ContractModerationEntriesPage | null> {
-  return call(() =>
-    NativeDashSdkContracts.contractModerationEntries(managerId, contractId, list, options ?? null),
-  );
+  return call(() => NativeDashSdkContracts.contractModerationEntries(managerId, contractId, list, options ?? null));
 }
 
 /**
@@ -1235,9 +1239,14 @@ export function contractDocumentRemovals(
   documentTypeName: string,
   options?: ContractModerationPageOptions,
 ): Promise<ContractDocumentRemovalsPage | null> {
-  return call(() =>
-    NativeDashSdkContracts.contractDocumentRemovals(managerId, contractId, documentTypeName, options ?? null),
-  ) as Promise<ContractDocumentRemovalsPage | null>;
+  return call(
+    () => NativeDashSdkContracts.contractDocumentRemovals(
+      managerId,
+      contractId,
+      documentTypeName,
+      options ?? null,
+    ) as Promise<ContractDocumentRemovalsPage | null>,
+  );
 }
 
 /**
@@ -1252,9 +1261,14 @@ export function contractDocumentRemovalsByIds(
   documentTypeName: string,
   documentIds: string[],
 ): Promise<ContractDocumentRemovalsPage | null> {
-  return call(() =>
-    NativeDashSdkContracts.contractDocumentRemovalsByIds(managerId, contractId, documentTypeName, documentIds),
-  ) as Promise<ContractDocumentRemovalsPage | null>;
+  return call(
+    () => NativeDashSdkContracts.contractDocumentRemovalsByIds(
+      managerId,
+      contractId,
+      documentTypeName,
+      documentIds,
+    ) as Promise<ContractDocumentRemovalsPage | null>,
+  );
 }
 
 /**
@@ -1269,9 +1283,14 @@ export function contractTeamActions(
   status: ContractTeamActionStatus,
   options?: ContractTeamActionsOptions,
 ): Promise<ContractTeamActionsPage | null> {
-  return call(() =>
-    NativeDashSdkContracts.contractTeamActions(managerId, contractId, status, options ?? null),
-  ) as Promise<ContractTeamActionsPage | null>;
+  return call(
+    () => NativeDashSdkContracts.contractTeamActions(
+      managerId,
+      contractId,
+      status,
+      options ?? null,
+    ) as Promise<ContractTeamActionsPage | null>,
+  );
 }
 
 /**
@@ -1343,9 +1362,13 @@ export function claimContractFees(
   walletId: WalletId,
   args: ClaimContractFeesArgs,
 ): Promise<ClaimedContractFees> {
-  return call(() =>
-    NativeDashSdkContracts.claimContractFees(managerId, walletId, args),
-  ) as Promise<ClaimedContractFees>;
+  return call(
+    () => NativeDashSdkContracts.claimContractFees(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ClaimedContractFees>,
+  );
 }
 
 /**
@@ -1376,9 +1399,13 @@ export function moderateContractUser(
   walletId: WalletId,
   args: ModerateContractUserArgs,
 ): Promise<ModeratedContractUser> {
-  return call(() =>
-    NativeDashSdkContracts.moderateContractUser(managerId, walletId, args),
-  ) as Promise<ModeratedContractUser>;
+  return call(
+    () => NativeDashSdkContracts.moderateContractUser(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ModeratedContractUser>,
+  );
 }
 
 /**
@@ -1394,9 +1421,13 @@ export function deleteContractDocument(
   walletId: WalletId,
   args: ModerateContractDocumentArgs,
 ): Promise<ContractDocumentDeletion> {
-  return call(() =>
-    NativeDashSdkContracts.deleteContractDocument(managerId, walletId, args),
-  ) as Promise<ContractDocumentDeletion>;
+  return call(
+    () => NativeDashSdkContracts.deleteContractDocument(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ContractDocumentDeletion>,
+  );
 }
 
 /**
@@ -1411,9 +1442,13 @@ export function restoreContractDocument(
   walletId: WalletId,
   args: RestoreContractDocumentArgs,
 ): Promise<ContractDocumentRestore> {
-  return call(() =>
-    NativeDashSdkContracts.restoreContractDocument(managerId, walletId, args),
-  ) as Promise<ContractDocumentRestore>;
+  return call(
+    () => NativeDashSdkContracts.restoreContractDocument(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ContractDocumentRestore>,
+  );
 }
 
 /**
@@ -1444,9 +1479,13 @@ export function proposeSettledContractDocumentDeletion(
   walletId: WalletId,
   args: ModerateContractDocumentArgs,
 ): Promise<ContractTeamActionSignature> {
-  return call(() =>
-    NativeDashSdkContracts.proposeSettledContractDocumentDeletion(managerId, walletId, args),
-  ) as Promise<ContractTeamActionSignature>;
+  return call(
+    () => NativeDashSdkContracts.proposeSettledContractDocumentDeletion(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ContractTeamActionSignature>,
+  );
 }
 
 /**
@@ -1461,9 +1500,13 @@ export function approveContractTeamAction(
   walletId: WalletId,
   args: ApproveContractTeamActionArgs,
 ): Promise<ContractTeamActionSignature> {
-  return call(() =>
-    NativeDashSdkContracts.approveContractTeamAction(managerId, walletId, args),
-  ) as Promise<ContractTeamActionSignature>;
+  return call(
+    () => NativeDashSdkContracts.approveContractTeamAction(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<ContractTeamActionSignature>,
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1483,9 +1526,13 @@ export function readPrivateDocumentEntries(
   walletId: WalletId,
   args: ReadPrivateDocumentEntriesArgs,
 ): Promise<PrivateDocumentEntriesRead> {
-  return call(() =>
-    NativeDashSdkContracts.readPrivateDocumentEntries(managerId, walletId, args),
-  ) as Promise<PrivateDocumentEntriesRead>;
+  return call(
+    () => NativeDashSdkContracts.readPrivateDocumentEntries(
+      managerId,
+      walletId,
+      args,
+    ) as Promise<PrivateDocumentEntriesRead>,
+  );
 }
 
 /**
@@ -1514,8 +1561,13 @@ export function privateDocumentCreateFee(
   documentTypeName: string,
   entryCount?: number,
 ): Promise<Credits> {
-  return call(() =>
-    NativeDashSdkContracts.privateDocumentCreateFee(managerId, contractId, documentTypeName, entryCount ?? null),
+  return call(
+    () => NativeDashSdkContracts.privateDocumentCreateFee(
+      managerId,
+      contractId,
+      documentTypeName,
+      entryCount ?? null,
+    ),
   );
 }
 
