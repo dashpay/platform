@@ -55,6 +55,15 @@ export function allByTestId(
   return within.findAll(node => node.props.testID === testID);
 }
 
+/** Every testID the rendered app carries, on every tab: the screens stay mounted. */
+export function renderedTestIds(): Set<string> {
+  return new Set(
+    root()
+      .findAll(node => typeof node.props.testID === 'string')
+      .map(node => node.props.testID as string),
+  );
+}
+
 /** The element of `testID` that handles presses. */
 export function pressable(
   testID: string,

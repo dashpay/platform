@@ -76,3 +76,8 @@ ios/Podfile.lock
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
+
+# Smoke test: the Maestro CLI e2e/install-maestro.sh installs, and the
+# reports of local runs (e2e/run-smoke.sh)
+/e2e/.maestro/
+/e2e/output/
