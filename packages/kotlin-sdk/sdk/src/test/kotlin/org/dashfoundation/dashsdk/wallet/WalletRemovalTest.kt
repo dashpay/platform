@@ -167,6 +167,28 @@ class WalletRemovalTest {
     }
 
     @Test
+    fun `should forget a held mnemonic even when the removal fails after unregistering`() = runBlocking {
+        storeWallet(Network.TESTNET)
+        storage.holdMnemonic(walletId, MNEMONIC)
+
+        // The database goes away once the wallet is unregistered, so the row
+        // and key cleanup that follows fails.
+        val failure = runCatching {
+            removeWalletFromDevice(walletId, Network.TESTNET, handler, db, storage) {
+                unregisterCalls++
+                db.close()
+            }
+        }.exceptionOrNull()
+
+        assertTrue("expected the removal to fail, got $failure", failure != null)
+        // No loaded wallet owns the phrase any more, so it is not left in
+        // memory for a later load to read without a new hand-over. The stored
+        // copy is the last step's to delete and is still there for a retry.
+        assertFalse(storage.holdsMnemonic(walletId))
+        assertTrue(storage.hasMnemonic(walletId))
+    }
+
+    @Test
     fun `should remove a wallet with no stored row, again and again`() = runBlocking {
         // What a removal that stopped before its last step leaves: no rows,
         // the mnemonic still stored.

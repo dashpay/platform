@@ -61,6 +61,13 @@ private suspend fun removeWalletLocked(
     // 1-2. Native unregistration and the manager's own state.
     unregister()
 
+    // A mnemonic the host handed over was held for the loaded wallet, which
+    // is gone now. It is wiped here and not with the stored one in step 4: a
+    // removal that fails below must not leave a phrase in memory that no
+    // loaded wallet owns, where a manager's close would not find it. Nothing
+    // below derives from it.
+    walletStorage.forgetHeldMnemonic(walletId)
+
     // 3. Snapshot → atomic secret delete → Room cascade, with both
     //    persistence callbacks and app-side key writers excluded.
     persistenceHandler.withCallbackExclusion {

@@ -89,19 +89,50 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         array(manager(managerId).loadPersistedWallets().map { Marshal.hex(it.walletId) })
     }
 
-    /** `PlatformWalletManager.createWallet(mnemonic, name, birthHeight = ...)`, which stores the mnemonic. */
+    /**
+     * `PlatformWalletManager.createWallet(mnemonic, name, birthHeight = ..., mnemonicStorage = ...)`,
+     * which stores the mnemonic or, for `hostHeld`, holds it in memory.
+     */
     override fun createWallet(managerId: String?, options: ReadableMap?, promise: Promise) = call(promise) {
         val manager = manager(managerId)
         val args = Args.of(options, "options")
         val mnemonic = args.string("mnemonic")
         val name = args.optString("name")
         val birthHeight = args.optNumber("birthHeight")?.let { Marshal.uint(it, "options.birthHeight") }
-        Marshal.hex(manager.createWallet(mnemonic, name = name, birthHeight = birthHeight).walletId)
+        val mnemonicStorage = Marshal.mnemonicStorage(args.optString("mnemonicStorage"), "options.mnemonicStorage")
+        Marshal.hex(
+            manager.createWallet(
+                mnemonic,
+                name = name,
+                birthHeight = birthHeight,
+                mnemonicStorage = mnemonicStorage,
+            ).walletId,
+        )
     }
 
     /** `PlatformWalletManager.removeWallet(walletId)`. */
     override fun deleteWallet(managerId: String?, walletId: String?, promise: Promise) = call(promise) {
         manager(managerId).removeWallet(walletIdBytes(walletId))
+        null
+    }
+
+    /** `PlatformWalletManager.unlockWalletWithMnemonic(wallet, mnemonic)`. */
+    override fun unlockWalletWithMnemonic(
+        managerId: String?,
+        walletId: String?,
+        mnemonic: String?,
+        promise: Promise,
+    ) = call(promise) {
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        entry.manager.unlockWalletWithMnemonic(wallet, Marshal.present(mnemonic, "mnemonic"))
+        null
+    }
+
+    /** `PlatformWalletManager.lockWallet(walletId)`, for a wallet loaded in this manager. */
+    override fun lockWallet(managerId: String?, walletId: String?, promise: Promise) = call(promise) {
+        val entry = entry(managerId)
+        entry.manager.lockWallet(entry.wallet(walletIdBytes(walletId)).walletId)
         null
     }
 
