@@ -1,18 +1,9 @@
 /**
  * Pieces the platform area's screens share: tappable rows over a call's
- * result, label/value lines, and the category lists of Settings > Platform
- * queries and Settings > State transitions.
- *
- * The category lists read the registry: a screen any area registers with
- * `tab: 'settings'`, no `section`, and a key starting with `query-` is a row
- * of Platform queries; one whose key starts with `transition-` is a row of
- * State transitions. Each row is `open-<key>`, as a home row is.
+ * result, label/value lines, a time formatter and a JSON param reader.
  */
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useNavigation } from '../../navigation/Navigator';
-import { SCREENS } from '../../navigation/registry';
-import type { ScreenEntry } from '../../navigation/types';
 import { monospace, usePalette } from '../../theme';
 import { Section } from '../../components/fields';
 
@@ -121,37 +112,6 @@ export function jsonParam<T>(text: string | undefined): T | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** The screens of the category list `prefix` names: on Settings, without a section. */
-export function categoryEntries(prefix: string): ScreenEntry[] {
-  return SCREENS.filter(
-    entry =>
-      entry.tab === 'settings' &&
-      entry.section === undefined &&
-      entry.key.startsWith(prefix),
-  );
-}
-
-/** A category list: one row per screen of `prefix`, in registry order. */
-export function CategoryList({
-  prefix,
-  title,
-  empty,
-}: {
-  prefix: string;
-  title: string;
-  empty: string;
-}) {
-  const navigation = useNavigation();
-  const rows = categoryEntries(prefix).map(entry => ({
-    testID: `open-${entry.key}`,
-    title: entry.title,
-    onPress: () => navigation.push(entry.key),
-  }));
-  return (
-    <Rows title={title} rows={rows} empty={empty} testID={`${prefix}list`} />
-  );
 }
 
 const styles = StyleSheet.create({

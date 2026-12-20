@@ -3,13 +3,10 @@
  * package's `platform.ts`), under Settings as in the reference apps.
  *
  * This area's screens, in the order its rows appear. See "Adding a screen"
- * in the README.
- *
- * Settings > Platform queries and Settings > State transitions are category
- * lists (`QueryHomes.tsx`), as in the reference apps. Any area adds a row to
- * them from its own registry: a screen with `tab: 'settings'`, no `section`,
- * and a key starting with `query-` (Platform queries) or `transition-` (State
- * transitions). The lists show those screens in registry order.
+ * in the README: this area's query screens are rows of the Settings section
+ * `Platform queries`, which every area's query screens share, as the
+ * reference apps' Platform Queries list holds them all. This area makes no
+ * state transition, so it adds nothing to `State transitions`.
  */
 import type { ScreenEntry } from '../../navigation/types';
 import { BlockDetailScreen, BlocksScreen } from './BlocksScreens';
@@ -23,7 +20,6 @@ import { DiagnosticsScreen } from './DiagnosticsScreen';
 import { EpochQueriesScreen } from './EpochQueriesScreen';
 import { MemoryExplorerScreen } from './MemoryExplorerScreen';
 import { ProtocolQueriesScreen } from './ProtocolQueriesScreen';
-import { PlatformQueriesHome, StateTransitionsHome } from './QueryHomes';
 import {
   AboutScreen,
   LogExportScreen,
@@ -33,58 +29,41 @@ import { SystemQueriesScreen } from './SystemQueriesScreen';
 import { TransitionStatusScreen } from './TransitionStatusScreen';
 
 export const screens: readonly ScreenEntry[] = [
-  // Settings > Platform
+  // Settings > Platform queries, in the reference apps' order
   {
     tab: 'settings',
-    section: 'Platform',
-    key: 'platformQueries',
-    title: 'Platform queries',
-    Component: PlatformQueriesHome,
-  },
-  {
-    tab: 'settings',
-    section: 'Platform',
-    key: 'stateTransitions',
-    title: 'State transitions',
-    Component: StateTransitionsHome,
-  },
-
-  // Rows of Platform queries, in the reference apps' order
-  {
-    tab: 'settings',
-    key: 'query-protocol',
+    section: 'Platform queries',
+    key: 'platformProtocolQueries',
     title: 'Protocol & version',
     Component: ProtocolQueriesScreen,
   },
   {
     tab: 'settings',
-    key: 'query-epoch',
+    section: 'Platform queries',
+    key: 'platformEpochQueries',
     title: 'Epoch & evonodes',
     Component: EpochQueriesScreen,
   },
   {
     tab: 'settings',
-    key: 'query-blocks',
+    section: 'Platform queries',
+    key: 'platformBlocks',
     title: 'Block explorer',
     Component: BlocksScreen,
   },
   {
     tab: 'settings',
-    key: 'query-system',
+    section: 'Platform queries',
+    key: 'platformSystemQueries',
     title: 'System & utility',
     Component: SystemQueriesScreen,
   },
   {
     tab: 'settings',
-    key: 'query-transitionStatus',
+    section: 'Platform queries',
+    key: 'platformTransitionStatus',
     title: 'Transition status checker',
     Component: TransitionStatusScreen,
-  },
-  {
-    tab: 'settings',
-    key: 'query-diagnostics',
-    title: 'Diagnostics: run all queries',
-    Component: DiagnosticsScreen,
   },
 
   // Settings > Data
@@ -118,6 +97,13 @@ export const screens: readonly ScreenEntry[] = [
   },
 
   // Settings > Diagnostics, Options and About
+  {
+    tab: 'settings',
+    section: 'Diagnostics',
+    key: 'platformDiagnostics',
+    title: 'Run all platform queries',
+    Component: DiagnosticsScreen,
+  },
   {
     tab: 'settings',
     section: 'Diagnostics',

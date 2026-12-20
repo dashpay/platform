@@ -1,6 +1,6 @@
 /**
- * The platform area's screens under Settings: the category lists, the block
- * explorer and its detail, the transition status checker, run all, the
+ * The platform area's screens under Settings: its rows of Platform queries,
+ * the block explorer and its detail, the transition status checker, run all, the
  * keychain explorer and the event log export. Each press of a call's button
  * is one native call with the form's raw values and the session's handles.
  *
@@ -27,6 +27,7 @@ import {
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
 import { RESULTS } from '../jest/results/platform';
+import { homeOf } from '../src/navigation/registry';
 import { diagnosticQueries, TEST_DATA } from '../src/screens/platform/DiagnosticsScreen';
 
 beforeEach(async () => {
@@ -38,33 +39,44 @@ beforeEach(async () => {
 
 afterEach(unmountApp);
 
-test('should list every query screen under Platform queries and open one from its row', async () => {
-  await press('tab-settings');
-  await press('open-platformQueries');
+/** This area's query screens, rows of the Settings section `Platform queries`. */
+const QUERY_SCREENS = [
+  'platformProtocolQueries',
+  'platformEpochQueries',
+  'platformBlocks',
+  'platformSystemQueries',
+  'platformTransitionStatus',
+];
 
-  for (const key of [
-    'query-protocol',
-    'query-epoch',
-    'query-blocks',
-    'query-system',
-    'query-transitionStatus',
-    'query-diagnostics',
-  ]) {
+test('should list every query screen of the area in the Settings section Platform queries and open one from its row', async () => {
+  const settings = homeOf('settings');
+  const queries = settings.find(({ section }) => section === 'Platform queries');
+  expect(queries?.entries.map(({ key }) => key)).toEqual(
+    expect.arrayContaining(QUERY_SCREENS),
+  );
+  const diagnostics = settings.find(({ section }) => section === 'Diagnostics');
+  expect(diagnostics?.entries.map(({ key }) => key)).toContain(
+    'platformDiagnostics',
+  );
+
+  await press('tab-settings');
+  for (const key of [...QUERY_SCREENS, 'platformDiagnostics']) {
     expect(shownTestIds().has(`open-${key}`)).toBe(true);
   }
-  // A query screen is not a row of the Settings home itself.
-  await press('back-button');
-  expect(shownTestIds().has('open-query-protocol')).toBe(false);
-
-  await press('open-stateTransitions');
-  expect(shownTestIds().has('screen-stateTransitions')).toBe(true);
-  await press('back-button');
-
-  await press('open-platformQueries');
-  await press('open-query-system');
-  expect(shownTestIds().has('screen-query-system')).toBe(true);
+  await press('open-platformSystemQueries');
+  expect(shownTestIds().has('screen-platformSystemQueries')).toBe(true);
   expect(text('header-title')).toBe('System & utility');
   expect(nativeCalls()).toStrictEqual({});
+});
+
+test("should show the SDK's JSON text unchanged, 64-bit numbers included", async () => {
+  const epochs = '[{"first_block_height":18446744073709551615,"index":1}]';
+  nativeModule.getEpochsInfo.mockResolvedValue(epochs);
+  await open('platformEpochQueries');
+
+  await press('getEpochsInfo-button');
+
+  expect(JSON.parse(text('getEpochsInfo-output')).value).toBe(epochs);
 });
 
 test('should list the blocks read and push a block with its transitions, then read an owner there', async () => {
@@ -72,7 +84,7 @@ test('should list the blocks read and push a block with its transitions, then re
   nativeModule.getOwnerTransactionsInBlock.mockResolvedValue(
     RESULTS.getOwnerTransactionsInBlock,
   );
-  await open('query-blocks');
+  await open('platformBlocks');
   await type('getBlocks-startHeight-input', '42');
   await type('getBlocks-count-input', '1');
 
@@ -101,7 +113,7 @@ test('should list the blocks read and push a block with its transitions, then re
 });
 
 test('should pass the epoch and evonode forms as typed and leave out what is left empty', async () => {
-  await open('query-epoch');
+  await open('platformEpochQueries');
   await type('getEpochsInfo-count-input', '');
   await press('getEpochsInfo-ascending-false');
   await press('getEpochsInfo-button');
@@ -127,7 +139,7 @@ test('should say the transition outcome in words', async () => {
   nativeModule.getStateTransitionStatusByHash.mockResolvedValue(
     RESULTS.getStateTransitionStatusByHash,
   );
-  await open('query-transitionStatus');
+  await open('platformTransitionStatus');
   await type('getStateTransitionStatusByHash-transitionHash-input', 'ab');
 
   await press('getStateTransitionStatusByHash-button');
@@ -147,7 +159,7 @@ test('should run every query of the area once, with the reference inputs, and co
     nativeModule[name].mockResolvedValue(null);
   }
   nativeModule.getCurrentEpoch.mockRejectedValue(new Error('no epoch'));
-  await open('query-diagnostics');
+  await open('platformDiagnostics');
 
   await press('runAllQueries-button');
   await settle(() => new Promise(resolve => setTimeout(resolve, 0)));
