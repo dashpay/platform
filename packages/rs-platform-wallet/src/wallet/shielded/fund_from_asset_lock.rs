@@ -35,7 +35,7 @@
 //!    Core ChainLock finality; it never creates a terminal `Consumed`
 //!    tombstone.
 
-use crate::WalletResult
+use crate::WalletResult;
 
 pub(crate) use crate::wallet::asset_lock::shielded_fee::shield_from_asset_lock_num_actions;
 use crate::wallet::asset_lock::shielded_fee::{
@@ -430,165 +430,180 @@ impl PlatformWallet {
 
         let funded = self
             .asset_locks()
-            .with_funded_lock(tracked_out_point, Box::pin(async {
-                let asset_lock_value_credits =
-                    lookup_asset_lock_value_credits(self, &proof, tracked_out_point.as_ref()).await?;
+            .with_funded_lock(
+                tracked_out_point,
+                Box::pin(async {
+                    let asset_lock_value_credits =
+                        lookup_asset_lock_value_credits(self, &proof, tracked_out_point.as_ref())
+                            .await?;
 
-                let drain_operation_id = self
-                    .asset_locks()
-                    .tracked_operation_id(&out_point_from_proof(&proof))
-                    .await;
-                // The SDK can learn a newer protocol version while the lock's
-                // InstantSend / ChainLock proof is resolving. The lock is already on
-                // chain by this point, so do not strand it by rejecting a bundle
-                // priced under the earlier snapshot: refresh the fee schedule before
-                // deriving the shield amount. A new fee changes the amount, so the
-                // reuse guard below re-proves; a new binding is caught by the first
-                // attempt, which re-proves a bundle no longer bound to the lock.
-                platform_version = self.core().sdk.version();
-                let quote = |proof: &AssetLockProof, pv: &PlatformVersion| {
-                    Self::solve_lock(asset_lock_value_credits, num_actions, proof, surplus_output, pv)
-                };
-                let proof = if requires_chain_proof(dummy_outputs, &proof, drain_operation_id.is_some(), platform_version)
-                    || (matches!(proof, AssetLockProof::Instant(_))
+                    let drain_operation_id = self
+                        .asset_locks()
+                        .tracked_operation_id(&out_point_from_proof(&proof))
+                        .await;
+                    // The SDK can learn a newer protocol version while the lock's
+                    // InstantSend / ChainLock proof is resolving. The lock is already on
+                    // chain by this point, so do not strand it by rejecting a bundle
+                    // priced under the earlier snapshot: refresh the fee schedule before
+                    // deriving the shield amount. A new fee changes the amount, so the
+                    // reuse guard below re-proves; a new binding is caught by the first
+                    // attempt, which re-proves a bundle no longer bound to the lock.
+                    platform_version = self.core().sdk.version();
+                    let quote = |proof: &AssetLockProof, pv: &PlatformVersion| {
+                        Self::solve_lock(
+                            asset_lock_value_credits,
+                            num_actions,
+                            proof,
+                            surplus_output,
+                            pv,
+                        )
+                    };
+                    let proof = if requires_chain_proof(
+                        dummy_outputs,
+                        &proof,
+                        drain_operation_id.is_some(),
+                        platform_version,
+                    ) || (matches!(proof, AssetLockProof::Instant(_))
                         && platform_version.dpp.methods.archive_fee.is_some()
                         && quote(&proof, platform_version).is_err())
-                {
-                    tracing::warn!(
-                        outpoint = %out_point_from_proof(&proof),
-                        num_actions,
-                        "Using ChainLock to preserve shield size and payout"
-                    );
-                    self.asset_locks()
-                        .upgrade_to_persisted_chain_lock_proof(&out_point_from_proof(&proof), cl_wait)
-                        .await?
-                } else {
-                    proof
-                };
-                platform_version = self.core().sdk.version();
-                let initial_quote = quote(&proof, platform_version)?;
-                let shield_amount = initial_quote.amount;
-
-                let proof_out_point = out_point_from_proof(&proof);
-                let proving = match speculative {
-                    Some((out_point, amount, proving))
-                        if out_point == proof_out_point && amount == shield_amount =>
                     {
-                        proving
-                    }
-                    stale => {
-                        drop(stale);
-                        spawn_proof(proof_out_point, shield_amount, platform_version)
-                    }
-                };
-                let bundle = join_initial_proof(proving, fresh_lock).await?;
-                let bundle_state = Arc::new(tokio::sync::Mutex::new(ShieldBundleState {
-                    bundle,
-                    platform_version,
-                    quote: initial_quote,
-                }));
-                let sdk = self.core().sdk.clone();
-                let prove = &spawn_proof;
-                let bundle_state_for_submit = Arc::clone(&bundle_state);
-                let path_for_retry = path.clone();
-                let (submit_result, effective_proof) = self
-                    .asset_locks()
-                    .submit_with_chain_lock_fallback(
-                        proof,
-                        settings,
-                        cl_wait,
-                        "shielded fund-from-asset-lock",
-                        move |proof, s| {
-                            let bundle_state = Arc::clone(&bundle_state_for_submit);
-                            let sdk = sdk.clone();
-                            let path = path_for_retry.clone();
-                            async move {
-                                let mut version_retry = false;
-                                loop {
-                                    let mut state = bundle_state.lock().await;
-                                    state.reprice(
-                                        asset_lock_value_credits,
-                                        num_actions,
-                                        &proof,
-                                        surplus_output,
-                                        prove,
-                                        sdk.version(),
-                                    ).await?;
-                                    let result = build_and_broadcast_shielded(
-                                        sdk.clone(),
-                                        &state.bundle,
-                                        proof.clone(),
-                                        path.clone(),
-                                        asset_lock_signer,
-                                        s,
-                                        state.quote,
-                                        state.platform_version,
-                                    )
-                                    .await;
-                                    drop(state);
-                                    match result {
-                                        Err(ShieldAttemptError::VersionMoved { .. }) if !version_retry => {
-                                            version_retry = true;
+                        tracing::warn!(
+                            outpoint = %out_point_from_proof(&proof),
+                            num_actions,
+                            "Using ChainLock to preserve shield size and payout"
+                        );
+                        self.asset_locks()
+                            .upgrade_to_persisted_chain_lock_proof(
+                                &out_point_from_proof(&proof),
+                                cl_wait,
+                            )
+                            .await?
+                    } else {
+                        proof
+                    };
+                    platform_version = self.core().sdk.version();
+                    let initial_quote = quote(&proof, platform_version)?;
+                    let shield_amount = initial_quote.amount;
+
+                    let proof_out_point = out_point_from_proof(&proof);
+                    let proving = match speculative {
+                        Some((out_point, amount, proving))
+                            if out_point == proof_out_point && amount == shield_amount =>
+                        {
+                            proving
+                        }
+                        stale => {
+                            drop(stale);
+                            spawn_proof(proof_out_point, shield_amount, platform_version)
+                        }
+                    };
+                    let bundle = join_initial_proof(proving, fresh_lock).await?;
+                    let bundle_state = Arc::new(tokio::sync::Mutex::new(ShieldBundleState {
+                        bundle,
+                        platform_version,
+                        quote: initial_quote,
+                    }));
+                    let sdk = self.core().sdk.clone();
+                    let prove = &spawn_proof;
+                    let bundle_state_for_submit = Arc::clone(&bundle_state);
+                    let path_for_retry = path.clone();
+                    let (submit_result, effective_proof) = self
+                        .asset_locks()
+                        .submit_with_chain_lock_fallback(
+                            proof,
+                            settings,
+                            cl_wait,
+                            "shielded fund-from-asset-lock",
+                            move |proof, s| {
+                                let bundle_state = Arc::clone(&bundle_state_for_submit);
+                                let sdk = sdk.clone();
+                                let path = path_for_retry.clone();
+                                async move {
+                                    let mut version_retry = false;
+                                    loop {
+                                        let mut state = bundle_state.lock().await;
+                                        state
+                                            .reprice(
+                                                asset_lock_value_credits,
+                                                num_actions,
+                                                &proof,
+                                                surplus_output,
+                                                prove,
+                                                sdk.version(),
+                                            )
+                                            .await?;
+                                        let result = build_and_broadcast_shielded(
+                                            sdk.clone(),
+                                            &state.bundle,
+                                            proof.clone(),
+                                            path.clone(),
+                                            asset_lock_signer,
+                                            s,
+                                            state.quote,
+                                            state.platform_version,
+                                        )
+                                        .await;
+                                        drop(state);
+                                        match result {
+                                            Err(ShieldAttemptError::VersionMoved { .. })
+                                                if !version_retry =>
+                                            {
+                                                version_retry = true;
+                                            }
+                                            result => return result.map_err(dash_sdk::Error::from),
                                         }
-                                        result => return result.map_err(dash_sdk::Error::from),
                                     }
                                 }
-                            }
-                        },
-                    )
-                    .await?;
-                let submitted_pool_fee_credits = bundle_state.lock().await.quote.fee;
-                drop(bundle_state);
+                            },
+                        )
+                        .await?;
+                    let submitted_pool_fee_credits = bundle_state.lock().await.quote.fee;
+                    drop(bundle_state);
 
-// An already-consumed rejection is not evidence that this request
-                // funded its recipient. Keep it nonterminal, including for drains;
-                // outpoint consumption alone cannot identify a competing consumer.
-                let drain_operation_id = self
-                    .asset_locks
-                    .tracked_operation_id(&proof_out_point)
-                    .await;
-                let landed = self
-                    .asset_locks
-                    .reconcile_asset_lock_submit_result(
-                        submit_result,
-                        &proof_out_point,
-                        &effective_proof,
-                        cl_wait,
-                    )
-                    .await?
-                        submit_result,
-                        &proof_out_point,
-                        &effective_proof,
-                        cl_wait,
-                    )
-                    .await?;
+                    // An already-consumed rejection is not evidence that this request
+                    // funded its recipient. Keep it nonterminal, including for drains;
+                    // outpoint consumption alone cannot identify a competing consumer.
+                    let drain_operation_id = self
+                        .asset_locks()
+                        .tracked_operation_id(&proof_out_point)
+                        .await;
+                    let landed = self
+                        .asset_locks()
+                        .reconcile_asset_lock_submit_result(
+                            submit_result,
+                            &proof_out_point,
+                            &effective_proof,
+                            cl_wait,
+                        )
+                        .await?;
 
-                // A drain completes only when the verified proof attests the lock
-                // was consumed in full. Checked before any history is written: a
-                // drain left pending must not carry a Confirmed row for a bundle a
-                // later resume may replace. The next resume completes it from
-                // Platform's verdict.
-                if drain_operation_id.is_some() && !landed.fully_consumed {
-                    tracing::warn!(
-                        outpoint = %proof_out_point,
-                        "wallet drain left pending: the landed shield's proof does not attest \
-                         full consumption of its asset lock"
-                    );
-                    return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
+                    // A drain completes only when the verified proof attests the lock
+                    // was consumed in full. Checked before any history is written: a
+                    // drain left pending must not carry a Confirmed row for a bundle a
+                    // later resume may replace. The next resume completes it from
+                    // Platform's verdict.
+                    if drain_operation_id.is_some() && !landed.fully_consumed {
+                        tracing::warn!(
+                            outpoint = %proof_out_point,
+                            "wallet drain left pending: the landed shield's proof does not attest \
+                             full consumption of its asset lock"
+                        );
+                        return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
                         "drain shield landed but its proof does not attest full consumption of \
                          the asset lock; the operation stays pending"
                             .into(),
                     ));
-                }
+                    }
 
-                Ok(FundedShield {
-                    landed,
-                    drain_operation_id,
-                    proof_out_point,
-                    asset_lock_value_credits,
-                    pool_fee_credits: submitted_pool_fee_credits,
-                })
-            }))
+                    Ok(FundedShield {
+                        landed,
+                        drain_operation_id,
+                        proof_out_point,
+                        asset_lock_value_credits,
+                        pool_fee_credits: submitted_pool_fee_credits,
+                    })
+                }),
+            )
             .await?;
         let FundedShield {
             landed,
