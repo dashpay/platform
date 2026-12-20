@@ -316,8 +316,12 @@ elsewhere than the network it was given.
   `addresses.ts` (transfers, withdrawals, fundings from an asset lock) run on
   the wallet's `ManagedPlatformAddressWallet`, which the Swift SDK's
   `PlatformWalletManager.shutdown()` does not wait for. Let them settle
-  before closing; a funding cut off keeps its lock in `walletAssetLocks`, to
-  resume once the manager is open again.
+  before closing. A funding cut off usually leaves its lock in
+  `walletAssetLocks`, to resume once the manager is open again, but the SDK
+  stores that row on a best-effort basis: a broadcast lock can be missing
+  after a restart. Keep the outpoint a rejection names (`heldAssetLock`)
+  whenever one arrives, and never read a missing row as proof that nothing
+  was sent.
 - A **wallet** is its 32-byte wallet id. The id belongs to one network:
   `deleteWallet` on a manager of another network rejects and removes nothing,
   as it does for a stored wallet whose network is not recorded. While any

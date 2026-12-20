@@ -46,8 +46,12 @@
  * for the manager's own operations, and these are calls of the wallet's
  * `ManagedPlatformAddressWallet`, which the Swift SDK does not count among
  * them. Let such a call settle before closing the manager. A funding cut off
- * that way keeps its lock in {@link walletAssetLocks}, to resume after the
- * manager is opened again.
+ * that way usually leaves its lock in {@link walletAssetLocks}, to resume
+ * after the manager is opened again, but not always: the SDK stores that
+ * row on a best-effort basis, so a lock that was broadcast can be missing
+ * from the list after a restart. Keep the outpoint a rejection names
+ * (`DashSdkError.heldAssetLock`) whenever one reaches you, and never read a
+ * missing row as proof that nothing was sent.
  */
 import NativeDashSdkAddresses from './NativeDashSdkAddresses';
 import { call } from './internal/call';
@@ -841,7 +845,11 @@ export function resumeFundPlatformAddressesFromAssetLockToDestinations(
 /**
  * Every asset lock the SDK tracks for the wallet, of every funding type, in
  * the order the store gives them. Read it to follow a funding's progress
- * and to find the locks a funding can be resumed from.
+ * and to find the locks a funding can be resumed from. These are the rows
+ * the SDK stored, which it writes on a best-effort basis: a lock that was
+ * broadcast can be missing here (after a failed store and a restart), so a
+ * missing row never shows that nothing was sent. Keep the outpoint a
+ * rejection names (`DashSdkError.heldAssetLock`) as well.
  * iOS: the wallet's `PersistentAssetLock` rows of the manager's SwiftData
  * container. Android: `DashDatabase.assetLockDao().observeByWallet(walletId)`,
  * its current value.
