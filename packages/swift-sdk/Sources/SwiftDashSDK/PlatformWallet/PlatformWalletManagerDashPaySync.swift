@@ -216,7 +216,7 @@ extension PlatformWalletManager {
         return try await Task.detached(priority: .userInitiated) { () -> DashPayProfile? in
             var ffiProfile = DashPayProfileFFI()
             var hasProfile: Bool = false
-            let result = identityId.withFFIBytes { idPtr in
+            let result = try identityId.withFFIBytes { idPtr in
                 platform_wallet_manager_fetch_dashpay_profile(
                     handle,
                     idPtr,

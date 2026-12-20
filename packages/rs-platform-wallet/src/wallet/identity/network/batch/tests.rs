@@ -1,7 +1,7 @@
 use super::super::signing_key::tests::wallet_with_identity_on;
 use super::submit::BatchKeyRequirement;
 use super::*;
-use crate::error::PlatformWalletError;
+use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::wallet::platform_wallet::PlatformWallet;
 use async_trait::async_trait;
 use dash_sdk::dapi_client::mock::MockResult;
@@ -1409,10 +1409,12 @@ async fn should_settle_a_stored_batch_after_a_restart_only_by_proof() {
         .await
         .unwrap();
     assert_eq!(stored, vec![earlier.clone()]);
-    assert!(identity
+    let failure = identity
         .resolve_pending_batch(earlier.clone(), &store)
         .await
-        .is_err());
+        .unwrap_err();
+    assert_eq!(failure.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(!failure.is_retryable());
     assert!(next_singleton_nonce(&restarted).await > 2);
 
     // The first nonce is proved consumed: no attempt can land any more, whatever a lookup
@@ -1477,6 +1479,7 @@ async fn should_report_a_reconciliation_that_did_not_complete() {
 struct DurableStore {
     held: InMemoryPendingBatchStore,
     unreadable: std::sync::atomic::AtomicBool,
+    refuse_settlement: bool,
 }
 
 #[async_trait]
@@ -1499,6 +1502,11 @@ impl PendingBatchStore for DurableStore {
     }
 
     async fn store_pending_batch(&self, batch: &PendingBatch) -> Result<(), PlatformWalletError> {
+        if self.refuse_settlement && batch.is_resolved() {
+            return Err(PlatformWalletError::InvalidParameter(
+                "settlement refused".into(),
+            ));
+        }
         self.held.store_pending_batch(batch).await
     }
 
@@ -1507,6 +1515,11 @@ impl PendingBatchStore for DurableStore {
         wallet_id: crate::wallet::platform_wallet::WalletId,
         identity_id: Identifier,
     ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        if self.unreadable.load(Ordering::SeqCst) {
+            return Err(PlatformWalletError::InvalidParameter(
+                "the store cannot be read".into(),
+            ));
+        }
         self.held.pending_batches(wallet_id, identity_id).await
     }
 
@@ -1517,6 +1530,97 @@ impl PendingBatchStore for DurableStore {
     ) -> Result<(), PlatformWalletError> {
         self.held.store_signed_batch(batch, transitions).await
     }
+}
+
+#[tokio::test]
+async fn should_not_report_an_earlier_batch_as_unsent_when_the_store_refuses_settlement() {
+    let store = DurableStore {
+        refuse_settlement: true,
+        ..Default::default()
+    };
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let kept = wallet
+        .identity()
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap()
+        .into_record();
+    let restarted = batch_sdk(1).await;
+    let wallet = wallet_on(&restarted).await;
+    let failure = wallet
+        .identity()
+        .resolve_pending_batch(kept, &store)
+        .await
+        .unwrap_err();
+    assert_eq!(failure.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(!failure.is_retryable());
+}
+
+fn assert_recovery_class(error: &PendingBatchRecoveryError) {
+    assert_eq!(error.payment_class(), (PaymentDelivery::MaybeSent, false));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(!error.is_retryable());
+}
+
+#[tokio::test]
+async fn should_keep_the_original_submission_class_through_all_recovery_failures() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let missing = wallet
+        .resolve_pending_batch(OWNER, [0; 32])
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        missing,
+        PendingBatchRecoveryError::StoreUnavailable
+    ));
+    assert_recovery_class(&missing);
+
+    let store = Arc::new(DurableStore::default());
+    wallet.set_pending_batch_store(store.clone()).await.unwrap();
+    let absent = wallet
+        .resolve_pending_batch(OWNER, [0; 32])
+        .await
+        .unwrap_err();
+    assert!(matches!(absent, PendingBatchRecoveryError::NotFound));
+    assert_recovery_class(&absent);
+
+    let kept = wallet
+        .identity()
+        .prepare_batch(
+            &OWNER,
+            two_mints(),
+            &TestSigner,
+            Default::default(),
+            &*store,
+        )
+        .await
+        .unwrap()
+        .into_record();
+    store.unreadable.store(true, Ordering::SeqCst);
+    let lookup = wallet
+        .resolve_pending_batch(OWNER, kept.intent_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(lookup, PendingBatchRecoveryError::Lookup(_)));
+    assert_recovery_class(&lookup);
+
+    store.unreadable.store(false, Ordering::SeqCst);
+    let failure = wallet
+        .resolve_pending_batch(OWNER, kept.intent_id)
+        .await
+        .unwrap_err();
+    assert_recovery_class(&failure);
+    let PendingBatchRecoveryError::Resolution { record, source } = failure else {
+        panic!("expected a failed resolution");
+    };
+    assert!(matches!(
+        source,
+        PlatformWalletError::PendingBatchResolution(_)
+    ));
+    assert_eq!(*record, kept);
+    assert_eq!(wallet.pending_batches(OWNER).await.unwrap(), vec![kept]);
 }
 
 #[tokio::test]
@@ -1746,10 +1850,12 @@ async fn should_keep_a_stored_batch_until_its_nonces_are_settled() {
     set_stored_nonce(&restarted, 1, 49).await;
     let wallet = wallet_on(&restarted).await;
     let identity = wallet.identity();
-    assert!(identity
+    let failure = identity
         .resolve_pending_batch(earlier.clone(), &store)
         .await
-        .is_err());
+        .unwrap_err();
+    assert_eq!(failure.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(!failure.is_retryable());
     assert_eq!(
         store
             .pending_batches(earlier.wallet_id, OWNER)

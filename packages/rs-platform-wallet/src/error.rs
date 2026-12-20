@@ -1426,6 +1426,10 @@ pub enum PlatformWalletError {
     )]
     PendingBatchStoreUnavailable,
 
+    /// A failed proof check or settlement leaves the earlier signed batch in doubt.
+    #[error("{0}")]
+    PendingBatchResolution(#[source] Box<PlatformWalletError>),
+
     /// A shielded spend would need more notes than one transition can spend while it still fits the
     /// protocol's size and action limits. Refused before anything was reserved or proved. Covering
     /// the amount takes fewer, larger notes: a shielded transfer to the wallet itself merges them.
@@ -1959,6 +1963,7 @@ impl PlatformWalletError {
         use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
 
         match self {
+            Self::PendingBatchResolution(_) => pending_batch_recovery_failure_payment_class().0,
             Self::DocumentEraseBusy
             | Self::WalletCreation(_)
             | Self::AccountNotFound(_)
@@ -2244,6 +2249,9 @@ impl PlatformWalletError {
     /// a request another payment blocks (`NotSent`, but running it again meets the same refusal):
     /// the host waits for the earlier payment to settle.
     pub fn is_retryable(&self) -> bool {
+        if matches!(self, Self::PendingBatchResolution(_)) {
+            return pending_batch_recovery_failure_payment_class().1;
+        }
         match self.payment_delivery() {
             PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => false,
             PaymentDelivery::NotSent => match self {
@@ -2370,6 +2378,7 @@ impl PlatformWalletError {
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
                 | Self::PendingBatchStoreUnavailable
+                | Self::PendingBatchResolution(_)
                 // An addition to plan again from the identity as it is now
                 | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)
@@ -2468,6 +2477,13 @@ pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
 /// [`PaymentDelivery::MaybeSent`] and never retryable, since a retry would pay twice. A boundary
 /// that fails to hand a payment's result back reports this class; it does not choose its own.
 pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::MaybeSent, false)
+}
+
+/// Recovery concerns an already signed batch. Even a boundary failure before the
+/// wallet is called cannot rule out execution. Callers must reconcile the original
+/// submission before signing again.
+pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
 }
 

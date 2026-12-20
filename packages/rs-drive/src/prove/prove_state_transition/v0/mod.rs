@@ -46,18 +46,27 @@ impl Drive {
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ProofCreationResult<Vec<u8>>, Error> {
-        self.prove_state_transition_internal(state_transition, transaction, false, platform_version)
+        self.prove_state_transition_internal(
+            state_transition,
+            transaction,
+            false,
+            false,
+            platform_version,
+        )
     }
 
     /// The proof of a state transition's execution, shared by every version of
     /// `prove_state_transition`. With `carries_owner_balance` (from version 1) the
     /// proof of an owned, fee-paying transition also carries the owner's credit
-    /// balance.
+    /// balance. With `names_identity_keys` (from version 2) the proof of a transition that
+    /// creates, updates or tops up an identity names the keys the transition names, in place
+    /// of every key the identity holds.
     pub(in crate::prove::prove_state_transition) fn prove_state_transition_internal(
         &self,
         state_transition: &StateTransition,
         transaction: TransactionArg,
         carries_owner_balance: bool,
+        names_identity_keys: bool,
         platform_version: &PlatformVersion,
     ) -> Result<ProofCreationResult<Vec<u8>>, Error> {
         // A multi-item batch is proved as the final state of every key its items name.
@@ -104,6 +113,7 @@ impl Drive {
                     .map(FetchedContract))
             },
             carries_owner_balance,
+            names_identity_keys,
             platform_version,
         )? {
             Ok(path_query) => path_query,

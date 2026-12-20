@@ -21,8 +21,8 @@ it needs more than the lookup:
   address.
 - **The Orchard prover.** The Rust, Swift and Kotlin SDKs include it. The JavaScript SDK
   does not: it reads the pool and cannot build a shielded transition. A JavaScript wallet
-  makes shielded payments through a native module on the Swift and Kotlin SDKs, or through
-  the C interface.
+  makes shielded payments through a native module on the Swift and Kotlin SDKs (in React
+  Native, [`@dashevo/react-native-sdk`](react-native.md)), or through the C interface.
 - **A synced shielded wallet**, when it spends from the pool: the wallet scans the pool's
   notes with its viewing key to know what it holds.
 

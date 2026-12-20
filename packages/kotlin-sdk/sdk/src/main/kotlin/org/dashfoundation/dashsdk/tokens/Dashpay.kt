@@ -38,6 +38,8 @@ import org.dashfoundation.dashsdk.ffi.TokensNative
  */
 class Dashpay internal constructor(private val walletHandle: Long,
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    private val paymentNative: DashPayPaymentNativeCall =
+        DashPayPaymentNativeCall(TokensNative::sendDashPayPayment),
 ) {
 
     /**
@@ -141,6 +143,16 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * [amountDuffs] is in duffs (not DASH). Returns the 32-byte transaction
      * id plus the exact network fee (Σin − Σout, sub-dust change folded in)
      * — the Swift `sendPayment` `(txid, feeDuffs)` shape — or null.
+     *
+     * Cancellation: the native call cannot observe it, so a payment can go
+     * out after the caller was cancelled. Its result is then still returned
+     * to the immediate caller instead of a `CancellationException` (see
+     * `opReturningCompletedResult`), so the caller can tell the payment was
+     * sent and does not send it again. Swift's detached task hands its value
+     * back the same way. The calling coroutine stays cancelled: record the
+     * result before the next cancellable suspension. A cancellation that
+     * lands before the call is dispatched still throws, and nothing is sent.
+     * ← Swift `ManagedPlatformWallet.sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)`.
      */
     suspend fun sendPayment(
         fromIdentityId: ByteArray,
@@ -148,14 +160,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
         amountDuffs: Long,
         coreSignerHandle: Long,
         memo: String? = null,
-    ): SendPaymentResult? = gate.op {
+    ): SendPaymentResult? = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         val packed = mapNativeErrors {
-            TokensNative.sendDashPayPayment(
+            paymentNative.call(
                 walletHandle, fromIdentityId, toContactIdentityId, amountDuffs, memo,
                 coreSignerHandle,
             )
-        } ?: return@op null
+        } ?: return@opReturningCompletedResult null
         // The payment already went out: a result Kotlin cannot read carries
         // Rust's handback class.
         readingPaidOutput("the DashPay payment result") {
@@ -1068,6 +1080,21 @@ class EstablishedContactRef internal constructor(handle: Long) : AutoCloseable {
             if (h != 0L) TokensNative.establishedContactDestroy(h)
         }
     }
+}
+
+/**
+ * The JNI call behind [Dashpay.sendPayment] ([TokensNative.sendDashPayPayment]),
+ * replaceable in tests, which never load the native library.
+ */
+internal fun interface DashPayPaymentNativeCall {
+    fun call(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        amountDuffs: Long,
+        memo: String?,
+        coreSignerHandle: Long,
+    ): ByteArray?
 }
 
 // ── Free functions (unit-testable, no `this`) ─────────────────────────

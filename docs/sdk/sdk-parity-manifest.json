@@ -90,6 +90,8 @@
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_wallet_batch_list_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
+    "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_claim_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
@@ -8491,6 +8493,103 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
           "id": "dashPayHostWalletSymbolsBindAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "batch.pending_recovery",
+      "title": "List a wallet's unresolved signed batches after a restart and resolve one by proof without signing again",
+      "area": "recovery",
+      "shared_apis": [
+        "platform_wallet_batch_list_pending",
+        "platform_wallet_batch_resolve_pending"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "ManagedPlatformWallet.listPendingBatches(identityId:) and resolvePendingBatch(identityId:intentId:) wrap the two exports. Codes 110 to 113 map to typed PlatformWalletError cases, BatchIntent.WalletRecord reads firstContract, and both ids are checked as 32 bytes before Rust is called. Every failed resolution throws BatchError.resolutionFailed with the wallet's typed error, which keeps Rust's MaybeSent class, and the stored record when Rust returns one; its mayStillExecute follows that class, also over a record whose state looks settled, and an id refused in Swift has no class and reads as possibly sent. BatchTransactionsView lists the chosen identity's records, keeps Sign and Send Batch disabled until the list is read, and resolves one on tap (TEST_PLAN DOC-21). Partial because no simulator or network run has listed a batch signed before a restart: the decoding, the codes and the id checks are unit-tested only."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.listPendingBatches and resolvePendingBatch bridge the two exports through rs-unified-sdk-jni. Codes 110 to 113 map to DashSdkError.PlatformWallet subtypes, and BatchException.mayStillExecute reads the native MaybeSent class Rust gives every failed resolution. BatchTransactionsScreen lists the records and resolves one on tap. Partial because no emulator or network run has listed a batch signed before a restart: the decoding is unit-tested and the JNI descriptors are covered only by FfiSmokeTest."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/batch/tests.rs",
+          "id": "should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_proof",
+          "command": "cargo test -p platform-wallet-ffi --lib batch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldReadEveryStoredBatchOfTheList",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldReadAFailedResolutionByRustsClass",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ErrorHandlingTests.swift",
+          "id": "testShouldReportPendingBatchRecoveryFailuresByTheirOwnCases",
+          "command": "swift test --package-path packages/swift-sdk --filter ErrorHandlingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DOC-21",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/batch/BatchTest.kt",
+          "id": "should_read_pending_records_and_each_recovery_outcome",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*BatchTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/batch/BatchTest.kt",
+          "id": "should_not_treat_a_missing_record_as_proof_that_a_batch_was_never_sent",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*BatchTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/errors/DashSdkErrorTest.kt",
+          "id": "should_map_pending_batch_recovery_codes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*DashSdkErrorTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/testDebug/java/org/dashfoundation/example/ui/tokens/BatchFailureTest.kt",
+          "id": "should_show_the_stored_record_and_resolve_only_on_tap",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*BatchFailureTest*'",
           "covers_restart": false
         }
       ]

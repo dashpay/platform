@@ -1,7 +1,9 @@
 use super::*;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::check_tx::{CheckTxInput, CheckTxLevel, CheckTxResult};
+use crate::test::helpers::contract_groups::join_group;
 use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
+use dpp::contract_group::ContractGroupMember;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::ValidationResult;
 use std::cell::RefCell;
@@ -30,6 +32,50 @@ pub(crate) fn check(
         witness: Some(witness.to_vec()),
     };
     platform.check_tx(CheckTxInput::Pair(&pair), level, &reference, v)
+}
+
+#[tokio::test]
+async fn should_meter_contract_group_reads_equally_on_first_check_and_recheck() {
+    let group = Identifier::new([61; 32]);
+    let balance = 100_000_000_000;
+    let f = Fixture::with_key(balance, None, None, Some(group));
+    let v = version();
+    join_group(
+        &f.platform,
+        f.contract,
+        &[(group, ContractGroupMember::Token(0))],
+        &v,
+    );
+    let raw = f.batch([1, 2], 2).await;
+    let admit = |level| check(&f.platform, &raw, &[], level, &v).unwrap();
+    let first = admit(FirstTimeCheck).into_data().unwrap();
+    let again = admit(Recheck).into_data().unwrap();
+    let estimate = first.fee_result.unwrap();
+    assert_eq!(again.fee_result.as_ref(), Some(&estimate));
+    assert_eq!(again.gas_wanted, first.gas_wanted);
+
+    let short = estimate.checked_total_fee().unwrap() - 1;
+    f.platform
+        .drive
+        .remove_from_identity_balance(
+            f.owner.to_buffer(),
+            balance - short,
+            &BlockInfo::default(),
+            true,
+            None,
+            &v,
+        )
+        .unwrap();
+    let required = |level| {
+        let result = admit(level);
+        let [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(error))] =
+            result.errors.as_slice()
+        else {
+            panic!("{result:?}")
+        };
+        error.required_balance
+    };
+    assert_eq!(required(FirstTimeCheck), required(Recheck));
 }
 
 #[tokio::test]

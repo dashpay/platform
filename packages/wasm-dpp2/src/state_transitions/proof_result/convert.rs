@@ -21,8 +21,8 @@ use super::identity::{
 };
 use super::shielded::{
     VerifiedAssetLockConsumedWasm, VerifiedAssetLockConsumedWithAddressInfosWasm,
-    VerifiedIdentityWithShieldedNullifiersWasm, VerifiedShieldedNullifiersWasm,
-    VerifiedShieldedNullifiersWithAddressInfosWasm,
+    VerifiedIdentityWithShieldedNullifiersWasm, VerifiedPartialIdentityWithShieldedNullifiersWasm,
+    VerifiedShieldedNullifiersWasm, VerifiedShieldedNullifiersWithAddressInfosWasm,
     VerifiedShieldedNullifiersWithWithdrawalDocumentWasm,
     VerifiedTokenGroupActionWithShieldedNullifiersWasm,
 };
@@ -87,7 +87,8 @@ export type StateTransitionProofResultType =
   | VerifiedTokenGroupActionWithShieldedPoolBalance
   | VerifiedTokenGroupActionWithShieldedNullifiers
   | VerifiedContractTeamActionSignature
-  | VerifiedStateEntries;
+  | VerifiedStateEntries
+  | VerifiedPartialIdentityWithShieldedNullifiers;
 "#;
 
 #[wasm_bindgen]
@@ -479,6 +480,14 @@ pub fn convert_proof_result(
         StateTransitionProofResult::VerifiedStateEntries(entries) => {
             VerifiedStateEntriesWasm::from(entries).into()
         }
+        StateTransitionProofResult::VerifiedPartialIdentityWithShieldedNullifiers(
+            partial_identity,
+            nullifiers,
+        ) => VerifiedPartialIdentityWithShieldedNullifiersWasm::new(
+            partial_identity.into(),
+            build_nullifier_map(nullifiers),
+        )
+        .into(),
     };
 
     Ok(js_value.into())

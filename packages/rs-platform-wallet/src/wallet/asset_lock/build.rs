@@ -2278,9 +2278,9 @@ async fn resolve_public_drain_amount(
         AssetLockFundingType::AssetLockAddressTopUp => {
             let network_version =
                 verified_network_version(|| sdk.network_protocol_version_now()).await?;
-            caller_floor
-                .max(minimum_address_funding_asset_lock_duffs(1, network_version))
-                .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()))
+            let network_floor = minimum_address_funding_asset_lock_duffs(1, network_version)?;
+            let sdk_floor = minimum_address_funding_asset_lock_duffs(1, sdk.version())?;
+            caller_floor.max(network_floor).max(sdk_floor)
         }
         AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound => {
             caller_floor.max(min_top_up_duffs()?)
