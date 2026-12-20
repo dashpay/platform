@@ -999,9 +999,11 @@ pub(crate) fn verify_state_transitions_were_or_were_not_executed(
                     if proof_names_identity_keys {
                         // a key the update disables is proved, with the time it was disabled at
                         for disabled in identity_update_transition.public_keys_to_disable() {
-                            if let Some(key) = identity.loaded_public_keys.get(disabled) {
-                                assert!(key.disabled_at().is_some());
-                            }
+                            let key = identity
+                                .loaded_public_keys
+                                .get(disabled)
+                                .expect("expected the proof to hold the key the update disables");
+                            assert!(key.disabled_at().is_some());
                         }
                     } else {
                         let has_no_removed_key = !identity_update_transition

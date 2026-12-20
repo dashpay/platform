@@ -10,6 +10,7 @@ use crate::error::{WasmDppError, WasmDppResult};
 use crate::impl_wasm_conversions_serde;
 use crate::impl_wasm_type_info;
 use crate::serialization::conversions::normalize_js_value_for_json;
+use crate::version::PlatformVersionLikeJs;
 use js_sys::{BigInt, Map};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
@@ -597,6 +598,65 @@ impl VerifiedPartialIdentityWithShieldedNullifiersWasm {
     #[wasm_bindgen(getter)]
     pub fn nullifiers(&self) -> Map {
         self.nullifiers.clone()
+    }
+
+    #[wasm_bindgen(js_name = toObject)]
+    pub fn to_object(&self) -> WasmDppResult<JsValue> {
+        // The partial identity's own `toObject`, so consumers get a plain JS object, as from
+        // the whole-identity sibling wrapper.
+        let partial_identity: JsValue = self.partial_identity.to_object()?.into();
+        let nullifiers_js: JsValue = self.nullifiers.clone().into();
+        let obj = js_sys::Object::new();
+        js_sys::Reflect::set(&obj, &"partialIdentity".into(), &partial_identity).unwrap();
+        js_sys::Reflect::set(&obj, &"nullifiers".into(), &nullifiers_js).unwrap();
+        Ok(obj.into())
+    }
+
+    /// Returns a `JSON.stringify`-friendly form: the `Map` is normalised to a plain object so its
+    /// entries survive serialisation.
+    #[wasm_bindgen(js_name = toJSON)]
+    pub fn to_json(&self) -> WasmDppResult<JsValue> {
+        let partial_identity: JsValue = self.partial_identity.to_json()?.into();
+        let nullifiers_js: JsValue = self.nullifiers.clone().into();
+        let obj = js_sys::Object::new();
+        js_sys::Reflect::set(&obj, &"partialIdentity".into(), &partial_identity).unwrap();
+        js_sys::Reflect::set(&obj, &"nullifiers".into(), &nullifiers_js).unwrap();
+        normalize_js_value_for_json(&obj.into())
+    }
+
+    /// The platform version decodes the partial identity's keys, as for
+    /// `PartialIdentity.fromObject`.
+    #[wasm_bindgen(js_name = fromObject)]
+    pub fn from_object(
+        value: JsValue,
+        platform_version: PlatformVersionLikeJs,
+    ) -> WasmDppResult<VerifiedPartialIdentityWithShieldedNullifiersWasm> {
+        let partial_identity = js_sys::Reflect::get(&value, &"partialIdentity".into())
+            .map_err(|_| WasmDppError::generic("Missing property: partialIdentity"))?;
+        let partial_identity =
+            PartialIdentityWasm::from_object(partial_identity.unchecked_into(), platform_version)?;
+        // `toJSON` normalizes the `Map` to a plain object; accept either form
+        let nullifiers = read_map_property(&value, "nullifiers")?;
+        Ok(VerifiedPartialIdentityWithShieldedNullifiersWasm {
+            partial_identity,
+            nullifiers,
+        })
+    }
+
+    #[wasm_bindgen(js_name = fromJSON)]
+    pub fn from_json(
+        value: JsValue,
+        platform_version: PlatformVersionLikeJs,
+    ) -> WasmDppResult<VerifiedPartialIdentityWithShieldedNullifiersWasm> {
+        let partial_identity = js_sys::Reflect::get(&value, &"partialIdentity".into())
+            .map_err(|_| WasmDppError::generic("Missing property: partialIdentity"))?;
+        let partial_identity =
+            PartialIdentityWasm::from_json(partial_identity.unchecked_into(), platform_version)?;
+        let nullifiers = read_map_property(&value, "nullifiers")?;
+        Ok(VerifiedPartialIdentityWithShieldedNullifiersWasm {
+            partial_identity,
+            nullifiers,
+        })
     }
 }
 

@@ -46,10 +46,10 @@ pub struct StateBeforeBlock {
     /// each key is a value or absent.
     pub state: StateTransitionProofResult,
     /// The credit balance of the transition's owner in that block, for the kinds whose proof
-    /// carries it beside their own keys: a batch, a contract create or update, a key limits
-    /// update and a contract moderation. `None` when the owner had no balance yet. For every
-    /// other kind it is always `None`, and says nothing of a balance: the balances a credit
-    /// transfer, a top-up and a credit withdrawal move are in `state`.
+    /// carries it beside their own keys: a batch, a contract create or update, an identity
+    /// update, a key limits update and a contract moderation. `None` when the owner had no
+    /// balance yet. For every other kind it is always `None`, and says nothing of a balance:
+    /// the balances a credit transfer, a top-up and a credit withdrawal move are in `state`.
     pub owner_balance: Option<Credits>,
     /// The block the state is of: the one right before the block the response's own proof is
     /// of, on the same chain. The quorum signature covers its height, time, protocol version,
