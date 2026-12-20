@@ -7,7 +7,7 @@
  * @format
  */
 
-import { DashSdkError } from '@dashevo/react-native-sdk';
+import { DashSdkError, NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
 import type { PaymentDelivery } from '@dashevo/react-native-sdk';
 import {
   allByTestId,
@@ -35,24 +35,86 @@ import {
   splitOutPoint,
 } from '../src/screens/dashpay/dashpayRows';
 import {
+  dashPayPairRow,
+  nextUnusedSlot,
+} from '../src/screens/dashpay/claimKeys';
+import { identitiesStore } from '../src/screens/identities/state';
+import {
   clearReclaimMarks,
   joinOutPoint,
   reclaimMark,
   trackReclaim,
 } from '../src/screens/dashpay/reclaims';
 
-/** One key row, as the identities calls would give it, typed as pasted JSON. */
-const KEY_ROW = {
-  keyId: 0,
+/** One own key row, as `prepareNewIdentityKeys` gives it. */
+function ownKey(keyId: number, securityLevel: number) {
+  return {
+    keyId,
+    keyType: 0,
+    purpose: 0,
+    securityLevel,
+    publicKey: `02${String(keyId).repeat(64)}`,
+    readOnly: false,
+    contractBounds: null,
+    totalBudget: null,
+    expiresAt: null,
+  };
+}
+
+/** The own keys of the prepared slot: a MASTER and a HIGH key. */
+const OWN_KEYS = [ownKey(0, 0), ownKey(1, 2)];
+
+/** DashPay's contract, which the classical pair is bound to. */
+const DASHPAY_CONTRACT_ID =
+  'a2a1b4ac6fef22ea2a1a68e8123644b357875f6b412c18109281c146e7b271bc';
+const ENCRYPTION_KEY = `03${'e1'.repeat(32)}`;
+const DECRYPTION_KEY = `03${'d2'.repeat(32)}`;
+
+/** The rows of the classical DashPay pair after `OWN_KEYS`, as the reference apps lay them out. */
+const PAIR_ROWS = [
+  { keyId: 2, purpose: 1, publicKey: ENCRYPTION_KEY },
+  { keyId: 3, purpose: 2, publicKey: DECRYPTION_KEY },
+].map(({ keyId, purpose, publicKey }) => ({
+  keyId,
   keyType: 0,
-  purpose: 0,
-  securityLevel: 0,
-  publicKey: '02'.repeat(33),
+  purpose,
+  securityLevel: 3,
+  publicKey,
   readOnly: false,
-  contractBounds: null,
+  contractBounds: {
+    kind: 'singleContractDocumentType',
+    id: DASHPAY_CONTRACT_ID,
+    documentTypeName: 'contactRequest',
+  },
   totalBudget: null,
   expiresAt: null,
-};
+}));
+
+/** A stored identity row of the wallet at `identityIndex`. */
+function storedIdentity(identityIndex: number) {
+  return { identityId: String(identityIndex).repeat(64), walletId: 'w', identityIndex };
+}
+
+/** What `prepareNewIdentityKeys` resolves with for the slot. */
+function keySet(identityIndex: number, takesClassicalDashPayKeys: boolean) {
+  return { identityIndex, keys: OWN_KEYS, takesClassicalDashPayKeys, fundingMinimumCredits: null };
+}
+
+/** The native module's refusal of an argument, which sends nothing. */
+function bridgeRefusal(message: string) {
+  return Object.assign(new Error(message), {
+    code: NATIVE_ERROR_CODE,
+    userInfo: {
+      domain: 'bridge',
+      code: 0,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: null,
+      retryable: false,
+      message,
+    },
+  });
+}
 
 const BOB = '22'.repeat(32);
 const CAROL = '33'.repeat(32);
@@ -198,22 +260,50 @@ test('should send each profile address with its action, the bytes with set only'
   });
 });
 
-test('should open a sent invitation with its outpoint split for the reclaim', async () => {
+test('should open a sent invitation with its outpoint split, and reclaim it as a new identity with its own keys only', async () => {
   nativeModule.invitations.mockResolvedValue(RESULTS.invitations);
+  nativeModule.storedIdentities.mockResolvedValue([storedIdentity(0), storedIdentity(3)]);
+  // The network still takes the pair; a reclaim adds none, as the reference apps.
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(4, true));
+  nativeModule.reclaimInvitationAsNewIdentity.mockResolvedValue('77'.repeat(32));
   await open('dashpay-invitations');
 
   await press('invitations-button');
   await press('invitations-row-0');
-  await type('reclaimInvitationAsNewIdentity-identityIndex-input', '4');
-  await type('reclaimInvitationAsNewIdentity-keys-input', JSON.stringify([KEY_ROW]));
+  await press('prepareReclaimKeys-button');
+
+  expect(text('prepareReclaimKeys-status')).toBe('ok');
+  expect(text('reclaim-keys-row-1-title')).toBe('key 1: ECDSA_SECP256K1, AUTHENTICATION, HIGH');
+  expect(allByTestId('reclaim-keys-row-2')).toHaveLength(0);
+
   await press('reclaimInvitationAsNewIdentity-button');
 
   expect(nativeCalls()).toStrictEqual({
     invitations: [['m', 'w']],
+    storedIdentities: [['m', 'w']],
+    prepareNewIdentityKeys: [['m', 'w', 4]],
     reclaimInvitationAsNewIdentity: [
-      ['m', 'w', { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 4, keys: [KEY_ROW] }],
+      ['m', 'w', { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 4, keys: OWN_KEYS }],
     ],
   });
+  expect(reclaimMark(joinOutPoint('dc'.repeat(32), 1))).toBe('reclaimed');
+  // The slot is used now: its keys are dropped.
+  expect(allByTestId('reclaim-keys-row-0')).toHaveLength(0);
+});
+
+test('should pass no keys to a reclaim when none were prepared, and mark nothing when the native module refuses it', async () => {
+  nativeModule.reclaimInvitationAsNewIdentity.mockRejectedValue(bridgeRefusal('args.identityIndex is required'));
+  await open('dashpay-invitation', { outPointTxid: 'dc'.repeat(32), outPointVout: '1' });
+
+  await press('reclaimInvitationAsNewIdentity-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    reclaimInvitationAsNewIdentity: [
+      ['m', 'w', { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: undefined, keys: undefined }],
+    ],
+  });
+  expect(text('reclaimInvitationAsNewIdentity-status')).toBe('error');
+  expect(reclaimMark(joinOutPoint('dc'.repeat(32), 1))).toBeUndefined();
 });
 
 test('should show the reclaimed mark the app keeps on a row the SDK still stores as created', async () => {
@@ -292,38 +382,139 @@ test('should pass the inviter with its username when both are given', async () =
   });
 });
 
-test('should claim with the typed slot and the pasted key rows, and offer the new identity as the session identity', async () => {
+test('should prepare the claim of a fresh wallet at slot 0 with the DashPay pair where the key set takes it, claim with those keys, and offer the new identity as the session identity', async () => {
+  nativeModule.storedIdentities.mockResolvedValue([]);
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(0, true));
+  nativeModule.deriveAndStoreIdentityKey
+    .mockResolvedValueOnce({ publicKey: ENCRYPTION_KEY, derivationPath: null })
+    .mockResolvedValueOnce({ publicKey: DECRYPTION_KEY, derivationPath: null });
   nativeModule.claimInvitation.mockResolvedValue('55'.repeat(32));
   await open('dashpay-claim-invitation');
 
   await type('invitation-uri-input', 'dashpay://invite?x');
-  await type('claimInvitation-identityIndex-input', '2');
-  await type('claimInvitation-keys-input', JSON.stringify([KEY_ROW]));
+  await press('prepareClaimKeys-button');
+
+  expect(text('prepareClaimKeys-status')).toBe('ok');
+  expect(nativeCalls()).toStrictEqual({
+    storedIdentities: [['m', 'w']],
+    prepareNewIdentityKeys: [['m', 'w', 0]],
+    deriveAndStoreIdentityKey: [
+      ['m', 'w', { identityIndex: 0, keyId: 2, keyType: 0, purpose: 1, securityLevel: 3 }],
+      ['m', 'w', { identityIndex: 0, keyId: 3, keyType: 0, purpose: 2, securityLevel: 3 }],
+    ],
+  });
+  expect(text('claim-keys-row-2-title')).toBe('key 2: ECDSA_SECP256K1, ENCRYPTION, MEDIUM');
+  expect(text('claim-keys-row-3-title')).toBe('key 3: ECDSA_SECP256K1, DECRYPTION, MEDIUM');
+
   await type('claimInvitation-nowUnix-input', '1765000000');
   await press('claimInvitation-button');
   await press('claimInvitation-use-identity-button');
 
-  expect(nativeCalls()).toStrictEqual({
-    claimInvitation: [
-      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, keys: [KEY_ROW], nowUnix: '1765000000' }],
+  expect(nativeCalls().claimInvitation).toStrictEqual([
+    [
+      'm',
+      'w',
+      { uri: 'dashpay://invite?x', identityIndex: 0, keys: [...OWN_KEYS, ...PAIR_ROWS], nowUnix: '1765000000' },
     ],
-  });
+  ]);
   expect(inputValue('session-identityId-input')).toBe('55'.repeat(32));
+  expect(allByTestId('claim-keys-row-0')).toHaveLength(0);
 });
 
-test('should pass key text that is not JSON on as typed, for the native module to refuse', async () => {
+test('should prepare only the own keys of a claim at the typed slot where the key set does not take the DashPay pair', async () => {
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(5, false));
   await open('dashpay-claim-invitation');
 
   await type('invitation-uri-input', 'dashpay://invite?x');
-  await type('claimInvitation-identityIndex-input', '2');
-  await type('claimInvitation-keys-input', 'not json');
+  await type('prepareClaimKeys-identityIndex-input', '5');
+  await press('prepareClaimKeys-button');
   await type('claimInvitation-nowUnix-input', '1765000000');
   await press('claimInvitation-button');
 
   expect(nativeCalls()).toStrictEqual({
+    prepareNewIdentityKeys: [['m', 'w', 5]],
     claimInvitation: [
-      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 2, keys: 'not json', nowUnix: '1765000000' }],
+      ['m', 'w', { uri: 'dashpay://invite?x', identityIndex: 5, keys: OWN_KEYS, nowUnix: '1765000000' }],
     ],
+  });
+});
+
+test('should skip the slot of a claim still running, and keep keys prepared again while it runs', async () => {
+  nativeModule.storedIdentities.mockResolvedValue([storedIdentity(0)]);
+  nativeModule.prepareNewIdentityKeys
+    .mockResolvedValueOnce(keySet(1, false))
+    .mockResolvedValueOnce(keySet(2, false));
+  let finish: (id: string) => void = () => undefined;
+  nativeModule.claimInvitation.mockReturnValue(new Promise<string>(resolve => { finish = resolve; }));
+  await open('dashpay-claim-invitation');
+
+  await press('prepareClaimKeys-button');
+  await press('claimInvitation-button');
+  await press('prepareClaimKeys-button');
+  await settle(() => finish('66'.repeat(32)));
+
+  expect(nativeCalls().prepareNewIdentityKeys).toStrictEqual([['m', 'w', 1], ['m', 'w', 2]]);
+  expect(text('claimInvitation-status')).toBe('ok');
+  // The keys of slot 2, prepared while slot 1 was claimed, stay.
+  expect(text('claim-keys-row-0-title')).toBe('key 0: ECDSA_SECP256K1, AUTHENTICATION, MASTER');
+});
+
+test('should skip the slot a registration started on the Identities screens still holds', async () => {
+  nativeModule.storedIdentities.mockResolvedValue([]);
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(3, false));
+  identitiesStore.track(
+    'core',
+    { managerId: 'm', walletId: 'w', managerOpenedHere: false },
+    2,
+    new Promise<string>(() => undefined),
+  );
+  // Another wallet's registration holds no slot of this one.
+  identitiesStore.track(
+    'core',
+    { managerId: 'm', walletId: 'other', managerOpenedHere: false },
+    7,
+    new Promise<string>(() => undefined),
+  );
+  try {
+    await open('dashpay-claim-invitation');
+    await press('prepareClaimKeys-button');
+
+    expect(nativeCalls().prepareNewIdentityKeys).toStrictEqual([['m', 'w', 3]]);
+  } finally {
+    identitiesStore.reset();
+  }
+});
+
+test('should pass no keys to a claim when the keys were prepared for another wallet', async () => {
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue(keySet(0, false));
+  await open('dashpay-claim-invitation');
+
+  await type('prepareClaimKeys-identityIndex-input', '0');
+  await press('prepareClaimKeys-button');
+  await type('session-walletId-input', 'w2');
+  await type('invitation-uri-input', 'dashpay://invite?x');
+  await type('claimInvitation-nowUnix-input', '1765000000');
+  await press('claimInvitation-button');
+
+  expect(nativeCalls().claimInvitation).toStrictEqual([
+    [
+      'm',
+      'w2',
+      { uri: 'dashpay://invite?x', identityIndex: undefined, keys: undefined, nowUnix: '1765000000' },
+    ],
+  ]);
+  expect(allByTestId('claim-keys-row-0')).toHaveLength(0);
+});
+
+describe('claimKeys', () => {
+  test('should take one past the highest used slot, or slot 0 for a wallet with none', () => {
+    expect(nextUnusedSlot([])).toBe(0);
+    expect(nextUnusedSlot([0, 3, 1])).toBe(4);
+  });
+
+  test('should lay out a DashPay pair key as the reference apps do', () => {
+    expect(dashPayPairRow(2, 1, ENCRYPTION_KEY)).toStrictEqual(PAIR_ROWS[0]);
+    expect(dashPayPairRow(3, 2, DECRYPTION_KEY)).toStrictEqual(PAIR_ROWS[1]);
   });
 });
 
