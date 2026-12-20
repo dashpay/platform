@@ -229,19 +229,19 @@ private struct BatchResultSections: View {
         Section {
             LabeledContent("Guarantee", value: result.guarantee.displayText)
             LabeledContent("Signer balance", value: result.ownerBalance.map { "\($0) credits" } ?? "not shown")
-            ForEach(Array(result.batchCells.enumerated()), id: \.offset) { _, cell in
-                BatchCellRow(cell: cell)
+            ForEach(Array(result.batchEntries.enumerated()), id: \.offset) { _, entry in
+                BatchEntryRow(entry: entry)
             }
         } header: {
             Text("Final state at height \(result.metadata.height)")
         }
         ForEach(Array(result.items.enumerated()), id: \.offset) { _, item in
             Section("Item #\(item.itemIndex): \(item.kind.displayText)") {
-                if item.cells.isEmpty {
-                    Text("No cells").foregroundColor(.secondary)
+                if item.entries.isEmpty {
+                    Text("No entries").foregroundColor(.secondary)
                 }
-                ForEach(Array(item.cells.enumerated()), id: \.offset) { _, cell in
-                    BatchCellRow(cell: cell)
+                ForEach(Array(item.entries.enumerated()), id: \.offset) { _, entry in
+                    BatchEntryRow(entry: entry)
                 }
             }
         }
@@ -251,14 +251,14 @@ private struct BatchResultSections: View {
     }
 }
 
-private struct BatchCellRow: View {
-    let cell: StateCell
+private struct BatchEntryRow: View {
+    let entry: StateEntry
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(cell.key.displayText)
+            Text(entry.key.displayText)
                 .font(.caption.weight(.semibold))
-            Text(cell.state.displayText)
+            Text(entry.state.displayText)
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
@@ -457,7 +457,7 @@ private extension StateKey {
     }
 }
 
-private extension CellState {
+private extension EntryState {
     var displayText: String {
         switch self {
         case .value(let value): return value.displayText

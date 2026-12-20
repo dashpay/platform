@@ -1311,6 +1311,31 @@ sealed class DashSdkError(
         )
 
         /**
+         * `ErrorPendingBatchStoreUnavailable` (native code 110).
+         * The wallet has no durable batch store. Submission stops before signing.
+         * On resolution the original submission may still execute.
+         */
+        class PendingBatchStoreUnavailable(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPendingBatchNotFound` (native code 111).
+         * No pending record matches the intent. The batch may already have executed.
+         */
+        class PendingBatchNotFound(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPendingBatchLookup` (native code 112).
+         * The wallet could not read the pending records for this identity.
+         */
+        class PendingBatchLookup(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
+         * `ErrorPendingBatchResolution` (native code 113).
+         * Reconciliation failed. The signed batch may still execute. Do not sign again.
+         */
+        class PendingBatchResolution(message: String, cause: Throwable?) : PlatformWallet(message, cause)
+
+        /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
          * Carries the platform-wallet [nativeCode] (already de-offset) and
          * the Rust-supplied message.
@@ -1694,6 +1719,10 @@ sealed class DashSdkError(
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
             108 -> PlatformWallet.ShieldedClearIncomplete(message, cause) // ErrorShieldedClearIncomplete
+            110 -> PlatformWallet.PendingBatchStoreUnavailable(message, cause)
+            111 -> PlatformWallet.PendingBatchNotFound(message, cause)
+            112 -> PlatformWallet.PendingBatchLookup(message, cause)
+            113 -> PlatformWallet.PendingBatchResolution(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

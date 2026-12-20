@@ -10,20 +10,25 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 
 mod v0;
-mod v1;
 
 impl Drive {
     /// Whether [`Self::verify_state_transition_prior_state_with_proof`] reads the state before
     /// this state transition, decided from the transition alone.
     ///
-    /// Generation 0 reads the kinds whose proof is a small, fixed set of keys that exist
-    /// before and after the transition alike: credit transfers, top-ups and credit withdrawals
-    /// of an identity. Generation 1 (protocol version 16) also reads a batch of documents or
-    /// tokens, whose keys follow from its items and their contracts.
+    /// The state before a block is proved and read from protocol version 16 on: at an earlier
+    /// version the answer is `false` for every kind. Generation 0 reads the kinds whose proof
+    /// names keys that can be listed: credit transfers, top-ups and credit withdrawals of an
+    /// identity, a batch of one document or token item, and every other kind, read as
+    /// entries. Only a batch of several items is left out.
     ///
-    /// The answer for a batch is of its kind, not of the batch at hand: a batch whose keys
-    /// cannot be listed, as of a document type that keeps history, is still read as `None`
-    /// by the reader.
+    /// The kinds that create, update or top up an identity are read from a producer whose
+    /// proof names the keys the transition names (generation 2 of `prove_state_transition`,
+    /// from protocol version 16). An older producer proves every key the identity holds, a
+    /// range, and the reader answers `None` for its proof.
+    ///
+    /// For a kind whose keys follow from a contract the transition only names, the answer is
+    /// of the kind, not of the transition at hand: a batch or a moderation whose keys turn
+    /// out not to be listable is still read as `None` by the reader.
     ///
     /// # Parameters
     ///
@@ -32,8 +37,8 @@ impl Drive {
     ///
     /// # Returns
     ///
-    /// Whether the state before the transition is read, or an error for a generation this build
-    /// does not know.
+    /// Whether the state before the transition is read, `false` at a version that selects no
+    /// generation, or an error for a generation this build does not know.
     pub fn state_transition_prior_state_is_readable(
         state_transition: &StateTransition,
         platform_version: &PlatformVersion,
@@ -45,15 +50,15 @@ impl Drive {
             .state_transition
             .verify_state_transition_prior_state_with_proof
         {
-            0 => Ok(Self::state_transition_prior_state_is_readable_v0(
+            // Before the protocol version that introduces it, no state before a block is
+            // proved or read
+            None => Ok(false),
+            Some(0) => Ok(Self::state_transition_prior_state_is_readable_v0(
                 state_transition,
             )),
-            1 => Ok(Self::state_transition_prior_state_is_readable_v1(
-                state_transition,
-            )),
-            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "state_transition_prior_state_is_readable".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0],
                 received: version,
             })),
         }
@@ -72,34 +77,35 @@ impl Drive {
     /// # Parameters
     ///
     /// - `state_transition`: the state transition the proof was made for.
-    /// - `block_info`: the block that executed the transition. Generation 1 reads it to
+    /// - `block_info`: the block that executed the transition. It is read for a batch, to
     ///   compare an entry of a document type that stores no documents with what a create
-    ///   would write; generation 0 does not read it.
+    ///   would write.
     /// - `proof`: the GroveDB proof.
-    /// - `known_contracts_provider_fn`: the contracts the caller trusts, by identifier.
-    ///   Generation 1 builds the keys of a batch from them; generation 0 does not read them.
+    /// - `known_contracts_provider_fn`: the contracts the caller trusts, by identifier. The
+    ///   keys of a batch, a moderation and a fee claim are built from them.
     /// - `query_platform_version`: the version of the node that made the proof, at the block
-    ///   the proof is of, which selects the layout it proved. The caller authenticates it
-    ///   together with the root. Generation 0 reads keys no version has moved and does not
-    ///   read it.
+    ///   the proof is of. It says whether that node proves the state before a block at all,
+    ///   and selects the layout of a batch's keys. The caller authenticates it together with
+    ///   the root.
     /// - `platform_version`: the caller's version, which selects the generation.
     ///
     /// # Returns
     ///
     /// `None` when the state before this state transition is not read: for a kind
     /// [`Self::state_transition_prior_state_is_readable`] refuses, without reading the proof,
-    /// and in generation 1 for a batch the prover refuses to prove, one whose keys cannot be
-    /// listed, or one whose producer does not prove the state before a batch. Otherwise the root hash of the proof and the state it
-    /// holds, as the affected state: `VerifiedBalanceTransfer` for a credit transfer,
-    /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, with `None` for a
-    /// balance that does not exist, and `VerifiedBatchFinalState` for a batch, each key of
-    /// each item as a value or as absent, with the credit balance of the batch's owner when it
-    /// has one.
+    /// for a producer at a version that proves no state before a block, and for a transition
+    /// the prover refuses to prove or whose keys cannot be listed. Otherwise the root hash of
+    /// the proof and the state it holds, as the affected state: `VerifiedBalanceTransfer` for
+    /// a credit transfer, `VerifiedPartialIdentity` for a top-up or a credit withdrawal, with
+    /// `None` for a balance that does not exist, `VerifiedBatchFinalState` for a batch, and
+    /// `VerifiedStateEntries` for the kinds read as entries. In the last two each key is a value
+    /// or absent, and the credit balance of the transition's owner is reported beside them
+    /// when the proof carries it.
     ///
     /// # Errors
     ///
-    /// A proof that does not verify for the transition's keys, a contract of a batch that the
-    /// caller does not know, or a generation this build does not know, of this method in the
+    /// A proof that does not verify for the transition's keys, a contract the transition's
+    /// keys follow from that the caller does not know, or a generation this build does not know, of this method in the
     /// caller's version or of what the producer's version builds a batch's keys with.
     pub fn verify_state_transition_prior_state_with_proof(
         state_transition: &StateTransition,
@@ -116,13 +122,8 @@ impl Drive {
             .state_transition
             .verify_state_transition_prior_state_with_proof
         {
-            // The shipped generation reads three kinds from the transition and the proof alone
-            0 => Self::verify_credit_move_prior_state_with_proof(
-                state_transition,
-                proof,
-                platform_version,
-            ),
-            1 => Self::verify_state_transition_prior_state_with_proof_v1(
+            None => Ok(None),
+            Some(0) => Self::verify_state_transition_prior_state_with_proof_v0(
                 state_transition,
                 block_info,
                 proof,
@@ -130,32 +131,11 @@ impl Drive {
                 query_platform_version,
                 platform_version,
             ),
-            version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            Some(version) => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_prior_state_with_proof".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0],
                 received: version,
             })),
         }
-    }
-
-    /// Generation 0's reading of the three kinds it reads, as every generation returns it: the
-    /// affected state, with no owner's balance beside it, since the balances these kinds move
-    /// are the state itself.
-    fn verify_credit_move_prior_state_with_proof(
-        state_transition: &StateTransition,
-        proof: &[u8],
-        platform_version: &PlatformVersion,
-    ) -> Result<Option<(RootHash, StateTransitionProofOutcome)>, Error> {
-        Ok(Self::verify_state_transition_prior_state_with_proof_v0(
-            state_transition,
-            proof,
-            platform_version,
-        )?
-        .map(|(root_hash, state)| {
-            (
-                root_hash,
-                StateTransitionProofOutcome::affected_state(state),
-            )
-        }))
     }
 }

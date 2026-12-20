@@ -11,6 +11,7 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
+use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::bls::SecretKey;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -22,6 +23,8 @@ use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::Value;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, DocumentTransition,
 };
@@ -34,7 +37,7 @@ use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use dpp::state_transition::proof_result::{CellState, StateCell, StateKey};
+use dpp::state_transition::proof_result::{EntryState, StateEntry, StateKey, StateValue};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
@@ -413,15 +416,22 @@ fn should_verify_a_recipient_created_in_the_block_as_absent_before_it() {
 }
 
 #[test]
-fn should_verify_a_state_before_the_block_signed_at_an_older_protocol_version() {
-    // The network upgraded between the two blocks
-    let fixture = fixture_with(true, 13);
-    let sender_balance = fixture.sender_balance;
-    let recipient_balance = fixture.recipient_balance;
+fn should_not_read_a_state_before_the_block_that_a_node_at_protocol_version_15_signed() {
+    // A node proves the state before a block from protocol version 16 on. A proof one at an
+    // earlier version is said to have made is not read, and the response's own proof is
+    // still verified
+    let fixture = fixture_with(true, 15);
 
-    let (before, _) = verified_balances(fixture);
+    let verified = verify(
+        fixture.request,
+        response(fixture.after, Some(fixture.before)),
+    )
+    .expect("expected the response's own proof to verify");
 
-    assert_eq!(before, (Some(sender_balance), recipient_balance));
+    assert!(matches!(
+        verified.state_before_block,
+        StateBeforeBlockVerification::NotReadable
+    ));
 }
 
 #[test]
@@ -766,23 +776,23 @@ fn should_verify_a_document_as_absent_before_the_block_that_creates_it() {
     };
     assert_eq!(state.items.len(), 1);
     assert_eq!(
-        state.items[0].cells,
-        vec![StateCell {
+        state.items[0].entries,
+        vec![StateEntry {
             key: StateKey::Document {
                 contract_id: fixture.provider.0.id(),
                 document_type: "note".to_string(),
                 document_id: fixture.document.id(),
                 contested: false,
             },
-            state: CellState::Absent,
+            state: EntryState::Absent,
         }]
     );
 }
 
 #[test]
 fn should_not_read_the_state_before_a_batch_that_a_node_at_protocol_version_15_signed() {
-    // A node at protocol version 15 proves no batch before its block. A proof it is said to
-    // have made of one is not read, and the response's own proof is still verified
+    // A node at protocol version 15 proves no state before a block. A proof it is said to
+    // have made of a batch is not read, and the response's own proof is still verified
     let fixture = note_fixture(15);
 
     let verified = verify_with(
@@ -833,4 +843,164 @@ fn should_refuse_a_state_before_a_batch_that_holds_the_state_after_it() {
     );
 
     assert!(result.is_err(), "{result:?}");
+}
+
+/// Stores what an address holds.
+fn fund(drive: &Drive, address: PlatformAddress, nonce: u32, balance: u64) {
+    let platform_version = PlatformVersion::latest();
+    let mut operations = vec![];
+    drive
+        .set_balance_to_address(
+            address,
+            nonce,
+            balance,
+            &mut None,
+            &mut operations,
+            platform_version,
+        )
+        .expect("expected the balance operations");
+    drive
+        .apply_batch_low_level_drive_operations(
+            None,
+            None,
+            operations,
+            &mut vec![],
+            &platform_version.drive,
+        )
+        .expect("expected to store the balance");
+}
+
+const SENDER: PlatformAddress = PlatformAddress::P2pkh([0x31; 20]);
+const RECIPIENT: PlatformAddress = PlatformAddress::P2pkh([0x32; 20]);
+
+/// A transfer of 600 credits from an address that holds 1,000 to a new one, with the proofs of
+/// both addresses before and after a block that applies it, each signed for its own block. The
+/// block before the transfer's is signed as of `before_protocol_version`.
+fn address_transfer_pair(
+    before_protocol_version: u32,
+) -> (
+    BroadcastStateTransitionRequest,
+    (Proof, ResponseMetadata),
+    (Proof, ResponseMetadata),
+) {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+    fund(&drive, SENDER, 3, 1000);
+    let transition: StateTransition =
+        AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
+            inputs: BTreeMap::from([(SENDER, (4, 600))]),
+            outputs: BTreeMap::from([(RECIPIENT, 600)]),
+            ..Default::default()
+        })
+        .into();
+
+    // The state the block before the transfer's left, proved by this build and signed as of
+    // `before_protocol_version`
+    let (before_proof, _) = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT - 1,
+        platform_version,
+        &TEST_QUORUM,
+    );
+    let before_metadata = metadata_at(
+        BLOCK_HEIGHT - 1,
+        before_protocol_version,
+        TEST_QUORUM.core_chain_locked_height,
+    );
+    let root_before = drive
+        .grove
+        .root_hash(None, &platform_version.drive.grove_version)
+        .unwrap()
+        .unwrap();
+    let before_proof = signed_by_quorum(
+        before_proof.grovedb_proof,
+        &before_metadata,
+        root_before,
+        TEST_QUORUM.hash,
+        &TEST_QUORUM.secret_key(),
+    );
+
+    // What the transfer's block does
+    fund(&drive, SENDER, 4, 400);
+    fund(&drive, RECIPIENT, 0, 600);
+    let after = signed_proof_at(
+        &drive,
+        &transition,
+        BLOCK_HEIGHT,
+        platform_version,
+        &TEST_QUORUM,
+    );
+
+    (
+        BroadcastStateTransitionRequest {
+            state_transition: transition.serialize_to_bytes().unwrap(),
+        },
+        (before_proof, before_metadata),
+        after,
+    )
+}
+
+#[test]
+fn should_verify_the_funds_of_two_addresses_before_and_after_the_block_of_a_transfer() {
+    let (request, before, after) =
+        address_transfer_pair(PlatformVersion::latest().protocol_version);
+
+    let verified =
+        verify(request, response(after, Some(before))).expect("expected both proofs to verify");
+
+    // The state after the block, as the response's own proof always gave it
+    let StateTransitionProofResult::VerifiedAddressInfos(after) = verified.outcome.result() else {
+        panic!(
+            "expected address infos, got {:?}",
+            verified.outcome.result()
+        );
+    };
+    assert_eq!(after.get(&SENDER), Some(&Some((4, 400))));
+    assert_eq!(after.get(&RECIPIENT), Some(&Some((0, 600))));
+
+    // And the state before it, as entries
+    let StateBeforeBlockVerification::Verified(before) = &verified.state_before_block else {
+        panic!(
+            "expected the state before the block, got {:?}",
+            verified.state_before_block
+        );
+    };
+    assert_eq!(before.metadata.height, BLOCK_HEIGHT - 1);
+    assert_eq!(before.owner_balance, None);
+    let StateTransitionProofResult::VerifiedStateEntries(entries) = &before.state else {
+        panic!("expected entries, got {:?}", before.state);
+    };
+    assert_eq!(
+        entries,
+        &vec![
+            StateEntry {
+                key: StateKey::AddressBalance { address: SENDER },
+                state: EntryState::Value(StateValue::AddressFunds {
+                    nonce: 3,
+                    balance: 1000,
+                }),
+            },
+            StateEntry {
+                key: StateKey::AddressBalance { address: RECIPIENT },
+                state: EntryState::Absent,
+            },
+        ]
+    );
+}
+
+#[test]
+fn should_not_read_the_funds_before_a_transfer_that_a_node_newer_than_this_build_signed() {
+    // A newer node may keep what an address holds elsewhere, where reading it with this
+    // build's tables could report as absent what is only moved. The response's own proof is
+    // still verified
+    let (request, before, after) = address_transfer_pair(NEWER_PROTOCOL_VERSION);
+
+    let verified = verify(request, response(after, Some(before)))
+        .expect("expected the response's own proof to verify");
+
+    assert!(matches!(
+        verified.state_before_block,
+        StateBeforeBlockVerification::NotReadable
+    ));
 }

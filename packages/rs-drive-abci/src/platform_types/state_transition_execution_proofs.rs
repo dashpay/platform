@@ -10,7 +10,9 @@
 //! for as long as it waits for the transition, and unregisters it when it stops waiting.
 //! When a block that holds a registered transition is finalized, the node proves the
 //! transition's keys before it commits the block and again after, and keeps the pair for the
-//! client to fetch.
+//! client to fetch. It does so from protocol version 16 on, for the kinds a client can read
+//! the state before (`is_captured`): before that version it proves none, and a registration
+//! only holds its slot.
 //!
 //! None of this is consensus. It reads committed state, writes nothing to it, and a failure
 //! to prove never fails a block. The bounds below are this node's own limits: what it keeps in

@@ -1,4 +1,6 @@
 use super::*;
+use crate::execution::validation::state_transition::authorization::TransitionForm;
+use crate::execution::validation::state_transition::processor::traits::shielded_proof::check_batch_anchors;
 use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
 use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::check_tx::{check, OMIT_POOL_READ_COST};
 use dpp::state_transition::batch_transition::{
@@ -8,6 +10,33 @@ use dpp::state_transition::split_form::split_bundle_sighashes;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
 use drive::drive::Drive;
+
+#[test]
+fn should_refuse_an_unrepresentable_bundle_amount_before_anchor_reads() {
+    let platform = platform_with_latest_version();
+    let batch = BatchTransition::V1(BatchTransitionV1 {
+        transitions: vec![BatchedTransition::Token(TokenTransition::MintToPool(
+            TokenMintToPoolTransition::V0(TokenMintToPoolTransitionV0 {
+                amount: i64::MAX as u64 + 1,
+                ..Default::default()
+            }),
+        ))],
+        ..Default::default()
+    });
+    for form in [TransitionForm::Split, TransitionForm::Legacy] {
+        let mut reads = vec![];
+        let result =
+            check_batch_anchors(&batch, form, &platform.drive, &mut reads, &batch_version())
+                .unwrap();
+        assert!(matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::InvalidShieldedProofError(_)
+            )]
+        ));
+        assert!(reads.is_empty());
+    }
+}
 
 async fn pair(st: StateTransition, wallet: &Wallet) -> RawStateTransition {
     let signed = sign(st, &wallet.signer, &wallet.key).await;
@@ -586,8 +615,7 @@ async fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() 
     .await
     .unwrap();
     let raw = pair(append_member(decode(&first).transition, next), &buyer).await;
-    let mut v = batch_version();
-    v.fee_version.batch_witness_byte_fee = 37;
+    let v = batch_version();
     let minimum = floor(&raw, &v);
     assert!(minimum > compute_shielded_verification_fee(2, &v).unwrap());
     set_balance(&platforms[0], &buyer, minimum - 1);

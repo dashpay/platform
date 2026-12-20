@@ -22,7 +22,7 @@ use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::signature::PublicKeyExpiredError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::fee::{fee_result::FeeResult, Credits};
+use dpp::fee::Credits;
 use dpp::identifier::Identifier;
 use dpp::identity::{IdentityPublicKey, PartialIdentity};
 use dpp::state_transition::batch_transition::{
@@ -135,12 +135,6 @@ pub(crate) fn validate<C: CoreRPCLike>(
     }
     let bytes = input.identity_archive_bytes(&identity)?;
     context.set_archive_bytes(bytes);
-    let witness_fee = BatchTransition::witness_processing_fee(bytes, platform_version)?;
-    if witness_fee != 0 {
-        context.add_operation(ValidationOperation::PrecalculatedOperation(
-            FeeResult::new_from_processing_fee(witness_fee),
-        ));
-    }
     let balance =
         st.validate_identity_minimum_balance_pre_check(&identity, bytes, platform_version)?;
     if !balance.is_valid() {

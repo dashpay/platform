@@ -1146,6 +1146,12 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
         {
             Some(proven.balance())
         }
+        // A node that names the keys it proves proves the balance and the revision alone
+        StateTransitionProofResult::VerifiedPartialIdentityWithShieldedNullifiers(proven, _)
+            if proven.id == identity_id =>
+        {
+            proven.balance
+        }
         other => {
             warn!(
                 account,

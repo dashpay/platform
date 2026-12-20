@@ -27,7 +27,7 @@ use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0;
 use dpp::dashcore::ScriptBuf;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::document::Document;
-use dpp::fee::archive_fee::ArchiveBytes;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::fee_result::FeeResult;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::{OptionallyAssetLockProved, asset_lock_proof::InstantAssetLockProof};
@@ -656,7 +656,11 @@ async fn should_charge_the_identity_funded_by_the_lock_and_advertise_the_same_ar
     }
 }
 
-fn padded_lock(seed: u64, duffs: u64, padding: usize) -> (AssetLockProof, Vec<u8>) {
+pub(in crate::execution::validation::state_transition) fn padded_lock(
+    seed: u64,
+    duffs: u64,
+    padding: usize,
+) -> (AssetLockProof, Vec<u8>) {
     let (_, key) = asset_lock(seed);
     let mut tx = instant_asset_lock_proof_transaction_fixture(
         Some(
@@ -677,7 +681,12 @@ fn proof_of(st: &StateTransition) -> &AssetLockProof {
     }
 }
 
-fn record_lock(p: &TestPlatform, st: &StateTransition, remaining: Credits, attempts: u8) {
+pub(in crate::execution::validation::state_transition) fn record_lock(
+    p: &TestPlatform,
+    st: &StateTransition,
+    remaining: Credits,
+    attempts: u8,
+) {
     let pv = PlatformVersion::latest();
     let proof = proof_of(st);
     let AssetLockProof::Instant(instant) = proof else {
@@ -1015,23 +1024,59 @@ async fn should_recheck_address_inputs_even_when_the_chain_lock_value_is_unknown
 }
 
 #[tokio::test]
+async fn should_recheck_funding_penalty_against_the_lock_alone() {
+    let pv = PlatformVersion::latest();
+    let spend = LOCK / 10;
+    let (st, input) = funding_with_input(
+        spend,
+        LOCK + spend + 1,
+        create_p2pqkh_address(2),
+        10_000,
+        vec![ReduceOutput(0), DeductFromInput(0)],
+    )
+    .await;
+    let raw = st.serialize_to_bytes().unwrap();
+    let archive = archive_fee(ArchiveBytes::legacy(raw.len() as u64), pv).unwrap();
+    assert!(
+        archive
+            > st.required_asset_lock_balance_for_processing_start(pv)
+                .unwrap()
+    );
+    let mut p = platform();
+    setup_address_with_balance_and_system_credits(&mut p, input, 0, LOCK);
+    check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+    check(&p, &raw, CheckTxLevel::Recheck, pv).unwrap();
+    record_lock(&p, &st, archive, 1);
+    check(&p, &raw, CheckTxLevel::FirstTimeCheck, pv).unwrap();
+    check(&p, &raw, CheckTxLevel::Recheck, pv).unwrap();
+    record_lock(&p, &st, archive - 1, 2);
+    let errors = check(&p, &raw, CheckTxLevel::Recheck, pv).unwrap_err();
+    assert_matches!(
+        &errors[0],
+        ConsensusError::BasicError(BasicError::IdentityAssetLockTransactionOutPointNotEnoughBalanceError(e))
+            if e.credits_left() == archive - 1 && e.credits_required() == archive
+    );
+
+    let mut spent = platform();
+    setup_address_with_balance_and_system_credits(&mut spent, input, 1, LOCK);
+    let errors = check(&spent, &raw, CheckTxLevel::Recheck, pv).unwrap_err();
+    assert_matches!(
+        &errors[0],
+        ConsensusError::StateError(StateError::AddressInvalidNonceError(_))
+    );
+}
+
+#[tokio::test]
 async fn should_recheck_funding_principal_and_only_the_archive_part_of_the_fee() {
     let pv = PlatformVersion::latest();
     let spend = LOCK / 10;
-    for (step, extra, excess, keep) in [
-        (ReduceOutput(0), 0, 0, true),
-        (DeductFromInput(0), 40_000_000, 0, true),
-        (DeductFromInput(0), 1, 0, false),
-        (ReduceOutput(0), 0, 1, false),
+    for (step, extra, keep) in [
+        (ReduceOutput(0), 0, true),
+        (DeductFromInput(0), 40_000_000, true),
+        (DeductFromInput(0), 1, false),
     ] {
-        let (st, input) = funding_with_input(
-            spend,
-            LOCK + spend + excess,
-            create_p2pqkh_address(2),
-            0,
-            vec![step],
-        )
-        .await;
+        let (st, input) =
+            funding_with_input(spend, LOCK + spend, create_p2pqkh_address(2), 0, vec![step]).await;
         let raw = st.serialize_to_bytes().unwrap();
         let mut p = platform();
         setup_address_with_balance_and_system_credits(&mut p, input, 0, spend + extra);

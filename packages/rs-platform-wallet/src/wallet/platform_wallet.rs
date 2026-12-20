@@ -33,8 +33,8 @@ use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
     refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
-    top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, PendingBatchStore,
-    StoreBatchNonces, TopUpScope,
+    top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, PendingBatch,
+    PendingBatchRecoveryError, PendingBatchStore, StoreBatchNonces, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -482,6 +482,42 @@ impl PlatformWallet {
             return Ok(coordinator.store().clone());
         }
         Err(PlatformWalletError::PendingBatchStoreUnavailable)
+    }
+
+    /// Unresolved signed batches for this wallet and identity, oldest first.
+    pub async fn pending_batches(
+        &self,
+        identity_id: Identifier,
+    ) -> Result<Vec<PendingBatch>, PlatformWalletError> {
+        self.pending_batch_store()?
+            .pending_batches(self.wallet_id(), identity_id)
+            .await
+    }
+
+    /// Reconcile a stored intent after submission has returned, without signing or
+    /// broadcasting. Keep the same store for lookup and settlement.
+    pub async fn resolve_pending_batch(
+        &self,
+        identity_id: Identifier,
+        intent_id: [u8; 32],
+    ) -> Result<PendingBatch, PendingBatchRecoveryError> {
+        let store = self
+            .pending_batch_store()
+            .map_err(|_| PendingBatchRecoveryError::StoreUnavailable)?;
+        let record = store
+            .pending_batches(self.wallet_id(), identity_id)
+            .await
+            .map_err(PendingBatchRecoveryError::Lookup)?
+            .into_iter()
+            .find(|batch| batch.intent_id == intent_id)
+            .ok_or(PendingBatchRecoveryError::NotFound)?;
+        self.identity()
+            .resolve_pending_batch(record.clone(), &*store)
+            .await
+            .map_err(|source| PendingBatchRecoveryError::Resolution {
+                record: Box::new(record),
+                source,
+            })
     }
 
     /// Attach a durable store for unresolved atomic batches.

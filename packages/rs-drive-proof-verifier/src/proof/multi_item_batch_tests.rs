@@ -37,7 +37,7 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBas
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::proof_result::{
-    BatchItemKind, CellState, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    BatchItemKind, EntryState, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     StateValue,
 };
 use dpp::state_transition::StateTransition;
@@ -612,31 +612,31 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
     assert_eq!(final_state.items[0].item_index, 0);
     assert_eq!(final_state.items[0].kind, BatchItemKind::TokenMint);
     assert_eq!(
-        final_state.items[0].cells[0].key,
+        final_state.items[0].entries[0].key,
         StateKey::TokenBalance {
             token_id,
             identity_id: RECIPIENT_A,
         }
     );
     assert_eq!(
-        final_state.items[0].cells[0].state,
-        CellState::Value(StateValue::TokenAmount(RECIPIENT_A_BALANCE))
+        final_state.items[0].entries[0].state,
+        EntryState::Value(StateValue::TokenAmount(RECIPIENT_A_BALANCE))
     );
     assert_eq!(final_state.items[1].item_index, 1);
     assert_eq!(final_state.items[1].kind, BatchItemKind::TokenMint);
     assert_eq!(
-        final_state.items[1].cells[0].key,
+        final_state.items[1].entries[0].key,
         StateKey::TokenBalance {
             token_id,
             identity_id: RECIPIENT_B,
         }
     );
     assert_eq!(
-        final_state.items[1].cells[0].state,
-        CellState::Value(StateValue::TokenAmount(RECIPIENT_B_BALANCE))
+        final_state.items[1].entries[0].state,
+        EntryState::Value(StateValue::TokenAmount(RECIPIENT_B_BALANCE))
     );
     assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
-    assert!(final_state.batch_cells.is_empty());
+    assert!(final_state.batch_entries.is_empty());
 }
 
 fn single_item_proof(token_id: Identifier, version: &PlatformVersion) -> (Vec<u8>, [u8; 32]) {

@@ -1,4 +1,5 @@
 use super::*;
+use super::resolve::token_transition;
 use crate::internal_cache::IdentityContractPair;
 use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
@@ -53,6 +54,7 @@ use dpp::state_transition::batch_transition::token_mint_to_pool_transition::Toke
 use dpp::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
 use dpp::state_transition::batch_transition::token_unshield_transition::TokenUnshieldTransitionV0;
 use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::batch_transition::TokenMintTransition;
 use dpp::state_transition::batch_transition::TokenUnshieldTransition;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::proof_result::{
@@ -62,6 +64,8 @@ use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm}
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tokens::calculate_token_id;
+use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+use dpp::tokens::token_payment_info::{v0::TokenPaymentInfoV0, TokenPaymentInfo};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::CHAIN_ID;
@@ -434,26 +438,84 @@ async fn should_price_the_chosen_form() {
         };
         minimum.push(required);
     }
-    let split = two(u64::MAX)
-        .with_settings(PutSettings {
-            user_fee_increase: Some(100),
-            ..Default::default()
-        })
+    for (index, limit) in [0, u64::MAX].into_iter().enumerate() {
+        let sdk = self::sdk(0).await;
+        let intent = two(u64::MAX)
+            .with_settings(PutSettings {
+                user_fee_increase: Some(100),
+                ..Default::default()
+            })
+            .with_verified_max_witness_bytes(limit)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        let raw = intent.attempts()[0].raw();
+        let bytes = ArchiveBytes {
+            tx_bytes: raw.transaction.len() as u64,
+            declared_witness_bytes: raw.witness.as_ref().map_or(0, |w| w.len() as u64),
+        };
+        assert_eq!(
+            minimum[index],
+            4 * version
+                .fee_version
+                .state_transition_min_fees
+                .document_batch_sub_transition
+                + archive_fee(bytes, &version).unwrap()
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_exempt_a_sponsored_split_singleton_from_the_signer_fee_floor() {
+    let sdk = sdk(5).await;
+    let version = version();
+    let (key, signer) = signer();
+    let mut contract = load_system_data_contract(SystemDataContract::Dashpay, &version).unwrap();
+    contract.set_id(CONTRACT);
+    let intent = BatchBuilder::new(OWNER, 0)
         .with_verified_max_witness_bytes(u64::MAX)
+        .with_item(BatchItem::Document {
+            action: DocumentAction::Create { entropy: [17; 32] },
+            document: Box::new(
+                DocumentV0 {
+                    owner_id: OWNER,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            document_type: contract.document_type_for_name("profile").unwrap(),
+            payment: Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+                ..Default::default()
+            })),
+            options: Default::default(),
+        })
         .build_at(&sdk, &key, &signer, None, &version)
         .await
         .unwrap();
-    let tx_bytes = split.attempts()[0].raw().transaction.len() as u64;
-    assert_eq!(
-        minimum[1] - minimum[0],
-        archive_fee(
-            ArchiveBytes {
-                tx_bytes,
-                declared_witness_bytes: 66
-            },
-            &version
-        )
-        .unwrap()
+    assert!(intent.attempts()[0].raw().witness.is_some());
+}
+
+#[tokio::test]
+async fn should_reject_a_group_confirmation_without_an_action_id_before_contract_reads() {
+    let request = BatchItemRequest::TokenBurn {
+        contract_id: CONTRACT,
+        token_position: 0,
+        amount: 1,
+        public_note: None,
+        group: Some(TokenGroupRequest {
+            position: 0,
+            proposer: false,
+            action_id: None,
+        }),
+    };
+    assert!(matches!(
+        token_transition(request.clone()),
+        Err(Error::InvalidRequest(message)) if message.contains("action")
+    ));
+    let result = ResolvedBatch::resolve(&sdk(0).await, OWNER, vec![request]).await;
+    assert!(
+        matches!(result, Err(BatchError::Sdk(error)) if matches!(*error, Error::InvalidRequest(ref message) if message.contains("batch item 0") && message.contains("action")))
     );
 }
 
@@ -1157,18 +1219,18 @@ fn snapshot() -> VerifiedBatchFinalState {
         .map(|(index, identity_id)| BatchItemResult {
             item_index: index as u16,
             kind: BatchItemKind::TokenMint,
-            cells: vec![StateCell {
+            entries: vec![StateEntry {
                 key: StateKey::TokenBalance {
                     token_id,
                     identity_id,
                 },
-                state: CellState::Value(StateValue::TokenAmount(100)),
+                state: EntryState::Value(StateValue::TokenAmount(100)),
             }],
         })
         .collect();
     VerifiedBatchFinalState {
         items,
-        batch_cells: vec![],
+        batch_entries: vec![],
     }
 }
 
@@ -1562,25 +1624,24 @@ async fn should_price_a_bundle_before_proving_and_return_the_unsigned_range() {
         minimum.push(required);
     }
     assert_eq!(reserve_singleton(&sdk).await, 1);
-    let split = BatchBuilder::new(OWNER, u64::MAX)
-        .with_item(pool(1))
-        .with_item(mint(0, Some(OTHER)))
-        .with_verified_max_witness_bytes(u64::MAX)
-        .build_at(&sdk, &key, &signer, Some(&Wallet::default()), &version)
-        .await
-        .unwrap();
-    let tx_bytes = split.attempts()[0].raw().transaction.len() as u64;
-    assert_eq!(
-        minimum[1] - minimum[0],
-        archive_fee(
-            ArchiveBytes {
-                tx_bytes,
-                declared_witness_bytes: 5191
-            },
-            &version
-        )
-        .unwrap()
-    );
+    let mut processing = Vec::new();
+    for (index, limit) in [0, u64::MAX].into_iter().enumerate() {
+        let sdk = self::sdk(0).await;
+        let intent = BatchBuilder::new(OWNER, u64::MAX)
+            .with_item(pool(1))
+            .with_item(mint(0, Some(OTHER)))
+            .with_verified_max_witness_bytes(limit)
+            .build_at(&sdk, &key, &signer, Some(&Wallet::default()), &version)
+            .await
+            .unwrap();
+        let raw = intent.attempts()[0].raw();
+        let bytes = ArchiveBytes {
+            tx_bytes: raw.transaction.len() as u64,
+            declared_witness_bytes: raw.witness.as_ref().map_or(0, |w| w.len() as u64),
+        };
+        processing.push(minimum[index] - archive_fee(bytes, &version).unwrap());
+    }
+    assert_eq!(processing[0], processing[1]);
 }
 
 fn status_request(attempt: &BatchAttempt) -> GetRecentStateTransitionStatusRequest {
@@ -1721,8 +1782,6 @@ async fn should_send_no_fallback_the_caller_could_not_keep() {
 
 #[test]
 fn should_leave_the_public_note_off_a_group_co_sign() {
-    use super::resolve::token_transition;
-    use dpp::state_transition::batch_transition::TokenMintTransition;
     let mint = |group| BatchItemRequest::TokenMint {
         contract_id: CONTRACT,
         token_position: 0,
@@ -1731,7 +1790,8 @@ fn should_leave_the_public_note_off_a_group_co_sign() {
         public_note: Some("for the team".into()),
         group,
     };
-    let note = |group| match token_transition(mint(group)).unwrap() {
+    let transition = |group| token_transition(mint(group)).unwrap().unwrap();
+    let note = |group| match transition(group) {
         TokenTransition::Mint(TokenMintTransition::V0(mint)) => mint.public_note,
         other => panic!("{other:?}"),
     };
@@ -1751,7 +1811,7 @@ fn should_leave_the_public_note_off_a_group_co_sign() {
     );
     assert_eq!(note(None), Some("for the team".to_string()));
     // The co-sign still names the action it confirms.
-    let co_signed = token_transition(mint(Some(co_sign))).unwrap();
+    let co_signed = transition(Some(co_sign));
     let group = co_signed.base().using_group_info().unwrap();
     assert_eq!((group.action_id, group.action_is_proposer), (OTHER, false));
 }

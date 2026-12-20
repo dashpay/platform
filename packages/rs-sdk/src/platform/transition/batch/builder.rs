@@ -8,8 +8,7 @@ use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
-use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
-use dpp::fee::fee_result::FeeResult;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::fee::Credits;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
@@ -183,8 +182,8 @@ impl SigningPlan<'_> {
         bundle: Option<usize>,
     ) -> Result<(), BatchError> {
         let version = self.platform_version;
-        let mut charge = FeeResult::new_from_processing_fee(0);
-        if form == StateTransitionForm::Split {
+        let transition = BatchTransition::V1(batch.clone());
+        let bytes = if form == StateTransitionForm::Split {
             // The length depends only on the key scheme and number of actions.
             // No proof or signature bytes are needed to price a declaration.
             let mut slots = vec![SlotDeclaration::IdentityKey {
@@ -211,34 +210,23 @@ impl SigningPlan<'_> {
                 )
                 .into());
             }
-            charge.archive_fee = archive_fee(
-                ArchiveBytes {
-                    tx_bytes: split_transaction_len(&split.transition, version)? as u64,
-                    declared_witness_bytes,
-                },
-                version,
-            )?;
-        }
-        let transition = BatchTransition::V1(batch.clone());
-        let result = if batch.transitions.len() == 1 && transition.requests_gas_sponsorship() {
-            transition.validate_estimated_principal_with_shielded_compute(0, version)?
-        } else {
-            transition.validate_estimated_fee_with_shielded_compute(0, version)?
-        };
-        let floor = match result.errors.into_iter().next() {
-            None => 0,
-            Some(ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))) => {
-                e.required_balance
+            ArchiveBytes {
+                tx_bytes: split_transaction_len(&split.transition, version)? as u64,
+                declared_witness_bytes,
             }
-            Some(error) => return Err(BatchError::refusal(error, None, None)),
+        } else {
+            transition.legacy_archive_bytes(self.key.key_type())?
         };
-        let required = floor
-            .checked_add(charge.checked_total_fee()?)
-            .ok_or(ProtocolError::Overflow("batch minimum fee overflow"))?;
-        if self.balance < required {
-            return Err(BatchError::InsufficientBalance {
-                required,
-                found: self.balance,
+        let result = transition.validate_batch_fee_floor_v2(self.balance, bytes, version)?;
+        if let Some(error) = result.errors.into_iter().next() {
+            return Err(match error {
+                ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e)) => {
+                    BatchError::InsufficientBalance {
+                        required: e.required_balance,
+                        found: self.balance,
+                    }
+                }
+                other => BatchError::refusal(other, None, None),
             });
         }
         Ok(())
