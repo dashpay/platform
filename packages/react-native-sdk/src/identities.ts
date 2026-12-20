@@ -966,15 +966,20 @@ export function fetchKeysRemainingBudgets(
 }
 
 /**
- * Whether the device can sign with the identity key whose data is
- * `publicKey`, as the SDK's signer answers it. A preflight only: nothing is
- * signed and no private key is read.
+ * Whether the device holds what it needs to sign with the identity key
+ * whose data is `publicKey`, as each SDK answers it. A preflight only:
+ * nothing is signed, and no private key is returned to JavaScript. What
+ * `true` proves differs by platform.
  *
  * iOS: `KeychainSigner(modelContainer:network:).canSign(identityPublicKey:)`,
  * the signer's own check (a private key the key's stored row names, one
  * stored under the key's public key, or the key's derivation path and its
- * wallet's mnemonic). Android: `WalletStorage.hasPrivateKey(publicKeyHex)`,
- * whether a private key is stored under the public key.
+ * wallet's mnemonic). To decide, it may read the private key's Keychain
+ * item inside the Swift SDK (when the key's stored rows do not settle the
+ * answer, for example before the key has a row).
+ * Android: `WalletStorage.hasPrivateKey(publicKeyHex)`, which only checks
+ * that an entry is stored under the public key: `true` does not prove that
+ * the entry decrypts or that the key signs.
  */
 export function hasIdentityPrivateKey(
   managerId: ManagerId,
