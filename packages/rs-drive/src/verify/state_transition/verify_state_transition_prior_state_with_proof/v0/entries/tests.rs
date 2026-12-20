@@ -854,7 +854,8 @@ fn should_read_a_contract_that_keeps_history_as_its_latest_revision() {
         })
         .into();
 
-    // Its proof names one key, the pointer to the latest revision, not the revisions
+    // Its proof names one key, `[0]` of the history subtree, which holds the latest contract,
+    // not the revisions
     let (entries, _) = fixture.entries(&update);
 
     let [StateEntry {

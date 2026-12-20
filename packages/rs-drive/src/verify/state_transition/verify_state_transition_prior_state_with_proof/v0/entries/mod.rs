@@ -38,8 +38,8 @@ mod tests;
 impl Drive {
     /// The kinds read as entries: the ones whose proof names keys that follow from the
     /// transition, and for some from a contract it names, whatever the state holds. A
-    /// contract that keeps history is among them: its proof names the pointer to its latest
-    /// revision, not the revisions.
+    /// contract that keeps history is among them: its proof names the key `[0]` of its history
+    /// subtree, which holds the latest contract, not the revisions.
     ///
     /// The kinds left out prove a range. Creating an identity, by any of its three ways, and
     /// an identity update or a top-up from the shielded pool prove every key of the identity,
