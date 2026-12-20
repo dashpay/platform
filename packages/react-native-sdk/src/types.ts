@@ -417,8 +417,8 @@ export interface PrivateContactSyncReport {
 }
 
 /**
- * An event from native, delivered to {@link addListener}. Every event names the
- * manager it came from.
+ * An event of the native module `DashSdk`, delivered to {@link addListener}.
+ * Every event names the manager it came from.
  *
  * - `shieldedBalance`: the latest balance state of a wallet. A revision can be
  *   skipped: when Rust emits two in quick succession, Android delivers the
@@ -435,12 +435,37 @@ export interface PrivateContactSyncReport {
  *   {@link loadWallets} when it restores at least one stored wallet: before
  *   either, a {@link dashPaySyncNow} pass sends no event.
  */
-export type DashSdkEvent =
+export type DashSdkCoreEvent =
   | ({ type: 'shieldedBalance'; managerId: ManagerId } & ShieldedBalanceUpdate)
   | { type: 'shieldedSyncProgress'; managerId: ManagerId; scanned: UInt64String; blockHeight: UInt64String }
   | { type: 'shieldedTreeProgress'; managerId: ManagerId; committed: UInt64String; total: UInt64String }
   | { type: 'shieldedSyncCompleted'; managerId: ManagerId; syncUnixSeconds: UInt64String; walletCount: number }
   | { type: 'dashPaySyncing'; managerId: ManagerId; syncing: boolean };
+
+/**
+ * The events of the area modules, by area. Empty here: an area whose native
+ * module sends events adds its event type from its own file, so no shared
+ * line changes:
+ *
+ * ```ts
+ * declare module './types' {
+ *   interface DashSdkAreaEvents {
+ *     sync: SyncEvent;
+ *   }
+ * }
+ * ```
+ *
+ * Each `type` must be unique across every module's events.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface DashSdkAreaEvents {}
+
+/**
+ * An event from native, delivered to {@link addListener}: an event of
+ * `DashSdk` ({@link DashSdkCoreEvent}) or of an area module
+ * ({@link DashSdkAreaEvents}). Branch on `type`.
+ */
+export type DashSdkEvent = DashSdkCoreEvent | DashSdkAreaEvents[keyof DashSdkAreaEvents];
 
 /**
  * Where an error came from.

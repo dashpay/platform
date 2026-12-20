@@ -14,9 +14,13 @@
  * press number (`call`) to tell them apart. Each press is also listed as
  * `<call> #<press>` in the bar's in-flight list until it settles
  * (`inflight.tsx`).
+ *
+ * A call whose result is a secret (a mnemonic, a private key) sets `secret`:
+ * a result it resolved with is masked until `<call>-reveal-button` is
+ * pressed, and masked again when the next call ends. Errors are not masked.
  */
 import React, { ReactNode, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { failureText, successText } from '../format';
 import { useInFlightTracker } from '../inflight';
 import { monospace, usePalette } from '../theme';
@@ -29,11 +33,14 @@ export function Action<T>({
   note,
   run,
   onSuccess,
+  secret = false,
   children,
 }: {
   /** The SDK function this section calls; the prefix of its testIDs. */
   call: string;
   note?: string;
+  /** Masks the output until revealed: the result is a secret. */
+  secret?: boolean;
   /** Makes the one SDK call. */
   run: () => Promise<T>;
   /** Called with the value of a call that resolved, after it is shown. */
@@ -48,6 +55,7 @@ export function Action<T>({
     outcome: 'ok' | 'error';
     text: string;
   } | null>(null);
+  const [revealed, setRevealed] = useState(false);
 
   const press = () => {
     presses.current += 1;
@@ -63,10 +71,12 @@ export function Action<T>({
     promise
       .then(
         value => {
+          setRevealed(false);
           setLast({ outcome: 'ok', text: successText(number, value) });
           onSuccess?.(value);
         },
         error => {
+          setRevealed(false);
           setLast({ outcome: 'error', text: failureText(number, error) });
         },
       )
@@ -76,6 +86,7 @@ export function Action<T>({
       });
   };
 
+  const masked = secret && !revealed && last?.outcome === 'ok';
   const status: ActionStatus =
     inFlight > 0 ? 'running' : last?.outcome ?? 'idle';
   const statusColor = {
@@ -97,6 +108,18 @@ export function Action<T>({
         >
           {status}
         </Text>
+        {secret && last?.outcome === 'ok' ? (
+          <Pressable
+            testID={`${call}-reveal-button`}
+            accessibilityRole="button"
+            onPress={() => setRevealed(shown => !shown)}
+            style={styles.reveal}
+          >
+            <Text style={{ color: palette.accent }}>
+              {revealed ? 'hide' : 'reveal'}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
       <Text
         testID={`${call}-output`}
@@ -107,7 +130,7 @@ export function Action<T>({
           last === null ? styles.outputEmpty : null,
         ]}
       >
-        {last?.text ?? ''}
+        {masked ? '(secret: press reveal to show)' : last?.text ?? ''}
       </Text>
     </Section>
   );
@@ -139,5 +162,10 @@ const styles = StyleSheet.create({
   },
   outputEmpty: {
     padding: 0,
+  },
+  reveal: {
+    marginLeft: 'auto',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
 });

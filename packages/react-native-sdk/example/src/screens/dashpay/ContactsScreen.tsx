@@ -19,15 +19,15 @@ import type {
   SendContactRequestArgs,
   SendPrivateContactRequestArgs,
 } from '@dashevo/react-native-sdk';
-import { Action } from '../components/Action';
-import { Section, TextField } from '../components/fields';
+import { Action } from '../../components/Action';
+import { Section, TextField } from '../../components/fields';
 import {
   numberArg,
   optionalText,
   requiredNumberArg,
   withoutOmitted,
-} from '../inputs';
-import { useSession } from '../session';
+} from '../../inputs';
+import { useSession } from '../../session';
 
 export function ContactsScreen() {
   const { managerId, walletId, identityId } = useSession();

@@ -1,6 +1,7 @@
 /**
- * Setup and wallets: the manager's life cycle, the shielded store, wallets,
- * their identities and the native event stream.
+ * Setup and wallets: the manager's life cycle, the shielded store,
+ * mnemonics, wallets and their identities. The native event stream is on the
+ * Sync tab's home.
  */
 import React, { useState } from 'react';
 import {
@@ -9,8 +10,10 @@ import {
   createWallet,
   deleteWallet,
   discoverIdentities,
+  generateMnemonic,
   loadWallets,
   openManager,
+  validateMnemonic,
   walletIdentityIds,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -19,11 +22,15 @@ import type {
   Network,
   OpenManagerOptions,
 } from '@dashevo/react-native-sdk';
-import { Action } from '../components/Action';
-import { EventLog } from '../components/EventLog';
-import { ChoiceField, TextField } from '../components/fields';
-import { numberArg, optionalText, withoutOmitted } from '../inputs';
-import { useSession } from '../session';
+import { Action } from '../../components/Action';
+import { ChoiceField, TextField } from '../../components/fields';
+import {
+  numberArg,
+  optionalText,
+  requiredNumberArg,
+  withoutOmitted,
+} from '../../inputs';
+import { useSession } from '../../session';
 
 const NETWORKS = ['testnet', 'mainnet'] as const;
 const KEY_POLICIES = ['omitted', 'deviceBound', 'authGated'] as const;
@@ -66,6 +73,8 @@ export function WalletScreen() {
   const [editedDbPath, setEditedDbPath] = useState<string | null>(null);
   const dbPath = editedDbPath ?? suggestedShieldedPath(filesDirectory, network);
 
+  const [wordCount, setWordCount] = useState('');
+  const [phrase, setPhrase] = useState('');
   const [mnemonic, setMnemonic] = useState('');
   const [walletName, setWalletName] = useState('');
   const [birthHeight, setBirthHeight] = useState('');
@@ -150,6 +159,35 @@ export function WalletScreen() {
           }
         }}
       />
+
+      <Action
+        call="generateMnemonic"
+        note="Fills createWallet's mnemonic. The phrase is a secret: its output is masked until revealed."
+        secret
+        run={() => generateMnemonic(requiredNumberArg(wordCount))}
+        onSuccess={setMnemonic}
+      >
+        <TextField
+          testID="generateMnemonic-wordCount-input"
+          label="wordCount (12, 15, 18, 21 or 24; empty: passed as undefined)"
+          value={wordCount}
+          onChangeText={setWordCount}
+        />
+      </Action>
+
+      <Action
+        call="validateMnemonic"
+        note="iOS only: Android rejects it, as the Kotlin SDK has no mnemonic validation."
+        run={() => validateMnemonic(phrase)}
+      >
+        <TextField
+          testID="validateMnemonic-phrase-input"
+          label="phrase (masked)"
+          value={phrase}
+          onChangeText={setPhrase}
+          secret
+        />
+      </Action>
 
       <Action
         call="createWallet"
@@ -242,8 +280,6 @@ export function WalletScreen() {
           onChangeText={setGapLimit}
         />
       </Action>
-
-      <EventLog />
     </>
   );
 }

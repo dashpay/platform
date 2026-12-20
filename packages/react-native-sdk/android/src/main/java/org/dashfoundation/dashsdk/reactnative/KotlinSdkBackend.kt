@@ -35,6 +35,18 @@ internal class ManagerEntry(
     /** Collects the manager's signals into events; cancelled on close. */
     val events: Job,
 ) {
+    /** Run by [KotlinSdkBackend.close], before anything of the manager is closed. */
+    internal val closeHooks = CloseHooks { message, error -> Log.w(KotlinSdkBackend.TAG, message, error) }
+
+    /**
+     * Runs [hook] when this manager's close begins (`closeManager`, or the
+     * teardown of the module that opened it), before the SDK's own teardown;
+     * at once when it has already begun. The registry has forgotten the id by
+     * then. An area module cancels here what it started for this manager:
+     * its event collectors, its loops. On any thread; [hook] must not block.
+     */
+    fun onClose(hook: () -> Unit) = closeHooks.add(hook)
+
     /** The loaded wallet [walletId] names. */
     fun wallet(walletId: ByteArray): ManagedPlatformWallet =
         manager.wallet(forWalletId = walletId) ?: throw BridgeException("walletId names no wallet loaded in this manager")
@@ -78,6 +90,7 @@ internal class KotlinSdkBackend(private val context: Context) : ManagerBackend<W
     /** The manager first, as it serves the SDK, then the SDK, even when the manager's teardown threw. */
     override suspend fun close(manager: ManagerEntry) {
         try {
+            manager.closeHooks.run()
             manager.events.cancelAndJoin()
             manager.manager.closeSuspending()
         } finally {
@@ -127,7 +140,7 @@ internal class KotlinSdkBackend(private val context: Context) : ManagerBackend<W
     }
 
     companion object {
-        private const val TAG = "DashSdkReactNative"
+        const val TAG = "DashSdkReactNative"
 
         /** Logs what an event collector or a teardown throws instead of letting it end the process. */
         private val logFailures = CoroutineExceptionHandler { _, error ->

@@ -7,8 +7,13 @@
 #
 # Every element is found by its testID, which React Native gives Android as
 # the resource id and iOS as the accessibility identifier. Every id here is a
-# literal: __tests__/SmokeFlow.test.tsx renders the app and fails when one is
-# not rendered, so a renamed testID cannot leave this flow behind.
+# literal: __tests__/SmokeFlow.test.tsx replays this flow's taps on the app
+# and fails when an id is not shown at the step that uses it, so a renamed
+# testID or a moved screen cannot leave this flow behind.
+#
+# The app has five bottom tabs (`tab-<tab>`); a tab's home lists its screens
+# (`open-<screen>`), a pushed screen has a back control (`back-button`), and
+# each tab keeps its pushed screens while another tab is shown.
 #
 # Each call's button is pressed once. Its `<call>-status` reads `running`
 # while the call is in flight, then `ok` or `error`: a wait for `ok|error`
@@ -25,16 +30,14 @@ name: Example app testnet smoke
     clearKeychain: true
     stopApp: true
 - extendedWaitUntil:
-    label: Wait for the app's first screen
+    label: Wait for the app's first screen, the Sync tab's home
     visible:
-      id: 'tab-wallet'
+      id: 'tab-sync'
     timeout: 120000
-- assertVisible:
-    id: 'openManager-network-testnet'
 
 # 2. Events. The app does not call addListener at launch: the event log's
-#    subscribe button (at the bottom of the Wallet screen) calls it once.
-#    Subscribed before openManager, it receives every event of this run.
+#    subscribe button (on the Sync tab's home) calls it once. Subscribed
+#    before openManager, it receives every event of this run.
 - scrollUntilVisible:
     element:
       id: 'events-subscribe-button'
@@ -47,9 +50,14 @@ name: Example app testnet smoke
     id: 'events-status'
     text: 'subscriptions: 1'
 
-# 3. openManager on testnet. deviceBound wraps Android's identity keys under
-#    a Keystore key with no authentication gate, so nothing waits for a
-#    biometric prompt on a headless emulator. iOS ignores the option.
+# 3. openManager on testnet, on Wallets > Manager and wallets. deviceBound
+#    wraps Android's identity keys under a Keystore key with no
+#    authentication gate, so nothing waits for a biometric prompt on a
+#    headless emulator. iOS ignores the option.
+- tapOn:
+    id: 'tab-wallets'
+- tapOn:
+    id: 'open-wallet'
 - scrollUntilVisible:
     element:
       id: 'openManager-network-testnet'
@@ -133,11 +141,13 @@ name: Example app testnet smoke
     id: 'session-walletId-input'
     text: '[0-9a-f]{64}'
 
-# 6. Names: list registered names that start with "a", then resolve the
-#    first one, with proof, and check it points at the identity the list
-#    gave. No testnet name is written into this flow.
+# 6. Names, on Identities > DPNS names: list registered names that start
+#    with "a", then resolve the first one, with proof, and check it points at
+#    the identity the list gave. No testnet name is written into this flow.
 - tapOn:
-    id: 'tab-names'
+    id: 'tab-identities'
+- tapOn:
+    id: 'open-names'
 - tapOn:
     id: 'searchNames-prefix-input'
 - inputText: 'a'
@@ -198,12 +208,18 @@ name: Example app testnet smoke
     label: Check resolveName returned the identity searchNames listed
     file: scripts/check-resolved.js
 
-# 7. Shielded: bind account 0, run one sync pass, and see its events reach
-#    the Wallet screen's event log. syncShieldedNow resolves when the pass
-#    ends; the flow waits for that before step 8, since a pass still running
-#    would race the wallet's deletion.
+# 7. Shielded, on Wallets > Shielded pool: bind account 0, run one sync
+#    pass, and see its events reach the event log on the Sync tab.
+#    syncShieldedNow resolves when the pass ends; the flow waits for that
+#    before step 8, since a pass still running would race the wallet's
+#    deletion. The Wallets tab still shows Manager and wallets: back to its
+#    home first. The session bar keeps the manager and wallet ids.
 - tapOn:
-    id: 'tab-shielded'
+    id: 'tab-wallets'
+- tapOn:
+    id: 'back-button'
+- tapOn:
+    id: 'open-shielded'
 - scrollUntilVisible:
     element:
       id: 'bindShielded-accounts-input'
@@ -237,7 +253,7 @@ name: Example app testnet smoke
 - tapOn:
     id: 'syncShieldedNow-button'
 - tapOn:
-    id: 'tab-wallet'
+    id: 'tab-sync'
 - scrollUntilVisible:
     element:
       id: 'events-count'
@@ -257,7 +273,7 @@ name: Example app testnet smoke
       text: '.*"type": "shielded(Balance|SyncProgress|TreeProgress|SyncCompleted)".*'
     timeout: 900000
 - tapOn:
-    id: 'tab-shielded'
+    id: 'tab-wallets'
 - scrollUntilVisible:
     element:
       id: 'syncShieldedNow-status'
@@ -289,15 +305,18 @@ name: Example app testnet smoke
     id: 'shieldedBalance-status'
     text: 'ok'
 
-# 8. Clean up: deleteWallet removes the wallet and its stored mnemonic,
-#    closeManager shuts the manager down. On iOS closeManager waits for the
-#    native calls already admitted, which can take tens of seconds.
+# 8. Clean up, on Wallets > Manager and wallets: deleteWallet removes the
+#    wallet and its stored mnemonic, closeManager shuts the manager down. On
+#    iOS closeManager waits for the native calls already admitted, which can
+#    take tens of seconds.
 - tapOn:
-    id: 'tab-wallet'
+    id: 'back-button'
+- tapOn:
+    id: 'open-wallet'
 - scrollUntilVisible:
     element:
       id: 'deleteWallet-button'
-    direction: UP
+    direction: DOWN
     timeout: 60000
     centerElement: true
 - tapOn:
