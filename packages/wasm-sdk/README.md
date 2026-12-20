@@ -313,8 +313,8 @@ const intent = await client.buildBatch({
 await intent.submit();
 const wait = await intent.wait();
 if (wait.result instanceof VerifiedBatchFinalState) {
-  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.cells);
-  console.log(wait.result.batchCells);
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
 }
 console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
 console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
@@ -333,7 +333,7 @@ credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
 from the state proof or a verified success receipt.
 
 A merged `VerifiedBatchFinalState` has guarantee `AffectedState` at `metadata.height`. Items stay in wire
-order. A cell can be present, absent, a commitment or an unknown variant.
+order. An entry can be present, absent, a commitment or an unknown variant.
 Handle `other` using its original tag or raw path, key or bytes. A singleton
 retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
 independently authenticates `blockHeight`, `code` and `gasUsed`. Merged execution is

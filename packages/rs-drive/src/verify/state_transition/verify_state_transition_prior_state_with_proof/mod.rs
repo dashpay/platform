@@ -17,13 +17,17 @@ impl Drive {
     ///
     /// The state before a block is proved and read from protocol version 16 on: at an earlier
     /// version the answer is `false` for every kind. Generation 0 reads the kinds whose proof
-    /// is a small, fixed set of keys: credit transfers, top-ups and credit withdrawals of an
-    /// identity, whose keys exist before and after the transition alike, and a batch of one
-    /// document or token item, whose keys follow from the item and its contract.
+    /// names keys that can be listed: credit transfers, top-ups and credit withdrawals of an
+    /// identity, a batch of one document or token item, and the kinds read as entries:
+    /// contract creates and updates, contract moderation and fee claims, key limits updates,
+    /// the address and shielded transitions that create no identity, and masternode votes.
     ///
-    /// The answer for a batch is of its kind, not of the batch at hand: a batch whose keys
-    /// cannot be listed, as of a document type that keeps history, is still read as `None`
-    /// by the reader.
+    /// It does not read the kinds that prove every key of an identity (creating one by any of
+    /// its ways, an identity update, a top-up from the shielded pool): those prove a range.
+    ///
+    /// For a kind whose keys follow from a contract the transition only names, the answer is
+    /// of the kind, not of the transition at hand: a batch or a moderation whose keys turn
+    /// out not to be listable is still read as `None` by the reader.
     ///
     /// # Parameters
     ///
@@ -77,7 +81,7 @@ impl Drive {
     ///   would write.
     /// - `proof`: the GroveDB proof.
     /// - `known_contracts_provider_fn`: the contracts the caller trusts, by identifier. The
-    ///   keys of a batch are built from them.
+    ///   keys of a batch, a moderation and a fee claim are built from them.
     /// - `query_platform_version`: the version of the node that made the proof, at the block
     ///   the proof is of. It says whether that node proves the state before a block at all,
     ///   and selects the layout of a batch's keys. The caller authenticates it together with
@@ -88,18 +92,19 @@ impl Drive {
     ///
     /// `None` when the state before this state transition is not read: for a kind
     /// [`Self::state_transition_prior_state_is_readable`] refuses, without reading the proof,
-    /// for a producer at a version that proves no state before a block, and for a batch the
-    /// prover refuses to prove or whose keys cannot be listed. Otherwise the root hash of the
-    /// proof and the state it holds, as the affected state: `VerifiedBalanceTransfer` for a credit transfer,
-    /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, with `None` for a
-    /// balance that does not exist, and `VerifiedBatchFinalState` for a batch, each key of
-    /// each item as a value or as absent, with the credit balance of the batch's owner when it
-    /// has one.
+    /// for a producer at a version that proves no state before a block, and for a transition
+    /// the prover refuses to prove or whose keys cannot be listed. Otherwise the root hash of
+    /// the proof and the state it holds, as the affected state: `VerifiedBalanceTransfer` for
+    /// a credit transfer, `VerifiedPartialIdentity` for a top-up or a credit withdrawal, with
+    /// `None` for a balance that does not exist, `VerifiedBatchFinalState` for a batch, and
+    /// `VerifiedStateEntries` for the kinds read as entries. In the last two each key is a value
+    /// or absent, and the credit balance of the transition's owner is reported beside them
+    /// when the proof carries it.
     ///
     /// # Errors
     ///
-    /// A proof that does not verify for the transition's keys, a contract of a batch that the
-    /// caller does not know, or a generation this build does not know, of this method in the
+    /// A proof that does not verify for the transition's keys, a contract the transition's
+    /// keys follow from that the caller does not know, or a generation this build does not know, of this method in the
     /// caller's version or of what the producer's version builds a batch's keys with.
     pub fn verify_state_transition_prior_state_with_proof(
         state_transition: &StateTransition,

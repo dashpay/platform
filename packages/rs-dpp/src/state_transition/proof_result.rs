@@ -223,6 +223,11 @@ pub enum StateTransitionProofResult {
     VerifiedContractTeamActionSignature(Identifier, Identifier, GroupActionStatus),
     /// Final state of the keys named by a multi-item batch, in wire order.
     VerifiedBatchFinalState(VerifiedBatchFinalState),
+    /// The state of the keys a state transition's proof names, each as a value or as absent,
+    /// in the order the proof's query lists them. It is what the proof held at its block, with
+    /// nothing compared with what the transition writes: the state before a state transition's
+    /// block is read as this for the kinds that have no narrower result of their own.
+    VerifiedStateEntries(Vec<StateEntry>),
 }
 
 /// The guarantee a verified state-transition proof establishes.
@@ -280,6 +285,7 @@ impl StateTransitionProofOutcome {
         if matches!(
             result,
             StateTransitionProofResult::VerifiedBatchFinalState(_)
+                | StateTransitionProofResult::VerifiedStateEntries(_)
         ) {
             return Self::affected_state(result);
         }
@@ -325,8 +331,10 @@ impl StateTransitionProofOutcome {
         self.result
     }
 
-    /// The credit balance of the transition's owner after it executed, when
-    /// the proof carried it: a snapshot at the proof's block.
+    /// The credit balance of the transition's owner at the proof's block,
+    /// when the proof carried it: after the transition executed for the proof
+    /// of its execution, and before it for the proof of the state before its
+    /// block.
     pub fn owner_balance(&self) -> Option<Credits> {
         self.owner_balance
     }

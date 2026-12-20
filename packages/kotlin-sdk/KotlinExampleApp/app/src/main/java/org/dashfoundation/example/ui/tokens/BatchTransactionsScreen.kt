@@ -187,9 +187,9 @@ fun BatchTransactionsScreen(route: BatchTransactions, navController: NavHostCont
                     Text("Owner balance ${result.ownerBalance ?: "unavailable"}")
                     result.items.forEach { item ->
                         Text("[${item.itemIndex}] ${item.kind}", Modifier.testTag("batch.item.${item.itemIndex}"))
-                        item.cells.forEach { Text("${it.key} → ${it.state}") }
+                        item.entries.forEach { Text("${it.key} → ${it.state}") }
                     }
-                    result.batchCells.forEach { Text("Batch · ${it.key} → ${it.state}") }
+                    result.batchEntries.forEach { Text("Batch · ${it.key} → ${it.state}") }
                 }
                 Receipt(result.receipt)
             }

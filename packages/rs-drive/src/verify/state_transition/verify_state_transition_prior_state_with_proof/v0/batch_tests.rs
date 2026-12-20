@@ -28,7 +28,7 @@ use dpp::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
 };
 use dpp::state_transition::proof_result::{
-    BatchItemResult, CellState, StateCell, StateKey, StateTransitionProofGuarantee,
+    BatchItemResult, EntryState, StateEntry, StateKey, StateTransitionProofGuarantee,
     StateTransitionProofOutcome, StateTransitionProofResult, StateValue,
 };
 use dpp::state_transition::StateTransition;
@@ -81,7 +81,7 @@ fn item_and_owner_balance(
     else {
         panic!("expected the keys of a batch");
     };
-    assert!(state.batch_cells.is_empty());
+    assert!(state.batch_entries.is_empty());
     assert_eq!(state.items.len(), 1);
     (state.items.remove(0), owner_balance)
 }
@@ -95,13 +95,13 @@ fn should_read_every_key_of_an_item_as_absent_before_the_item_wrote_it() {
 
         assert_eq!(read.item_index, 0, "{shape}");
         assert_eq!(read.kind, item.borrow_as_ref().into(), "{shape}");
-        assert!(!read.cells.is_empty(), "{shape}");
+        assert!(!read.entries.is_empty(), "{shape}");
         assert!(
-            read.cells
+            read.entries
                 .iter()
-                .all(|cell| cell.state == CellState::Absent),
+                .all(|entry| entry.state == EntryState::Absent),
             "{shape}: {:?}",
-            read.cells
+            read.entries
         );
         // The owner exists before its batch, and pays for it in the batch's block
         assert_eq!(owner_balance, Some(1234), "{shape}");
@@ -118,15 +118,15 @@ fn should_read_the_document_and_the_balance_an_item_finds_before_it() {
 
     let (read, _) = item_and_owner_balance(&fixture, &batch(vec![fixture.item("doc", 4)]));
     assert_eq!(
-        read.cells,
-        vec![StateCell {
+        read.entries,
+        vec![StateEntry {
             key: StateKey::Document {
                 contract_id: fixture.contract.id(),
                 document_type: "doc".to_string(),
                 document_id: Identifier::new([4; 32]),
                 contested: false,
             },
-            state: CellState::Value(StateValue::Document(Box::new(document))),
+            state: EntryState::Value(StateValue::Document(Box::new(document))),
         }]
     );
 
@@ -138,19 +138,19 @@ fn should_read_the_document_and_the_balance_an_item_finds_before_it() {
         Element::new_sum_item(17),
     );
     let (read, _) = item_and_owner_balance(&fixture, &batch(vec![fixture.item("transfer", 5)]));
-    assert!(read.cells.contains(&StateCell {
+    assert!(read.entries.contains(&StateEntry {
         key: StateKey::TokenBalance {
             token_id,
             identity_id: OWNER,
         },
-        state: CellState::Value(StateValue::TokenAmount(17)),
+        state: EntryState::Value(StateValue::TokenAmount(17)),
     }));
-    assert!(read.cells.contains(&StateCell {
+    assert!(read.entries.contains(&StateEntry {
         key: StateKey::TokenBalance {
             token_id,
             identity_id: Identifier::new([5; 32]),
         },
-        state: CellState::Absent,
+        state: EntryState::Absent,
     }));
 }
 
@@ -166,8 +166,8 @@ fn should_read_an_owner_created_in_the_batches_own_block_as_having_no_balance() 
     let (read, owner_balance) = item_and_owner_balance(&fixture, &state_transition);
 
     assert_eq!(owner_balance, None);
-    assert_eq!(read.cells.len(), 1);
-    assert_eq!(read.cells[0].state, CellState::Absent);
+    assert_eq!(read.entries.len(), 1);
+    assert_eq!(read.entries[0].state, EntryState::Absent);
 }
 
 #[test]
@@ -292,7 +292,7 @@ fn should_read_one_proof_of_an_empty_document_type_as_the_absence_of_any_of_its_
     let StateTransitionProofResult::VerifiedBatchFinalState(state) = outcome.into_result() else {
         panic!("expected the keys of a batch");
     };
-    assert_eq!(state.items[0].cells[0].state, CellState::Absent);
+    assert_eq!(state.items[0].entries[0].state, EntryState::Absent);
 }
 
 #[test]

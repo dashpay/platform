@@ -8595,12 +8595,13 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
  * Flag to request, with `prove`, a proof of the transition's keys at the
  * block before the one that executed it (`state_before_block` in the
  * response). The node can only make it when it is asked before that block
- * is finalized, from protocol version 16 on, and only for credit transfers,
- * top-ups and credit withdrawals of an identity and a batch of one
- * document or token item. When the node has it, the response's `proof`
- * and `metadata` are of the block that executed the transition, which can
- * be behind the node's latest block; without this flag they stay of the
- * node's latest block. While the node keeps the pair, any caller who knows
+ * is finalized, from protocol version 16 on, and only for the kinds whose
+ * proof names keys that can be listed: not for the ones that create or
+ * update an identity, or top it up from the shielded pool. When the node
+ * has it, the response's `proof` and `metadata` are of the block that
+ * executed the transition, which can be behind the node's latest block;
+ * without this flag they stay of the node's latest block. While the node
+ * keeps the pair, any caller who knows
  * the transition's hash gets it: its presence shows that this node was
  * asked for it before the block was finalized, though not by whom.
  **/

@@ -21,10 +21,12 @@ use crate::version::drive_versions::drive_verify_method_versions::{
 /// the proved one as the type stores each property.
 /// System epoch proofs use the bounded ranges of generation 1.
 /// `state_transition.verify_state_transition_prior_state_with_proof` is `Some(0)`, where every
-/// earlier table has `None`: it reads the state before a credit transfer, a top-up, a credit
-/// withdrawal and a batch of one document or token item, each key of the item as a value or
-/// as absent with the credit balance of the batch's owner. A node proves the state before its
-/// block for the kinds its own generation reads, so only from this table on.
+/// earlier table has `None`: it reads the state before every kind whose proof names keys that
+/// can be listed. A credit transfer, a top-up and a credit withdrawal are read as their
+/// balances, a batch of one document or token item as each key of the item, and the other
+/// kinds as entries, each key a value or absent, with the credit balance of the transition's
+/// owner when the proof carries it. A node proves the state before its block for the kinds
+/// its own generation reads, so only from this table on.
 /// Everything else matches `DRIVE_VERIFY_METHOD_VERSIONS_V4`.
 pub const DRIVE_VERIFY_METHOD_VERSIONS_V5: DriveVerifyMethodVersions = DriveVerifyMethodVersions {
     system: DriveVerifySystemMethodVersions {

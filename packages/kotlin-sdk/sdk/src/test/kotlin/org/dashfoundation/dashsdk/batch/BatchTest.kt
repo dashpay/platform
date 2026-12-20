@@ -36,9 +36,9 @@ class BatchTest {
         value: String = """{"type":"token_amount","tag":2,"amount":5}""",
         guarantee: String = """{"type":"affected_state","tag":1}""",
     ) = """
-        {"items":[{"item_index":0,"kind":$kind,"cells":[{"key":$key,"state":$state}]},
-                  {"item_index":1,"kind":{"type":"document_create","tag":0},"cells":[]}],
-         "batch_cells":[{"key":$key,"state":{"type":"value","tag":0,"value":$value}}],
+        {"items":[{"item_index":0,"kind":$kind,"entries":[{"key":$key,"state":$state}]},
+                  {"item_index":1,"kind":{"type":"document_create","tag":0},"entries":[]}],
+         "batch_entries":[{"key":$key,"state":{"type":"value","tag":0,"value":$value}}],
          "guarantee":$guarantee,"owner_balance":18446744073709551615,
          "metadata":{"height":30,"core_chain_locked_height":12,"epoch":2,
                      "time_ms":99,"protocol_version":16,"chain_id":"local"},
@@ -58,9 +58,9 @@ class BatchTest {
         assertEquals(BatchResponseMetadata(30u, 12u, 2u, 99u, 16u, "local"), wallet.metadata)
         assertEquals(listOf(BatchItemKind.TokenTransfer, BatchItemKind.DocumentCreate), sdk.items.map { it.kind })
         assertEquals(listOf(0u, 1u), sdk.items.map { it.itemIndex })
-        assertEquals(CellState.Absent, sdk.items.first().cells.single().state)
-        assertEquals(StateKey.TokenBalance("token", "owner"), sdk.batchCells.single().key)
-        assertEquals(CellState.Value(StateValue.TokenAmount(5u)), sdk.batchCells.single().state)
+        assertEquals(EntryState.Absent, sdk.items.first().entries.single().state)
+        assertEquals(StateKey.TokenBalance("token", "owner"), sdk.batchEntries.single().key)
+        assertEquals(EntryState.Value(StateValue.TokenAmount(5u)), sdk.batchEntries.single().state)
         val intent = requireNotNull(wallet.intent)
         assertEquals(BatchIntent.State.Unresolved, intent.state)
         assertEquals(listOf("split", "legacy"), intent.attempts.map { it.form })
@@ -77,9 +77,9 @@ class BatchTest {
             val output = BatchJson.outcome(result(receipt, raw, raw, raw, raw, raw))
             val item = output.items.first()
             assertEquals(BatchItemKind.Other(tag, payload), item.kind)
-            assertEquals(StateKey.Other(tag, payload), item.cells.single().key)
-            assertEquals(CellState.Other(tag, payload), item.cells.single().state)
-            assertEquals(CellState.Value(StateValue.Other(tag, payload)), output.batchCells.single().state)
+            assertEquals(StateKey.Other(tag, payload), item.entries.single().key)
+            assertEquals(EntryState.Other(tag, payload), item.entries.single().state)
+            assertEquals(EntryState.Value(StateValue.Other(tag, payload)), output.batchEntries.single().state)
             assertEquals(ProofGuarantee.Other(tag, payload), output.guarantee)
         }
     }
@@ -244,15 +244,15 @@ class BatchTest {
         val state = """{"type":"commitment","tag":2,"stored":"ac","matches_item":false}"""
         val pricing = """{"type":"token_pricing_schedule","tag":4,"pricing":{"type":"single_price","tag":0,"price":3}}"""
         val result = BatchJson.outcome(result(state = state, value = pricing))
-        assertEquals(CellState.Commitment("ac", false), result.items.first().cells.single().state)
+        assertEquals(EntryState.Commitment("ac", false), result.items.first().entries.single().state)
         assertEquals(
-            CellState.Value(StateValue.TokenPricingSchedule(TokenPricing.SinglePrice(3u))),
-            result.batchCells.single().state,
+            EntryState.Value(StateValue.TokenPricingSchedule(TokenPricing.SinglePrice(3u))),
+            result.batchEntries.single().state,
         )
         val power = """{"type":"group_signer_power","tag":5,"member_power":7,"total_power":null}"""
         assertEquals(
-            CellState.Value(StateValue.GroupSignerPower(7u, null)),
-            BatchJson.outcome(result(value = power)).batchCells.single().state,
+            EntryState.Value(StateValue.GroupSignerPower(7u, null)),
+            BatchJson.outcome(result(value = power)).batchEntries.single().state,
         )
     }
 

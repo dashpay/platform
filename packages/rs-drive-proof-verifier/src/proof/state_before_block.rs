@@ -41,13 +41,15 @@ use drive::drive::Drive;
 pub struct StateBeforeBlock {
     /// The state of the keys in that block: `VerifiedBalanceTransfer` for a credit transfer,
     /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, where a balance that did
-    /// not exist yet is `None`, and `VerifiedBatchFinalState` for a batch of one document or
-    /// token item, each of its keys a value or absent.
+    /// not exist yet is `None`, `VerifiedBatchFinalState` for a batch of one document or
+    /// token item, and `VerifiedStateEntries` for the other kinds that are read. In the last two
+    /// each key is a value or absent.
     pub state: StateTransitionProofResult,
-    /// The credit balance of a batch's owner in that block: `None` when the owner had no
-    /// balance yet. It is set for a batch only. For a credit transfer, a top-up and a credit
-    /// withdrawal it is always `None`, and says nothing of a balance: the balances those
-    /// move are in `state`.
+    /// The credit balance of the transition's owner in that block, for the kinds whose proof
+    /// carries it beside their own keys: a batch, a contract create or update, a key limits
+    /// update and a contract moderation. `None` when the owner had no balance yet. For every
+    /// other kind it is always `None`, and says nothing of a balance: the balances a credit
+    /// transfer, a top-up and a credit withdrawal move are in `state`.
     pub owner_balance: Option<Credits>,
     /// The block the state is of: the one right before the block the response's own proof is
     /// of, on the same chain. The quorum signature covers its height, time, protocol version,
@@ -99,10 +101,13 @@ pub struct StateTransitionResultAroundBlock {
 /// unproved by the pair.
 ///
 /// The state before the block is read when the caller and the node that made the proof are
-/// both at protocol version 16 or later, for credit transfers, top-ups and credit withdrawals
-/// of an identity and for a batch of one document or token item. For the other kinds, for a
-/// batch whose keys cannot be listed (as of a document type that keeps history), and for any
-/// kind when the caller or that node is at an earlier protocol version, the answer is
+/// both at protocol version 16 or later, for every kind whose proof names keys that can be
+/// listed: credit transfers, top-ups and credit withdrawals of an identity, a batch of one
+/// document or token item, and the kinds read as entries (contracts, moderation and fee
+/// claims, key limits updates, address and shielded transitions, and masternode votes). For
+/// the kinds that prove every key of an identity (creating one, an identity update, a top-up
+/// from the shielded pool), and for any kind when the caller or that node is at an earlier
+/// protocol version, the answer is
 /// [`StateBeforeBlockVerification::NotReadable`], and the response's own proof is still
 /// verified and returned.
 ///
@@ -239,16 +244,20 @@ fn verify_state_before_block(
     // so a balance moved elsewhere would prove absent at its old path under a genuine root.
     // Moving either path needs a client that reads the new one first.
     //
-    // A batch is read with its producer's tables: its keys follow from them, and its proof
-    // reports explicit absence. A producer newer than this build may keep those keys
+    // Every other kind is read with its producer's tables: its keys follow from them, and its
+    // proof reports explicit absence. A producer newer than this build may keep those keys
     // elsewhere, so its proof is not read with the newest tables this build has: nothing of
     // it is verified, as for a kind without a reader.
     //
     // A producer older than the protocol version that introduces the proof makes none, and
     // the reader below answers that nothing is read for it.
-    if matches!(state_transition, StateTransition::Batch(_))
-        && metadata.protocol_version > LATEST_VERSION
-    {
+    let reads_paths_no_version_moved = matches!(
+        state_transition,
+        StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::IdentityTopUp(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+    );
+    if !reads_paths_no_version_moved && metadata.protocol_version > LATEST_VERSION {
         return Ok(StateBeforeBlockVerification::NotReadable);
     }
     let query_platform_version = proof_query_platform_version(&metadata)?;

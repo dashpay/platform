@@ -1489,6 +1489,7 @@ mod tests {
             BlockProvingBudget, MAX_PROVED_BYTES_PER_BLOCK,
         };
         use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+        use dpp::address_funds::PlatformAddress;
         use dpp::dash_to_credits;
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
         use dpp::data_contracts::SystemDataContract;
@@ -1501,6 +1502,8 @@ mod tests {
         use dpp::platform_value::Value;
         use dpp::prelude::Identifier;
         use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
+        use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+        use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
         use dpp::state_transition::batch_transition::batched_transition::{
             BatchedTransition, DocumentTransition,
         };
@@ -1514,8 +1517,9 @@ mod tests {
         use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
         use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
-        use dpp::state_transition::proof_result::CellState;
+        use dpp::state_transition::proof_result::EntryState;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
+        use dpp::state_transition::proof_result::{StateEntry, StateKey};
         use dpp::state_transition::StateTransition;
         use dpp::system_data_contracts::load_system_data_contract;
         use dpp::util::hash::hash_single;
@@ -2252,6 +2256,69 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn should_prove_the_state_before_a_registered_state_transition_read_as_entries() {
+            let platform = platform();
+            let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
+
+            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
+                .expect("the first block must finalize");
+
+            let sender = PlatformAddress::P2pkh([7; 20]);
+            let recipient = PlatformAddress::P2pkh([8; 20]);
+            let transfer: StateTransition =
+                AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
+                    inputs: BTreeMap::from([(sender, (1, 500))]),
+                    outputs: BTreeMap::from([(recipient, 500)]),
+                    ..Default::default()
+                })
+                .into();
+            let raw = transfer
+                .serialize_to_bytes()
+                .expect("expected to serialize");
+            platform
+                .state_transition_execution_proofs
+                .register(hash_single(&raw), lease_of(3_000))
+                .expect("expected to register");
+            let root_before_block = committed_root(&platform);
+
+            let pending = platform.prove_registered_state_transitions_before_block(&[raw]);
+            assert_eq!(pending.len(), 1);
+
+            // A client reads it as the state before the transfer: neither address holds
+            // anything yet
+            let (root_hash, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+                &transfer,
+                &BlockInfo::default(),
+                pending[0].before_grovedb_proof(),
+                &|_| panic!("an address transfer names no contract"),
+                platform_version,
+                platform_version,
+            )
+            .expect("expected the proof to verify")
+            .expect("expected the transfer to be read");
+
+            assert_eq!(root_hash, root_before_block);
+            let StateTransitionProofResult::VerifiedStateEntries(entries) = outcome.into_result()
+            else {
+                panic!("expected entries");
+            };
+            assert_eq!(
+                entries,
+                vec![
+                    StateEntry {
+                        key: StateKey::AddressBalance { address: sender },
+                        state: EntryState::Absent,
+                    },
+                    StateEntry {
+                        key: StateKey::AddressBalance { address: recipient },
+                        state: EntryState::Absent,
+                    },
+                ]
+            );
+        }
+
+        #[tokio::test]
         async fn should_prove_the_state_before_a_registered_batch_of_one_item() {
             let platform = platform();
             let app = FullAbciApplication::new(&platform.platform);
@@ -2290,8 +2357,8 @@ mod tests {
                 panic!("expected the keys of a batch");
             };
             assert_eq!(state.items.len(), 1);
-            assert_eq!(state.items[0].cells.len(), 1);
-            assert_eq!(state.items[0].cells[0].state, CellState::Absent);
+            assert_eq!(state.items[0].entries.len(), 1);
+            assert_eq!(state.items[0].entries[0].state, EntryState::Absent);
         }
 
         #[tokio::test]
