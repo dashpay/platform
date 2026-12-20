@@ -23,6 +23,7 @@ class DashSdkPackage : BaseReactPackage() {
         Module(NativeDashSdkSpec.NAME, DashSdkModule::class.java, ::DashSdkModule),
         Module(NativeDashSdkWalletSpec.NAME, DashSdkWalletModule::class.java, ::DashSdkWalletModule),
         Module(NativeDashSdkContractsSpec.NAME, DashSdkContractsModule::class.java, ::DashSdkContractsModule),
+        Module(NativeDashSdkTokensSpec.NAME, DashSdkTokensModule::class.java, ::DashSdkTokensModule),
     )
 
     override fun getModule(name: String, reactContext: ReactApplicationContext): NativeModule? =
