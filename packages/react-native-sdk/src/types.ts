@@ -430,9 +430,10 @@ export interface PrivateContactSyncReport {
  * - `dashPaySyncing`: a DashPay sync pass started or ended. Both SDKs read
  *   this flag about once a second, so a pass shorter than that can go
  *   unreported. It only changes once {@link startDashPaySync} or
- *   {@link dashPaySyncNow} has been called. On Android only
- *   {@link startDashPaySync} starts the once-a-second read: until it has been
- *   called, a {@link dashPaySyncNow} pass sends no event.
+ *   {@link dashPaySyncNow} has been called. On Android the once-a-second
+ *   read starts only with {@link startDashPaySync}, or with
+ *   {@link loadWallets} when it restores at least one stored wallet: before
+ *   either, a {@link dashPaySyncNow} pass sends no event.
  */
 export type DashSdkEvent =
   | ({ type: 'shieldedBalance'; managerId: ManagerId } & ShieldedBalanceUpdate)
@@ -502,12 +503,14 @@ export interface DashSdkErrorInfo {
   /** The family of `consensusCode`; `null` when `consensusCode` is. */
   consensusKind: ConsensusErrorKind | null;
   /**
-   * The payment delivery class, forwarded unchanged from the SDK error. Rust
-   * gives every wallet error a class, whether or not the call pays, so a call
-   * that moves no money can carry `notSent` or `maybeSent` too. Read it only
-   * for a call that pays; on any other call it means nothing and is ignored.
-   * `null` when the error carries no class, as for `keystore` and `bridge`
-   * errors and, on iOS, every `sdk` error (`SDKError` has no class).
+   * The payment delivery class, forwarded unchanged from the SDK error. A
+   * wallet error Rust classified carries one whether or not the call pays,
+   * so a call that moves no money can carry `notSent` or `maybeSent` too.
+   * Read it only for a call that pays; on any other call it means nothing
+   * and is ignored. `null` when the error carries no class: every `keystore`
+   * and `bridge` error, a `wallet` error that nothing classified, and `sdk`
+   * errors on both platforms (on iOS every one, as `SDKError` has no class;
+   * on Android those the native layer reported no class for).
    */
   delivery: PaymentDelivery | null;
   /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */

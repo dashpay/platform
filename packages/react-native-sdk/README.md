@@ -304,11 +304,14 @@ elsewhere than the network it was given.
   `openManager` rejects for a network that already has an open manager, and
   waits while one of that network is still shutting down (after `closeManager`
   or a JavaScript reload). `closeManager` shuts it down. From the moment it is
-  called, the manager id is unknown, so a new call on it rejects with a
-  `bridge` error, and the manager's events stop. **Its promise can take tens
-  of seconds to resolve, on both platforms**: it waits for every native
-  operation already running, such as a sync pass or a payment in flight, and
-  has no upper bound if one never returns. Do not block the UI on it.
+  called, the manager id is unknown to every other call, which rejects with a
+  `bridge` error, and the manager's events stop. A second `closeManager` of
+  the same id while the shutdown runs waits for that shutdown and resolves
+  with it on iOS, and rejects with a `bridge` error on Android. **Its promise
+  can take tens of seconds to resolve, on both platforms**: it waits for
+  every native operation already running, such as a sync pass or a payment
+  in flight, and has no upper bound if one never returns. Do not block the
+  UI on it.
 - A **wallet** is its 32-byte wallet id.
 - A **contact request** is the pair of identity ids it is between.
 - The mnemonic crosses the bridge once, from JavaScript to native, in
@@ -338,10 +341,11 @@ are not kept: after attaching, read the current state with `shieldedBalance`.
 
 A `shieldedBalance` event carries the latest state, and a revision can be
 skipped. `dashPaySyncing` mirrors a flag both SDKs read about once a second,
-so a pass shorter than that can go unreported. On Android only
-`startDashPaySync` starts that once-a-second read: `dashPaySyncNow` alone
-does not, so until `startDashPaySync` has been called its passes send no
-`dashPaySyncing` event. `stopDashPaySync` does not stop the read.
+so a pass shorter than that can go unreported. On Android that
+once-a-second read starts with `startDashPaySync`, or with `loadWallets`
+when it restores at least one stored wallet, and with nothing else:
+`dashPaySyncNow` alone does not start it, so before either its passes send
+no `dashPaySyncing` event. `stopDashPaySync` does not stop the read.
 
 ## Sync loops
 
@@ -349,7 +353,13 @@ Neither SDK starts a sync by itself. `startShieldedSync` starts the shielded
 pool sync, and `startDashPaySync` the DashPay sync, which is what fills and
 refreshes the cached profiles and contact lists: until it runs, or
 `dashPaySyncNow` does, `getOwnProfile` and `getContactProfile` read an empty
-cache and no `dashPaySyncing` event fires.
+cache.
+
+`dashPaySyncing` events depend on a separate read of the syncing flag. On
+iOS the Swift SDK reads it from `openManager` on, so a pass of either call
+sends them. On Android the read starts only with `startDashPaySync`, or with
+`loadWallets` when it restores at least one stored wallet: a
+`dashPaySyncNow` pass before either sends no event (see [Events](#events)).
 
 Neither SDK announces an incoming contact request. Run `syncContactRequests`
 or `dashPaySyncNow` and read `contactLists`.
@@ -364,7 +374,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise. For an error an SDK raised itself before calling Rust, `null` on Android and the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
-| `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. Rust gives every wallet error one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
+| `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
 
@@ -372,11 +382,16 @@ A `maybeSent` payment may still execute: show it as pending and never send it
 again. The codes are the SDKs' own; this package does not map them.
 
 `delivery` is passed on as the SDK error carries it; the module does not clear
-it for calls that do not pay. Rust classifies every wallet error, so a call
-that moves no money can reject with `notSent` or `maybeSent`. Branch on
-`delivery` only after a call that pays, and ignore it otherwise. It is `null`
-for `keystore` and `bridge` errors and, on iOS, for every `sdk` error (the
-Swift SDK's `SDKError` has no class).
+it for calls that do not pay. Rust classifies the wallet errors it raises,
+so a call that moves no money can reject with `notSent` or `maybeSent`.
+Branch on `delivery` only after a call that pays, and ignore it otherwise. It
+is `null` when the error carries no class:
+
+- every `keystore` and `bridge` error;
+- a `wallet` error that nothing classified;
+- `sdk` errors, on both platforms: on iOS every one (the Swift SDK's
+  `SDKError` has no class), on Android those the native layer reported no
+  class for, which is the usual case for an rs-sdk-ffi error.
 
 Wallet code 85 (`shieldedTipPending`) is a refusal with `notSent`: this call
 sent nothing. Rust gives it while another tip from this wallet is being sent,
