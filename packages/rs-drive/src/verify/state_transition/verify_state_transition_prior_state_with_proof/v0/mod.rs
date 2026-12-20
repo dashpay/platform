@@ -29,7 +29,10 @@ impl Drive {
     ///
     /// A batch of several items is not read yet: a wait answers one with no state before its
     /// block, so a node that proved it would prove for nobody.
-    pub(super) fn state_transition_prior_state_is_readable_v0(
+    ///
+    /// The prover asks this too, to say which kinds it proves of a fixed set of keys: the kinds
+    /// read are the kinds whose keys can be listed, so the two answers are one.
+    pub(crate) fn state_transition_prior_state_is_readable_v0(
         state_transition: &StateTransition,
     ) -> bool {
         matches!(

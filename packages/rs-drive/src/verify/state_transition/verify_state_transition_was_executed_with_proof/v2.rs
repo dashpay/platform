@@ -67,7 +67,7 @@ use dpp::tokens::info::IdentityTokenInfo;
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dpp::version::PlatformVersion;
 use grovedb::operations::proof::{GroveDBProof, LayerProof, ProofBytes};
-use grovedb::{Element, GroveDb, MerkProofDecoder, MerkProofOp};
+use grovedb::{Element, GroveDb, MerkProofDecoder, MerkProofOp, PathQuery};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(in crate::verify::state_transition) fn incorrect(message: &str) -> Error {
@@ -173,27 +173,13 @@ impl Drive {
         producer: &PlatformVersion,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, VerifiedBatchFinalState, Option<Credits>), Error> {
-        // GroveDB needs a finite limit for absence, but hitting a limit could
-        // make a prefix look complete. The extra slot must never be consumed.
-        plan.query.query.limit =
-            Some(u16::try_from(plan.keys.len() + 1).map_err(|_| incorrect("too many batch keys"))?);
-        let (root, entries) = GroveDb::verify_query_with_absence_proof(
+        let (root, facts) = read_listed_keys(
             proof,
-            &plan.query,
-            &platform_version.drive.grove_version,
+            &mut plan.query,
+            std::mem::take(&mut plan.keys),
+            producer,
+            platform_version,
         )?;
-        check_revealed_keys(proof, &plan.keys, producer)?;
-        let mut facts = BTreeMap::new();
-        for (path, key, value) in entries {
-            let terminal = (path, key);
-            if !plan.keys.remove(&terminal) {
-                return Err(incorrect("unexpected or duplicate batch key"));
-            }
-            facts.insert(terminal, value);
-        }
-        if !plan.keys.is_empty() {
-            return Err(incorrect("missing batch keys"));
-        }
         let signer = owner_id;
         let balance = facts
             .get(&(balance_path_vec(), signer.to_vec()))
@@ -474,11 +460,48 @@ impl Snapshot<'_> {
     }
 }
 
+/// Verifies `proof` for exactly the `keys` that `query` names, and reads each as the element
+/// it holds or as absent.
+///
+/// The proof must hold every one of the keys, once, and may reveal no other: this is what
+/// makes an absent key absent and not merely left out. It is the one place that rule is
+/// enforced, for the final state of a batch and for the state before any state transition.
+pub(in crate::verify::state_transition) fn read_listed_keys(
+    proof: &[u8],
+    query: &mut PathQuery,
+    mut keys: BTreeSet<Terminal>,
+    query_platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
+) -> Result<(RootHash, BTreeMap<Terminal, Option<Element>>), Error> {
+    // GroveDB needs a finite limit for absence, but hitting a limit could
+    // make a prefix look complete. The extra slot must never be consumed.
+    query.query.limit =
+        Some(u16::try_from(keys.len() + 1).map_err(|_| incorrect("too many proof keys"))?);
+    let (root, entries) = GroveDb::verify_query_with_absence_proof(
+        proof,
+        query,
+        &platform_version.drive.grove_version,
+    )?;
+    check_revealed_keys(proof, &keys, query_platform_version)?;
+    let mut facts = BTreeMap::new();
+    for (path, key, value) in entries {
+        let terminal = (path, key);
+        if !keys.remove(&terminal) {
+            return Err(incorrect("unexpected or duplicate proof key"));
+        }
+        facts.insert(terminal, value);
+    }
+    if !keys.is_empty() {
+        return Err(incorrect("missing proof keys"));
+    }
+    Ok((root, facts))
+}
+
 // GroveDB checks for extra subtrees, but its absence result is projected onto
 // the requested keys. A wider proof can therefore reveal another value in the
 // same leaf layer without putting it in the result. Check the disclosure as
 // well as the result. Digest-only neighbours are necessary for absence.
-pub(in crate::verify::state_transition) fn check_revealed_keys(
+fn check_revealed_keys(
     proof: &[u8],
     keys: &BTreeSet<Terminal>,
     query_platform_version: &PlatformVersion,

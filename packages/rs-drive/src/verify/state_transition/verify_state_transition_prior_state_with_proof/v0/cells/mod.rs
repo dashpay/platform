@@ -15,7 +15,7 @@ use crate::query::ContractLookupFn;
 use crate::util::common::batch_proof::Terminal;
 use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
 use crate::verify::state_transition::verify_state_transition_was_executed_with_proof::v2::{
-    amount, check_revealed_keys, incorrect,
+    amount, incorrect, read_listed_keys,
 };
 use crate::verify::RootHash;
 use dpp::address_funds::PlatformAddress;
@@ -29,9 +29,8 @@ use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition:
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessors::TokenUnshieldWithShieldedFeeTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
-use grovedb::{Element, Error as GroveError, GroveDb, PathQuery};
+use grovedb::{Element, Error as GroveError, PathQuery};
 use grovedb_query::error::Error as QueryError;
-use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(test, feature = "full"))]
 mod tests;
@@ -107,7 +106,7 @@ impl Drive {
             ))));
         }
         let carries_owner_balance = Self::proof_carries_owner_balance(query_platform_version)?;
-        let Some((mut query, mut keys)) = Self::listed_keys_query(
+        let Some((mut query, terminals)) = Self::listed_keys_query(
             state_transition,
             known_contracts_provider_fn,
             carries_owner_balance,
@@ -118,30 +117,16 @@ impl Drive {
         };
         require_supported_grovedb_proof_envelope(proof, "prior state proof")?;
 
-        // GroveDB needs a finite limit for absence, but hitting a limit could make a prefix
-        // look complete. The extra slot must never be consumed.
-        query.query.limit =
-            Some(u16::try_from(keys.len() + 1).map_err(|_| incorrect("too many keys"))?);
-        let (root_hash, entries) = GroveDb::verify_query_with_absence_proof(
+        let (root_hash, mut facts) = read_listed_keys(
             proof,
-            &query,
-            &platform_version.drive.grove_version,
+            &mut query,
+            terminals.iter().cloned().collect(),
+            query_platform_version,
+            platform_version,
         )?;
-        check_revealed_keys(proof, &keys, query_platform_version)?;
-        let mut facts = BTreeMap::new();
-        for (path, key, value) in entries {
-            let terminal = (path, key);
-            if !keys.remove(&terminal) {
-                return Err(incorrect("unexpected or duplicate key"));
-            }
-            facts.insert(terminal, value);
-        }
-        if !keys.is_empty() {
-            return Err(incorrect("missing keys"));
-        }
 
         // The balance merged in beside the transition's own keys is its owner's, reported
-        // as such and not among the cells, as for a batch
+        // as such and not among the entries, as for a batch
         let owner_balance =
             if carries_owner_balance && Self::proof_merges_owner_balance_after(state_transition) {
                 let owner_id = state_transition
@@ -157,17 +142,19 @@ impl Drive {
                 None
             };
 
-        let cells = facts
-            .into_iter()
-            .map(|(terminal, element)| {
-                Self::state_cell(
-                    state_transition,
-                    terminal,
-                    element.as_ref(),
-                    platform_version,
-                )
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+        // In the order the query lists the keys, each once
+        let mut cells = Vec::with_capacity(facts.len());
+        for terminal in terminals {
+            let Some(element) = facts.remove(&terminal) else {
+                continue;
+            };
+            cells.push(Self::state_cell(
+                state_transition,
+                terminal,
+                element.as_ref(),
+                platform_version,
+            )?);
+        }
         Ok(Some((
             root_hash,
             StateTransitionProofOutcome::affected_state(
@@ -178,13 +165,14 @@ impl Drive {
     }
 
     /// The query the producer proves for `state_transition`, with the keys it names, or
-    /// `None` when the prover refuses the transition or the keys cannot be listed.
+    /// `None` when the prover refuses the transition or the keys cannot be listed. The keys
+    /// are in the order the query lists them.
     pub(super) fn listed_keys_query(
         state_transition: &StateTransition,
         known_contracts_provider_fn: &ContractLookupFn,
         carries_owner_balance: bool,
         query_platform_version: &PlatformVersion,
-    ) -> Result<Option<(PathQuery, BTreeSet<Terminal>)>, Error> {
+    ) -> Result<Option<(PathQuery, Vec<Terminal>)>, Error> {
         let query = match Self::state_transition_execution_path_query(
             state_transition,
             known_contracts_provider_fn,
@@ -213,13 +201,13 @@ impl Drive {
         if terminals.is_empty() || terminals.len() > bound {
             return Ok(None);
         }
-        let keys: BTreeSet<Terminal> = terminals.into_iter().collect();
-        Ok(Some((query, keys)))
+        Ok(Some((query, terminals)))
     }
 
     /// The cell of one proved key. A key whose meaning follows from where it is stored is
-    /// named and its value decoded; any other is given as its path and key, with the bytes of
-    /// the item it holds.
+    /// named and its value decoded, and a value of another shape than that key holds is
+    /// refused. Any other key is given as its path and key, with the bytes of the item it
+    /// holds.
     fn state_cell(
         state_transition: &StateTransition,
         (path, key): Terminal,
@@ -244,6 +232,9 @@ impl Drive {
                             .map_err(|_| incorrect("invalid identity revision"))?,
                     )))
                 }
+                (StateKey::IdentityRevision { .. }, _) => {
+                    return Err(incorrect("expected an item for an identity revision"))
+                }
                 (StateKey::AddressBalance { .. }, Element::ItemWithSumItem(nonce, balance, _)) => {
                     CellState::Value(StateValue::AddressFunds {
                         nonce: u32::from_be_bytes(
@@ -255,6 +246,17 @@ impl Drive {
                         balance: u64::try_from(*balance)
                             .map_err(|_| incorrect("negative address balance"))?,
                     })
+                }
+                (StateKey::AddressBalance { .. }, _) => {
+                    return Err(incorrect("expected an item with a sum for address funds"))
+                }
+                // A spent nullifier is stored as an item
+                (
+                    StateKey::CreditPoolNullifier { .. } | StateKey::TokenPoolNullifier { .. },
+                    Element::Item(bytes, _),
+                ) => CellState::Value(StateValue::RawBytes(bytes.clone())),
+                (StateKey::CreditPoolNullifier { .. } | StateKey::TokenPoolNullifier { .. }, _) => {
+                    return Err(incorrect("expected an item for a nullifier"))
                 }
                 (_, Element::Item(bytes, _)) => {
                     CellState::Value(StateValue::RawBytes(bytes.clone()))
@@ -273,21 +275,25 @@ impl Drive {
         })
     }
 
-    /// The key a proved path and key stand for, by where they are stored.
+    /// The key a proved path and key stand for, by where they are stored. A key stored where
+    /// a named kind is kept, and that is not one of that kind, is refused.
     fn state_key(
         state_transition: &StateTransition,
         path: Vec<Vec<u8>>,
         key: Vec<u8>,
     ) -> Result<StateKey, Error> {
+        let nullifier = |key: &[u8]| {
+            <[u8; 32]>::try_from(key).map_err(|_| incorrect("invalid nullifier length"))
+        };
         if path == balance_path_vec() {
             return Ok(StateKey::IdentityCreditBalance {
                 identity_id: Identifier::from_bytes(&key)?,
             });
         }
         if path == shielded_credit_pool_nullifiers_path_vec() {
-            if let Ok(nullifier) = <[u8; 32]>::try_from(key.as_slice()) {
-                return Ok(StateKey::CreditPoolNullifier { nullifier });
-            }
+            return Ok(StateKey::CreditPoolNullifier {
+                nullifier: nullifier(&key)?,
+            });
         }
         if let [root, second] = path.as_slice() {
             if root.as_slice() == [RootTree::Identities as u8]
@@ -300,9 +306,10 @@ impl Drive {
             if root.as_slice() == [RootTree::AddressBalances as u8]
                 && second.as_slice() == [CLEAR_ADDRESS_POOL_U8]
             {
-                if let Ok(address) = PlatformAddress::from_bytes(&key) {
-                    return Ok(StateKey::AddressBalance { address });
-                }
+                return Ok(StateKey::AddressBalance {
+                    address: PlatformAddress::from_bytes(&key)
+                        .map_err(|_| incorrect("invalid platform address"))?,
+                });
             }
         }
         // A token's keys are stored under its id, which the transition names
@@ -324,12 +331,10 @@ impl Drive {
                 return Ok(StateKey::TokenPoolState { token_id });
             }
             if path == token_shielded_pool_nullifiers_path_vec(id) {
-                if let Ok(nullifier) = <[u8; 32]>::try_from(key.as_slice()) {
-                    return Ok(StateKey::TokenPoolNullifier {
-                        token_id,
-                        nullifier,
-                    });
-                }
+                return Ok(StateKey::TokenPoolNullifier {
+                    token_id,
+                    nullifier: nullifier(&key)?,
+                });
             }
         }
         Ok(StateKey::Other { path, key })

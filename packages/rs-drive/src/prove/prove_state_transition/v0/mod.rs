@@ -1,11 +1,15 @@
 use crate::drive::contract::DataContractFetchInfo;
 use crate::drive::Drive;
+use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::prove::prove_state_transition::ProofCreationResult;
 use crate::util::common::batch_proof::merged_batch;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
+use dpp::document::Document;
 use dpp::identifier::Identifier;
 use dpp::prelude::DataContract;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use grovedb::TransactionArg;
 use platform_version::version::PlatformVersion;
@@ -21,27 +25,19 @@ impl AsRef<DataContract> for FetchedContract {
 }
 
 impl Drive {
-    /// The kinds whose proof this version makes of a fixed set of keys: a credit transfer's
-    /// two balances, a top-up's balance and revision, a credit withdrawal's balance, those of
-    /// a batch of one item (the keys the item names, which follow from the item and its
-    /// contract whatever the state holds, and the balance of the batch's owner), and those of
-    /// the kinds a client reads the state before as cells.
+    /// The kinds whose proof this version makes of a fixed set of keys: the ones a client
+    /// reads the state before, since reading it means listing the keys of the very query this
+    /// prover proves. A credit transfer's two balances, a top-up's balance and revision, a
+    /// credit withdrawal's balance, the keys a batch of one item names with the balance of its
+    /// owner, and the keys of the kinds read as cells.
     ///
-    /// Its only caller asks this together with the reader of the state before a block, which
-    /// reads no kind before protocol version 16, so a node at an earlier version proves none.
-    /// For the kinds read as cells the two answers are one: the reader lists the keys of the
-    /// very query this prover proves, so a kind it reads is a kind with keys that can be
-    /// listed.
+    /// The answer is the reader's own, so the two cannot drift apart. Its only caller asks
+    /// this together with the reader of the state before a block, which reads no kind before
+    /// protocol version 16, so a node at an earlier version proves none.
     pub(super) fn state_transition_proof_has_fixed_keys_v0(
         state_transition: &StateTransition,
     ) -> bool {
-        matches!(
-            state_transition,
-            StateTransition::IdentityCreditTransfer(_)
-                | StateTransition::IdentityTopUp(_)
-                | StateTransition::IdentityCreditWithdrawal(_)
-        ) || matches!(state_transition, StateTransition::Batch(batch) if batch.transitions_len() == 1)
-            || Self::state_transition_prior_state_is_read_as_cells_v0(state_transition)
+        Self::state_transition_prior_state_is_readable_v0(state_transition)
     }
 
     pub(super) fn prove_state_transition_v0(
@@ -69,6 +65,33 @@ impl Drive {
         if let StateTransition::Batch(batch) = state_transition {
             if let Some(batch) = merged_batch(batch, platform_version)? {
                 return self.prove_batch_state_transition_v0(batch, transaction, platform_version);
+            }
+        }
+
+        // A restore is proved when its contract is known and its document decodes under the
+        // contract's type, as before the query moved: the query itself needs only the id in
+        // the document's header
+        if let StateTransition::ContractUserModeration(moderation) = state_transition {
+            if let Some((document_type_name, document_bytes)) =
+                moderation.action().restored_document()
+            {
+                let contract_id = moderation.data_contract_id();
+                let Some(contract) = self.get_contract_with_fetch_info(
+                    contract_id.to_buffer(),
+                    false,
+                    None,
+                    platform_version,
+                )?
+                else {
+                    return Err(Error::Proof(ProofError::UnknownContract(format!(
+                        "unknown contract with id {} in contract moderation proving",
+                        contract_id
+                    ))));
+                };
+                let document_type = contract
+                    .contract
+                    .document_type_for_name(document_type_name)?;
+                Document::from_bytes(document_bytes, document_type, platform_version)?;
             }
         }
 

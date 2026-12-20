@@ -27,8 +27,7 @@ use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contracts::withdrawals_contract;
 use dpp::data_contracts::withdrawals_contract::v1::document_types::withdrawal;
-use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
-use dpp::document::{Document, DocumentV0Getters};
+use dpp::document::Document;
 use dpp::identifier::Identifier;
 use dpp::identity::state_transition::AssetLockProved;
 use dpp::prelude::DataContract;
@@ -180,8 +179,8 @@ impl Drive {
             // A document deletion proves the record it left: a document id is produced at most
             // once, so the record is of that document and the document is gone. On a type whose
             // moderators' deletions keep no record, it proves the document gone. A document
-            // restore proves the same record, now marked restored; the document's id is inside
-            // the bytes the transition carries, read under the contract's document type. A
+            // restore proves the same record, now marked restored; the document's id is in
+            // the header of the bytes the transition carries. A
             // document field change proves the document itself, holding the fields it set. An
             // proposal of a settled document's deletion or the approval of a team action proves
             // the signer's approval, active or closed.
@@ -224,23 +223,16 @@ impl Drive {
                 } else if let Some((document_type_name, document_bytes)) =
                     st.action().restored_document()
                 {
-                    let Some(contract_fetch_info) = contract_lookup(&contract_id)? else {
-                        return Err(Error::Proof(ProofError::UnknownContract(format!(
-                            "unknown contract with id {} in contract moderation proving",
-                            contract_id
-                        ))));
-                    };
-                    let document_type = contract_fetch_info
-                        .as_ref()
-                        .document_type_for_name(document_type_name)?;
-                    let document =
-                        Document::from_bytes(document_bytes, document_type, platform_version)?;
+                    // The record's key is the document's id, read from the header of the
+                    // bytes the transition carries, as the verifier of the executed restore
+                    // reads it: a reader that knows no contract builds this query too.
+                    let document_id = Document::id_from_bytes(document_bytes, platform_version)?;
                     Drive::contract_document_removals_query(
                         contract_id.to_buffer(),
                         &ContractDocumentRemovalsQuery {
                             document_type_name: document_type_name.to_string(),
                             selection: ContractDocumentRemovalsSelection::DocumentIds(vec![
-                                document.id(),
+                                document_id,
                             ]),
                         },
                     )

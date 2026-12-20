@@ -2,13 +2,19 @@
 
 use crate::drive::balances::balance_path_vec;
 use crate::drive::Drive;
+use crate::drive::tokens::paths::token_balances_path_vec;
+use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+use crate::verify::state_transition::verify_state_transition_was_executed_with_proof::multi_item_tests::Fixture as TokenFixture;
 use crate::verify::RootHash;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::config::v0::DataContractConfigSettersV0;
+use dpp::data_contract::document_type::random_document::CreateRandomDocument;
+use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -191,6 +197,19 @@ impl Fixture {
             .expect("expected to store the balance");
     }
 
+    /// A document of the contract's `niceDocument` type, as a restore carries it.
+    fn nice_document_bytes(&self) -> Vec<u8> {
+        let document_type = self
+            .contract
+            .document_type_for_name("niceDocument")
+            .expect("expected the document type");
+        document_type
+            .random_document(Some(5), self.version)
+            .expect("expected a document")
+            .serialize(document_type, &self.contract, self.version)
+            .expect("expected to serialize the document")
+    }
+
     fn contract_in_transition_format(&self) -> DataContractInSerializationFormat {
         (*self.contract)
             .clone()
@@ -282,6 +301,24 @@ fn every_kind(fixture: &Fixture) -> Vec<(&'static str, StateTransition)> {
                 signature: BinaryData::default(),
             })
             .into(),
+        ),
+        moderation_of(
+            contract_id,
+            "unsuspend",
+            ContractUserModerationAction::Unsuspend { identity_id: OTHER },
+        ),
+        moderation_of(
+            contract_id,
+            "clear warnings",
+            ContractUserModerationAction::ClearWarnings { identity_id: OTHER },
+        ),
+        moderation_of(
+            contract_id,
+            "restore document",
+            ContractUserModerationAction::RestoreDocument {
+                document_type_name: "niceDocument".to_string(),
+                document: BinaryData::new(fixture.nice_document_bytes()),
+            },
         ),
         moderation_of(
             contract_id,
@@ -696,23 +733,28 @@ fn should_read_the_balance_and_the_revision_of_an_identity() {
 
     let (cells, _) = fixture.cells(&transfer);
 
-    assert_eq!(cells.len(), 3);
-    assert!(cells.contains(&StateCell {
-        key: StateKey::IdentityCreditBalance {
-            identity_id: identity.id(),
-        },
-        state: CellState::Value(StateValue::Credits(identity.balance())),
-    }));
-    assert!(cells.contains(&StateCell {
-        key: StateKey::IdentityRevision {
-            identity_id: identity.id(),
-        },
-        state: CellState::Value(StateValue::Revision(identity.revision())),
-    }));
-    assert!(cells.contains(&StateCell {
-        key: StateKey::AddressBalance { address: ADDRESS_B },
-        state: CellState::Absent,
-    }));
+    // In the order the proof's query lists its keys
+    assert_eq!(
+        cells,
+        vec![
+            StateCell {
+                key: StateKey::IdentityRevision {
+                    identity_id: identity.id(),
+                },
+                state: CellState::Value(StateValue::Revision(identity.revision())),
+            },
+            StateCell {
+                key: StateKey::AddressBalance { address: ADDRESS_B },
+                state: CellState::Absent,
+            },
+            StateCell {
+                key: StateKey::IdentityCreditBalance {
+                    identity_id: identity.id(),
+                },
+                state: CellState::Value(StateValue::Credits(identity.balance())),
+            },
+        ]
+    );
 }
 
 #[test]
@@ -869,4 +911,240 @@ fn should_not_read_cells_from_a_node_before_the_version_that_introduces_the_proo
     )
     .expect("expected no error")
     .is_none());
+}
+
+#[test]
+fn should_read_the_state_before_a_restore_without_knowing_its_contract() {
+    let fixture = Fixture::new();
+    let (_, restore) = moderation_of(
+        fixture.contract.id(),
+        "restore document",
+        ContractUserModerationAction::RestoreDocument {
+            document_type_name: "niceDocument".to_string(),
+            document: BinaryData::new(fixture.nice_document_bytes()),
+        },
+    );
+    let proof = fixture.proof(&restore);
+
+    // A client that verifies a restore with quorum keys alone knows no contract: the key of
+    // the removal record is the id in the header of the document the restore carries
+    let (_, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+        &restore,
+        &BlockInfo::default(),
+        &proof,
+        &|_| Ok(None),
+        fixture.version,
+        fixture.version,
+    )
+    .expect("expected the proof to verify without a contract")
+    .expect("expected the restore to be read");
+
+    let StateTransitionProofResult::VerifiedStateCells(cells) = outcome.into_result() else {
+        panic!("expected cells");
+    };
+    // No record of the document's removal before it was removed
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0].state, CellState::Absent);
+}
+
+#[test]
+fn should_read_the_state_before_a_moderation_of_a_document_whose_type_keeps_history() {
+    let fixture = TokenFixture::new();
+    let (_, delete) = moderation_of(
+        fixture.contract.id(),
+        "delete document",
+        ContractUserModerationAction::DeleteDocument {
+            document_type_name: "log".to_string(),
+            document_id: OTHER,
+            reason: Default::default(),
+        },
+    );
+    assert!(Drive::state_transition_proof_has_fixed_keys(&delete, &fixture.version).unwrap());
+    let proof = fixture.proof(&delete);
+
+    let (_, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+        &delete,
+        &BlockInfo::default(),
+        &proof,
+        &|id| Ok((*id == fixture.contract.id()).then(|| fixture.contract.clone())),
+        &fixture.version,
+        &fixture.version,
+    )
+    .expect("expected the proof to verify")
+    .expect("expected the moderation to be read");
+
+    let StateTransitionProofResult::VerifiedStateCells(cells) = outcome.into_result() else {
+        panic!("expected cells");
+    };
+    assert_eq!(cells.len(), 1);
+    assert_eq!(cells[0].state, CellState::Absent);
+}
+
+#[test]
+fn should_read_a_token_balance_a_pool_total_and_a_spent_nullifier() {
+    let fixture = TokenFixture::new();
+    let version = &fixture.version;
+    let token_id = fixture.contract.token_id(0).expect("expected a token");
+    let id = token_id.to_buffer();
+    fixture.insert(
+        token_balances_path_vec(id),
+        OTHER.as_bytes(),
+        Element::new_sum_item(17),
+    );
+    for operations in [
+        fixture
+            .drive
+            .create_token_shielded_pool_trees_operations(id, true, &mut None, None, version)
+            .expect("expected the pool operations"),
+        Drive::update_token_pool_total_balance_op(id, 27, version).unwrap(),
+        Drive::insert_token_pool_nullifiers(id, &[[9; 32]], version).unwrap(),
+    ] {
+        fixture
+            .drive
+            .apply_batch_low_level_drive_operations(
+                None,
+                None,
+                operations,
+                &mut vec![],
+                &version.drive,
+            )
+            .expect("expected to store the pool");
+    }
+    let cells_of = |state_transition: StateTransition| {
+        let proof = fixture.proof(&state_transition);
+        let (_, outcome) = Drive::verify_state_transition_prior_state_with_proof(
+            &state_transition,
+            &BlockInfo::default(),
+            &proof,
+            &|_| panic!("a token's keys follow from its id"),
+            version,
+            version,
+        )
+        .expect("expected the proof to verify")
+        .expect("expected the state transition to be read");
+        let StateTransitionProofResult::VerifiedStateCells(cells) = outcome.into_result() else {
+            panic!("expected cells");
+        };
+        cells
+    };
+
+    let unshield = StateTransition::TokenUnshieldWithShieldedFee(
+        TokenUnshieldWithShieldedFeeTransition::V0(TokenUnshieldWithShieldedFeeTransitionV0 {
+            data_contract_id: fixture.contract.id(),
+            token_contract_position: 0,
+            token_id,
+            recipient_id: OTHER,
+            amount: 1,
+            token_actions: vec![action(11)],
+            token_anchor: [0; 32],
+            token_proof: vec![],
+            token_binding_signature: [0; 64],
+            fee_actions: vec![action(12)],
+            fee_anchor: [0; 32],
+            fee_proof: vec![],
+            fee_binding_signature: [0; 64],
+            credit_amount: 0,
+        }),
+    );
+    assert_eq!(
+        cells_of(unshield),
+        vec![StateCell {
+            key: StateKey::TokenBalance {
+                token_id,
+                identity_id: OTHER,
+            },
+            state: CellState::Value(StateValue::TokenAmount(17)),
+        }]
+    );
+
+    let purchase = StateTransition::TokenPurchaseFromShieldedPool(
+        TokenPurchaseFromShieldedPoolTransition::V0(TokenPurchaseFromShieldedPoolTransitionV0 {
+            data_contract_id: fixture.contract.id(),
+            token_contract_position: 0,
+            token_id,
+            token_count: 1,
+            total_agreed_price: 1,
+            token_actions: vec![action(13)],
+            token_anchor: [0; 32],
+            token_proof: vec![],
+            token_binding_signature: [0; 64],
+            fee_actions: vec![action(14)],
+            fee_anchor: [0; 32],
+            fee_proof: vec![],
+            fee_binding_signature: [0; 64],
+            credit_amount: 0,
+        }),
+    );
+    assert_eq!(
+        cells_of(purchase),
+        vec![StateCell {
+            key: StateKey::TokenPoolState { token_id },
+            state: CellState::Value(StateValue::TokenAmount(27)),
+        }]
+    );
+
+    let transfer = StateTransition::TokenShieldedTransferWithShieldedFee(
+        TokenShieldedTransferWithShieldedFeeTransition::V0(
+            TokenShieldedTransferWithShieldedFeeTransitionV0 {
+                data_contract_id: fixture.contract.id(),
+                token_contract_position: 0,
+                token_id,
+                token_actions: vec![action(9)],
+                token_anchor: [0; 32],
+                token_proof: vec![],
+                token_binding_signature: [0; 64],
+                fee_actions: vec![action(10)],
+                fee_anchor: [0; 32],
+                fee_proof: vec![],
+                fee_binding_signature: [0; 64],
+                credit_amount: 0,
+            },
+        ),
+    );
+    // A spent nullifier is present, with nothing stored under it
+    assert_eq!(
+        cells_of(transfer),
+        vec![StateCell {
+            key: StateKey::TokenPoolNullifier {
+                token_id,
+                nullifier: [9; 32],
+            },
+            state: CellState::Value(StateValue::RawBytes(vec![])),
+        }]
+    );
+}
+
+#[test]
+fn should_refuse_a_value_of_another_shape_than_its_key_holds() {
+    let fixture = Fixture::new();
+    // What an address holds is stored as an item with a sum, never as a plain item
+    fixture
+        .drive
+        .grove
+        .insert(
+            Drive::clear_addresses_path().as_slice(),
+            ADDRESS_A.to_bytes().as_slice(),
+            Element::new_item(vec![1, 2, 3]),
+            None,
+            None,
+            &fixture.version.drive.grove_version,
+        )
+        .unwrap()
+        .expect("expected to store the malformed entry");
+    let transfer: StateTransition =
+        AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
+            inputs: BTreeMap::from([(ADDRESS_A, (1, 600))]),
+            ..Default::default()
+        })
+        .into();
+    let proof = fixture.proof(&transfer);
+
+    let error = fixture
+        .read(&transfer, &proof)
+        .expect_err("a value of another shape must be refused");
+
+    assert!(
+        matches!(error, Error::Proof(ProofError::IncorrectProof(_))),
+        "{error}"
+    );
 }
