@@ -10,6 +10,7 @@ import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.security.KeySecurityPolicyUnavailableException
 import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
 
 /**
@@ -24,6 +25,8 @@ internal data class ErrorInfo(
     val delivery: String?,
     val retryable: Boolean,
     val message: String,
+    /** `HeldAssetLock`: the outpoint a `lockHeld` delivery carries, `null` otherwise. */
+    val heldAssetLock: Map<String, Any?>? = null,
     /** `BatchIntent`: the signed batch a batch error names, `null` otherwise. */
     val batchIntent: Map<String, Any?>? = null,
     /** A batch error's `mayStillExecute`, `null` for any other error. */
@@ -36,6 +39,7 @@ internal data class ErrorInfo(
         "consensusCode" to consensusCode,
         "consensusKind" to consensusKind,
         "delivery" to delivery,
+        "heldAssetLock" to heldAssetLock,
         "retryable" to retryable,
         "message" to message,
         "batchIntent" to batchIntent,
@@ -54,7 +58,8 @@ internal data class ErrorInfo(
          *   itself, without a Rust result, `wallet` for a
          *   [DashSdkError.PlatformWallet] and `sdk` for any other, with no
          *   code. Its consensus rejection ([DashSdkError.consensusError]),
-         *   [DashSdkError.delivery], [DashSdkError.isRetryable], and its
+         *   [DashSdkError.delivery] with [DashSdkError.heldAssetLock],
+         *   [DashSdkError.isRetryable], and its
          *   [DashSdkError.userMessage], the SDK's text for people;
          * - a [DashSDKException] that escaped the SDK's mapping: the same,
          *   after the SDK's own [DashSdkError.fromNative];
@@ -140,8 +145,16 @@ internal data class ErrorInfo(
                 },
                 retryable = error.isRetryable,
                 message = error.userMessage.ifEmpty { messageOf(error) },
+                heldAssetLock = error.heldAssetLock?.let(::heldAssetLock),
             )
         }
+
+        /** `HeldAssetLock`: the txid in wire order, the output index and the stored outpoint text. */
+        private fun heldAssetLock(outPoint: AssetLockBuiltOutPoint): Map<String, Any?> = mapOf(
+            "txid" to Marshal.hex(outPoint.txid),
+            "vout" to Integer.toUnsignedLong(outPoint.vout).toDouble(),
+            "outPointHex" to outPoint.outPointHex,
+        )
 
         private fun plain(domain: String, error: Throwable) =
             ErrorInfo(domain, null, null, null, null, false, messageOf(error))

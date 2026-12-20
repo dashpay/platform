@@ -208,7 +208,8 @@ while it is locked.
   reload, for example). An `openManager` for a network whose manager is still
   closing waits for that close to end; for a network whose manager is open,
   it is rejected.
-- `iosStorePath` is not used on Android.
+- `iosStorePath` and `iosStoresPostQuantumAddresses` are not used on
+  Android (the second is checked to be a boolean).
 
 ### Android: building against a local Kotlin SDK
 
@@ -368,7 +369,16 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
   can take tens of seconds to resolve, on both platforms**: it waits for
   every native operation already running, such as a sync pass or a payment
   in flight, and has no upper bound if one never returns. Do not block the
-  UI on it.
+  UI on it. One exception, on iOS: the Platform address calls of
+  `addresses.ts` (transfers, withdrawals, fundings from an asset lock) run on
+  the wallet's `ManagedPlatformAddressWallet`, which the Swift SDK's
+  `PlatformWalletManager.shutdown()` does not wait for. Let them settle
+  before closing. A funding cut off usually leaves its lock in
+  `walletAssetLocks`, to resume once the manager is open again, but the SDK
+  stores that row on a best-effort basis: a broadcast lock can be missing
+  after a restart. Keep the outpoint a rejection names (`heldAssetLock`)
+  whenever one arrives, and never read a missing row as proof that nothing
+  was sent.
 - A **wallet** is its 32-byte wallet id. The id belongs to one network:
   `deleteWallet` on a manager of another network rejects and removes nothing,
   as it does for a stored wallet whose network is not recorded. While any
@@ -441,6 +451,19 @@ sends them. On Android the read starts only with `startDashPaySync`, or with
 Neither SDK announces an incoming contact request. Run `syncContactRequests`
 or `dashPaySyncNow` and read `contactLists`.
 
+The Platform address balances of `addresses.ts` (`platformAddresses`,
+`platformAddressBalances`, `platformAddressTotalCredits`) are what the last
+Platform address sync stored. Run `syncPlatformAddressNow`, or start
+`startPlatformAddressSync`, first (both in `sync.ts`), or credits received
+elsewhere stay missing. A funding from a new Core asset lock
+(`fundPlatformAddressesFromAssetLock` and its variants, and their resume)
+broadcasts the lock through the manager's SPV client: start it with
+`startSpv` (`sync.ts`) and let it sync first.
+
+The post-quantum (P2PQKH) address calls of `addresses.ts` are iOS only and
+need a manager opened with `iosStoresPostQuantumAddresses: true`; without it
+the Swift SDK stores no such addresses.
+
 ## Errors
 
 Every function rejects with a `DashSdkError` for an error the SDK reported:
@@ -452,6 +475,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
+| `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in wire order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
 | `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |

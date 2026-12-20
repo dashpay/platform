@@ -27,6 +27,7 @@ const openOptions = {
   network: 'testnet' as const,
   contextProvider: 'trusted' as const,
   iosStorePath: '/data/store.sqlite',
+  iosStoresPostQuantumAddresses: true,
   androidKeySecurityPolicy: 'deviceBound' as const,
 };
 const walletOptions = { mnemonic: 'abandon '.repeat(11).concat('about'), name: 'Main', birthHeight: 0 };

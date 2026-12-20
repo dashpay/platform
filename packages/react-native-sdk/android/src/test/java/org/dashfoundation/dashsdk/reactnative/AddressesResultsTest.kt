@@ -1,0 +1,291 @@
+package org.dashfoundation.dashsdk.reactnative
+
+import java.util.Date
+import org.dashfoundation.dashsdk.credits.FundingInput
+import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
+import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
+import org.dashfoundation.dashsdk.queries.AddressBalanceChange
+import org.dashfoundation.dashsdk.queries.AddressLeafBoundary
+import org.dashfoundation.dashsdk.queries.AddressPublicKeyEntry
+import org.dashfoundation.dashsdk.queries.AddressStoredPublicKey
+import org.dashfoundation.dashsdk.queries.AddressTreeElement
+import org.dashfoundation.dashsdk.queries.AddressTrunkState
+import org.dashfoundation.dashsdk.queries.BlockAddressBalanceChanges
+import org.dashfoundation.dashsdk.queries.CompactedAddressChange
+import org.dashfoundation.dashsdk.queries.CompactedBlockRange
+import org.dashfoundation.dashsdk.queries.CreditOperation
+import org.dashfoundation.dashsdk.wallet.BalanceHistoryEntry
+import org.dashfoundation.dashsdk.wallet.CompactedBalanceHistoryEntry
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.PlatformAddressBalanceHistory
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/** The Platform address area's results as the plain shapes of `NativeDashSdkAddresses.ts`. */
+class AddressesResultsTest {
+
+    private val hash = ByteArray(20) { 0x11 }
+    private val hashHex = "11".repeat(20)
+
+    @Test
+    fun `should copy a stored platform address with unsigned numbers and millisecond dates`() {
+        val row = PlatformAddressEntity(
+            address = "tdash1k",
+            addressType = 0,
+            addressHash = hash,
+            publicKey = byteArrayOf(0x02, 0x03),
+            accountIndex = 0,
+            addressIndex = 4,
+            derivationPath = "m/9'/1'/17'/0'/0'/4",
+            isUsed = true,
+            balance = -1L,
+            nonce = -1,
+            firstSeenHeight = 7,
+            lastSeenHeight = -2,
+            walletId = ByteArray(32),
+            createdAt = Date(1_000L),
+            lastUpdated = Date(2_000L),
+        )
+
+        assertEquals(
+            mapOf(
+                "address" to "tdash1k",
+                "addressType" to 0,
+                "addressHash" to hashHex,
+                "publicKey" to "0203",
+                "accountIndex" to 0.0,
+                "addressIndex" to 4.0,
+                "derivationPath" to "m/9'/1'/17'/0'/0'/4",
+                "isUsed" to true,
+                "balance" to "18446744073709551615",
+                "nonce" to 4_294_967_295.0,
+                "firstSeenHeight" to 7.0,
+                "lastSeenHeight" to "4294967294",
+                "createdAtMs" to "1000",
+                "lastUpdatedMs" to "2000",
+            ),
+            AddressesResults.platformAddressRow(row),
+        )
+    }
+
+    @Test
+    fun `should copy a balance and leave the fields the Kotlin SDK does not report null`() {
+        assertEquals(
+            mapOf("addressType" to 0, "hash" to hashHex, "credits" to "9"),
+            AddressesResults.addressBalance(FundingInput(0, hash, 9L)),
+        )
+        assertEquals(
+            listOf(
+                mapOf(
+                    "addressType" to 0,
+                    "hash" to hashHex,
+                    "balance" to "5",
+                    "nonce" to null,
+                    "accountIndex" to null,
+                    "addressIndex" to null,
+                ),
+            ),
+            AddressesResults.updatedBalances(listOf(ManagedPlatformWallet.UpdatedBalance(0, hash, 5L))),
+        )
+        assertEquals(
+            mapOf(
+                "canWithdraw" to false,
+                "netWithdrawable" to "0",
+                "estimatedFee" to "0",
+                "reason" to null,
+                "inputCount" to null,
+                "minWithdrawable" to null,
+                "maxWithdrawable" to null,
+            ),
+            AddressesResults.preflight(ManagedPlatformWallet.WithdrawalPreflight(false, 0L, 0L)),
+        )
+        assertEquals(
+            mapOf("minInput" to "100000", "minOutput" to "500000"),
+            AddressesResults.minAmounts(ManagedPlatformWallet.MinAmounts(100_000L, 500_000L)),
+        )
+    }
+
+    @Test
+    fun `should name every balance history change kind`() {
+        val history = PlatformAddressBalanceHistory(
+            recent = listOf(
+                BalanceHistoryEntry(10L, 0, hashHex, "tdash1a", BalanceHistoryEntry.Change.Set(3L)),
+                BalanceHistoryEntry(9L, 0, hashHex, "tdash1a", BalanceHistoryEntry.Change.Added(2L)),
+            ),
+            compacted = listOf(
+                CompactedBalanceHistoryEntry(1L, 4L, 0, hashHex, "tdash1a", CompactedBalanceHistoryEntry.Change.SetFinal(8L)),
+                CompactedBalanceHistoryEntry(
+                    5L,
+                    8L,
+                    0,
+                    hashHex,
+                    "tdash1a",
+                    CompactedBalanceHistoryEntry.Change.Additions(3L, listOf(CompactedBalanceHistoryEntry.Addition(6L, 3L))),
+                ),
+            ),
+            provedHeight = 12L,
+        )
+
+        val result = AddressesResults.balanceHistory(history)
+
+        val recent = result["recent"] as List<*>
+        assertEquals(mapOf("kind" to "set", "credits" to "3"), (recent[0] as Map<*, *>)["change"])
+        assertEquals(mapOf("kind" to "added", "credits" to "2"), (recent[1] as Map<*, *>)["change"])
+        val compacted = result["compacted"] as List<*>
+        assertEquals(mapOf("kind" to "setFinal", "credits" to "8"), (compacted[0] as Map<*, *>)["change"])
+        assertEquals(
+            mapOf(
+                "kind" to "additions",
+                "total" to "3",
+                "entries" to listOf(mapOf("blockHeight" to "6", "credits" to "3")),
+            ),
+            (compacted[1] as Map<*, *>)["change"],
+        )
+        assertEquals("12", result["provedHeight"])
+    }
+
+    @Test
+    fun `should copy an asset lock with the field the Kotlin SDK does not store as null`() {
+        val row = AssetLockEntity(
+            outPointHex = "ab:0",
+            walletId = ByteArray(32),
+            transactionBytes = byteArrayOf(0x01),
+            fundingTypeRaw = 4,
+            identityIndexRaw = -1,
+            accountIndexRaw = 0,
+            amountDuffs = 100_000L,
+            statusRaw = 2,
+            proofBytes = null,
+            recipientPlatformAddressHash = hash,
+            recipientPlatformAddressType = 0,
+            createdAt = Date(5L),
+            updatedAt = Date(6L),
+            identityRecipientId = ByteArray(32) { 0x22 },
+        )
+
+        val result = AddressesResults.assetLockRow(row)
+
+        assertEquals("01", result["transactionBytes"])
+        assertEquals(4, result["fundingTypeRaw"])
+        assertEquals(-1, result["identityIndexRaw"])
+        assertEquals("100000", result["amountDuffs"])
+        assertNull(result["proofBytes"])
+        assertNull(result["recipientIsExternal"])
+        assertEquals("22".repeat(32), result["identityRecipientId"])
+        assertEquals("5", result["createdAtMs"])
+        assertEquals(16, result.size)
+    }
+
+    @Test
+    fun `should read the address info JSON with a not found address as null`() {
+        assertEquals(
+            mapOf("address" to "00$hashHex", "nonce" to 3.0, "balance" to "9"),
+            AddressesResults.addressInfo("""{"addressHex":"00$hashHex","nonce":3,"balance":9,"found":true}"""),
+        )
+        assertNull(
+            AddressesResults.addressInfo(
+                """{"addressHex":"00$hashHex","nonce":4294967295,"balance":18446744073709551615,"found":false}""",
+            ),
+        )
+        assertNull(AddressesResults.addressInfo(null))
+    }
+
+    @Test
+    fun `should read the address infos JSON in its order with null numbers when not found`() {
+        val json = """[{"addressHex":"aa","nonce":1,"balance":2,"found":true},""" +
+            """{"addressHex":"bb","nonce":4294967295,"balance":18446744073709551615,"found":false}]"""
+
+        assertEquals(
+            listOf(
+                mapOf("address" to "aa", "found" to true, "nonce" to 1.0, "balance" to "2"),
+                mapOf("address" to "bb", "found" to false, "nonce" to null, "balance" to null),
+            ),
+            AddressesResults.addressInfos(json),
+        )
+        assertEquals(emptyList<Any>(), AddressesResults.addressInfos(null))
+    }
+
+    @Test
+    fun `should copy public keys, the trunk and the balance changes`() {
+        assertEquals(
+            mapOf("address" to "ab", "publicKey" to null),
+            AddressesResults.publicKeyEntry(AddressPublicKeyEntry(byteArrayOf(0xab.toByte()), null)),
+        )
+        assertEquals(
+            mapOf("address" to "ab", "publicKey" to mapOf("keyType" to 12, "data" to "0102")),
+            AddressesResults.publicKeyEntry(
+                AddressPublicKeyEntry(byteArrayOf(0xab.toByte()), AddressStoredPublicKey(12, byteArrayOf(1, 2))),
+            ),
+        )
+        assertEquals(
+            mapOf(
+                "checkpointHeight" to "100",
+                "elements" to listOf(mapOf("key" to "aa", "nonce" to 1.0, "balance" to "2")),
+                "leafBoundaries" to listOf(mapOf("key" to "bb", "hash" to "cc", "estimatedCount" to "7")),
+            ),
+            AddressesResults.trunkState(
+                AddressTrunkState(
+                    100L,
+                    listOf(AddressTreeElement("aa", 1L, 2L)),
+                    listOf(AddressLeafBoundary("bb", "cc", 7L)),
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(
+                mapOf(
+                    "blockHeight" to "3",
+                    "changes" to listOf(
+                        mapOf("address" to "aa", "operation" to "set", "credits" to "1"),
+                        mapOf("address" to "bb", "operation" to "add", "credits" to "2"),
+                    ),
+                ),
+            ),
+            AddressesResults.recentChanges(
+                listOf(
+                    BlockAddressBalanceChanges(
+                        3L,
+                        listOf(
+                            AddressBalanceChange("aa", CreditOperation.SET, 1L),
+                            AddressBalanceChange("bb", CreditOperation.ADD, 2L),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(
+                mapOf(
+                    "startBlockHeight" to "1",
+                    "endBlockHeight" to "9",
+                    "changes" to listOf(
+                        mapOf("address" to "aa", "operation" to mapOf("kind" to "set", "credits" to "4")),
+                        mapOf(
+                            "address" to "bb",
+                            "operation" to mapOf(
+                                "kind" to "add",
+                                "entries" to listOf(mapOf("blockHeight" to "2", "credits" to "5")),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            AddressesResults.compactedChanges(
+                listOf(
+                    CompactedBlockRange(
+                        1L,
+                        9L,
+                        listOf(
+                            CompactedAddressChange("aa", CompactedAddressChange.Operation.SetCredits(4L)),
+                            CompactedAddressChange(
+                                "bb",
+                                CompactedAddressChange.Operation.AddToCredits(listOf(CompactedAddressChange.Entry(2L, 5L))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+    }
+}
