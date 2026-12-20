@@ -43,12 +43,10 @@ registerEmitter((handler) => NativeDashSdkSync.onEvent(handler));
  * Options for {@link startSpv}: `PlatformSpvStartConfig` on iOS, the
  * arguments of `startSpv` on Android. The manager's network is used; devnet
  * settings are left out, as this version supports mainnet and testnet only.
- */
-/**
- * The SPV client's settings, as {@link startSpv} takes them. On iOS a
- * string here that contains a NUL character is refused with a `bridge`
- * error: the Swift SDK passes these to Rust as C strings, which end at the
- * first NUL.
+ *
+ * On iOS a string here that contains a NUL character is refused with a
+ * `bridge` error: the Swift SDK passes these to Rust as C strings, which end
+ * at the first NUL.
  */
 export interface StartSpvConfig {
   /**

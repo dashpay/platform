@@ -72,6 +72,8 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
   const [generation, setGeneration] = useState(0);
   if (selectedFor !== selection) {
     setSelectedFor(selection);
+    // A maybe-sent warning belongs to the masternode it was raised for.
+    setUnconfirmed(false);
     setGeneration(count => count + 1);
     setKeys(null);
     setSigningKey('omitted');
@@ -85,21 +87,68 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
 
   return (
     <>
-      <Section title={node === null ? 'Masternode' : masternodeTitle(node)} testID="masternodeDetail-fields">
+      <Section
+        title={node === null ? 'Masternode' : masternodeTitle(node)}
+        testID="masternodeDetail-fields"
+      >
         {node === null ? null : (
           <>
-            <StatusRow testID="masternodeDetail-status" label="Status" value={`${masternodeStatus(node.status)}${node.revoked ? ', revoked' : ''}`} />
-            <StatusRow testID="masternodeDetail-displayHash" label="proTxHash" value={reversedHex(node.proTxHash)} />
-            <StatusRow testID="masternodeDetail-registration" label="Registered at" value={node.hasRegistration ? String(node.registrationHeight) : '-'} />
-            <StatusRow testID="masternodeDetail-service" label="Service" value={node.serviceAddress ?? '-'} />
-            <StatusRow testID="masternodeDetail-platformPort" label="Platform port" value={node.platformHTTPPort === null ? '-' : String(node.platformHTTPPort)} />
-            <StatusRow testID="masternodeDetail-owner" label="Owner address" value={node.ownerAddress ?? '-'} />
-            <StatusRow testID="masternodeDetail-voting" label="Voting address" value={node.votingAddress ?? '-'} />
-            <StatusRow testID="masternodeDetail-payout" label="Payout address" value={node.payoutAddress ?? '-'} />
+            <StatusRow
+              testID="masternodeDetail-status"
+              label="Status"
+              value={`${masternodeStatus(node.status)}${
+                node.revoked ? ', revoked' : ''
+              }`}
+            />
+            <StatusRow
+              testID="masternodeDetail-displayHash"
+              label="proTxHash"
+              value={reversedHex(node.proTxHash)}
+            />
+            <StatusRow
+              testID="masternodeDetail-registration"
+              label="Registered at"
+              value={
+                node.hasRegistration ? String(node.registrationHeight) : '-'
+              }
+            />
+            <StatusRow
+              testID="masternodeDetail-service"
+              label="Service"
+              value={node.serviceAddress ?? '-'}
+            />
+            <StatusRow
+              testID="masternodeDetail-platformPort"
+              label="Platform port"
+              value={
+                node.platformHTTPPort === null
+                  ? '-'
+                  : String(node.platformHTTPPort)
+              }
+            />
+            <StatusRow
+              testID="masternodeDetail-owner"
+              label="Owner address"
+              value={node.ownerAddress ?? '-'}
+            />
+            <StatusRow
+              testID="masternodeDetail-voting"
+              label="Voting address"
+              value={node.votingAddress ?? '-'}
+            />
+            <StatusRow
+              testID="masternodeDetail-payout"
+              label="Payout address"
+              value={node.payoutAddress ?? '-'}
+            />
             <StatusRow
               testID="masternodeDetail-operator"
               label="Operator key"
-              value={node.operatorInWallet ? `in wallet (type ${node.operatorAccountType}, index ${node.operatorKeyIndex})` : 'not in wallet'}
+              value={
+                node.operatorInWallet
+                  ? `in wallet (type ${node.operatorAccountType}, index ${node.operatorKeyIndex})`
+                  : 'not in wallet'
+              }
             />
             <StatusRow
               testID="masternodeDetail-platformKey"
@@ -108,8 +157,8 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
                 !node.platformOwnershipChecked
                   ? 'not checked'
                   : node.platformInWallet
-                    ? `in wallet (type ${node.platformAccountType}, index ${node.platformKeyIndex})`
-                    : 'not in wallet'
+                  ? `in wallet (type ${node.platformAccountType}, index ${node.platformKeyIndex})`
+                  : 'not in wallet'
               }
             />
           </>
@@ -142,22 +191,55 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
       <Action
         call="masternodeWithdrawalKeys"
         note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Local: no network, no seed. Sets the claim's signingKey to the one the SDK prefers."
-        run={() => masternodeWithdrawalKeys(managerId, walletId, proTxHash, numberArg(hint))}
+        run={() =>
+          masternodeWithdrawalKeys(
+            managerId,
+            walletId,
+            proTxHash,
+            numberArg(hint),
+          )
+        }
         onSuccess={showKeys}
         clearKey={generation}
       />
       {keys === null ? null : (
         <Section title="Withdrawal keys" testID="masternodeDetail-keys">
-          <StatusRow testID="masternodeDetail-keys-owner" label="Owner key" value={keys.ownerKeyIndex === null ? 'not in wallet' : `index ${keys.ownerKeyIndex}`} />
-          <StatusRow testID="masternodeDetail-keys-transfer" label="Payout key" value={keys.transferKeyInWallet ? 'in wallet' : 'not in wallet'} />
-          <StatusRow testID="masternodeDetail-keys-payout" label="Payout address" value={keys.payoutAddress ?? '-'} />
-          <StatusRow testID="masternodeDetail-keys-canWithdraw" label="Can claim" value={keys.canWithdraw ? 'yes' : 'no'} />
+          <StatusRow
+            testID="masternodeDetail-keys-owner"
+            label="Owner key"
+            value={
+              keys.ownerKeyIndex === null
+                ? 'not in wallet'
+                : `index ${keys.ownerKeyIndex}`
+            }
+          />
+          <StatusRow
+            testID="masternodeDetail-keys-transfer"
+            label="Payout key"
+            value={keys.transferKeyInWallet ? 'in wallet' : 'not in wallet'}
+          />
+          <StatusRow
+            testID="masternodeDetail-keys-payout"
+            label="Payout address"
+            value={keys.payoutAddress ?? '-'}
+          />
+          <StatusRow
+            testID="masternodeDetail-keys-canWithdraw"
+            label="Can claim"
+            value={keys.canWithdraw ? 'yes' : 'no'}
+          />
           <StatusRow
             testID="masternodeDetail-keys-destination"
             label="Destination"
-            value={keys.canChooseDestination ? 'any address' : 'payout address only'}
+            value={
+              keys.canChooseDestination ? 'any address' : 'payout address only'
+            }
           />
-          <StatusRow testID="masternodeDetail-keys-preferred" label="Signs with" value={keys.preferredSigningKey ?? '-'} />
+          <StatusRow
+            testID="masternodeDetail-keys-preferred"
+            label="Signs with"
+            value={keys.preferredSigningKey ?? '-'}
+          />
         </Section>
       )}
 
@@ -177,7 +259,12 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
       {voters === null ? null : (
         <Section title="Voting with this key" testID="masternodeDetail-voters">
           {voters.map((hash, index) => (
-            <StatusRow key={hash} testID={`masternodeDetail-voter-${index}`} label={`#${index + 1}`} value={reversedHex(hash)} />
+            <StatusRow
+              key={hash}
+              testID={`masternodeDetail-voter-${index}`}
+              label={`#${index + 1}`}
+              value={reversedHex(hash)}
+            />
           ))}
         </Section>
       )}

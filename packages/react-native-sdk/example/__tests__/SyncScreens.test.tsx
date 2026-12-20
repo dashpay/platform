@@ -27,20 +27,30 @@ import {
   nativeModule,
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
+import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
 import { RESULTS } from '../jest/results/sync';
 import { ago, reversedHex } from '../src/screens/sync/syncShared';
-import { peerList, rescanReferenceTip } from '../src/screens/sync/CoreSyncScreen';
+import {
+  peerList,
+  rescanReferenceTip,
+} from '../src/screens/sync/CoreSyncScreen';
 
 const SYNC = 'DashSdkSync';
 
 /** The option of the claim's signingKey choice that is selected. */
 function chosenSigningKey(): string | undefined {
   return ['omitted', 'transfer', 'owner'].find(
-    option => pressable(`masternodeWithdraw-signingKey-${option}`).props.accessibilityState.selected,
+    option =>
+      pressable(`masternodeWithdraw-signingKey-${option}`).props
+        .accessibilityState.selected,
   );
 }
 
-function walletResult(managerId: string, walletId: string, errorMessage: string | null) {
+function walletResult(
+  managerId: string,
+  walletId: string,
+  errorMessage: string | null,
+) {
   return {
     type: 'platformAddressSyncWalletResult',
     managerId,
@@ -57,17 +67,36 @@ function walletResult(managerId: string, walletId: string, errorMessage: string 
 }
 
 function passCompleted(managerId: string, walletCount: number) {
-  return { type: 'platformAddressSyncCompleted', managerId, syncUnixSeconds: '1766000000', walletCount };
+  return {
+    type: 'platformAddressSyncCompleted',
+    managerId,
+    syncUnixSeconds: '1766000000',
+    walletCount,
+  };
 }
 
-function spvProgress(managerId: string, overallState: string, overallPercentage: number) {
+function spvProgress(
+  managerId: string,
+  overallState: string,
+  overallPercentage: number,
+) {
   return {
     type: 'spvProgress',
     managerId,
     overallState,
     overallPercentage,
-    headers: { state: 'syncing', currentHeight: 1200000, targetHeight: 1250000, percentage: 0.96 },
-    filterHeaders: { state: 'syncing', currentHeight: 1100000, targetHeight: 1250000, percentage: 0.88 },
+    headers: {
+      state: 'syncing',
+      currentHeight: 1200000,
+      targetHeight: 1250000,
+      percentage: 0.96,
+    },
+    filterHeaders: {
+      state: 'syncing',
+      currentHeight: 1100000,
+      targetHeight: 1250000,
+      percentage: 0.88,
+    },
     filters: null,
     masternodes: null,
   };
@@ -97,7 +126,14 @@ test('should start SPV with the suggested data folder, the peers as a list and r
 
   expect(nativeCalls()).toStrictEqual({
     startSpv: [
-      ['m', { dataDir: `${FILES}/SPV/testnet`, peers: [], restrictToConfiguredPeers: false }],
+      [
+        'm',
+        {
+          dataDir: `${FILES}/SPV/testnet`,
+          peers: [],
+          restrictToConfiguredPeers: false,
+        },
+      ],
       [
         'm',
         {
@@ -122,7 +158,7 @@ test('should start SPV with the suggested data folder, the peers as a list and r
   });
 });
 
-test('should suggest the SPV folder of the open manager\'s network', async () => {
+test("should suggest the SPV folder of the open manager's network", async () => {
   nativeModule.openManager.mockResolvedValue('manager-main');
   await open('wallet');
   await press('openManager-network-mainnet');
@@ -143,7 +179,12 @@ test('should fill the Core status card from the session manager events and the r
   expect(text('syncCore-headers')).toBe('1,200,000/1,250,000 (96.0%, syncing)');
   expect(text('syncCore-filters')).toBe('-');
 
-  await settle(() => emitNativeEvent({ type: 'spvTip', managerId: 'm', unixSeconds: null }, SYNC));
+  await settle(() =>
+    emitNativeEvent(
+      { type: 'spvTip', managerId: 'm', unixSeconds: null },
+      SYNC,
+    ),
+  );
   expect(text('syncCore-tip')).toBe('none');
 
   nativeModule.isSpvRunning.mockResolvedValue(true);
@@ -179,19 +220,25 @@ test('should show each wallet result of a Platform address pass once it ends, an
   await open('syncPlatform');
   expect(text('syncPlatform-state')).toBe('-');
 
-  await settle(() => emitNativeEvent(walletResult('m', 'aa'.repeat(32), 'timeout'), SYNC));
+  await settle(() =>
+    emitNativeEvent(walletResult('m', 'aa'.repeat(32), 'timeout'), SYNC),
+  );
   // A pass's results are shown when it ends.
   expect(text('syncPlatform-state')).toBe('-');
   await settle(() => emitNativeEvent(passCompleted('m', 1), SYNC));
   expect(text('syncPlatform-state')).toBe('Error: timeout');
 
-  nativeModule.lastPlatformAddressSyncEvent.mockResolvedValue(RESULTS.lastPlatformAddressSyncEvent);
+  nativeModule.lastPlatformAddressSyncEvent.mockResolvedValue(
+    RESULTS.lastPlatformAddressSyncEvent,
+  );
   await press('lastPlatformAddressSyncEvent-button');
   expect(text('syncPlatform-state')).toBe('Synced');
   expect(text(`syncPlatform-wallet-${'ab'.repeat(32)}`)).toBe(
     'height 250, checkpoint 100, last recent block 248, 3 found, 17 absent',
   );
-  expect(shownTestIds().has(`syncPlatform-wallet-${'aa'.repeat(32)}`)).toBe(false);
+  expect(shownTestIds().has(`syncPlatform-wallet-${'aa'.repeat(32)}`)).toBe(
+    false,
+  );
 
   nativeModule.resetPlatformAddressSyncState.mockResolvedValue(null);
   await press('resetPlatformAddressSyncState-button');
@@ -204,7 +251,9 @@ test('should list only the wallets of the last Platform address pass, not those 
   const kept = 'ab'.repeat(32);
   await open('syncPlatform');
 
-  await settle(() => emitNativeEvent(walletResult('m', removed, 'timeout'), SYNC));
+  await settle(() =>
+    emitNativeEvent(walletResult('m', removed, 'timeout'), SYNC),
+  );
   await settle(() => emitNativeEvent(walletResult('m', kept, null), SYNC));
   await settle(() => emitNativeEvent(passCompleted('m', 2), SYNC));
   expect(text('syncPlatform-state')).toBe('Error: timeout');
@@ -219,7 +268,9 @@ test('should list only the wallets of the last Platform address pass, not those 
   expect(shownTestIds().has(`syncPlatform-wallet-${kept}`)).toBe(true);
 
   // A reset drops the pass that was running too.
-  await settle(() => emitNativeEvent(walletResult('m', removed, 'timeout'), SYNC));
+  await settle(() =>
+    emitNativeEvent(walletResult('m', removed, 'timeout'), SYNC),
+  );
   nativeModule.resetPlatformAddressSyncState.mockResolvedValue(null);
   await press('resetPlatformAddressSyncState-button');
   await settle(() => emitNativeEvent(passCompleted('m', 0), SYNC));
@@ -230,6 +281,29 @@ test('should list only the wallets of the last Platform address pass, not those 
   await type('session-managerId-input', 'm2');
   expect(text('syncPlatform-state')).toBe('-');
   expect(text('syncPlatform-lastSync')).toBe('-');
+});
+
+test('should drop the results of a Platform address pass that ends after Clear', async () => {
+  const before = 'aa'.repeat(32);
+  const after = 'ab'.repeat(32);
+  await open('syncPlatform');
+
+  // A pass is running when Clear is pressed; more of its results arrive late.
+  await settle(() =>
+    emitNativeEvent(walletResult('m', before, 'timeout'), SYNC),
+  );
+  nativeModule.resetPlatformAddressSyncState.mockResolvedValue(null);
+  await press('resetPlatformAddressSyncState-button');
+  await settle(() => emitNativeEvent(walletResult('m', after, 'late'), SYNC));
+  await settle(() => emitNativeEvent(passCompleted('m', 2), SYNC));
+  expect(shownTestIds().has(`syncPlatform-wallet-${before}`)).toBe(false);
+  expect(shownTestIds().has(`syncPlatform-wallet-${after}`)).toBe(false);
+
+  // The next pass is shown as usual.
+  await settle(() => emitNativeEvent(walletResult('m', after, null), SYNC));
+  await settle(() => emitNativeEvent(passCompleted('m', 1), SYNC));
+  expect(shownTestIds().has(`syncPlatform-wallet-${after}`)).toBe(true);
+  expect(text('syncPlatform-state')).toBe('Synced');
 });
 
 test('should start the Core card over for another manager and drop its late reads', async () => {
@@ -255,7 +329,12 @@ test('should start the Core card over for another manager and drop its late read
 
 test('should forget the tip shown when SPV stops, as Android sends no tip then', async () => {
   await open('syncCore');
-  await settle(() => emitNativeEvent({ type: 'spvTip', managerId: 'm', unixSeconds: '1766000000' }, SYNC));
+  await settle(() =>
+    emitNativeEvent(
+      { type: 'spvTip', managerId: 'm', unixSeconds: '1766000000' },
+      SYNC,
+    ),
+  );
   expect(text('syncCore-tip')).not.toBe('-');
 
   nativeModule.stopSpv.mockResolvedValue(null);
@@ -265,17 +344,29 @@ test('should forget the tip shown when SPV stops, as Android sends no tip then',
 
 test('should follow the DashPay and shielded sync events on their status cards', async () => {
   await open('syncDashPay');
-  await settle(() => emitNativeEvent({ type: 'dashPaySyncing', managerId: 'm', syncing: true }));
+  await settle(() =>
+    emitNativeEvent({ type: 'dashPaySyncing', managerId: 'm', syncing: true }),
+  );
   expect(text('syncDashPay-state')).toBe('Syncing…');
 
   await open('syncShielded');
   await settle(() =>
-    emitNativeEvent({ type: 'shieldedTreeProgress', managerId: 'm', committed: '10', total: '0' }),
+    emitNativeEvent({
+      type: 'shieldedTreeProgress',
+      managerId: 'm',
+      committed: '10',
+      total: '0',
+    }),
   );
   expect(text('syncShielded-state')).toBe('Syncing…');
   expect(text('syncShielded-tree')).toBe('10 leaves');
   await settle(() =>
-    emitNativeEvent({ type: 'shieldedSyncCompleted', managerId: 'm', syncUnixSeconds: '0', walletCount: 1 }),
+    emitNativeEvent({
+      type: 'shieldedSyncCompleted',
+      managerId: 'm',
+      syncUnixSeconds: '0',
+      walletCount: 1,
+    }),
   );
   expect(text('syncShielded-state')).toBe('Idle');
   expect(text('syncShielded-tree')).toBe('-');
@@ -296,10 +387,14 @@ test('should open the screens that hold the DashPay and shielded sync controls',
 test('should show the sync indicator while the session manager connects or syncs, and only then', async () => {
   expect(shownTestIds().has('sync-indicator')).toBe(false);
 
-  await settle(() => emitNativeEvent(spvProgress('other', 'syncing', 0.2), SYNC));
+  await settle(() =>
+    emitNativeEvent(spvProgress('other', 'syncing', 0.2), SYNC),
+  );
   expect(shownTestIds().has('sync-indicator')).toBe(false);
 
-  await settle(() => emitNativeEvent(spvProgress('m', 'waitingForConnections', 0), SYNC));
+  await settle(() =>
+    emitNativeEvent(spvProgress('m', 'waitingForConnections', 0), SYNC),
+  );
   expect(text('sync-indicator-title')).toBe('Waiting for connection');
 
   await settle(() => emitNativeEvent(spvProgress('m', 'syncing', 0.25), SYNC));
@@ -326,7 +421,9 @@ test('should hide the sync indicator when its manager is closed while syncing', 
   nativeModule.openManager.mockResolvedValue('manager-open');
   await open('wallet');
   await press('openManager-button');
-  await settle(() => emitNativeEvent(spvProgress('manager-open', 'syncing', 0.4), SYNC));
+  await settle(() =>
+    emitNativeEvent(spvProgress('manager-open', 'syncing', 0.4), SYNC),
+  );
   expect(text('sync-indicator-percent')).toBe('40.0%');
 
   nativeModule.closeManager.mockResolvedValue(null);
@@ -344,7 +441,9 @@ test('should list the masternodes and open one, whose claim signs with the key t
   expect(shownTestIds().has('screen-masternodeDetail')).toBe(true);
   const proTxHash = '12'.repeat(32);
   expect(inputValue('masternodeDetail-proTxHash-input')).toBe(proTxHash);
-  expect(inputValue('masternodeProTxHashes-votingKeyId-input')).toBe('34'.repeat(20));
+  expect(inputValue('masternodeProTxHashes-votingKeyId-input')).toBe(
+    '34'.repeat(20),
+  );
   expect(text('masternodeDetail-identityId')).toBe(reversedHex(proTxHash));
   expect(chosenSigningKey()).toBe('omitted');
 
@@ -352,7 +451,9 @@ test('should list the masternodes and open one, whose claim signs with the key t
   await type('masternodeWithdraw-amount-input', '100');
   await press('masternodeWithdraw-button');
 
-  nativeModule.masternodeWithdrawalKeys.mockResolvedValue(RESULTS.masternodeWithdrawalKeys);
+  nativeModule.masternodeWithdrawalKeys.mockResolvedValue(
+    RESULTS.masternodeWithdrawalKeys,
+  );
   await press('masternodeWithdrawalKeys-button');
   expect(chosenSigningKey()).toBe('transfer');
   expect(text('masternodeDetail-keys-payout')).toBe('yPayout');
@@ -372,7 +473,16 @@ test('should list the masternodes and open one, whose claim signs with the key t
       // No key loaded or chosen: none is sent, and native refuses the call.
       ['m', 'w', proTxHash, { amount: '100' }],
       ['m', 'w', proTxHash, { amount: '100', signingKey: 'transfer' }],
-      ['m', 'w', proTxHash, { amount: '100', signingKey: 'transfer', destinationAddress: 'yChosen' }],
+      [
+        'm',
+        'w',
+        proTxHash,
+        {
+          amount: '100',
+          signingKey: 'transfer',
+          destinationAddress: 'yChosen',
+        },
+      ],
       ['m', 'w', proTxHash, { amount: '100', signingKey: 'owner' }],
     ],
   });
@@ -420,8 +530,35 @@ test('should drop the keys, the key and the destination of one masternode when a
       ['m', 'w', first, null],
       ['m', 'w', second, null],
     ],
-    masternodeWithdraw: [['m', 'w', second, { amount: '100', signingKey: 'owner' }]],
+    masternodeWithdraw: [
+      ['m', 'w', second, { amount: '100', signingKey: 'owner' }],
+    ],
   });
+});
+
+test('should drop the not-confirmed warning of one masternode when another is entered', async () => {
+  await open('masternodeDetail');
+  await type('masternodeDetail-proTxHash-input', '12'.repeat(32));
+  await type('masternodeWithdraw-amount-input', '100');
+  nativeModule.masternodeWithdraw.mockRejectedValueOnce(
+    Object.assign(new Error('timed out'), {
+      code: NATIVE_ERROR_CODE,
+      userInfo: {
+        domain: 'wallet',
+        code: 7,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'maybeSent',
+        retryable: false,
+        message: 'timed out',
+      },
+    }),
+  );
+  await press('masternodeWithdraw-button');
+  expect(shownTestIds().has('masternodeDetail-unconfirmed')).toBe(true);
+
+  await type('masternodeDetail-proTxHash-input', '56'.repeat(32));
+  expect(shownTestIds().has('masternodeDetail-unconfirmed')).toBe(false);
 });
 
 test('should drop a keys lookup that ends after the masternode, wallet or manager changed', async () => {
@@ -448,7 +585,9 @@ test('should list the banned addresses as the reference apps word them', async (
   await press('addressBanInfo-button');
 
   expect(text('bannedAddresses-row-0')).toBe(
-    `Banned · 2 ban(s) · until ${new Date(1766000000000).toISOString()} · timeout`,
+    `Banned · 2 ban(s) · until ${new Date(
+      1766000000000,
+    ).toISOString()} · timeout`,
   );
 });
 
