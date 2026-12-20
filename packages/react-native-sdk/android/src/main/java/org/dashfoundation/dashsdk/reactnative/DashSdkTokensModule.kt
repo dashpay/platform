@@ -147,11 +147,24 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
         array(rows.filter { it.networkRaw == entry.network.ffiValue }.map(TokensMarshal::storedBalance))
     }
 
-    /** `TokenDao.observeHistoryByToken(tokenId)`, its first value. */
+    /**
+     * `TokenDao.observeHistoryByToken(tokenId)`, its first value, when the
+     * token row is on the manager's network ([TokensMarshal.storedTokenOnNetwork]
+     * over `TokenDao.getTokenById` and `DataContractDao.getById`); no rows
+     * otherwise. The Kotlin SDK's history query is not scoped to a network.
+     */
     override fun storedTokenHistoryEvents(managerId: String?, tokenRowId: String?, promise: Promise) =
         calls.run(promise) {
             val row = Marshal.bytes(Marshal.present(tokenRowId, "tokenRowId"), "tokenRowId")
-            val rows = entry(managerId).database.tokenDao().observeHistoryByToken(row).first()
+            val entry = entry(managerId)
+            val tokens = entry.database.tokenDao()
+            val token = tokens.getTokenById(row)
+            val contract = token?.let { entry.database.dataContractDao().getById(it.contractId) }
+            val rows = if (TokensMarshal.storedTokenOnNetwork(token, contract, entry.network.ffiValue)) {
+                tokens.observeHistoryByToken(row).first()
+            } else {
+                emptyList()
+            }
             array(rows.map(TokensMarshal::storedHistoryEvent))
         }
 
@@ -610,7 +623,10 @@ class DashSdkTokensModule(reactContext: ReactApplicationContext) : NativeDashSdk
     /**
      * `tokenQueries.preProgrammedDistributions(...)`, its JSON text unchanged.
      * Omitted paging fields are the Kotlin SDK's own defaults for them (0, no
-     * recipient, `true`, 0), the same as the Swift SDK's.
+     * recipient, `true`, 0), the same as the Swift SDK's. The Kotlin SDK
+     * takes `startTimeMs` as a signed `Long`, so a value above 2^63 - 1 is
+     * refused with a `bridge` error naming that limit
+     * ([TokensMarshal.signedLong]); the Swift SDK takes the full `UInt64`.
      */
     override fun getTokenPreProgrammedDistributions(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
