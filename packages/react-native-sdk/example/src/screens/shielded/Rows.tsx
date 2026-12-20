@@ -1,8 +1,8 @@
 /**
  * The rows of a list a call returned, as the reference apps show them: one
  * line per row, tappable to push its detail (`shieldedRowDetail`, every field
- * of the row), and an optional action that fills another call's fields from
- * the row.
+ * of the row), and optional actions, for example filling another call's
+ * fields from the row.
  *
  * testIDs, with `list` the list's name:
  *

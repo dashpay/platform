@@ -488,9 +488,11 @@ On iOS:
 
 ## Left out of this version
 
-- **Funding the shielded pool from Core funds** (asset locks). Core funds
-  belong to the host wallet; the SDKs' asset-lock calls spend from their own
-  Core wallet.
+- **Funding the shielded pool from a host's own Core wallet.** The shielded
+  area's funding calls (`shieldedFundFromAssetLock`, the wallet drains and
+  `seedShieldedPoolNotes` in `src/shielded.ts`) spend from the Core wallet
+  the SDK holds for the wallet id, not from Core funds the host keeps
+  elsewhere.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
   DAPI configuration at construction yet.
 - Contacts for identities created at protocol version 16 need the
