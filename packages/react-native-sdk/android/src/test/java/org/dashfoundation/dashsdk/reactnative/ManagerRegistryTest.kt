@@ -174,7 +174,10 @@ class ManagerRegistryTest {
     @Test
     fun shouldKeepOneStorageAndRefuseAnotherPolicy() = runBlocking<Unit> {
         registry.open(options("testnet", "deviceBound"), owner)
-        assertBridgeError("androidKeySecurityPolicy 'authGated' differs from 'deviceBound'") {
+        assertBridgeError(
+            "androidKeySecurityPolicy 'authGated' differs from 'deviceBound', the policy of this " +
+                "process's wallet storage: the policy is fixed per process",
+        ) {
             registry.open(options("mainnet"), owner)
         }
         assertBridgeError("androidKeySecurityPolicy 'authGated' differs from 'deviceBound'") {
