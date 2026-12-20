@@ -124,15 +124,18 @@ describe('native key rows of the DashPay claim calls', () => {
     .map((file) => ({ file, text: readFileSync(path.join(dir, file), 'utf8') }));
 
   // `claimInvitation` and `reclaimInvitationAsNewIdentity` take the identities
-  // area's `IdentityKey` rows: one decoder per platform, so a row the
-  // identities calls return cannot convert differently in a claim.
-  it('should decode IdentityKey rows only in the identities marshal on each platform', () => {
+  // area's `IdentityKey` rows: DashPay's own files decode none, so a row the
+  // identities calls return cannot convert differently in a claim. (Other
+  // areas read key types for their own calls; only DashPay's files are
+  // checked here.)
+  it('should decode no IdentityKey rows in the DashPay files on either platform', () => {
     const decoders = (dir: string, extension: string, pattern: RegExp) => sources(dir, extension)
+      .filter(({ file }) => /DashPay/.test(file))
       .filter(({ text }) => pattern.test(text))
       .map(({ file }) => file);
 
-    expect(decoders(IOS, '.swift', /KeyType\(rawValue:|IdentityPubkey\(/)).toStrictEqual(['DashSdkIdentitiesMarshal.swift']);
-    expect(decoders(KOTLIN, '.kt', /KeyType\.entries|IdentityPubkey\(/)).toStrictEqual(['IdentitiesMarshal.kt']);
+    expect(decoders(IOS, '.swift', /KeyType\(rawValue:|IdentityPubkey\(/)).toStrictEqual([]);
+    expect(decoders(KOTLIN, '.kt', /KeyType\.entries|IdentityPubkey\(/)).toStrictEqual([]);
   });
 
   it('should read the claim keys through the identities reader on both platforms', () => {
