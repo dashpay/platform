@@ -24,14 +24,14 @@ export function AssetLockTopUpsScreen() {
   return (
     <Action
       call="walletAssetLocks"
-      note="Uses managerId and walletId. Every tracked lock; the address top-ups are listed below, resumable ones open the resume screen."
+      note="Uses managerId and walletId. Every tracked lock; the address top-ups are listed below, resumable ones open the resume screen. A Built lock is offered too: resume it only when no top-up started here is still running."
       run={() => walletAssetLocks(managerId, walletId)}
       onSuccess={value => setLocks(value ?? [])}
     >
       <Rows
         testID="walletAssetLocks-rows"
         rows={topUps.map(lock => {
-          const resumable = isResumableTopUp(lock) && lock.fundingTypeRaw === ADDRESS_TOP_UP;
+          const resumable = isResumableTopUp(lock);
           return {
             key: lock.outPointHex,
             title: lock.outPointHex,

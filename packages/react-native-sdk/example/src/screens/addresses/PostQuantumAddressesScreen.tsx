@@ -3,9 +3,9 @@
  * `PostQuantumAddressesView` shows them: the stored records, their proven
  * balance, the next receive address, how many are missing and their
  * derivation, and asking Platform what they hold. iOS only: Android rejects
- * every call (the Kotlin SDK has no P2PQKH API). The module opens its
- * managers without P2PQKH storage, so on iOS the lists stay empty until it
- * does.
+ * every call (the Kotlin SDK has no P2PQKH API). On iOS the manager stores
+ * these addresses only when `openManager` was given
+ * `iosStoresPostQuantumAddresses: true`, so the screen says so.
  */
 import React, { useState } from 'react';
 import {
@@ -37,7 +37,11 @@ export function PostQuantumAddressesScreen() {
 
   return (
     <>
-      <Section title="Options" testID="postQuantum-form">
+      <Section
+        title="Options"
+        note="iOS only. Open the manager with iosStoresPostQuantumAddresses true first (Wallets > Manager and wallets > openManager); otherwise the lists are empty and deriving rejects."
+        testID="postQuantum-form"
+      >
         <TextField
           testID="postQuantum-accountIndex-input"
           label="accountIndex (receive address; empty: the SDK's default)"

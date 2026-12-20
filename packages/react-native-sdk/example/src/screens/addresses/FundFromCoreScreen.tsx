@@ -4,9 +4,12 @@
  * receives what is left after the fee. The call runs until the funding
  * lands, which can take minutes; follow its lock on the "Asset-lock
  * top-ups" screen, which also resumes a lock whose funding did not land.
+ * The lock goes out through the manager's SPV client, which the Sync tab
+ * starts (the reference apps start it at launch), so the screen says so.
  */
 import React, { useState } from 'react';
 import {
+  FUNDING_REMAINDER,
   fundPlatformAddressesFromAssetLock,
   fundPlatformAddressesFromAssetLockToDestinations,
 } from '@dashevo/react-native-sdk';
@@ -16,6 +19,7 @@ import { Section, TextField } from '../../components/fields';
 import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { SPV_FIRST } from './common';
 
 export function FundFromCoreScreen({ params }: ScreenProps) {
   const { managerId, walletId } = useSession();
@@ -36,6 +40,8 @@ export function FundFromCoreScreen({ params }: ScreenProps) {
 
   return (
     <>
+      <Section title="Before you fund" note={SPV_FIRST} testID="fundPlatformAddresses-spv" />
+
       <Section title="Asset lock" testID="fundPlatformAddresses-form">
         <TextField
           testID="fundPlatformAddresses-amountDuffs-input"
@@ -72,7 +78,7 @@ export function FundFromCoreScreen({ params }: ScreenProps) {
             walletId,
             withoutOmitted<FundPlatformAddressesArgs>({
               ...common(),
-              recipients: [{ addressType: requiredNumberArg(recipientType), hash: recipientHash, credits: null }],
+              recipients: [{ addressType: requiredNumberArg(recipientType), hash: recipientHash, credits: FUNDING_REMAINDER }],
             }),
           )
         }
@@ -98,7 +104,7 @@ export function FundFromCoreScreen({ params }: ScreenProps) {
           fundPlatformAddressesFromAssetLockToDestinations(
             managerId,
             walletId,
-            withoutOmitted({ ...common(), destinations: [{ destination, credits: null }] }),
+            withoutOmitted({ ...common(), destinations: [{ destination, credits: FUNDING_REMAINDER }] }),
           )
         }
       >

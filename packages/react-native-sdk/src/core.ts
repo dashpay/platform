@@ -76,7 +76,9 @@ export interface DashSdkSubscription {
  *
  * iOS: `SDK(network:contextProvider:)`, the SwiftData container
  * (`DashModelContainer.create(url:)` or `create()`), then
- * `PlatformWalletManager()` and `configure(sdk:modelContainer:)`.
+ * `PlatformWalletManager()` and `configure(sdk:modelContainer:)`, or
+ * `configure(sdk:modelContainer:storesP2pqkhAddresses:)` when
+ * `iosStoresPostQuantumAddresses` is given.
  * Android: `Sdk.create(config, contextProvider)`, `DashDatabase.create(context)`,
  * `WalletStorage(context, policy)`, then `PlatformWalletManager(...)`.
  */

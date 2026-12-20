@@ -457,9 +457,8 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
         }
     }
 
-    /// An omitted option is the Swift SDK's own default
-    /// (`defaultP2pqkhAccountIndex`, `defaultP2pqkhKeyType`), the values its
-    /// default parameters hold.
+    /// An omitted option is left out of the Swift SDK call, so the SDK's own
+    /// default parameter applies; the glue names no default.
     @objc(postQuantumReceiveAddress:walletId:options:resolve:reject:)
     public func postQuantumReceiveAddress(
         _ managerId: Any?, walletId: Any?, options: Any?,
@@ -474,9 +473,18 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
                 keyType: try Args.optionalByte(given, "keyType"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            let address = try await Self.addressWallet(input.manager, input.wallet).p2pqkhReceiveAddress(
-                accountIndex: input.account ?? ManagedPlatformAddressWallet.defaultP2pqkhAccountIndex,
-                keyType: input.keyType ?? ManagedPlatformAddressWallet.defaultP2pqkhKeyType)
+            let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let address: ManagedPlatformAddressWallet.P2pqkhAddress
+            switch (input.account, input.keyType) {
+            case let (account?, keyType?):
+                address = try await wallet.p2pqkhReceiveAddress(accountIndex: account, keyType: keyType)
+            case let (account?, nil):
+                address = try await wallet.p2pqkhReceiveAddress(accountIndex: account)
+            case let (nil, keyType?):
+                address = try await wallet.p2pqkhReceiveAddress(keyType: keyType)
+            case (nil, nil):
+                address = try await wallet.p2pqkhReceiveAddress()
+            }
             return Out.postQuantumAddress(address)
         }
     }
@@ -492,12 +500,18 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
             return (manager: ids.manager, wallet: ids.wallet, keyType: try Args.optionalByte(given, "keyType"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            let count = try await Self.addressWallet(input.manager, input.wallet).p2pqkhAddressesToDerive(
-                keyType: input.keyType ?? ManagedPlatformAddressWallet.defaultP2pqkhKeyType)
+            let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let count: UInt64
+            if let keyType = input.keyType {
+                count = try await wallet.p2pqkhAddressesToDerive(keyType: keyType)
+            } else {
+                count = try await wallet.p2pqkhAddressesToDerive()
+            }
             return DashSdkMarshal.decimal(count)
         }
     }
 
+    /// An omitted key type is left out of the Swift SDK call, as above.
     @objc(derivePostQuantumAddresses:walletId:options:resolve:reject:)
     public func derivePostQuantumAddresses(
         _ managerId: Any?, walletId: Any?, options: Any?,
@@ -509,8 +523,13 @@ public final class DashSdkAddressesImpl: NSObject, Sendable {
             return (manager: ids.manager, wallet: ids.wallet, keyType: try Args.optionalByte(given, "keyType"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
-            let records = try await Self.addressWallet(input.manager, input.wallet).deriveP2pqkhAddresses(
-                keyType: input.keyType ?? ManagedPlatformAddressWallet.defaultP2pqkhKeyType)
+            let wallet = try Self.addressWallet(input.manager, input.wallet)
+            let records: [ManagedPlatformAddressWallet.P2pqkhAddressRecord]
+            if let keyType = input.keyType {
+                records = try await wallet.deriveP2pqkhAddresses(keyType: keyType)
+            } else {
+                records = try await wallet.deriveP2pqkhAddresses()
+            }
             return records.map(Out.postQuantumRecord)
         }
     }

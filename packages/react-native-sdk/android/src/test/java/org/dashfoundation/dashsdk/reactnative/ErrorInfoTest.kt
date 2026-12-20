@@ -10,6 +10,7 @@ import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
 import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -44,6 +45,32 @@ class ErrorInfoTest {
         // Wallet codes 7 and 8 map to the SDK's top-level NotFound; the code
         // still crosses as the wallet's.
         assertEquals("wallet" to 7, ErrorInfo.of(wallet(7, "no identity", UNKNOWN, false)).let { it.domain to it.code })
+    }
+
+    /** A `lockHeld` failure crosses with the outpoint of the lock it holds, as the SDK error names it. */
+    @Test
+    fun shouldPassTheHeldAssetLockOnWithALockHeldDelivery() {
+        val txid = ByteArray(32) { it.toByte() }
+        val raw = txid + byteArrayOf(1, 0, 0, 0)
+        val held = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 20, "lock held", 0, 0, LOCK_HELD, false, raw),
+        )
+
+        val info = ErrorInfo.of(held)
+
+        assertEquals("lockHeld", info.delivery)
+        assertEquals(
+            mapOf(
+                "txid" to Marshal.hex(txid),
+                "vout" to 1.0,
+                "outPointHex" to "${Marshal.hex(txid.reversedArray())}:1",
+            ),
+            info.heldAssetLock,
+        )
+        assertEquals(info.heldAssetLock, info.toMap()["heldAssetLock"])
+        val maybeSent = ErrorInfo.of(wallet(18, "spend unconfirmed", MAYBE_SENT, false))
+        assertNull(maybeSent.heldAssetLock)
+        assertTrue(maybeSent.toMap().containsKey("heldAssetLock"))
     }
 
     /** An rs-sdk-ffi code crosses as it is, with the retry the SDK states for its type. */
@@ -176,7 +203,9 @@ class ErrorInfoTest {
         )
         val map = ErrorInfo.of(rollback).toMap()
         assertEquals(
-            setOf("domain", "code", "consensusCode", "consensusKind", "delivery", "retryable", "message"),
+            setOf(
+                "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable", "message",
+            ),
             map.keys,
         )
         assertFalse(map.values.any { it.toString().contains("abandon") })

@@ -26,6 +26,28 @@
  * from the bech32m text (`tdash1…`, `dash1…`). From protocol version 16 no
  * P2PKH or P2SH address may be credited: pay through the
  * `…ToDestinations` calls then.
+ *
+ * Two calls of the sync area (`sync.ts`) come first:
+ *
+ * - The balances here are what the wallet holds from its last Platform
+ *   address sync. Neither SDK runs one by itself: until
+ *   `syncPlatformAddressNow` or `startPlatformAddressSync` has run, credits
+ *   the wallet received elsewhere (a restored wallet, a payment from
+ *   another wallet) are missing from {@link platformAddressBalances},
+ *   {@link platformAddressTotalCredits} and {@link platformAddresses}. The
+ *   address queries at the end of this file read Platform directly and
+ *   store nothing in the wallet.
+ * - A funding from a new Core asset lock broadcasts the lock through the
+ *   manager's SPV client: start it with `startSpv` first, or the funding
+ *   rejects before anything is sent.
+ *
+ * On iOS, `closeManager` does not wait for a transfer, withdrawal or
+ * funding of this file in flight: `PlatformWalletManager.shutdown()` waits
+ * for the manager's own operations, and these are calls of the wallet's
+ * `ManagedPlatformAddressWallet`, which the Swift SDK does not count among
+ * them. Let such a call settle before closing the manager. A funding cut off
+ * that way keeps its lock in {@link walletAssetLocks}, to resume after the
+ * manager is opened again.
  */
 import NativeDashSdkAddresses from './NativeDashSdkAddresses';
 import { call } from './internal/call';
@@ -167,23 +189,38 @@ export interface PlatformAddressDestinationCredit {
 }
 
 /**
+ * The `credits` of the one recipient of an asset-lock funding that receives
+ * what is left after the explicit amounts and the fee: the SDKs' `nil` /
+ * `null` credits. It is a string, not `null`, because React Native drops a
+ * `null` field of an object on iOS (unless the host turns on
+ * `enableModuleArgumentNSNullConversionIOS`), so native could not tell an
+ * intended remainder from a recipient whose amount was left out. Native
+ * refuses a recipient without `credits`.
+ */
+export const FUNDING_REMAINDER = 'remainder';
+
+/** A funding recipient's credits: an amount, or {@link FUNDING_REMAINDER}. */
+export type FundingCredits = Credits | typeof FUNDING_REMAINDER;
+
+/**
  * One recipient of an asset-lock funding: a P2PKH address by its hash, and
- * its credits, or `null` for the one remainder recipient, which receives
- * what is left after the explicit amounts and the fee.
+ * its credits, or {@link FUNDING_REMAINDER} for the one remainder recipient.
  */
 export interface PlatformAddressFundingRecipient {
   /** 0 P2PKH. Which types are accepted is Rust's decision. */
   addressType: number;
   /** The 20-byte address hash. */
   hash: Hex;
-  credits: Credits | null;
+  /** Required: an amount, or {@link FUNDING_REMAINDER}. */
+  credits: FundingCredits;
 }
 
-/** One recipient of a `…ToDestinations` funding: an address of any type by its storage bytes, and its credits or `null` for the remainder. */
+/** One recipient of a `…ToDestinations` funding: an address of any type by its storage bytes, and its credits or {@link FUNDING_REMAINDER}. */
 export interface PlatformAddressDestinationFunding {
   /** The address's storage bytes (21 or 33). */
   destination: Hex;
-  credits: Credits | null;
+  /** Required: an amount, or {@link FUNDING_REMAINDER}. */
+  credits: FundingCredits;
 }
 
 /**
@@ -230,7 +267,7 @@ export interface FundPlatformAddressesArgs {
   fundingAccountIndex: number;
   /** The Platform payment account every recipient belongs to. */
   platformAccountIndex: number;
-  /** Exactly one has `credits: null`; Rust enforces it. */
+  /** Exactly one has `credits: FUNDING_REMAINDER`; Rust enforces it. */
   recipients: PlatformAddressFundingRecipient[];
   /** iOS only: the highest Core miner fee the lock may pay, in duffs. Omitted: no ceiling. Given on Android, the call rejects. */
   maxFeeDuffs?: UInt64String;
@@ -241,7 +278,7 @@ export interface FundPlatformAddressesToDestinationsArgs {
   amountDuffs: UInt64String;
   fundingAccountIndex: number;
   platformAccountIndex: number;
-  /** Exactly one has `credits: null`; Rust enforces it. */
+  /** Exactly one has `credits: FUNDING_REMAINDER`; Rust enforces it. */
   destinations: PlatformAddressDestinationFunding[];
   /** iOS only, as in {@link FundPlatformAddressesArgs}. */
   maxFeeDuffs?: UInt64String;
@@ -297,7 +334,7 @@ export interface AssetLockRow {
   recipientIsExternal: boolean | null;
   operationId: Hex | null;
   shieldedRecipientRaw43: Hex | null;
-  /** Android only; `null` on iOS. */
+  /** The 32-byte id of the identity the lock funds, when the SDK recorded one. */
   identityRecipientId: Hex | null;
   /** Milliseconds since 1970. */
   createdAtMs: UInt64String;
@@ -465,6 +502,8 @@ export interface AddressCompactedBlockRange {
 
 /**
  * The wallet's stored Platform addresses, in the order the store gives them.
+ * Each row's balance is the one the last Platform address sync stored (see
+ * the top of this file).
  * iOS: the wallet's `PersistentPlatformAddress` rows of the manager's
  * SwiftData container. Android: `DashDatabase.platformAddressDao().observeByWallet(walletId)`,
  * its current value.
@@ -475,7 +514,9 @@ export function platformAddresses(managerId: ManagerId, walletId: WalletId): Pro
 
 /**
  * The wallet's P2PKH Platform addresses with the balances its address
- * wallet holds. Post-quantum addresses are left out
+ * wallet holds: what the last Platform address sync found, so run
+ * `syncPlatformAddressNow` (sync area) first to see credits received
+ * elsewhere. Post-quantum addresses are left out
  * ({@link postQuantumAddresses}). The two SDKs differ: the Kotlin SDK drops
  * every address whose balance is zero from what Rust lists; the Swift SDK
  * returns Rust's list as it is.
@@ -487,7 +528,8 @@ export function platformAddressBalances(managerId: ManagerId, walletId: WalletId
 }
 
 /**
- * The wallet's total Platform credits, its post-quantum addresses included.
+ * The wallet's total Platform credits, its post-quantum addresses included,
+ * as of the last Platform address sync (`syncPlatformAddressNow`, sync area).
  * iOS: `platformAddressWallet().totalCredits()`. Android: not available, as
  * the Kotlin SDK has no total on the wallet: the call rejects with a
  * `bridge` error once its arguments are read.
@@ -724,7 +766,13 @@ export function withdrawPlatformCreditsAmount(
  * marks the lock consumed. It can take minutes. Its progress shows in the
  * lock's stored row ({@link walletAssetLocks}, funding type 4); if the call
  * fails after the lock was built, the lock stays there and
- * {@link resumeFundPlatformAddressesFromAssetLock} picks it up.
+ * {@link resumeFundPlatformAddressesFromAssetLock} picks it up. A failure
+ * with `delivery` `lockHeld` names that lock in the error's
+ * `heldAssetLock`.
+ *
+ * The lock is broadcast through the manager's SPV client, and the wallet's
+ * Core funds are what SPV has synced: start it with `startSpv` (sync area)
+ * and let it sync before this call, or it rejects before anything is sent.
  * iOS: `platformAddressWallet().fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:recipients:signer:maxFeeDuffs:)`.
  * Android: `ManagedPlatformWallet.fundFromAssetLock(amountDuffs, fundingAccountIndex, platformAccountIndex, recipients, signerHandle, coreSignerHandle)`,
  * which takes no fee ceiling: `maxFeeDuffs` given there rejects with a
@@ -757,7 +805,10 @@ export function fundPlatformAddressesFromAssetLockToDestinations(
 /**
  * Finishes an address funding whose asset lock is already tracked (built,
  * broadcast or locked) but whose Platform transition never landed, from
- * whatever stage remains.
+ * whatever stage remains. A lock not yet locked is broadcast again and
+ * waits for its proof through the manager's SPV client, so `startSpv`
+ * (sync area) must have run, as for
+ * {@link fundPlatformAddressesFromAssetLock}.
  * iOS: `platformAddressWallet().resumeFundFromAssetLock(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`.
  * Android: `ManagedPlatformWallet.resumeFundFromAssetLock(outPointTxid, outPointVout, platformAccountIndex, recipients, signerHandle, coreSignerHandle)`.
  */
@@ -805,10 +856,11 @@ export function walletAssetLocks(managerId: ManagerId, walletId: WalletId): Prom
 //
 // The Kotlin SDK has none of these calls: on Android each rejects with a
 // `bridge` error once its arguments are read. The Swift SDK stores these
-// addresses only on a manager configured to (`configure(sdk:modelContainer:storesP2pqkhAddresses:)`);
-// `openManager` configures it without them, so the lists are empty, the
-// balance is zero and the calls that count, derive or offer an address
-// reject with the SDK's error.
+// addresses only on a manager configured to
+// (`configure(sdk:modelContainer:storesP2pqkhAddresses:)`): open the manager
+// with `openManager`'s `iosStoresPostQuantumAddresses: true`. Without it the
+// lists are empty, the balance is zero and the calls that count, derive or
+// offer an address reject with the SDK's error.
 
 /**
  * Every post-quantum address the wallet holds, with what Platform is proven

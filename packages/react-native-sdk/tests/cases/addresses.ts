@@ -37,13 +37,13 @@ const fundArgs = {
   amountDuffs: '100000',
   fundingAccountIndex: 0,
   platformAccountIndex: 0,
-  recipients: [{ addressType: 0, hash: HASH, credits: null }],
+  recipients: [{ addressType: 0, hash: HASH, credits: 'remainder' }],
 };
 const fundDestinationArgs = {
   amountDuffs: '100000',
   fundingAccountIndex: 0,
   platformAccountIndex: 0,
-  destinations: [{ destination: P2PQKH, credits: null }],
+  destinations: [{ destination: P2PQKH, credits: 'remainder' }],
   maxFeeDuffs: '1000',
 };
 const resumeArgs = { outPointTxid: TXID, outPointVout: 0, platformAccountIndex: 0, recipients: fundArgs.recipients };

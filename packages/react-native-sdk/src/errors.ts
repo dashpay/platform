@@ -2,6 +2,7 @@ import type {
   ConsensusErrorKind,
   DashSdkErrorDomain,
   DashSdkErrorInfo,
+  HeldAssetLock,
   PaymentDelivery,
 } from './types';
 
@@ -24,7 +25,7 @@ export const NATIVE_ERROR_CODE = 'DASH_SDK_ERROR';
  *
  * Branch on `domain` and `code`, never on `message`. `delivery` and
  * `retryable` are Rust's classification: a `maybeSent` payment must not be
- * sent again.
+ * sent again, and a `lockHeld` one names its lock in `heldAssetLock`.
  */
 export class DashSdkError extends Error implements DashSdkErrorInfo {
   readonly domain: DashSdkErrorDomain;
@@ -36,6 +37,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
   readonly consensusKind: ConsensusErrorKind | null;
 
   readonly delivery: PaymentDelivery | null;
+
+  readonly heldAssetLock: HeldAssetLock | null;
 
   readonly retryable: boolean;
 
@@ -50,6 +53,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.consensusCode = info.consensusCode;
     this.consensusKind = info.consensusKind;
     this.delivery = info.delivery;
+    this.heldAssetLock = info.heldAssetLock;
     this.retryable = info.retryable;
     this.cause = cause;
   }
@@ -76,6 +80,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
         consensusCode: info.consensusCode,
         consensusKind: info.consensusKind,
         delivery: info.delivery,
+        heldAssetLock: info.heldAssetLock,
         retryable: info.retryable,
         message: info.message,
       },

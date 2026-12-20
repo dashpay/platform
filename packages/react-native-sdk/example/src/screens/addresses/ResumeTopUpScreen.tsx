@@ -6,6 +6,7 @@
  */
 import React, { useState } from 'react';
 import {
+  FUNDING_REMAINDER,
   resumeFundPlatformAddressesFromAssetLock,
   resumeFundPlatformAddressesFromAssetLockToDestinations,
 } from '@dashevo/react-native-sdk';
@@ -14,7 +15,7 @@ import { Section, TextField } from '../../components/fields';
 import { requiredNumberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
-import { Field, outPointOf, storageBytesOf } from './common';
+import { Field, outPointOf, SPV_FIRST, storageBytesOf } from './common';
 
 export function ResumeTopUpScreen({ params }: ScreenProps) {
   const { managerId, walletId } = useSession();
@@ -33,6 +34,8 @@ export function ResumeTopUpScreen({ params }: ScreenProps) {
 
   return (
     <>
+      <Section title="Before you resume" note={SPV_FIRST} testID="resumeFundPlatformAddresses-spv" />
+
       <Section title="Tracked lock" testID="resumeFundPlatformAddresses-form">
         <TextField
           testID="resumeFundPlatformAddresses-outPointHex-input"
@@ -61,7 +64,7 @@ export function ResumeTopUpScreen({ params }: ScreenProps) {
             outPointTxid: txid,
             outPointVout: vout,
             platformAccountIndex: requiredNumberArg(platformAccountIndex),
-            recipients: [{ addressType: requiredNumberArg(recipientType), hash: recipientHash, credits: null }],
+            recipients: [{ addressType: requiredNumberArg(recipientType), hash: recipientHash, credits: FUNDING_REMAINDER }],
           })
         }
       >
@@ -87,7 +90,7 @@ export function ResumeTopUpScreen({ params }: ScreenProps) {
             outPointTxid: txid,
             outPointVout: vout,
             platformAccountIndex: requiredNumberArg(platformAccountIndex),
-            destinations: [{ destination, credits: null }],
+            destinations: [{ destination, credits: FUNDING_REMAINDER }],
           })
         }
       >

@@ -25,6 +25,26 @@ of screens. The screens so far, by tab:
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
   `syncContactRequests`, `syncPrivateContactRequests`, `contactLists`,
   `acceptContactRequest`, `privateContact`, `reserveContactPaymentAddress`.
+- **Wallets > Platform addresses** (`addresses`): Platform addresses
+  (`platformAddresses`, `platformAddressBalances`,
+  `platformAddressTotalCredits`, with a detail screen per stored row),
+  Balance history (`platformAddressBalanceHistory`), Transfer between
+  addresses (`platformAddressMinAmounts`, `transferPlatformCredits`,
+  `transferPlatformCreditsToDestinations`), Withdraw to Core
+  (`defaultWithdrawalCoreFeePerByte`, `nextCoreReceiveAddress`, the three
+  preflights, `withdrawPlatformCredits`, `withdrawPlatformCreditsAmount`),
+  Top up from Core (`fundPlatformAddressesFromAssetLock`,
+  `fundPlatformAddressesFromAssetLockToDestinations`), Asset-lock top-ups
+  (`walletAssetLocks`, each resumable lock opening Resume top-up with the two
+  `resumeFundPlatformAddresses…` calls), Post-quantum addresses (iOS only,
+  the seven `postQuantum…` calls; open the manager with
+  `iosStoresPostQuantumAddresses: true`). Run the Sync tab's Platform address
+  sync before reading balances, and start SPV before a top-up.
+- **Settings > Platform queries** (`addresses`): Address info
+  (`platformAddressStorageBytes`, `getAddressInfo`, `getAddressInfos`,
+  `getAddressPublicKeys`), Address sync queries (`getAddressTrunkState`,
+  `getRecentAddressBalanceChanges`, `getCompactedAddressBalanceChanges`) and
+  Address branch state (`addressBranchQueryDepth`, `getAddressBranchState`).
 
 The app has no logic of its own. Every button makes exactly one call of the
 package with what the form holds and shows what came back, unchanged. It
@@ -155,6 +175,7 @@ the last call to end. A failure shows every field of the `DashSdkError`:
     "consensusCode": null,
     "consensusKind": null,
     "delivery": null,
+    "heldAssetLock": null,
     "retryable": false,
     "message": "…"
   }

@@ -28,7 +28,9 @@ import {
   fibonacciFeeRates,
   isResumableTopUp,
   outPointOf,
+  SPV_FIRST,
   storageBytesOf,
+  SYNC_FIRST,
   topUpStage,
 } from '../src/screens/addresses/common';
 import { linesOf } from '../src/screens/addresses/AddressQueriesScreen';
@@ -65,12 +67,12 @@ describe('the app logic of the address screens', () => {
     expect(outPointOf(`${display}`)).toBeNull();
   });
 
-  test('should list as resumable the broadcast, locked and recovered address top-ups only', () => {
+  test('should list as resumable every address top-up but a consumed or drain-completed one, a built one included', () => {
     const resumable = [0, 1, 2, 3, 4, 5, 6].map(statusRaw =>
       isResumableTopUp({ fundingTypeRaw: 4, statusRaw }),
     );
     expect(resumable).toStrictEqual([
-      false,
+      true,
       true,
       true,
       true,
@@ -79,6 +81,7 @@ describe('the app logic of the address screens', () => {
       false,
     ]);
     expect(isResumableTopUp({ fundingTypeRaw: 0, statusRaw: 2 })).toBe(false);
+    expect(isResumableTopUp({ fundingTypeRaw: 5, statusRaw: 2 })).toBe(false);
     expect(topUpStage(1)).toContain('waiting');
     expect(topUpStage(4)).toContain('Done');
   });
@@ -150,6 +153,30 @@ describe('the address screens', () => {
     });
   });
 
+  test('should say which Sync tab control comes first on the balance, top-up and resume screens', async () => {
+    expect(SPV_FIRST).toContain('Sync tab > Core (SPV) > startSpv');
+    expect(SYNC_FIRST).toContain('Sync tab > Platform addresses > syncPlatformAddressNow');
+
+    await open('platformAddresses');
+    expect(shownTestIds().has('platformAddresses-sync')).toBe(true);
+    await open('fundPlatformAddresses');
+    expect(shownTestIds().has('fundPlatformAddresses-spv')).toBe(true);
+    await open('resumeFundPlatformAddresses');
+    expect(shownTestIds().has('resumeFundPlatformAddresses-spv')).toBe(true);
+  });
+
+  test('should offer a built top-up lock for resume', async () => {
+    nativeModule.walletAssetLocks.mockResolvedValue([
+      { ...RESULTS.walletAssetLocks[0], statusRaw: 0 },
+    ]);
+    await open('walletAssetLocks');
+
+    await press('walletAssetLocks-button');
+
+    expect(text('walletAssetLocks-rows-0-detail')).toContain('Built');
+    expect(text('walletAssetLocks-rows-0-detail')).toContain('Tap to resume');
+  });
+
   test('should open a resumable top-up and resume it with the wire-order txid', async () => {
     nativeModule.walletAssetLocks.mockResolvedValue(RESULTS.walletAssetLocks);
     nativeModule.resumeFundPlatformAddressesFromAssetLock.mockResolvedValue(
@@ -172,7 +199,7 @@ describe('the address screens', () => {
           outPointTxid: 'ab'.repeat(32),
           outPointVout: 0,
           platformAccountIndex: 0,
-          recipients: [{ addressType: 0, hash: HASH, credits: null }],
+          recipients: [{ addressType: 0, hash: HASH, credits: 'remainder' }],
         },
       ],
     ]);
@@ -187,7 +214,7 @@ describe('the address screens', () => {
     await type('fundPlatformAddresses-maxFeeDuffs-input', '5000');
     await press('fundPlatformAddressesFromAssetLock-button');
 
-    const recipients = [{ addressType: 0, hash: HASH, credits: null }];
+    const recipients = [{ addressType: 0, hash: HASH, credits: 'remainder' }];
     expect(nativeCalls().fundPlatformAddressesFromAssetLock).toStrictEqual([
       [
         'm',

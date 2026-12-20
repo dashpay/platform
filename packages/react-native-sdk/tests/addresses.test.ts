@@ -94,7 +94,7 @@ describe('addresses arguments', () => {
       amountDuffs: '1',
       fundingAccountIndex: 0,
       platformAccountIndex: 0,
-      recipients: [{ addressType: 0, hash: '11'.repeat(20), credits: null }],
+      recipients: [{ addressType: 0, hash: '11'.repeat(20), credits: 'remainder' }],
     };
     native().fundPlatformAddressesFromAssetLock.mockResolvedValueOnce([]);
 

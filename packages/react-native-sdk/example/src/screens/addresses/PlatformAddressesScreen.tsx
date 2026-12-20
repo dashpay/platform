@@ -1,7 +1,9 @@
 /**
  * The wallet's Platform addresses: the stored rows (each opens its detail),
  * the balances the address wallet holds, and the total. The reference apps
- * show these on the wallet detail and its receive sheet.
+ * show these on the wallet detail and its receive sheet. Each is what the
+ * last Platform address sync found, which the Sync tab runs, so the screen
+ * says so.
  */
 import React, { useState } from 'react';
 import {
@@ -11,9 +13,10 @@ import {
 } from '@dashevo/react-native-sdk';
 import type { PlatformAddressBalance, PlatformAddressRow } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
+import { Section } from '../../components/fields';
 import { useNavigation } from '../../navigation/Navigator';
 import { useSession } from '../../session';
-import { Rows } from './common';
+import { Rows, SYNC_FIRST } from './common';
 
 export function PlatformAddressesScreen() {
   const { managerId, walletId } = useSession();
@@ -23,6 +26,8 @@ export function PlatformAddressesScreen() {
 
   return (
     <>
+      <Section title="Balances come from the last sync" note={SYNC_FIRST} testID="platformAddresses-sync" />
+
       <Action
         call="platformAddresses"
         note="Uses managerId and walletId. The stored rows; tap one for its detail."

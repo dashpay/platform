@@ -85,11 +85,11 @@ class AddressesArgsTest {
     }
 
     @Test
-    fun `should read funding recipients from the args field with a null credits as the remainder`() {
+    fun `should read funding recipients from the args field with remainder credits as the SDK's null`() {
         val args = JavaOnlyMap.of(
             "recipients",
             JavaOnlyArray.of(
-                JavaOnlyMap.of("addressType", 0.0, "hash", hash, "credits", null),
+                JavaOnlyMap.of("addressType", 0.0, "hash", hash, "credits", "remainder"),
                 JavaOnlyMap.of("addressType", 0.0, "hash", "22".repeat(20), "credits", "5"),
             ),
         )
@@ -99,6 +99,30 @@ class AddressesArgsTest {
         assertNull(recipients[0].credits)
         assertEquals(5L, recipients[1].credits)
         assertArrayEquals(hashBytes, recipients[0].hash)
+    }
+
+    @Test
+    fun `should refuse a funding recipient whose credits are missing, null or not a string`() {
+        fun recipients(vararg credits: Any?) = JavaOnlyMap.of(
+            "recipients",
+            JavaOnlyArray.of(JavaOnlyMap.of("addressType", 0.0, "hash", hash, *credits)),
+        )
+        refused("args.recipients[0].credits is missing") {
+            AddressesArgs.fundingRecipients(recipients(), "args", "recipients")
+        }
+        refused("args.recipients[0].credits is missing") {
+            AddressesArgs.fundingRecipients(recipients("credits", null), "args", "recipients")
+        }
+        refused("args.recipients[0].credits must be a string") {
+            AddressesArgs.fundingRecipients(recipients("credits", 5.0), "args", "recipients")
+        }
+        refused("args.destinations[0].credits is missing") {
+            AddressesArgs.destinationFundings(
+                JavaOnlyMap.of("destinations", JavaOnlyArray.of(JavaOnlyMap.of("destination", "00$hash"))),
+                "args",
+                "destinations",
+            )
+        }
     }
 
     @Test
@@ -129,7 +153,10 @@ class AddressesArgsTest {
             "destinations",
         )
         val funding = AddressesArgs.destinationFundings(
-            JavaOnlyMap.of("destinations", JavaOnlyArray.of(JavaOnlyMap.of("destination", "00$hash"))),
+            JavaOnlyMap.of(
+                "destinations",
+                JavaOnlyArray.of(JavaOnlyMap.of("destination", "00$hash", "credits", "remainder")),
+            ),
             "args",
             "destinations",
         )

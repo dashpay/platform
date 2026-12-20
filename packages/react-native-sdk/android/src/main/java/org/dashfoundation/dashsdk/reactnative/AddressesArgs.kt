@@ -22,6 +22,9 @@ internal object AddressesArgs {
     /** A transaction id. */
     const val TXID_LENGTH = 32
 
+    /** What a funding recipient's `credits` holds for the remainder recipient (`FUNDING_REMAINDER` in `src/addresses.ts`). */
+    const val FUNDING_REMAINDER = "remainder"
+
     /** A required boolean, which React Native passes as a nullable `Boolean`. */
     fun boolean(value: Boolean?, name: String): Boolean = Marshal.present(value, name)
 
@@ -95,7 +98,7 @@ internal object AddressesArgs {
             ManagedPlatformWallet.FundRecipient(
                 addressType = row.byte("addressType"),
                 hash = row.hash("hash", HASH_LENGTH),
-                credits = row.optDecimal("credits"),
+                credits = row.fundingCredits("credits"),
             )
         }
 
@@ -104,7 +107,7 @@ internal object AddressesArgs {
         rowsField(map, name, key).map { row ->
             PlatformAddressDestinationFunding(
                 destination = PlatformAddressDestination(row.bytes("destination")),
-                credits = row.optDecimal("credits"),
+                credits = row.fundingCredits("credits"),
             )
         }
 }
@@ -121,6 +124,14 @@ internal class AddressRow(map: ReadableMap, private val path: String) {
 
     fun bytes(key: String): ByteArray = Marshal.bytes(args.string(key), field(key))
 
-    /** A credits field that is `null` (or absent) for the remainder recipient. */
-    fun optDecimal(key: String): Long? = args.optString(key)?.let { Marshal.long(it, field(key)) }
+    /**
+     * A funding recipient's required credits: a decimal amount, or
+     * [AddressesArgs.FUNDING_REMAINDER], which becomes the Kotlin SDK's `null`
+     * credits. A missing or `null` field is refused, so an omitted amount is
+     * never read as the remainder recipient.
+     */
+    fun fundingCredits(key: String): Long? {
+        val text = args.string(key)
+        return if (text == AddressesArgs.FUNDING_REMAINDER) null else Marshal.long(text, field(key))
+    }
 }

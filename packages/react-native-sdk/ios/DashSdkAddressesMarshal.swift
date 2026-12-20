@@ -1,4 +1,3 @@
-import CoreFoundation
 import Foundation
 
 /// The Platform address area's own argument readers, beside the shared
@@ -12,16 +11,12 @@ enum DashSdkAddressesArguments {
     /// A transaction id, and a P2PQKH address hash.
     static let hash32Length = 32
 
-    /// A required boolean. React Native passes JavaScript's booleans as
-    /// `NSNumber`s of the boolean type; any other number is refused.
+    /// A required boolean (`DashSdkArguments.optionalBoolean`, then present).
     static func boolean(_ value: Any?, _ name: String) throws -> Bool {
-        guard let given = DashSdkArguments.given(value) else {
+        guard let given = try DashSdkArguments.optionalBoolean(value, name) else {
             throw DashSdkBridgeError("\(name) is required")
         }
-        guard let number = given as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
-            throw DashSdkBridgeError("\(name) must be a boolean")
-        }
-        return number.boolValue
+        return given
     }
 
     /// A required array, each element read by `element` with its index in
@@ -101,9 +96,21 @@ enum DashSdkAddressesArguments {
         try DashSdkArguments.bytes(try object.string(key), "\(object.name).\(key)")
     }
 
-    /// A credits field that is `null` (or absent) for the remainder recipient.
-    static func optionalUInt64(_ object: DashSdkObject, _ key: String) throws -> UInt64? {
-        try object.optionalString(key).map { try DashSdkArguments.uint64($0, "\(object.name).\(key)") }
+    /// What a funding recipient's `credits` holds for the remainder recipient
+    /// (`FUNDING_REMAINDER` in `src/addresses.ts`).
+    static let fundingRemainder = "remainder"
+
+    /// A funding recipient's required `credits`: a decimal amount, or
+    /// `"remainder"`, which becomes the Swift SDK's `nil` credits. Not
+    /// `null`: React Native drops a `null` field of an object unless the
+    /// host turns on `enableModuleArgumentNSNullConversionIOS`, so `null`
+    /// could not be told from a missing field, which is refused here.
+    static func fundingCredits(_ object: DashSdkObject, _ key: String) throws -> UInt64? {
+        let text = try object.string(key)
+        if text == fundingRemainder {
+            return nil
+        }
+        return try DashSdkArguments.uint64(text, "\(object.name).\(key)")
     }
 
     // MARK: - The SDK's argument types
@@ -135,7 +142,7 @@ enum DashSdkAddressesArguments {
             ManagedPlatformAddressWallet.FundFromAssetLockRecipient(
                 addressType: try byte(row, "addressType"),
                 hash: try hash(row, "hash", length: hashLength),
-                credits: try optionalUInt64(row, "credits"))
+                credits: try fundingCredits(row, "credits"))
         }
     }
 
@@ -146,7 +153,7 @@ enum DashSdkAddressesArguments {
         try objectsField(args, name, key).map { row in
             PlatformAddressDestinationFunding(
                 destination: PlatformAddressDestination(storageBytes: try anyBytes(row, "destination")),
-                credits: try optionalUInt64(row, "credits"))
+                credits: try fundingCredits(row, "credits"))
         }
     }
 
@@ -288,8 +295,7 @@ enum DashSdkAddressesMarshal {
         ]
     }
 
-    /// `AssetLockRow`: one `PersistentAssetLock`. The Swift SDK stores no
-    /// identity recipient, so `identityRecipientId` is `null`.
+    /// `AssetLockRow`: one `PersistentAssetLock`.
     static func assetLockRow(_ row: PersistentAssetLock) -> [String: Any] {
         [
             "outPointHex": row.outPointHex,
@@ -307,7 +313,7 @@ enum DashSdkAddressesMarshal {
             "recipientIsExternal": DashSdkMarshal.orNull(row.recipientIsExternal),
             "operationId": DashSdkMarshal.orNull(row.operationId.map(DashSdkMarshal.hex)),
             "shieldedRecipientRaw43": DashSdkMarshal.orNull(row.shieldedRecipientRaw43.map(DashSdkMarshal.hex)),
-            "identityRecipientId": NSNull(),
+            "identityRecipientId": DashSdkMarshal.orNull(row.identityRecipient.map(DashSdkMarshal.hex)),
             "createdAtMs": millis(row.createdAt),
             "updatedAtMs": millis(row.updatedAt),
         ]

@@ -16,6 +16,7 @@ describe('errors', () => {
         consensusCode: null,
         consensusKind: null,
         delivery: null,
+        heldAssetLock: null,
         retryable: false,
         message: 'unknown manager id',
       },
@@ -27,9 +28,40 @@ describe('errors', () => {
       consensusCode: null,
       consensusKind: null,
       delivery: null,
+      heldAssetLock: null,
       retryable: false,
       message: 'unknown manager id',
     });
+  });
+
+  it('should copy the held asset lock of a lockHeld rejection as native sent it', async () => {
+    const heldAssetLock = { txid: 'ab'.repeat(32), vout: 0, outPointHex: `${'ab'.repeat(32)}:0` };
+    nativeModuleOf('DashSdkAddresses').fundPlatformAddressesFromAssetLock.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'asset lock proof wait timed out',
+      userInfo: {
+        domain: 'wallet',
+        code: 20,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'lockHeld',
+        heldAssetLock,
+        retryable: false,
+        message: 'asset lock proof wait timed out',
+      },
+    });
+
+    const error = await api
+      .fundPlatformAddressesFromAssetLock('manager-1', 'aa'.repeat(32), {
+        amountDuffs: '100000',
+        fundingAccountIndex: 0,
+        platformAccountIndex: 0,
+        recipients: [{ addressType: 0, hash: '11'.repeat(20), credits: api.FUNDING_REMAINDER }],
+      })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({ delivery: 'lockHeld', heldAssetLock });
   });
 
   it('should turn a rejection of an area module into a DashSdkError too', async () => {

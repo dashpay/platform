@@ -102,6 +102,22 @@ export function fibonacciFeeRates(ceiling: number): number[] {
 /** The fee rate ceiling the reference apps offer. */
 export const MAX_FEE_PER_BYTE = 10_000;
 
+/**
+ * What a screen that broadcasts an asset lock says first: the lock goes out
+ * through the manager's SPV client, which the sync area's `startSpv` starts.
+ */
+export const SPV_FIRST =
+  'The asset lock is broadcast through the SPV client and spends the Core funds SPV has synced. '
+  + 'Start it first: Sync tab > Core (SPV) > startSpv, and let it sync.';
+
+/**
+ * What a screen that shows the wallet's Platform balances says first: they
+ * are what the last Platform address sync found.
+ */
+export const SYNC_FIRST =
+  'These are the balances the last Platform address sync stored. To see credits received elsewhere, '
+  + 'run Sync tab > Platform addresses > syncPlatformAddressNow (or startPlatformAddressSync) first.';
+
 /** `AssetLockFundingType::AssetLockAddressTopUp`. */
 export const ADDRESS_TOP_UP = 4;
 /** `AssetLockFundingType::AssetLockShieldedAddressTopUp`. */
@@ -152,15 +168,18 @@ export function topUpStage(statusRaw: number): string {
 }
 
 /**
- * Whether a tracked lock is listed as a top-up to resume, as
- * SwiftExampleApp's pending list decides: an address (or shielded address)
- * top-up that is broadcast, locked or recovered from chain, not built and
- * not consumed.
+ * Whether a tracked address top-up lock is offered for resume here: every
+ * status but the terminal ones, consumed (4) and drain completed (6). Rust
+ * resumes a lock from any of them, a built one (0) included: it broadcasts
+ * it again, waits for its proof and refuses a lock already consumed. The
+ * reference apps hide a built lock (they offer 1 to 3 and 5); this app
+ * offers it too, so a top-up cut off between building and broadcasting its
+ * lock is not left without a way back. A built lock also shows while its
+ * own funding call still runs: resume it only when no top-up started here
+ * is running. Shielded top-ups (5) resume on the shielded screens.
  */
 export function isResumableTopUp(lock: Pick<AssetLockRow, 'fundingTypeRaw' | 'statusRaw'>): boolean {
-  const topUp = lock.fundingTypeRaw === ADDRESS_TOP_UP || lock.fundingTypeRaw === SHIELDED_ADDRESS_TOP_UP;
-  const visible = (lock.statusRaw >= 1 && lock.statusRaw <= 3) || lock.statusRaw === 5;
-  return topUp && visible;
+  return lock.fundingTypeRaw === ADDRESS_TOP_UP && lock.statusRaw !== 4 && lock.statusRaw !== 6;
 }
 
 /**

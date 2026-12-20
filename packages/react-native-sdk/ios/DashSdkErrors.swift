@@ -15,8 +15,9 @@ struct DashSdkWalletRemovalFailed: Error {
 ///
 /// The fields are read off the SDK error unchanged: the Rust result code from
 /// the error's `resultCode`, the consensus verdict from its `consensusError`,
-/// the delivery and the retry from its own classification, and the message
-/// from its description. Nothing is mapped or defaulted here.
+/// the delivery (with the outpoint of a `lockHeld` one) and the retry from
+/// its own classification, and the message from its description. Nothing is
+/// mapped or defaulted here.
 enum DashSdkErrors {
     /// `NATIVE_ERROR_CODE` in `src/errors.ts`.
     static let rejectionCode = "DASH_SDK_ERROR"
@@ -48,6 +49,7 @@ enum DashSdkErrors {
                 code: NSNumber(value: error.resultCode.rawValue),
                 consensus: error.consensusError,
                 delivery: delivery(error.delivery),
+                heldAssetLock: heldAssetLock(error.delivery),
                 retryable: error.isRetryable,
                 message: error.localizedDescription
             )
@@ -89,6 +91,17 @@ enum DashSdkErrors {
         }
     }
 
+    /// `HeldAssetLock`: the outpoint `lockHeld` carries, `nil` under any
+    /// other delivery.
+    private static func heldAssetLock(_ delivery: PlatformPaymentDelivery?) -> [String: Any]? {
+        guard case .lockHeld(let outPoint)? = delivery else { return nil }
+        return [
+            "txid": DashSdkMarshal.hex(outPoint.txid),
+            "vout": NSNumber(value: outPoint.vout),
+            "outPointHex": outPoint.outPointHex,
+        ]
+    }
+
     /// `ConsensusErrorKind`. The Swift SDK reads no verdict of a family it
     /// does not name, so `unknown` never occurs here.
     private static func consensusKind(_ kind: PlatformConsensusError.Kind) -> String {
@@ -105,6 +118,7 @@ enum DashSdkErrors {
         code: NSNumber?,
         consensus: PlatformConsensusError?,
         delivery: String?,
+        heldAssetLock: [String: Any]? = nil,
         retryable: Bool,
         message: String
     ) -> [String: Any] {
@@ -114,6 +128,7 @@ enum DashSdkErrors {
             "consensusCode": consensus.map { NSNumber(value: $0.code) } ?? NSNull(),
             "consensusKind": consensus.map { consensusKind($0.kind) } ?? NSNull(),
             "delivery": delivery ?? NSNull(),
+            "heldAssetLock": DashSdkMarshal.orNull(heldAssetLock),
             "retryable": retryable,
             "message": message,
         ]
