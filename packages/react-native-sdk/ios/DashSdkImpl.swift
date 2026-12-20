@@ -1,25 +1,15 @@
 import Foundation
 import SwiftData
 
-/// A promise's resolve block, as the React Native module passes it.
-public typealias DashSdkResolve = @Sendable (Any?) -> Void
-/// A promise's reject block, as the React Native module passes it.
-public typealias DashSdkReject = @Sendable (String, String, NSError) -> Void
-
 /// The Swift half of the React Native module `DashSdk`, for its
 /// Objective-C++ class only (`ios/DashSdk.mm`); hosts call the Swift SDK
 /// directly.
 ///
-/// Each method takes the values of one method of `src/NativeDashSdk.ts`
-/// exactly as React Native passed them (`Any?`: React Native does not check
-/// their types). It first reads and converts every one of them
-/// (`DashSdkArguments`, then `DashSdkMarshal` for the SDK's types) and
-/// rejects with a `bridge` error if one does not convert, before any lookup
-/// or SDK call. Then, on the main actor, where `PlatformWalletManager` lives,
-/// it looks up the manager and wallet, makes the SDK call, and resolves with
-/// the result converted back or rejects as `DashSdkErrors` describes. It
-/// decides nothing: no validation the SDK does, no defaults, no retries, no
-/// caching.
+/// Each method follows `DashSdkCalls`: it reads every argument of its method
+/// of `src/NativeDashSdk.ts` first, then makes one SDK call on the main
+/// actor. Unlike the area modules, which find a manager process-wide
+/// (`DashSdkCalls.entry`), this module looks up only the managers its own
+/// instance opened, in its `DashSdkRegistry`.
 @objc(DashSdkImpl)
 public final class DashSdkImpl: NSObject, Sendable {
     /// The managers this module instance opened.
@@ -39,31 +29,15 @@ public final class DashSdkImpl: NSObject, Sendable {
         }
     }
 
-    /// Reads a method's arguments; on a value that does not convert, rejects
-    /// and returns `nil`.
-    private func read<Input>(_ reject: DashSdkReject, _ body: () throws -> Input) -> Input? {
-        do {
-            return try body()
-        } catch {
-            DashSdkErrors.reject(error, with: reject)
-            return nil
-        }
-    }
-
-    /// Runs `body` on the main actor and settles the promise with its result
-    /// (`nil` resolves `undefined`, `NSNull` resolves `null`) or its error.
+    /// `DashSdkCalls.run` with this instance's registry.
     private func run(
         _ resolve: @escaping DashSdkResolve,
         _ reject: @escaping DashSdkReject,
         _ body: @escaping @Sendable @MainActor (DashSdkRegistry) async throws -> Any?
     ) {
         let registry = self.registry
-        Task { @MainActor in
-            do {
-                resolve(try await body(registry))
-            } catch {
-                DashSdkErrors.reject(error, with: reject)
-            }
+        DashSdkCalls.run(resolve, reject) {
+            try await body(registry)
         }
     }
 
@@ -71,7 +45,7 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     @objc(openManager:resolve:reject:)
     public func openManager(_ options: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkArguments.object(options, "options")
             // Android only; checked for its type, not used on iOS.
             _ = try given.optionalString("androidKeySecurityPolicy")
@@ -89,7 +63,7 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     @objc(closeManager:resolve:reject:)
     public func closeManager(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
         run(resolve, reject) { registry in
             try await registry.close(manager)
             return nil
@@ -100,7 +74,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func configureShielded(
         _ managerId: Any?, dbPath: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
              dbPath: try DashSdkArguments.string(dbPath, "dbPath"))
         }) else { return }
@@ -112,7 +86,7 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     @objc(loadWallets:resolve:reject:)
     public func loadWallets(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
         run(resolve, reject) { registry in
             let wallets = try await registry.entry(manager).manager.loadFromPersistor()
             return DashSdkMarshal.hexList(wallets.map(\.walletId))
@@ -123,7 +97,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func createWallet(
         _ managerId: Any?, options: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkArguments.object(options, "options")
             return (
                 manager: try DashSdkArguments.string(managerId, "managerId"),
@@ -175,24 +149,24 @@ public final class DashSdkImpl: NSObject, Sendable {
     /// `hostHeld` is not kept here: the SDK's `createWallet(holdMnemonic:)`
     /// holds it in this process's memory, for a host wallet that keeps the
     /// mnemonic in its own encrypted store and hands it over again after
-    /// each start (`unlockWallet`). This is the one place the module stores a
+    /// each start (`unlockWalletWithMnemonic`). This is the one place the module stores a
     /// mnemonic.
     private static func storeWalletMnemonic(_ mnemonic: String, for walletId: Data) throws {
         try WalletStorage().storeMnemonic(mnemonic, for: walletId)
     }
 
-    @objc(unlockWallet:walletId:mnemonic:resolve:reject:)
-    public func unlockWallet(
+    @objc(unlockWalletWithMnemonic:walletId:mnemonic:resolve:reject:)
+    public func unlockWalletWithMnemonic(
         _ managerId: Any?, walletId: Any?, mnemonic: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (manager: ids.manager, wallet: ids.wallet, mnemonic: try DashSdkArguments.string(mnemonic, "mnemonic"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            let wallet = try registry.wallet(entry, input.wallet)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
             try entry.manager.unlockWallet(wallet, mnemonic: input.mnemonic)
             return nil
         }
@@ -202,10 +176,10 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func lockWallet(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            let wallet = try registry.wallet(entry, input.wallet)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
             entry.manager.lockWallet(walletId: wallet.walletId)
             return nil
         }
@@ -215,7 +189,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func deleteWallet(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
              wallet: try DashSdkArguments.id(try DashSdkArguments.string(walletId, "walletId"), "walletId"))
         }) else { return }
@@ -229,7 +203,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func walletIdentityIds(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
             // Every manager the module opens has a model container, so it
@@ -249,8 +223,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         resolve: @escaping DashSdkResolve,
         reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             let given = try DashSdkArguments.object(options, "options")
             return (
                 manager: ids.manager, wallet: ids.wallet,
@@ -258,21 +232,10 @@ public final class DashSdkImpl: NSObject, Sendable {
                 gapLimit: try given.optionalNumber("gapLimit"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             let found = try await wallet.discoverIdentities(startIndex: input.startIndex, gapLimit: input.gapLimit)
             return DashSdkMarshal.hexList(found)
         }
-    }
-
-    /// The manager id and wallet id most methods start with.
-    private static func managerAndWallet(_ managerId: Any?, _ walletId: Any?) throws -> (manager: String, wallet: Data) {
-        (manager: try DashSdkArguments.string(managerId, "managerId"),
-         wallet: try DashSdkArguments.id(try DashSdkArguments.string(walletId, "walletId"), "walletId"))
-    }
-
-    /// A required 32-byte id argument, as hex.
-    private static func id(_ value: Any?, _ name: String) throws -> Data {
-        try DashSdkArguments.id(try DashSdkArguments.string(value, name), name)
     }
 
     // MARK: - Names
@@ -282,12 +245,12 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, name: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (manager: ids.manager, wallet: ids.wallet, name: try DashSdkArguments.string(name, "name"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             let identityId = try await wallet.resolveDpnsName(input.name)
             return DashSdkMarshal.orNull(identityId.map(DashSdkMarshal.hex))
         }
@@ -298,15 +261,15 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, prefix: Any?, limit: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 prefix: try DashSdkArguments.string(prefix, "prefix"),
                 limit: try DashSdkArguments.number(limit, "limit"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             let results = try await wallet.searchDpnsNames(prefix: input.prefix, limit: input.limit)
             return results.map { result -> [String: Any] in
                 ["fullName": result.fullName, "identityId": DashSdkMarshal.hex(result.identityId)]
@@ -321,12 +284,12 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, identityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
-            return (manager: ids.manager, wallet: ids.wallet, identity: try Self.id(identityId, "identityId"))
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try DashSdkCalls.id(identityId, "identityId"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             let profile = try wallet.getDashPayProfile(identityId: input.identity)
             return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
         }
@@ -337,15 +300,15 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, ownerIdentityId: Any?, contactIdentityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
                 manager: ids.manager, wallet: ids.wallet,
-                owner: try Self.id(ownerIdentityId, "ownerIdentityId"),
-                contact: try Self.id(contactIdentityId, "contactIdentityId"))
+                owner: try DashSdkCalls.id(ownerIdentityId, "ownerIdentityId"),
+                contact: try DashSdkCalls.id(contactIdentityId, "contactIdentityId"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             let profile = try wallet.getContactProfile(ownerIdentityId: input.owner, contactIdentityId: input.contact)
             return DashSdkMarshal.orNull(profile.map(DashSdkMarshal.profile))
         }
@@ -355,9 +318,9 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func fetchProfile(
         _ managerId: Any?, identityId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
-             identity: try Self.id(identityId, "identityId"))
+             identity: try DashSdkCalls.id(identityId, "identityId"))
         }) else { return }
         run(resolve, reject) { registry in
             let profile = try await registry.entry(input.manager).manager.fetchDashPayProfile(
@@ -370,7 +333,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func paymentAddressString(
         _ kind: Any?, bytes: Any?, network: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             (kind: try DashSdkMarshal.paymentAddressKind(try DashSdkArguments.string(kind, "kind"), "kind"),
              bytes: try DashSdkArguments.bytes(try DashSdkArguments.string(bytes, "bytes"), "bytes"),
              network: try DashSdkMarshal.network(try DashSdkArguments.string(network, "network"), "network"))
@@ -388,8 +351,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, accounts: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (manager: ids.manager, wallet: ids.wallet,
                     accounts: try DashSdkArguments.numbers(accounts, "accounts"))
         }) else { return }
@@ -402,7 +365,7 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     @objc(startShieldedSync:resolve:reject:)
     public func startShieldedSync(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
         run(resolve, reject) { registry in
             try registry.entry(manager).manager.startShieldedSync()
             return nil
@@ -411,7 +374,7 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     @objc(stopShieldedSync:resolve:reject:)
     public func stopShieldedSync(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
         run(resolve, reject) { registry in
             // The async overload: it waits for the pass to drain off the
             // main thread.
@@ -424,7 +387,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func setShieldedSyncInterval(
         _ managerId: Any?, seconds: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
              seconds: try DashSdkArguments.uint64(try DashSdkArguments.string(seconds, "seconds"), "seconds"))
         }) else { return }
@@ -436,7 +399,7 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     @objc(syncShieldedNow:resolve:reject:)
     public func syncShieldedNow(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
         run(resolve, reject) { registry in
             try await registry.entry(manager).manager.syncShieldedNow()
             return nil
@@ -447,7 +410,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func shieldedBalance(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else { return }
         run(resolve, reject) { registry in
             let update = try registry.entry(input.manager).manager.shieldedBalances[input.wallet]
             return DashSdkMarshal.orNull(update.map(DashSdkMarshal.balanceUpdate))
@@ -461,7 +424,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func shieldedActivity(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else { return }
         run(resolve, reject) { registry in
             let walletBytes = input.wallet
             let context = ModelContext(try registry.entry(input.manager).modelContainer)
@@ -476,8 +439,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, account: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (manager: ids.manager, wallet: ids.wallet, account: try DashSdkArguments.number(account, "account"))
         }) else { return }
         run(resolve, reject) { registry in
@@ -492,9 +455,9 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, identityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
-            return (manager: ids.manager, wallet: ids.wallet, identity: try Self.id(identityId, "identityId"))
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try DashSdkCalls.id(identityId, "identityId"))
         }) else { return }
         run(resolve, reject) { registry in
             let address = try await registry.entry(input.manager).manager.prepareShieldedIdentityAddress(
@@ -508,9 +471,9 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, identityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
-            return (manager: ids.manager, wallet: ids.wallet, identity: try Self.id(identityId, "identityId"))
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try DashSdkCalls.id(identityId, "identityId"))
         }) else { return }
         run(resolve, reject) { registry in
             let balance = try await registry.entry(input.manager).manager.shieldedIdentityBalance(
@@ -525,7 +488,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func parseShieldedTipAmount(
         _ managerId: Any?, text: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
              text: try DashSdkArguments.string(text, "text"))
         }) else { return }
@@ -539,8 +502,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, username: Any?, contactIdentityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 username: try DashSdkArguments.string(username, "username"),
@@ -558,7 +521,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func sendShieldedTip(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkArguments.object(args, "args")
             let recipient = try given.object("expectedRecipient")
             return (
@@ -590,7 +553,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func shieldedTransfer(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkArguments.object(args, "args")
             return (
                 manager: try DashSdkArguments.string(managerId, "managerId"),
@@ -616,7 +579,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func shieldFromPlatformAddress(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkArguments.object(args, "args")
             return (
                 manager: try DashSdkArguments.string(managerId, "managerId"),
@@ -641,7 +604,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func shieldFromIdentity(
         _ managerId: Any?, args: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             let given = try DashSdkArguments.object(args, "args")
             return (
                 manager: try DashSdkArguments.string(managerId, "managerId"),
@@ -668,7 +631,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     /// never starts it by itself.
     @objc(startDashPaySync:resolve:reject:)
     public func startDashPaySync(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
         run(resolve, reject) { registry in
             try registry.entry(manager).manager.startDashPaySync()
             return nil
@@ -677,7 +640,7 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     @objc(stopDashPaySync:resolve:reject:)
     public func stopDashPaySync(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
         run(resolve, reject) { registry in
             try registry.entry(manager).manager.stopDashPaySync()
             return nil
@@ -688,7 +651,7 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func setDashPaySyncInterval(
         _ managerId: Any?, seconds: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
+        guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
              seconds: try DashSdkArguments.uint64(try DashSdkArguments.string(seconds, "seconds"), "seconds"))
         }) else { return }
@@ -700,7 +663,7 @@ public final class DashSdkImpl: NSObject, Sendable {
 
     @objc(dashPaySyncNow:resolve:reject:)
     public func dashPaySyncNow(_ managerId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject) {
-        guard let manager = read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
+        guard let manager = DashSdkCalls.read(reject, { try DashSdkArguments.string(managerId, "managerId") }) else { return }
         run(resolve, reject) { registry in
             let summary = try await registry.entry(manager).manager.dashPaySyncNow()
             return DashSdkMarshal.dashPaySyncSummary(summary)
@@ -714,8 +677,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             let given = try DashSdkArguments.object(args, "args")
             return (
                 manager: ids.manager, wallet: ids.wallet,
@@ -726,7 +689,7 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            let wallet = try registry.wallet(entry, input.wallet)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
             _ = try await wallet.sendContactRequest(
                 senderIdentityId: input.sender,
                 recipientIdentityId: input.recipient,
@@ -742,8 +705,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, args: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             let given = try DashSdkArguments.object(args, "args")
             return (
                 manager: ids.manager, wallet: ids.wallet,
@@ -772,9 +735,9 @@ public final class DashSdkImpl: NSObject, Sendable {
     public func syncContactRequests(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, { try Self.managerAndWallet(managerId, walletId) }) else { return }
+        guard let input = DashSdkCalls.read(reject, { try DashSdkCalls.managerAndWallet(managerId, walletId) }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             _ = try await wallet.syncContactRequests()
             return nil
         }
@@ -785,13 +748,13 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, maxPages: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (manager: ids.manager, wallet: ids.wallet,
                     maxPages: try DashSdkArguments.optionalNumber(maxPages, "maxPages"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             let result: PrivateContactSyncResult
             if let pages = input.maxPages {
                 result = try await wallet.syncPrivateContactRequests(maxPages: pages)
@@ -807,12 +770,12 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, identityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
-            return (manager: ids.manager, wallet: ids.wallet, identity: try Self.id(identityId, "identityId"))
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
+            return (manager: ids.manager, wallet: ids.wallet, identity: try DashSdkCalls.id(identityId, "identityId"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             let identity = try wallet.managedIdentity(identityId: input.identity)
             return [
                 "incoming": DashSdkMarshal.hexList(try identity.getIncomingContactRequestIds()),
@@ -827,17 +790,17 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, senderIdentityId: Any?, account: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
                 manager: ids.manager, wallet: ids.wallet,
-                ours: try Self.id(ourIdentityId, "ourIdentityId"),
-                sender: try Self.id(senderIdentityId, "senderIdentityId"),
+                ours: try DashSdkCalls.id(ourIdentityId, "ourIdentityId"),
+                sender: try DashSdkCalls.id(senderIdentityId, "senderIdentityId"),
                 account: try DashSdkArguments.number(account, "account"))
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            let wallet = try registry.wallet(entry, input.wallet)
+            let wallet = try DashSdkCalls.wallet(entry, input.wallet)
             guard let request = try wallet.managedIdentity(identityId: input.ours)
                 .getIncomingContactRequest(senderId: input.sender)
             else {
@@ -859,15 +822,15 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, ourIdentityId: Any?, contactIdentityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
                 manager: ids.manager, wallet: ids.wallet,
-                ours: try Self.id(ourIdentityId, "ourIdentityId"),
-                contact: try Self.id(contactIdentityId, "contactIdentityId"))
+                ours: try DashSdkCalls.id(ourIdentityId, "ourIdentityId"),
+                contact: try DashSdkCalls.id(contactIdentityId, "contactIdentityId"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             let info = try wallet.managedIdentity(identityId: input.ours).privateContact(contactId: input.contact)
             return DashSdkMarshal.orNull(info.map(DashSdkMarshal.privateContact))
         }
@@ -878,15 +841,15 @@ public final class DashSdkImpl: NSObject, Sendable {
         _ managerId: Any?, walletId: Any?, fromIdentityId: Any?, toContactIdentityId: Any?,
         resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
-        guard let input = read(reject, {
-            let ids = try Self.managerAndWallet(managerId, walletId)
+        guard let input = DashSdkCalls.read(reject, {
+            let ids = try DashSdkCalls.managerAndWallet(managerId, walletId)
             return (
                 manager: ids.manager, wallet: ids.wallet,
-                from: try Self.id(fromIdentityId, "fromIdentityId"),
-                to: try Self.id(toContactIdentityId, "toContactIdentityId"))
+                from: try DashSdkCalls.id(fromIdentityId, "fromIdentityId"),
+                to: try DashSdkCalls.id(toContactIdentityId, "toContactIdentityId"))
         }) else { return }
         run(resolve, reject) { registry in
-            let wallet = try registry.wallet(try registry.entry(input.manager), input.wallet)
+            let wallet = try DashSdkCalls.wallet(try registry.entry(input.manager), input.wallet)
             return try await wallet.reserveDashPayPaymentAddress(fromIdentityId: input.from, toContactIdentityId: input.to)
         }
     }

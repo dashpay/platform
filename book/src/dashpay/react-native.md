@@ -208,25 +208,25 @@ copy. `createWallet` with `mnemonicStorage: 'hostHeld'` writes none: the native 
 the phrase in memory only, and the wallet hands it over again after each start.
 
 ```typescript
-import { createWallet, loadWallets, lockWallet, unlockWallet } from '@dashevo/react-native-sdk';
+import { createWallet, loadWallets, lockWallet, unlockWalletWithMnemonic } from '@dashevo/react-native-sdk';
 
 // First run.
 const walletId = await createWallet(manager, { mnemonic, mnemonicStorage: 'hostHeld' });
 
 // Every later start, and after every closeManager.
 const [storedWalletId] = await loadWallets(manager);
-await unlockWallet(manager, storedWalletId, mnemonic);
+await unlockWalletWithMnemonic(manager, storedWalletId, mnemonic);
 
 // When the user signs out of the wallet but the manager stays open.
 await lockWallet(manager, storedWalletId);
 ```
 
-- `unlockWallet` holds the phrase only after Rust has confirmed it reproduces this wallet's
-  keys. Another wallet's mnemonic rejects with `wallet` code 2, text that is no mnemonic with
-  `wallet` code 6. The refused phrase is not held; a mnemonic already held for the wallet
-  stays, and `lockWallet` drops it.
-- Until `unlockWallet`, calls that derive or sign from the mnemonic reject as for a wallet
-  that has none (`wallet` code 6 on Android). `loadWallets`, the syncs and the name and
+- `unlockWalletWithMnemonic` holds the phrase only after Rust has confirmed it reproduces this
+  wallet's keys. Another wallet's mnemonic rejects with `wallet` code 2, text that is no
+  mnemonic with `wallet` code 6. The refused phrase is not held; a mnemonic already held for
+  the wallet stays, and `lockWallet` drops it.
+- Until `unlockWalletWithMnemonic`, calls that derive or sign from the mnemonic reject as for a
+  wallet that has none (`wallet` code 6 on Android). `loadWallets`, the syncs and the name and
   profile reads need no mnemonic and keep working.
 - The phrase stays in native memory until `lockWallet`, `deleteWallet`, `closeManager` or the
   end of the process. It is not asked for per operation: Rust reads it through a synchronous

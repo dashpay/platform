@@ -182,7 +182,7 @@ export interface Spec extends TurboModule {
   loadWallets(managerId: string): Promise<Array<string>>;
   createWallet(managerId: string, options: CodegenTypes.UnsafeObject): Promise<string>;
   deleteWallet(managerId: string, walletId: string): Promise<void>;
-  unlockWallet(managerId: string, walletId: string, mnemonic: string): Promise<void>;
+  unlockWalletWithMnemonic(managerId: string, walletId: string, mnemonic: string): Promise<void>;
   lockWallet(managerId: string, walletId: string): Promise<void>;
   walletIdentityIds(managerId: string, walletId: string): Promise<Array<string>>;
   discoverIdentities(

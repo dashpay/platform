@@ -1,33 +1,93 @@
 # Example app of @dashevo/react-native-sdk
 
 A React Native 0.86 app (new architecture, iOS and Android) that calls
-`@dashevo/react-native-sdk` from this checkout. Its five screens hold a button
-for each of the package's 44 calls, and the Wallet screen the event stream:
+`@dashevo/react-native-sdk` from this checkout. It holds a button for each of
+the package's calls, laid out like the Swift and Kotlin example apps: five
+bottom tabs (Sync, Wallets, Identities, DashPay, Settings), each a home list
+of screens. The screens so far, by tab:
 
-- **Wallet**: `openManager`, `closeManager`, `configureShielded`,
-  `loadWallets`, `createWallet`, `deleteWallet`, `unlockWallet`, `lockWallet`,
-  `walletIdentityIds`, `discoverIdentities`, and the event stream
-  (`addListener`).
-- **Names**: `resolveName`, `searchNames`.
-- **Profiles**: `getOwnProfile`, `getContactProfile`, `fetchProfile`,
-  `paymentAddressString`, and the DashPay sync (`startDashPaySync`,
-  `stopDashPaySync`, `setDashPaySyncInterval`, `dashPaySyncNow`) that fills the
-  cache the first two read.
-- **Shielded**: `bindShielded`, `startShieldedSync`, `stopShieldedSync`,
+- **Sync** (home): the event stream (`addListener`).
+- **Wallets > Manager and wallets** (`wallet`): `openManager`,
+  `closeManager`, `configureShielded`, `loadWallets`, `generateMnemonic`,
+  `validateMnemonic`, `createWallet`, `deleteWallet`,
+  `unlockWalletWithMnemonic`, `lockWallet`, `walletIdentityIds`,
+  `discoverIdentities`.
+- **Identities > DPNS names** (`names`): `resolveName`, `searchNames`.
+- **DashPay > Profiles and DashPay sync** (`profiles`): `getOwnProfile`,
+  `getContactProfile`, `fetchProfile`, `paymentAddressString`, and the DashPay
+  sync (`startDashPaySync`, `stopDashPaySync`, `setDashPaySyncInterval`,
+  `dashPaySyncNow`) that fills the cache the first two read.
+- **Wallets > Shielded pool** (`shielded`): `bindShielded`, `startShieldedSync`, `stopShieldedSync`,
   `setShieldedSyncInterval`, `syncShieldedNow`, `shieldedBalance`,
   `shieldedActivity`, `shieldedDefaultAddress`,
   `prepareShieldedIdentityAddress`, `shieldedIdentityBalance`,
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
   `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
-- **Contacts**: `sendContactRequest`, `sendPrivateContactRequest`,
+- **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
   `syncContactRequests`, `syncPrivateContactRequests`, `contactLists`,
   `acceptContactRequest`, `privateContact`, `reserveContactPaymentAddress`.
 
-The app has no logic of its own. Every button makes exactly one call of the
-package with what the form holds and shows what came back, unchanged. It
-validates nothing, adds no defaults, retries nothing and caches nothing, so a
-wrong or missing value reaches the module, and the module's error is what the
-screen shows.
+Each call's `Action` button makes exactly one call of the package with what
+the form holds and shows what came back, unchanged. It validates nothing,
+adds no defaults, retries nothing and caches nothing, so a wrong or missing
+value reaches the module, and the module's error is what the screen shows.
+
+Where a reference app guards a flow (register a name only after a check
+found it available, hold further trades after a payment that may have been
+sent, a seed backup quiz), the screen carries that app logic in TypeScript,
+kept small and in its area's folder. Such a guard runs on its own button, or
+refuses inside a call's `run` only after an earlier result set it, so each
+call's own button still reaches the module once on a freshly opened screen,
+as `Coverage.test.tsx` checks.
+
+## Layout
+
+- **Tabs.** The bottom bar's five tabs (`src/navigation/tabs.ts`). Each tab
+  keeps its own stack of screens while another tab is shown.
+- **Home.** A tab shows a home list: its sections and, in each, one row per
+  screen. A row pushes its screen. The Sync tab's home also shows the event
+  log, so a subscription lasts while the app is used elsewhere.
+- **Screens.** A pushed screen shows a back control in the bar above it.
+  Screens can push further screens (detail views) with parameters
+  (`useNavigation().push(key, params)`). Every screen of a stack stays
+  mounted, with its fields and outputs, while deeper screens are pushed over
+  it; a screen that is popped is unmounted and starts empty next time.
+- **Session bar.** Above every tab: the handles every call uses, the calls
+  still running and the reload button.
+
+The navigation is in-house (`src/navigation/Navigator.tsx`), with no native
+dependency. Screens come from one registry per area,
+`src/screens/<area>/index.ts`, for the package's ten areas (`wallet`,
+`sync`, `addresses`, `identities`, `names`, `dashpay`, `shielded`,
+`contracts`, `tokens`, `platform`); `src/navigation/registry.ts` reads all
+ten.
+
+### Adding a screen
+
+1. Write the screen in its area's folder, `src/screens/<area>/MyScreen.tsx`:
+   a component taking `{ params }` (`ScreenProps`) and rendering one
+   `Action` (`src/components/Action.tsx`) per call, with its fields. It must
+   render with any params, missing ones included: start its fields from
+   them and keep them editable.
+2. Add an entry to the area's `src/screens/<area>/index.ts`: `tab`,
+   `section` (the home section its row goes in; leave it out for a detail
+   screen only other screens push), a `key` unique in the app, `title` and
+   `Component`. Rows appear in registry order; a tab's sections in the order
+   they first appear, areas in the order of `registry.ts`.
+3. A query screen (a read of Platform state, as in the reference apps'
+   Platform Queries list) goes on the `settings` tab in section
+   `Platform queries`, and a screen that makes a state transition from the
+   reference apps' State Transitions list in section `State transitions`, so
+   each list holds every area's entries in one place.
+4. A call whose result is a secret (a mnemonic, a private key) passes
+   `secret` to its `Action`, which masks the output until revealed.
+5. If a fill-in of the screen reads a result's shape (a list, an object),
+   give `__tests__/Coverage.test.tsx` that result in
+   `jest/results/<area>.ts`; every other call resolves `null` there.
+
+No shared file changes: `Coverage.test.tsx` finds every screen in the
+registry, and every native module of the package is mocked in every test
+(`jest/setup.js`).
 
 ## How the screens work
 
@@ -66,15 +126,17 @@ session's `identityId`.
 
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
-bridge as plain text. The `createWallet` and `unlockWallet` fields mask it
-(single line, `secureTextEntry`, no autofill) and are cleared once the call
-succeeds; a failed call keeps it, to try again.
+bridge as plain text. The `createWallet` and `unlockWalletWithMnemonic` fields
+mask it (single line, `secureTextEntry`, no autofill) and are cleared once the
+call succeeds; a failed call keeps it, to try again. `generateMnemonic` fills
+`createWallet`'s field with the phrase it returns, and masks its own output
+until `reveal` is pressed.
 
 `createWallet`'s `mnemonicStorage` choice is left out, `stored` or
 `hostHeld`. A `hostHeld` wallet has no stored mnemonic: after the app is
 started again (or the manager closed and opened), `loadWallets` lists it,
-calls that need the mnemonic reject, and `unlockWallet` with the same phrase
-makes them work again. `lockWallet` wipes the phrase from memory.
+calls that need the mnemonic reject, and `unlockWalletWithMnemonic` with the
+same phrase makes them work again. `lockWallet` wipes the phrase from memory.
 
 The one suggested value is `configureShielded`'s `dbPath`:
 `<files folder>/shielded-<network>.db`, following the network chosen for
@@ -137,18 +199,19 @@ Every element a test drives has a stable `testID`, the same on iOS
 
 | Element | testID |
 |---|---|
-| Tab, screen | `tab-<key>`, `screen-<key>`, for `wallet`, `names`, `profiles`, `shielded`, `contacts` |
+| Tab, home | `tab-<tab>`, `home-<tab>`, for `sync`, `wallets`, `identities`, `dashpay`, `settings` |
+| Screen | `open-<screen>` (its row on the home), `screen-<screen>`, `back-button`, `header-title`; `<screen>` is the registry key, such as `wallet`, `names`, `profiles`, `shielded`, `contacts` |
 | Handles | `session-managerId-input`, `session-walletId-input`, `session-identityId-input` |
 | Reload | `dev-reload-button` |
 | Calls in flight | `inflight-status` (`in flight: <n>`), `inflight-output` (a JSON list such as `["syncShieldedNow #1"]`; empty when none runs) |
-| A call | `<call>-button`, `<call>-status` (`idle`, `running`, `ok`, `error`), `<call>-output` |
+| A call | `<call>-button`, `<call>-status` (`idle`, `running`, `ok`, `error`), `<call>-output`; `<call>-reveal-button` for a call whose result is a secret |
 | A call's field | `<call>-<field>-input`, for example `createWallet-mnemonic-input` |
 | A call's choice | `<call>-<field>-<option>`, for example `openManager-network-mainnet` or `sendShieldedTip-sourceKind-identity` |
 | Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-output` |
 
-`<call>` is the package's function name, such as `openManager`. A new screen
-is one entry in `src/screens/index.ts`; each call on it is an `Action`
-(`src/components/Action.tsx`), which gives it these testIDs.
+`<call>` is the package's function name, such as `openManager`. Each call on
+a screen is an `Action` (`src/components/Action.tsx`), which gives it these
+testIDs.
 
 ## Requirements
 
@@ -278,11 +341,14 @@ npx prettier --check src __tests__ jest e2e
 npm test             # jest, the native module mocked
 ```
 
-`__tests__/Coverage.test.tsx` reads the package's exports and fails when a
-call has no button, or a button on more than one tab; it also presses every
-button once and checks it makes exactly one native call of the same name.
-`__tests__/SmokeFlow.test.tsx` renders the app and fails when the smoke test
-below names a testID the app does not render.
+`__tests__/Coverage.test.tsx` reads the package's exports, from every module,
+and opens every screen of the registry: it fails when a call has no button,
+or a button on more than one screen, and when a listed screen does not open
+from its row. It also presses every button once and checks it makes exactly
+one native call of the same name. `__tests__/SmokeFlow.test.tsx` replays the
+smoke test below on the app, tap by tap, and fails when a step names a testID
+that is not shown at that step. The tests drive the app as a device does: the
+harness (`jest/harness.tsx`) presses and types only into what is shown.
 
 ## Smoke test
 
@@ -294,19 +360,20 @@ same flow runs on Android and iOS:
    is bundled: no Metro runs. On iOS it also resets the simulator's
    Keychain, every app's (Maestro's `clearKeychain`), since the Swift SDK
    keeps the mnemonic there: run it on a simulator of its own.
-2. Subscribes to the event stream. The app does not call `addListener` at
-   launch: the flow presses `events-subscribe-button`.
-3. `openManager` on testnet, with `androidKeySecurityPolicy` `deviceBound`, so
+2. Subscribes to the event stream on the Sync tab's home. The app does not
+   call `addListener` at launch: the flow presses `events-subscribe-button`.
+3. On Wallets > Manager and wallets, `openManager` on testnet, with `androidKeySecurityPolicy` `deviceBound`, so
    nothing waits for a biometric prompt on a headless emulator (iOS ignores
    it).
 4. `configureShielded` with the suggested path.
 5. `createWallet` with the mnemonic in `DASH_SMOKE_MNEMONIC`.
-6. `searchNames` for names starting with `a`, then `resolveName` of the first
-   one, which must return the identity the search listed.
-7. `bindShielded` of account 0 and `syncShieldedNow`, and waits for a shielded
-   event in the Wallet screen's event log and for the pass to end; then
-   `shieldedBalance`.
-8. `deleteWallet` and `closeManager`.
+6. On Identities > DPNS names, `searchNames` for names starting with `a`,
+   then `resolveName` of the first one, which must return the identity the
+   search listed.
+7. On Wallets > Shielded pool, `bindShielded` of account 0 and
+   `syncShieldedNow`, and waits for a shielded event in the Sync tab's event
+   log and for the pass to end; then `shieldedBalance`.
+8. Back on Wallets > Manager and wallets, `deleteWallet` and `closeManager`.
 
 Every call must end `ok`. On a failure Maestro saves a screenshot, which
 shows the call's output under its status.

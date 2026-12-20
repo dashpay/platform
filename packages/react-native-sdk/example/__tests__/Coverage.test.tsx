@@ -1,26 +1,33 @@
 /**
  * Every call of `@dashevo/react-native-sdk` is wired: each exported call has
- * a button on exactly one tab (and `addListener` the event log's subscribe
- * button), one press makes exactly one native call of the same name, and
- * whatever it resolves or rejects with is shown unchanged.
+ * a button on exactly one screen of the registry (and `addListener` the event
+ * log's subscribe button on the Sync tab's home), every listed screen opens
+ * from its row, one press makes exactly one native call of the same name,
+ * and whatever it resolves or rejects with is shown unchanged.
  *
- * The list of calls is read from the package itself, so a call added to the
- * package without a button here fails this file.
+ * The calls are read from the package and the screens from the registry, so
+ * a call added to any module without a button on any screen fails this file,
+ * and an area adds screens and calls without editing it. A screen whose
+ * fill-in reads a result's shape lists that result in `jest/results/<area>.ts`.
  *
  * @format
  */
 
 import * as sdk from '@dashevo/react-native-sdk';
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
-import { SCREENS } from '../src/screens';
+import { SCREENS } from '../src/navigation/registry';
+import { TABS } from '../src/navigation/tabs';
 import {
   allByTestId,
+  isShown,
+  open,
   output,
   press,
   pressable,
   renderApp,
   screen,
   settle,
+  shownTestIds,
   text,
   unmountApp,
 } from '../jest/harness';
@@ -29,68 +36,32 @@ import {
   nativeModule,
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
+import { RESULTS as addresses } from '../jest/results/addresses';
+import { RESULTS as contracts } from '../jest/results/contracts';
+import { RESULTS as core } from '../jest/results/core';
+import { RESULTS as dashpay } from '../jest/results/dashpay';
+import { RESULTS as identities } from '../jest/results/identities';
+import { RESULTS as names } from '../jest/results/names';
+import { RESULTS as platform } from '../jest/results/platform';
+import { RESULTS as shielded } from '../jest/results/shielded';
+import { RESULTS as sync } from '../jest/results/sync';
+import { RESULTS as tokens } from '../jest/results/tokens';
+import { RESULTS as wallet } from '../jest/results/wallet';
 
-jest.mock('../../src/NativeDashSdk', () => ({
-  __esModule: true,
-  default: require('../jest/nativeDashSdkMock').nativeModule,
-}));
-
-/** Which tab holds the button of each call, in display order. */
-const WIRING: Record<string, readonly string[]> = {
-  wallet: [
-    'openManager',
-    'closeManager',
-    'configureShielded',
-    'loadWallets',
-    'createWallet',
-    'deleteWallet',
-    'unlockWallet',
-    'lockWallet',
-    'walletIdentityIds',
-    'discoverIdentities',
-  ],
-  names: ['resolveName', 'searchNames'],
-  profiles: [
-    'getOwnProfile',
-    'getContactProfile',
-    'fetchProfile',
-    'paymentAddressString',
-    'startDashPaySync',
-    'stopDashPaySync',
-    'setDashPaySyncInterval',
-    'dashPaySyncNow',
-  ],
-  shielded: [
-    'bindShielded',
-    'startShieldedSync',
-    'stopShieldedSync',
-    'setShieldedSyncInterval',
-    'syncShieldedNow',
-    'shieldedBalance',
-    'shieldedActivity',
-    'shieldedDefaultAddress',
-    'prepareShieldedIdentityAddress',
-    'shieldedIdentityBalance',
-    'parseShieldedTipAmount',
-    'reviewShieldedTip',
-    'sendShieldedTip',
-    'shieldedTransfer',
-    'shieldFromPlatformAddress',
-    'shieldFromIdentity',
-  ],
-  contacts: [
-    'sendContactRequest',
-    'sendPrivateContactRequest',
-    'syncContactRequests',
-    'syncPrivateContactRequests',
-    'contactLists',
-    'acceptContactRequest',
-    'privateContact',
-    'reserveContactPaymentAddress',
-  ],
+/** What the native mock resolves with, per call; every other call resolves `null`. */
+const RESULTS: Readonly<Record<string, unknown>> = {
+  ...core,
+  ...wallet,
+  ...sync,
+  ...addresses,
+  ...identities,
+  ...names,
+  ...dashpay,
+  ...shielded,
+  ...contracts,
+  ...tokens,
+  ...platform,
 };
-
-const WIRED = Object.values(WIRING).flat();
 
 /** The package's exported functions that are not calls: its error helpers. */
 const NOT_CALLS = ['DashSdkError', 'isDashSdkError'];
@@ -103,23 +74,35 @@ const SDK_CALLS = Object.entries(sdk)
   .map(([name]) => name)
   .sort();
 
-/**
- * What the native mock resolves with, per call: the shape each call's own
- * fill-in reads (a list, a review). Every other call resolves `null`.
- */
-const RESULTS: Record<string, unknown> = {
-  openManager: 'manager-1',
-  loadWallets: [],
-  createWallet: 'ab'.repeat(32),
-  walletIdentityIds: [],
-  discoverIdentities: [],
-  parseShieldedTipAmount: '50000000000',
-  reviewShieldedTip: {
-    recipient: { identityId: 'cd'.repeat(32), address: 'ef'.repeat(43) },
-    change: { kind: 'new' },
-    unresolved: false,
-  },
-};
+/** The calls that have a button: every call but `addListener`. */
+const CALLS = SDK_CALLS.filter(name => name !== 'addListener');
+
+/** The screens holding each call's button, found by opening every screen. */
+let wiring: Record<string, string[]> = {};
+
+async function findWiring(): Promise<Record<string, string[]>> {
+  const found: Record<string, string[]> = {};
+  for (const entry of SCREENS) {
+    // A screen renders with any params, missing ones included.
+    await open(entry.key);
+    for (const call of CALLS) {
+      if (allByTestId(`${call}-button`, screen(entry.key)).length > 0) {
+        found[call] = [...(found[call] ?? []), entry.key];
+      }
+    }
+    await press('back-button');
+  }
+  return found;
+}
+
+// Opens every screen of every area once: with all areas' screens this takes
+// longer than Jest's 5 s default.
+beforeAll(async () => {
+  resetNativeModule();
+  await renderApp();
+  wiring = await findWiring();
+  await unmountApp();
+}, 120_000);
 
 beforeEach(async () => {
   resetNativeModule();
@@ -128,37 +111,82 @@ beforeEach(async () => {
 
 afterEach(unmountApp);
 
-test('the package exports 44 calls besides addListener', () => {
-  expect(SDK_CALLS).toContain('addListener');
-  expect(SDK_CALLS.filter(name => name !== 'addListener')).toHaveLength(44);
-});
-
-test('every call of the package has a button, on exactly one tab, and addListener the event log', () => {
-  expect(SCREENS.map(({ key }) => key)).toStrictEqual(Object.keys(WIRING));
-  expect(new Set(WIRED).size).toBe(WIRED.length);
-  expect([...WIRED, 'addListener'].sort()).toStrictEqual(SDK_CALLS);
-
-  for (const [key, calls] of Object.entries(WIRING)) {
-    for (const call of calls) {
-      pressable(`${call}-button`, screen(key));
-      for (const other of SCREENS.filter(entry => entry.key !== key)) {
-        expect(allByTestId(`${call}-button`, screen(other.key))).toHaveLength(
-          0,
-        );
-      }
-      expect(text(`${call}-status`)).toBe('idle');
-      expect(text(`${call}-output`)).toBe('');
-    }
+/** Opens the screen holding the call's button. */
+async function openCallScreen(call: string): Promise<void> {
+  const [key] = wiring[call] ?? [];
+  if (key === undefined) {
+    throw new Error(`no screen has a ${call} button`);
   }
-  pressable('events-subscribe-button', screen('wallet'));
-  expect(nativeCalls()).toStrictEqual({});
+  await open(key);
+}
+
+/** The call's output as JSON, revealing it first when the call's result is a secret. */
+async function shownOutput(call: string): Promise<unknown> {
+  const reveal = allByTestId(`${call}-reveal-button`).filter(isShown);
+  if (reveal.length > 0) {
+    await press(`${call}-reveal-button`);
+  }
+  return output(call);
+}
+
+test('the package exports its calls, from every module, besides addListener', () => {
+  expect(SDK_CALLS).toContain('addListener');
+  expect(CALLS).toEqual(
+    expect.arrayContaining(['openManager', 'generateMnemonic']),
+  );
+  expect(CALLS.length).toBeGreaterThanOrEqual(44);
 });
 
-test.each(WIRED)(
+test('every screen has a unique key, and every listed screen opens from its row on its tab', async () => {
+  expect(new Set(SCREENS.map(({ key }) => key)).size).toBe(SCREENS.length);
+  const tabs = TABS.map(({ key }) => key);
+  for (const entry of SCREENS) {
+    expect(tabs).toContain(entry.tab);
+  }
+
+  for (const entry of SCREENS.filter(({ section }) => section !== undefined)) {
+    await press(`tab-${entry.tab}`);
+    expect(shownTestIds().has(`home-${entry.tab}`)).toBe(true);
+
+    await press(`open-${entry.key}`);
+    expect(shownTestIds().has(`screen-${entry.key}`)).toBe(true);
+    expect(text('header-title')).toBe(entry.title);
+
+    await press('back-button');
+    expect(shownTestIds().has(`home-${entry.tab}`)).toBe(true);
+    expect(allByTestId(`screen-${entry.key}`)).toHaveLength(0);
+  }
+  expect(nativeCalls()).toStrictEqual({});
+}, 120_000);
+
+test('every call of the package has a button on exactly one screen, and addListener the event log on the Sync home', async () => {
+  const unwired = CALLS.filter(call => wiring[call] === undefined);
+  const repeated = CALLS.filter(call => (wiring[call] ?? []).length > 1);
+  expect(unwired).toStrictEqual([]);
+  expect(repeated).toStrictEqual([]);
+
+  for (const call of CALLS) {
+    await openCallScreen(call);
+    pressable(`${call}-button`, screen(wiring[call][0]));
+    expect(text(`${call}-status`)).toBe('idle');
+    expect(text(`${call}-output`)).toBe('');
+  }
+
+  await press('tab-sync');
+  // The Sync tab's own screens opened above are still on its stack.
+  while (!shownTestIds().has('home-sync')) {
+    await press('back-button');
+  }
+  pressable('events-subscribe-button');
+  expect(nativeCalls()).toStrictEqual({});
+}, 120_000);
+
+test.each(CALLS)(
   '%s: one press is one native call of the same name, its result shown as it came',
   async call => {
     const result = call in RESULTS ? RESULTS[call] : null;
     nativeModule[call].mockResolvedValue(result);
+    await openCallScreen(call);
 
     await press(`${call}-button`);
 
@@ -166,11 +194,15 @@ test.each(WIRED)(
     expect(Object.keys(calls)).toStrictEqual([call]);
     expect(calls[call]).toHaveLength(1);
     expect(text(`${call}-status`)).toBe('ok');
-    expect(output(call)).toStrictEqual({ call: 1, ok: true, value: result });
+    expect(await shownOutput(call)).toStrictEqual({
+      call: 1,
+      ok: true,
+      value: result,
+    });
   },
 );
 
-test.each(WIRED)(
+test.each(CALLS)(
   '%s: a DashSdkError rejection shows every field as native sent it',
   async call => {
     const userInfo = {
@@ -188,6 +220,7 @@ test.each(WIRED)(
         userInfo,
       }),
     );
+    await openCallScreen(call);
 
     await press(`${call}-button`);
 
@@ -213,6 +246,7 @@ test('the bar lists every call still running, by press, until it settles', async
   expect(text('inflight-status')).toBe('in flight: 0');
   expect(text('inflight-output')).toBe('');
 
+  await open('shielded');
   await press('syncShieldedNow-button');
   await press('sendShieldedTip-button');
 
@@ -223,6 +257,8 @@ test('the bar lists every call still running, by press, until it settles', async
   ]);
   expect(text('syncShieldedNow-status')).toBe('running');
 
+  // A call keeps running while the user leaves its tab.
+  await press('tab-dashpay');
   await settle(() => pending.syncShieldedNow(undefined));
 
   expect(text('inflight-status')).toBe('in flight: 1');
@@ -246,6 +282,7 @@ test('a running call that rejects leaves the list too, by its own press', async 
       }),
   );
 
+  await open('shielded');
   await press('sendShieldedTip-button');
   await press('sendShieldedTip-button');
 

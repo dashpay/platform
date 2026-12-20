@@ -9,6 +9,7 @@
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
 import {
   inputValue,
+  open,
   output,
   press,
   renderApp,
@@ -22,11 +23,6 @@ import {
   resetNativeModule,
 } from '../jest/nativeDashSdkMock';
 
-jest.mock('../../src/NativeDashSdk', () => ({
-  __esModule: true,
-  default: require('../jest/nativeDashSdkMock').nativeModule,
-}));
-
 const RECIPIENT = { identityId: 'cd'.repeat(32), address: 'ef'.repeat(43) };
 
 beforeEach(async () => {
@@ -35,6 +31,7 @@ beforeEach(async () => {
   await type('session-managerId-input', 'm');
   await type('session-walletId-input', 'w');
   await type('session-identityId-input', 'i');
+  await open('shielded');
 });
 
 afterEach(unmountApp);

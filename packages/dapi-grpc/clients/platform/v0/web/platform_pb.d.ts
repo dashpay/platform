@@ -130,6 +130,11 @@ export class BroadcastStateTransitionRequest extends jspb.Message {
   getStateTransition_asB64(): string;
   setStateTransition(value: Uint8Array | string): void;
 
+  getWitness(): Uint8Array | string;
+  getWitness_asU8(): Uint8Array;
+  getWitness_asB64(): string;
+  setWitness(value: Uint8Array | string): void;
+
   serializeBinary(): Uint8Array;
   toObject(includeInstance?: boolean): BroadcastStateTransitionRequest.AsObject;
   static toObject(includeInstance: boolean, msg: BroadcastStateTransitionRequest): BroadcastStateTransitionRequest.AsObject;
@@ -143,6 +148,7 @@ export class BroadcastStateTransitionRequest extends jspb.Message {
 export namespace BroadcastStateTransitionRequest {
   export type AsObject = {
     stateTransition: Uint8Array | string,
+    witness: Uint8Array | string,
   }
 }
 

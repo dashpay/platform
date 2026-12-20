@@ -9,16 +9,18 @@
 
 import { TextInput } from 'react-native';
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
-import { SCREENS } from '../src/screens';
+import { TABS } from '../src/navigation/tabs';
 import {
   allByTestId,
   FILES,
   inputValue,
+  open,
   output,
   press,
   pressable,
   renderApp,
   settle,
+  shownTestIds,
   text,
   type,
   unmountApp,
@@ -31,11 +33,6 @@ import {
   subscriptionCount,
 } from '../jest/nativeDashSdkMock';
 
-jest.mock('../../src/NativeDashSdk', () => ({
-  __esModule: true,
-  default: require('../jest/nativeDashSdkMock').nativeModule,
-}));
-
 const WALLET_ID = 'ab'.repeat(32);
 const IDENTITY_ID = 'cd'.repeat(32);
 
@@ -46,38 +43,12 @@ beforeEach(async () => {
 
 afterEach(unmountApp);
 
-test('every screen and its tab render with their testIDs', () => {
-  for (const { key } of SCREENS) {
+test('every tab renders, the Sync home shows the event log, and each screen its calls', async () => {
+  for (const { key } of TABS) {
     expect(allByTestId(`tab-${key}`).length).toBeGreaterThan(0);
-    expect(allByTestId(`screen-${key}`).length).toBeGreaterThan(0);
+    expect(allByTestId(`home-${key}`).length).toBeGreaterThan(0);
   }
-  const calls = [
-    'openManager',
-    'closeManager',
-    'configureShielded',
-    'loadWallets',
-    'createWallet',
-    'deleteWallet',
-    'unlockWallet',
-    'lockWallet',
-    'walletIdentityIds',
-    'discoverIdentities',
-    'resolveName',
-    'searchNames',
-    'getOwnProfile',
-    'getContactProfile',
-    'fetchProfile',
-    'paymentAddressString',
-    'startDashPaySync',
-    'stopDashPaySync',
-    'setDashPaySyncInterval',
-    'dashPaySyncNow',
-  ];
-  for (const call of calls) {
-    pressable(`${call}-button`);
-    expect(text(`${call}-status`)).toBe('idle');
-    expect(text(`${call}-output`)).toBe('');
-  }
+  expect(shownTestIds().has('home-sync')).toBe(true);
   for (const id of [
     'session-managerId-input',
     'session-walletId-input',
@@ -90,13 +61,61 @@ test('every screen and its tab render with their testIDs', () => {
     'events-count',
     'events-output',
   ]) {
-    expect(allByTestId(id).length).toBeGreaterThan(0);
+    expect(shownTestIds().has(id)).toBe(true);
+  }
+  const screens: Record<string, string[]> = {
+    wallet: [
+      'openManager',
+      'closeManager',
+      'configureShielded',
+      'loadWallets',
+      'generateMnemonic',
+      'validateMnemonic',
+      'createWallet',
+      'deleteWallet',
+      'walletIdentityIds',
+      'discoverIdentities',
+    ],
+    names: ['resolveName', 'searchNames'],
+    profiles: [
+      'getOwnProfile',
+      'getContactProfile',
+      'fetchProfile',
+      'paymentAddressString',
+      'startDashPaySync',
+      'stopDashPaySync',
+      'setDashPaySyncInterval',
+      'dashPaySyncNow',
+    ],
+  };
+  for (const [key, calls] of Object.entries(screens)) {
+    await open(key);
+    for (const call of calls) {
+      pressable(`${call}-button`);
+      expect(text(`${call}-status`)).toBe('idle');
+      expect(text(`${call}-output`)).toBe('');
+    }
   }
   expect(nativeCalls()).toStrictEqual({});
 });
 
+test('a screen keeps its fields while another tab is shown, and loses them once popped', async () => {
+  await open('names');
+  await type('resolveName-name-input', 'alice');
+  await press('tab-wallets');
+  await press('open-wallet');
+  await press('tab-identities');
+  expect(inputValue('resolveName-name-input')).toBe('alice');
+
+  await press('back-button');
+  expect(shownTestIds().has('home-identities')).toBe(true);
+  await press('open-names');
+  expect(inputValue('resolveName-name-input')).toBe('');
+});
+
 test('openManager leaves out what the form leaves out, shows the result and fills managerId', async () => {
   nativeModule.openManager.mockResolvedValue('manager-1');
+  await open('wallet');
 
   await press('openManager-button');
 
@@ -114,6 +133,7 @@ test('openManager leaves out what the form leaves out, shows the result and fill
 
 test('openManager passes every chosen option unchanged', async () => {
   nativeModule.openManager.mockResolvedValue('manager-2');
+  await open('wallet');
 
   await press('openManager-network-mainnet');
   await press('openManager-androidKeySecurityPolicy-deviceBound');
@@ -136,6 +156,7 @@ test('openManager passes every chosen option unchanged', async () => {
 });
 
 test('configureShielded suggests a path in the files folder that follows the network until edited', async () => {
+  await open('wallet');
   expect(inputValue('configureShielded-dbPath-input')).toBe(
     `${FILES}/shielded-testnet.db`,
   );
@@ -169,6 +190,7 @@ test('a DashSdkError rejection shows every field the package set', async () => {
     }),
   );
 
+  await open('wallet');
   await type('session-managerId-input', 'not-a-manager');
   await press('closeManager-button');
 
@@ -192,6 +214,7 @@ test('a DashSdkError rejection shows every field the package set', async () => {
 
 test('any other rejection is shown with its own fields', async () => {
   nativeModule.loadWallets.mockRejectedValue(new TypeError('not a string'));
+  await open('wallet');
 
   await press('loadWallets-button');
 
@@ -212,6 +235,7 @@ test('any other rejection is shown with its own fields', async () => {
 
 test('createWallet passes the mnemonic as typed, leaves out empty fields, and fills walletId', async () => {
   nativeModule.createWallet.mockResolvedValue(WALLET_ID);
+  await open('wallet');
 
   await type('session-managerId-input', 'm');
   await type('createWallet-mnemonic-input', ' some words ');
@@ -228,6 +252,7 @@ test('createWallet passes the mnemonic as typed, leaves out empty fields, and fi
 
 test('createWallet passes mnemonicStorage only when one is chosen', async () => {
   nativeModule.createWallet.mockResolvedValue(WALLET_ID);
+  await open('wallet');
 
   await type('session-managerId-input', 'm');
   await type('createWallet-mnemonic-input', 'some words');
@@ -241,35 +266,188 @@ test('createWallet passes mnemonicStorage only when one is chosen', async () => 
   });
 });
 
-test('unlockWallet passes the mnemonic as typed, masks it, and clears it once it succeeds', async () => {
-  const field = allByTestId('unlockWallet-mnemonic-input').find(
+test('unlockWalletWithMnemonic passes the mnemonic as typed, masks it, and clears it once it succeeds', async () => {
+  await open('wallet');
+  const field = allByTestId('unlockWalletWithMnemonic-mnemonic-input').find(
     candidate => candidate.type === TextInput,
   );
   expect(field?.props.secureTextEntry).toBe(true);
 
   await type('session-managerId-input', 'm');
   await type('session-walletId-input', WALLET_ID);
-  nativeModule.unlockWallet.mockRejectedValueOnce(new Error('refused'));
-  await type('unlockWallet-mnemonic-input', ' some words ');
-  await press('unlockWallet-button');
+  nativeModule.unlockWalletWithMnemonic.mockRejectedValueOnce(
+    new Error('refused'),
+  );
+  await type('unlockWalletWithMnemonic-mnemonic-input', ' some words ');
+  await press('unlockWalletWithMnemonic-button');
 
-  expect(text('unlockWallet-status')).toBe('error');
-  expect(inputValue('unlockWallet-mnemonic-input')).toBe(' some words ');
+  expect(text('unlockWalletWithMnemonic-status')).toBe('error');
+  expect(inputValue('unlockWalletWithMnemonic-mnemonic-input')).toBe(
+    ' some words ',
+  );
 
-  await press('unlockWallet-button');
+  await press('unlockWalletWithMnemonic-button');
   await press('lockWallet-button');
 
   expect(nativeCalls()).toStrictEqual({
-    unlockWallet: [
+    unlockWalletWithMnemonic: [
       ['m', WALLET_ID, ' some words '],
       ['m', WALLET_ID, ' some words '],
     ],
     lockWallet: [['m', WALLET_ID]],
   });
-  expect(inputValue('unlockWallet-mnemonic-input')).toBe('');
+  expect(inputValue('unlockWalletWithMnemonic-mnemonic-input')).toBe('');
+});
+
+test('generateMnemonic passes the word count, masks the phrase until revealed, and fills createWallet', async () => {
+  const phrase = 'abandon '.repeat(11).concat('about');
+  nativeModule.generateMnemonic.mockResolvedValue(phrase);
+  await open('wallet');
+
+  await type('generateMnemonic-wordCount-input', '12');
+  await press('generateMnemonic-button');
+
+  expect(nativeCalls()).toStrictEqual({ generateMnemonic: [[12]] });
+  expect(text('generateMnemonic-status')).toBe('ok');
+  expect(text('generateMnemonic-output')).not.toContain('abandon');
+  await press('generateMnemonic-reveal-button');
+  expect(output('generateMnemonic')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: phrase,
+  });
+  await press('generateMnemonic-reveal-button');
+  expect(text('generateMnemonic-output')).not.toContain('abandon');
+  expect(inputValue('createWallet-mnemonic-input')).toBe(phrase);
+});
+
+test('a generated phrase is dropped from generateMnemonic once createWallet succeeds, and kept when it fails', async () => {
+  const phrase = 'abandon '.repeat(11).concat('about');
+  nativeModule.generateMnemonic.mockResolvedValue(phrase);
+  nativeModule.createWallet.mockRejectedValueOnce(new Error('store failed'));
+  nativeModule.createWallet.mockResolvedValueOnce(WALLET_ID);
+  await open('wallet');
+  await type('session-managerId-input', 'm');
+
+  await press('generateMnemonic-button');
+  await press('createWallet-button');
+  expect(text('createWallet-status')).toBe('error');
+  expect(text('generateMnemonic-status')).toBe('ok');
+  expect(allByTestId('generateMnemonic-reveal-button').length).toBeGreaterThan(
+    0,
+  );
+
+  await press('createWallet-button');
+  expect(text('createWallet-status')).toBe('ok');
+  expect(text('generateMnemonic-status')).toBe('idle');
+  expect(text('generateMnemonic-output')).toBe('');
+  expect(allByTestId('generateMnemonic-reveal-button')).toHaveLength(0);
+});
+
+test("configureShielded suggests the open manager's network after the screen is left and opened again", async () => {
+  nativeModule.openManager.mockResolvedValue('manager-main');
+  await open('wallet');
+  await press('openManager-network-mainnet');
+  await press('openManager-button');
+
+  await press('back-button');
+  await press('open-wallet');
+
+  expect(inputValue('session-managerId-input')).toBe('manager-main');
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-mainnet.db`,
+  );
+
+  nativeModule.closeManager.mockResolvedValue(null);
+  await press('closeManager-button');
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-testnet.db`,
+  );
+});
+
+test("overlapping openManager and closeManager calls keep each manager's own network", async () => {
+  let resolveMain: (id: string) => void = () => undefined;
+  let resolveTest: (id: string) => void = () => undefined;
+  nativeModule.openManager
+    .mockReturnValueOnce(
+      new Promise<string>(resolve => {
+        resolveMain = resolve;
+      }),
+    )
+    .mockReturnValueOnce(
+      new Promise<string>(resolve => {
+        resolveTest = resolve;
+      }),
+    );
+  await open('wallet');
+  await press('openManager-network-mainnet');
+  await press('openManager-button');
+  await press('openManager-network-testnet');
+  await press('openManager-button');
+
+  // The mainnet open ends last: its id fills the session, with its network.
+  await settle(() => resolveTest('manager-test'));
+  await settle(() => resolveMain('manager-main'));
+  expect(inputValue('session-managerId-input')).toBe('manager-main');
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-mainnet.db`,
+  );
+
+  // Closing the other manager leaves this one's network recorded.
+  nativeModule.closeManager.mockResolvedValue(null);
+  await type('session-managerId-input', 'manager-test');
+  await press('closeManager-button');
+  await type('session-managerId-input', 'manager-main');
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-mainnet.db`,
+  );
+});
+
+test('a generateMnemonic still running when createWallet succeeds is dropped when it ends', async () => {
+  const phrase = 'abandon '.repeat(11).concat('about');
+  let resolvePhrase: (value: string) => void = () => undefined;
+  nativeModule.generateMnemonic.mockReturnValueOnce(
+    new Promise<string>(resolve => {
+      resolvePhrase = resolve;
+    }),
+  );
+  nativeModule.createWallet.mockResolvedValue(WALLET_ID);
+  await open('wallet');
+  await type('session-managerId-input', 'm');
+
+  await press('generateMnemonic-button');
+  await type('createWallet-mnemonic-input', 'typed words');
+  await press('createWallet-button');
+  await settle(() => resolvePhrase(phrase));
+
+  expect(text('generateMnemonic-status')).toBe('idle');
+  expect(text('generateMnemonic-output')).toBe('');
+  expect(inputValue('createWallet-mnemonic-input')).toBe('');
+});
+
+test('validateMnemonic passes the phrase as typed, from a masked field', async () => {
+  nativeModule.validateMnemonic.mockResolvedValue(false);
+  await open('wallet');
+  const field = allByTestId('validateMnemonic-phrase-input').find(
+    candidate => candidate.type === TextInput,
+  );
+  expect(field?.props.secureTextEntry).toBe(true);
+
+  await type('validateMnemonic-phrase-input', ' some words ');
+  await press('validateMnemonic-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    validateMnemonic: [[' some words ']],
+  });
+  expect(output('validateMnemonic')).toStrictEqual({
+    call: 1,
+    ok: true,
+    value: false,
+  });
 });
 
 test('the mnemonic field is masked, single line, and kept after a failed call', async () => {
+  await open('wallet');
   const field = allByTestId('createWallet-mnemonic-input').find(
     candidate => candidate.type === TextInput,
   );
@@ -291,9 +469,11 @@ test('number fields reach native unchanged, invalid and missing ones included', 
 
   await type('session-managerId-input', 'm');
   await type('session-walletId-input', 'w');
+  await open('wallet');
   await type('discoverIdentities-startIndex-input', '-1.5');
   await type('discoverIdentities-gapLimit-input', 'abc');
   await press('discoverIdentities-button');
+  await open('names');
   await press('searchNames-button');
 
   const calls = nativeCalls();
@@ -311,8 +491,10 @@ test('results are shown as native resolved them: undefined leaves value out, nul
   nativeModule.startDashPaySync.mockResolvedValue(undefined);
   nativeModule.stopDashPaySync.mockResolvedValue(null);
 
+  await open('names');
   await type('resolveName-name-input', 'nobody');
   await press('resolveName-button');
+  await open('profiles');
   await press('startDashPaySync-button');
   await press('stopDashPaySync-button');
 
@@ -344,6 +526,7 @@ test('profile calls use the session ids and the screen fields', async () => {
   await type('session-managerId-input', 'm');
   await type('session-walletId-input', 'w');
   await type('session-identityId-input', 'i');
+  await open('profiles');
   await type('getContactProfile-contactIdentityId-input', 'c');
   await type('fetchProfile-identityId-input', 'f');
   await press('paymentAddressString-kind-shielded');
@@ -381,6 +564,7 @@ test('each press is one call, numbered, also while an earlier one runs', async (
         }),
     )
     .mockResolvedValueOnce({ success: 0, errors: 0, syncUnixSeconds: '0' });
+  await open('profiles');
 
   await press('dashPaySyncNow-button');
   expect(text('dashPaySyncNow-status')).toBe('running');
@@ -400,16 +584,19 @@ test('each press is one call, numbered, also while an earlier one runs', async (
   expect(nativeModule.dashPaySyncNow).toHaveBeenCalledTimes(2);
 });
 
-test('the event log subscribes, shows events as they came, and unsubscribes', async () => {
+test('the event log on the Sync home subscribes, shows events as they came, and unsubscribes', async () => {
   const event = {
     type: 'dashPaySyncing',
     managerId: 'm',
     syncing: true,
   };
 
+  // One addListener subscribes to every module that sends events, and the
+  // sync indicator above the tabs holds its own subscription.
+  const before = subscriptionCount();
   await press('events-subscribe-button');
   expect(text('events-status')).toBe('subscriptions: 1');
-  expect(subscriptionCount()).toBe(1);
+  expect(subscriptionCount()).toBeGreaterThan(before);
 
   await settle(() => emitNativeEvent(event));
   expect(text('events-count')).toBe('received: 1');
@@ -419,7 +606,7 @@ test('the event log subscribes, shows events as they came, and unsubscribes', as
 
   await press('events-unsubscribe-button');
   expect(text('events-status')).toBe('subscriptions: 0');
-  expect(subscriptionCount()).toBe(0);
+  expect(subscriptionCount()).toBe(before);
   await settle(() => emitNativeEvent(event));
   expect(text('events-count')).toBe('received: 1');
 
