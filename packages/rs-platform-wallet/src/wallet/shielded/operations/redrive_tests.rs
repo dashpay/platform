@@ -2710,6 +2710,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         &entry,
         &transition,
         |e: &dash_sdk::Error| e.to_string(),
+        PlatformVersion::latest(),
     )
     .await;
     assert_matches!(
@@ -2734,6 +2735,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         &entry,
         &transition,
         |e: &dash_sdk::Error| e.to_string(),
+        PlatformVersion::latest(),
     )
     .await;
     assert_matches!(
@@ -3376,4 +3378,37 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
     assert_eq!(restarted_sdk.mock().request_count(&request).await, 0);
     let left = restarted.read().await.pending_redrives(id).unwrap();
     assert_eq!((left.len(), left[0].attempts), (1, 0));
+}
+
+#[tokio::test]
+async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
+    let wallet_id = [0x79; 32];
+    let id = SubwalletId::new(wallet_id, 0);
+    let activity_id = [0x82; 32];
+    let (store, entry) = recorded_shield(id, activity_id).await;
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(15).unwrap())
+            .build()
+            .unwrap(),
+    );
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    let result = broadcast_shield(
+        &sdk,
+        &store,
+        None,
+        wallet_id,
+        id,
+        &entry,
+        &shield_transition(),
+        |e| e.to_string(),
+        sdk.version(),
+    )
+    .await;
+    assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_eq!(
+        shield_status(&store, id, &activity_id).await,
+        ShieldedActivityStatus::Failed
+    );
 }
