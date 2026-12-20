@@ -1,6 +1,8 @@
 package org.dashfoundation.dashsdk.reactnative
 
 import java.security.GeneralSecurityException
+import org.dashfoundation.dashsdk.batch.BatchError
+import org.dashfoundation.dashsdk.batch.BatchException
 import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.NativeResultCode
@@ -22,6 +24,10 @@ internal data class ErrorInfo(
     val delivery: String?,
     val retryable: Boolean,
     val message: String,
+    /** `BatchIntent`: the signed batch a batch error names, `null` otherwise. */
+    val batchIntent: Map<String, Any?>? = null,
+    /** A batch error's `mayStillExecute`, `null` for any other error. */
+    val batchMayStillExecute: Boolean? = null,
 ) {
     /** The fields as the map the promise rejects with. */
     fun toMap(): Map<String, Any?> = mapOf(
@@ -32,6 +38,8 @@ internal data class ErrorInfo(
         "delivery" to delivery,
         "retryable" to retryable,
         "message" to message,
+        "batchIntent" to batchIntent,
+        "batchMayStillExecute" to batchMayStillExecute,
     )
 
     companion object {
@@ -58,6 +66,8 @@ internal data class ErrorInfo(
          * - a [WalletCreateRollbackException] (`createWallet` failed and so
          *   did its rollback): the fields of the failure it wraps, with its
          *   own message, which says what was left behind;
+         * - a [BatchException] (a failed batch call): the fields of the SDK
+         *   error it wraps, with the batch's own ([ofBatch]);
          * - anything else, an SDK precondition (`IllegalArgumentException`,
          *   `IllegalStateException`) or a [BridgeException] of this module:
          *   `bridge`, not retryable.
@@ -67,6 +77,7 @@ internal data class ErrorInfo(
          * and its message does not.
          */
         fun of(error: Throwable): ErrorInfo = when (error) {
+            is BatchException -> ofBatch(error.error, error.underlying, error.mayStillExecute)
             is DashSdkError -> ofSdkError(error)
             is DashSDKException -> ofSdkError(DashSdkError.fromNative(error))
             is GeneralSecurityException,
@@ -82,6 +93,24 @@ internal data class ErrorInfo(
                 wrapped.copy(message = messageOf(error))
             }
             else -> plain("bridge", error)
+        }
+
+        /**
+         * A failed batch call ([BatchException]): the fields of the SDK error
+         * it wraps ([BatchException.underlying]), the signed batch its
+         * [BatchError] names and [BatchException.mayStillExecute], which
+         * also holds when the wrapped error is `maybeSent`. A record whose
+         * ids are not base58 text (Rust writes only base58) crosses as
+         * `null` rather than failing the rejection: `batchMayStillExecute`
+         * always crosses.
+         */
+        fun ofBatch(error: BatchError, underlying: DashSdkError, mayStillExecute: Boolean): ErrorInfo {
+            val intent = try {
+                error.intent?.let(BatchMarshal::intent)
+            } catch (_: BridgeException) {
+                null
+            }
+            return ofSdkError(underlying).copy(batchIntent = intent, batchMayStillExecute = mayStillExecute)
         }
 
         private fun ofSdkError(error: DashSdkError): ErrorInfo {
