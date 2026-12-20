@@ -10,6 +10,10 @@ const PROCESSING_REJECTION: &str = "State Transition processing error. Please re
 impl TransportError {
     /// Typed Tenderdash refusal. Require both fields so unrelated statuses
     /// cannot trigger a change of transaction form.
+    ///
+    /// For MempoolIsFull (-32002), rs-dapi omits the application code so
+    /// legacy js-dapi-client can fail over. Its ResourceExhausted status
+    /// with ratelimit-reset is still a definite, retriable refusal.
     pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
         let Self::Grpc(status) = self;
         let code: i32 = status.metadata().get("code")?.to_str().ok()?.parse().ok()?;
@@ -121,26 +125,34 @@ mod tests {
             "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying",
             "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed",
         ] {
-            let outcome = classify_error(&TransportError::Grpc(Status::failed_precondition(message)));
+            let outcome =
+                classify_error(&TransportError::Grpc(Status::failed_precondition(message)));
             assert!(!outcome.possibly_accepted);
             assert!(!outcome.retry);
         }
 
-        for (message, reset) in [
-            (
-                "state transition verification capacity is temporarily unavailable; retry",
-                "1",
-            ),
-            ("mempool is full", "5"),
-        ] {
-            let mut status = Status::resource_exhausted(message);
-            status
-                .metadata_mut()
-                .insert("ratelimit-reset", MetadataValue::try_from(reset).unwrap());
-            let outcome = classify_error(&TransportError::Grpc(status));
-            assert!(!outcome.possibly_accepted);
-            assert!(outcome.retry);
-        }
+        let mut status = Status::resource_exhausted(
+            "state transition verification capacity is temporarily unavailable; retry",
+        );
+        status
+            .metadata_mut()
+            .insert("ratelimit-reset", MetadataValue::from_static("1"));
+        let outcome = classify_error(&TransportError::Grpc(status));
+        assert!(!outcome.possibly_accepted);
+        assert!(outcome.retry);
+    }
+
+    #[test]
+    fn should_retry_a_full_mempool_without_application_metadata() {
+        let mut status = Status::resource_exhausted("mempool is full");
+        status
+            .metadata_mut()
+            .insert("ratelimit-reset", MetadataValue::from_static("5"));
+        let error = TransportError::Grpc(status);
+        assert_eq!(error.tenderdash_code(), None);
+        let outcome = classify_error(&error);
+        assert!(!outcome.possibly_accepted);
+        assert!(outcome.retry);
     }
 
     #[test]
@@ -150,6 +162,41 @@ mod tests {
                 "-32000",
                 TenderdashErrorCode::TxAlreadyExists,
                 Code::AlreadyExists,
+                true,
+                true,
+            ),
+            (
+                "-32001",
+                TenderdashErrorCode::TxTooLarge,
+                Code::InvalidArgument,
+                false,
+                false,
+            ),
+            (
+                "-32002",
+                TenderdashErrorCode::MempoolIsFull,
+                Code::ResourceExhausted,
+                false,
+                true,
+            ),
+            (
+                "-32003",
+                TenderdashErrorCode::Timeout,
+                Code::DeadlineExceeded,
+                true,
+                true,
+            ),
+            (
+                "-32004",
+                TenderdashErrorCode::TooManyRequests,
+                Code::ResourceExhausted,
+                false,
+                true,
+            ),
+            (
+                "-32005",
+                TenderdashErrorCode::BroadcastConfirmationNotReceived,
+                Code::DeadlineExceeded,
                 true,
                 true,
             ),
@@ -174,7 +221,15 @@ mod tests {
                 false,
                 false,
             ),
+            (
+                "-32009",
+                TenderdashErrorCode::WitnessNotHeld,
+                Code::NotFound,
+                false,
+                false,
+            ),
         ] {
+            assert_eq!(kind.grpc_code(), grpc);
             let mut status = Status::new(grpc, "opaque");
             status
                 .metadata_mut()

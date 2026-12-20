@@ -19,6 +19,7 @@ use crate::services::platform_service::shielded_proof_failure_budget::{
     INVALID_SHIELDED_PROOF_CODE, SourceKey, bundle_action_limit, orchard_action_count,
 };
 use base64::prelude::*;
+use dapi_grpc::platform::TenderdashErrorCode;
 use dapi_grpc::platform::v0::get_status_request::{self, GetStatusRequestV0};
 use dapi_grpc::platform::v0::get_status_response;
 use dapi_grpc::platform::v0::{
@@ -226,14 +227,22 @@ impl PlatformServiceImpl {
         }
 
         // Check if the ST is already committed to the blockchain
-        match self.tenderdash_client.tx(txid_base64.clone()).await {
-            Ok(tx_response) => {
-                if !tx_response.tx_result.is_empty() || !tx_response.tx.is_empty() {
-                    return Err(DapiError::AlreadyExists(
-                        "state transition already in chain".to_string(),
-                    ));
-                }
+        match self.tenderdash_client.tx_for_duplicate(&txid_base64).await {
+            Ok(tx) if !tx.tx_result.is_empty() || !tx.tx.is_empty() => {
+                let message = "state transition already in chain".to_owned();
+                let Some(height) = tx.committed_height() else {
+                    return Err(DapiError::AlreadyExists(message));
+                };
+                let mut status = TenderdashStatus::new(
+                    TenderdashErrorCode::TxAlreadyCommitted as i64,
+                    Some(message),
+                    None,
+                );
+                status.committed_height = Some(height);
+                status.data = Some(Box::new(height.to_string().into()));
+                return Err(DapiError::TenderdashClientError(status));
             }
+            Ok(_) => {}
             Err(error) if is_missing_from_index(&error) => {}
             Err(DapiError::NotFound(e)) => {
                 tracing::trace!(
@@ -1249,6 +1258,69 @@ mod tests {
             validate_state_transition_bytes_size(&pair.transaction, &witness, &version),
             Err(DapiError::InvalidArgument(_))
         ));
+    }
+
+    async fn indexed_duplicate_status(result: Value) -> tonic::Status {
+        let stub = StubTenderdash::start(vec![
+            json!({"result":{"code":1,"data":"tx already exists in cache"}}),
+            json!({"error":{"code":-32603,"message":"transaction ABCD not found"}}),
+            json!({"result":result}),
+        ])
+        .await;
+        let service = PlatformServiceImpl::with_test_tenderdash(&stub.url);
+        let status = service
+            .broadcast_state_transition(broadcast_request_from_source(vec![1], "203.0.113.11"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            stub.methods_seen(),
+            ["broadcast_tx_sync", "unconfirmed_tx", "tx"]
+        );
+        assert_eq!(status.code(), Code::AlreadyExists);
+        status
+    }
+
+    #[tokio::test]
+    async fn should_report_indexed_duplicate_with_positive_commit_height() {
+        for (result, height) in [
+            (json!({"tx":"AQ==","height":"12345"}), 12345),
+            (json!({"tx_result":{"code":1},"height":1}), 1),
+            (json!({"tx":"AQ==","height":u64::MAX.to_string()}), u64::MAX),
+        ] {
+            let status = indexed_duplicate_status(result).await;
+            assert_eq!(status.metadata().get("code").unwrap(), "-32006");
+            let bytes = status
+                .metadata()
+                .get_bin("drive-error-data-bin")
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            let details: Value = ciborium::from_reader(bytes.as_ref()).unwrap();
+            assert_eq!(details["committed_height"], height);
+            assert_eq!(details["data"], height.to_string());
+            assert_eq!(
+                TransportError::Grpc(status).committed_height(),
+                Some(height)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_report_indexed_duplicate_without_usable_commit_height() {
+        for result in [
+            json!({"tx":"AQ=="}),
+            json!({"tx":"AQ==","height":0}),
+            json!({"tx":"AQ==","height":"-1"}),
+            json!({"tx":"AQ==","height":"unknown"}),
+            json!({"tx":"AQ==","height":null}),
+            json!({"tx":"AQ==","height":"18446744073709551616"}),
+        ] {
+            let status = indexed_duplicate_status(result).await;
+            assert_eq!(status.message(), "state transition already in chain");
+            assert!(status.metadata().get("code").is_none());
+            assert!(status.metadata().get("dash-committed-height").is_none());
+            assert!(status.metadata().get_bin("drive-error-data-bin").is_none());
+        }
     }
 
     #[tokio::test]

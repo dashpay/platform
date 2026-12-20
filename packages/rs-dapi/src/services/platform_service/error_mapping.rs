@@ -5,7 +5,7 @@ use dapi_grpc::platform::v0::{
 };
 use dapi_grpc::platform::{COMMITTED_HEIGHT_HEADER, TenderdashErrorCode};
 use dpp::{consensus::ConsensusError, serialization::PlatformDeserializableUntrusted};
-use std::{fmt::Debug, str::FromStr};
+use std::{borrow::Cow, fmt::Debug, str::FromStr};
 use tonic::{Code, metadata::MetadataValue};
 
 use crate::DapiError;
@@ -123,9 +123,15 @@ impl TenderdashStatus {
 
     /// Populate metadata fields expected by clients consuming Drive/Tenderdash errors.
     fn write_grpc_metadata(&self, metadata: &mut tonic::metadata::MetadataMap) {
-        // drive-error-data-bin contains serialized DriveErrorDataBin structure
+        // Keep the CBOR and header consistent even for manually built statuses.
+        let mut status = Cow::Borrowed(self);
+        if self.committed_height.is_some()
+            && application_code(self.code) != Some(TenderdashErrorCode::TxAlreadyCommitted)
+        {
+            status.to_mut().committed_height = None;
+        }
         let mut serialized_drive_error_data = Vec::new();
-        ciborium::ser::into_writer(&self, &mut serialized_drive_error_data)
+        ciborium::ser::into_writer(status.as_ref(), &mut serialized_drive_error_data)
             .inspect_err(|e| {
                 tracing::debug!("Failed to serialize drive error data bin: {}", e);
             })
@@ -136,7 +142,7 @@ impl TenderdashStatus {
             MetadataValue::from_bytes(&serialized_drive_error_data),
         );
 
-        if let Some(height) = self.committed_height {
+        if let Some(height) = status.committed_height {
             metadata.insert(COMMITTED_HEIGHT_HEADER, MetadataValue::from(height));
         }
         // Expose the signed JSON-RPC or consensus code directly for clients.
@@ -295,6 +301,8 @@ impl Debug for TenderdashStatus {
                     .unwrap_or_else(|| "None".to_string()),
             )
             .field("item_index", &self.item_index)
+            .field("data", &self.data)
+            .field("committed_height", &self.committed_height)
             .finish()
     }
 }
@@ -1403,6 +1411,22 @@ mod tests {
 
         let status = TenderdashStatus::from(value);
         assert_eq!(status.message.as_deref(), Some(b64.as_str()));
+    }
+
+    #[test]
+    fn should_suppress_commit_height_for_non_committed_codes() {
+        let mut error = TenderdashStatus::new(-32000, None, None);
+        error.committed_height = Some(12345);
+        let status = error.to_status();
+        assert!(status.metadata().get(COMMITTED_HEIGHT_HEADER).is_none());
+        let bytes = status
+            .metadata()
+            .get_bin("drive-error-data-bin")
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let details: serde_json::Value = ciborium::from_reader(bytes.as_ref()).unwrap();
+        assert!(details.get("committed_height").is_none());
     }
 
     #[test]
