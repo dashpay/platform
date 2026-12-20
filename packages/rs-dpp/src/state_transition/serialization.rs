@@ -1,8 +1,59 @@
 use crate::serialization::PlatformDeserializableUntrusted;
+use crate::state_transition::split_form::{
+    DecodedStateTransition, RawStateTransition, SplitStateTransition, ENVELOPE_MARKER,
+};
 use crate::state_transition::*;
 use crate::ProtocolError;
 
 impl StateTransition {
+    /// Read a committed transaction for a proof query or wait. These callers do not
+    /// have a block header, so legacy transactions retain their unversioned decoder.
+    /// A split transaction has no witness here. Its original bytes, not the decoded
+    /// transition, identify it and must be used for hashing and proof requests.
+    pub fn deserialize_committed_for_proof(
+        bytes: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::decode_committed(
+            bytes,
+            Self::deserialize_from_bytes_untrusted,
+            platform_version,
+        )
+    }
+
+    /// Read a committed transaction under its block's rules, without a witness.
+    /// Split signatures and proofs are absent from the returned transition.
+    pub fn deserialize_committed_in_version(
+        bytes: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::decode_committed(
+            bytes,
+            |bytes| Self::deserialize_from_bytes_untrusted_in_version(bytes, platform_version),
+            platform_version,
+        )
+    }
+
+    fn decode_committed(
+        bytes: &[u8],
+        decode_legacy: impl FnOnce(&[u8]) -> Result<Self, ProtocolError>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        if !platform_version.consensus.segregated_witness_active
+            || bytes.first() != Some(&ENVELOPE_MARKER)
+        {
+            return decode_legacy(bytes);
+        }
+        let raw = RawStateTransition {
+            transaction: bytes.to_vec(),
+            witness: None,
+        };
+        match raw.decode(None, platform_version)? {
+            DecodedStateTransition::Split(SplitStateTransition::V0(split)) => Ok(split.transition),
+            DecodedStateTransition::Legacy(transition) => Ok(transition),
+        }
+    }
+
     pub fn deserialize_many_untrusted(
         raw_state_transitions: &[Vec<u8>],
     ) -> Result<Vec<Self>, ProtocolError> {
@@ -230,6 +281,8 @@ pub(super) mod tests {
     use crate::withdrawal::Pooling;
     use crate::ProtocolError;
     use platform_version::version::LATEST_PLATFORM_VERSION;
+    use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
+    use crate::state_transition::split_form::RawStateTransition;
     use platform_version::TryIntoPlatformVersioned;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -1069,6 +1122,42 @@ pub(super) mod tests {
         assert_eq!(recovered[0], st1);
         assert_eq!(recovered[1], st2);
         assert_eq!(recovered[2], st3);
+    }
+
+    #[test]
+    fn should_keep_legacy_decoding_and_gate_committed_split_bytes() {
+        let update = StateTransition::IdentityUpdate(
+            IdentityUpdateTransitionV0 {
+                identity_id: [7; 32].into(),
+                signature: vec![1; 65].into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+        let raw = RawStateTransition::split(&update, None, &TEST_PLATFORM_V8).unwrap();
+        let mut inactive = TEST_PLATFORM_V8.clone();
+        inactive.consensus.segregated_witness_active = false;
+        let mut legacy = update.serialize_to_bytes().unwrap();
+        // Both historical readers ignore trailing legacy bytes.
+        legacy.push(0);
+        let mut malformed = raw.transaction.clone();
+        malformed.push(0);
+        for decode in [
+            StateTransition::deserialize_committed_for_proof,
+            StateTransition::deserialize_committed_in_version,
+        ] {
+            for version in [&inactive, &TEST_PLATFORM_V8] {
+                assert_eq!(decode(&legacy, version).unwrap(), update);
+            }
+            assert!(decode(&raw.transaction, &inactive).is_err());
+            assert!(decode(&malformed, &TEST_PLATFORM_V8).is_err());
+            assert_eq!(
+                decode(&raw.transaction, &TEST_PLATFORM_V8)
+                    .unwrap()
+                    .owner_id(),
+                update.owner_id()
+            );
+        }
     }
 
     #[test]

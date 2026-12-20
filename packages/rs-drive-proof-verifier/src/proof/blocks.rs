@@ -123,13 +123,13 @@ impl AnsweredTransaction<'_> {
     }
 
     /// Decode the transaction as Drive decoded it, under `platform_version`. `hash` is
-    /// what [`Self::hash`] returned. Only what the result keeps is copied.
+    /// what [`Self::hash`] returned. The hash always covers the original transaction bytes.
     fn decode(
         &self,
         hash: [u8; 32],
         platform_version: &PlatformVersion,
     ) -> Result<BlockTransaction, ProtocolError> {
-        let state_transition = StateTransition::deserialize_from_bytes_untrusted_in_version(
+        let state_transition = StateTransition::deserialize_committed_in_version(
             self.state_transition,
             platform_version,
         )?;
@@ -547,6 +547,8 @@ mod tests {
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
     use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
+    use dpp::state_transition::split_form::RawStateTransition;
+    use dpp::version::FeatureVersionBounds;
     use std::collections::BTreeMap;
 
     const ALICE: Identifier = Identifier::new([1; 32]);
@@ -1205,6 +1207,56 @@ mod tests {
             ..Default::default()
         }));
         (transition.serialize_to_bytes().unwrap(), 0, Vec::new(), 1)
+    }
+
+    #[test]
+    fn should_decode_committed_split_transactions_only_in_active_blocks() {
+        let mut version = PlatformVersion::latest().clone();
+        version.consensus.segregated_witness_active = true;
+        let serialization = &mut version.dpp.state_transition_serialization_versions;
+        serialization.split_form = Some(FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        });
+        let mut signed = transfer(ALICE, 11);
+        signed.set_signature(vec![7; 65].into());
+        let raw = RawStateTransition::split(&signed, None, &version).unwrap();
+        let hash = raw.id();
+        let mut transactions = block_transactions();
+        transactions[1].0 = raw.transaction;
+        assert!(matches!(
+            verify_block_under(15, &transactions),
+            Err(Error::UnusableVerifiedResult { .. })
+        ));
+        assert!(matches!(
+            verify_owner_under(15, &transactions, &[1]),
+            Err(Error::UnusableVerifiedResult { .. })
+        ));
+
+        // Exercise the verified bytes with split enabled even before the activation
+        // tables ship. Both full-block and owner proofs use this same decoder.
+        let app = u64::from(version.protocol_version);
+        let block = block_answer_of(QUORUM_HASH, header_under(app, &transactions), &transactions);
+        let (_, hashes) = verify_block(HEIGHT, &block, &TestQuorum::new()).unwrap();
+        let decoded = AnsweredTransaction::from(&block.transactions[1])
+            .decode(hashes[1], &version)
+            .unwrap();
+        assert_eq!(decoded.hash, hash);
+        assert_eq!(decoded.state_transition, transfer(ALICE, 11));
+        if PlatformVersion::latest()
+            .consensus
+            .segregated_witness_active
+        {
+            let Blocks(blocks) = verify_block_under(app, &transactions).unwrap();
+            assert_eq!(blocks[0].transactions[1], decoded);
+            assert_eq!(
+                verify_owner_under(app, &transactions, &[1])
+                    .unwrap()
+                    .transactions,
+                vec![decoded]
+            );
+        }
     }
 
     /// The header is signed, so the version its transactions decode under is too.
