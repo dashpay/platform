@@ -141,7 +141,9 @@ pub fn decode_submission(
     }
 }
 
-pub(super) fn witness_limit(verified: Option<u64>, platform_version: &PlatformVersion) -> u64 {
+/// Maximum witness bytes for signing, or zero to select legacy. A verified
+/// network limit supersedes the default only when the codec is available.
+pub fn witness_limit(verified: Option<u64>, platform_version: &PlatformVersion) -> u64 {
     if platform_version
         .dpp
         .state_transition_serialization_versions

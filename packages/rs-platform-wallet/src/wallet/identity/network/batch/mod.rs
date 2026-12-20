@@ -6,6 +6,8 @@ mod pending;
 mod submit;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::expect_inclusion;
 
 pub(crate) use attached::AttachedBatchStore;
 pub(crate) use nonce_source::StoreBatchNonces;

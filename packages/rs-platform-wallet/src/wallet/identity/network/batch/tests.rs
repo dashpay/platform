@@ -1,3 +1,4 @@
+use super::super::test_versions::batch_version;
 use super::super::signing_key::tests::wallet_with_identity_on;
 use super::submit::BatchKeyRequirement;
 use super::*;
@@ -77,17 +78,9 @@ use dpp::state_transition::batch_transition::token_unshield_transition::TokenUns
 use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::tokens::calculate_token_id;
-use dpp::version::fee::v5::FEE_VERSION5;
-use dpp::version::{FeatureVersionBounds, PlatformVersion};
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
-use platform_version::version::mocks::{
-    v2_test::TEST_PLATFORM_V2,
-    v3_test::TEST_PLATFORM_V3, v4_test::TEST_PLATFORM_V4, v6_test::TEST_PLATFORM_V6,
-    v7_test::TEST_PLATFORM_V7, v8_test::TEST_PLATFORM_V8,
-    TEST_PROTOCOL_VERSION_SHIFT_BYTES,
-};
-use platform_version::version::PLATFORM_TEST_VERSIONS;
 use secp256k1::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -146,49 +139,6 @@ fn owner(keys: Vec<IdentityPublicKey>) -> Identity {
         revision: 0,
     }
     .into()
-}
-
-/// A test protocol version: the latest one with room for a few items and the split codec, as
-/// the cap and the segregated witness will be once they are raised. The SDK reads its version
-/// tables by number, so the version is registered with the test versions, beside the default
-/// ones other tests of this binary look up by number.
-fn batch_version() -> &'static PlatformVersion {
-    const BATCH_TEST_PROTOCOL_VERSION: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 0xBA7C;
-    let versions = PLATFORM_TEST_VERSIONS.get_or_init(|| {
-        let mut version = PlatformVersion::latest().clone();
-        version.protocol_version = BATCH_TEST_PROTOCOL_VERSION;
-        version.system_limits.max_transitions_in_documents_batch = 6;
-        version
-            .dpp
-            .state_transition_serialization_versions
-            .split_form = Some(FeatureVersionBounds {
-            min_version: 0,
-            max_version: 0,
-            default_current_version: 0,
-        });
-        version.dpp.methods.archive_fee = Some(0);
-        version.fee_version = FEE_VERSION5;
-        let mut upgraded = version.clone();
-        upgraded.protocol_version += 1;
-        upgraded
-            .dpp
-            .state_transition_serialization_versions
-            .split_form = None;
-        vec![
-            TEST_PLATFORM_V2,
-            TEST_PLATFORM_V3,
-            TEST_PLATFORM_V4,
-            TEST_PLATFORM_V6,
-            TEST_PLATFORM_V7,
-            TEST_PLATFORM_V8,
-            version,
-            upgraded,
-        ]
-    });
-    versions
-        .iter()
-        .find(|version| version.protocol_version == BATCH_TEST_PROTOCOL_VERSION)
-        .expect("the batch test version is registered before any other test version")
 }
 
 async fn batch_sdk(stored: u64) -> Sdk {
@@ -418,12 +368,12 @@ impl Answers {
 
     /// The node reports `attempt` committed at `height`, and the block at `height` proves it
     /// there with result `code`.
-    fn included(&self, attempt: &PendingBatchAttempt, height: u64, code: u32) -> &Self {
+    fn included(&self, attempt: &RawStateTransition, height: u64, code: u32) -> &Self {
         self.save(
             &GetRecentStateTransitionStatusRequest {
                 version: Some(StatusRequestVersion::V0(
                     GetRecentStateTransitionStatusRequestV0 {
-                        state_transition_hash: attempt.id.to_vec(),
+                        state_transition_hash: attempt.id().to_vec(),
                     },
                 )),
             },
@@ -468,6 +418,15 @@ impl Answers {
             .load_expectations_sync(self.0.path())
             .unwrap();
     }
+}
+
+pub(in super::super) fn expect_inclusion(
+    sdk: &Sdk,
+    attempt: &RawStateTransition,
+    height: u64,
+    code: u32,
+) {
+    Answers::new().included(attempt, height, code).load(sdk);
 }
 
 fn receipt(attempt: &RawStateTransition, code: u32) -> TransactionReceipt {
@@ -1888,7 +1847,7 @@ async fn should_keep_a_stored_batch_until_its_nonces_are_settled() {
     // proof is still at block 49, before the inclusion, so nothing can be settled yet.
     let restarted = batch_sdk(0).await;
     Answers::new()
-        .included(&earlier.attempts[0], 50, 10431)
+        .included(&earlier.attempts[0].raw(), 50, 10431)
         .load(&restarted);
     set_stored_nonce(&restarted, 1, 49).await;
     let wallet = wallet_on(&restarted).await;
@@ -2129,7 +2088,7 @@ async fn should_resolve_a_committed_hint_on_batch_retry_only_from_a_proved_block
             possibly_accepted: true,
         }),
     );
-    answers.included(attempt, 41, 0).load(&sdk);
+    answers.included(&attempt.raw(), 41, 0).load(&sdk);
     let resolved = wallet
         .identity()
         .retry_pending_batch(&OWNER, record.intent_id, &store)

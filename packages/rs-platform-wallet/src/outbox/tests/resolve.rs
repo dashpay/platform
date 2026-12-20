@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::outcome::{CannotExecuteReason, TransitionOutcome};
-use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dpp::prelude::Identifier;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
-use drive_proof_verifier::types::blocks::BlockTransaction;
 
 use super::{
     attempt, dispatched, gate, inserted, operation, probe, stored, storing_probe, transition,
@@ -40,7 +40,7 @@ type Answer<T> = Box<dyn Fn() -> Result<T, dash_sdk::Error> + Send + Sync>;
 /// Proved reads that answer what the test tells them to, and count how often
 /// they were asked.
 struct ScriptedSource {
-    status: Answer<TransitionStatusByHash>,
+    status: Answer<Option<VerifiedTransactionReceipt>>,
     outcome: Answer<TransitionOutcome>,
     status_reads: AtomicUsize,
     outcome_reads: AtomicUsize,
@@ -48,7 +48,10 @@ struct ScriptedSource {
 
 impl ScriptedSource {
     fn answering(
-        status: impl Fn() -> Result<TransitionStatusByHash, dash_sdk::Error> + Send + Sync + 'static,
+        status: impl Fn() -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error>
+            + Send
+            + Sync
+            + 'static,
         outcome: impl Fn() -> Result<TransitionOutcome, dash_sdk::Error> + Send + Sync + 'static,
     ) -> Self {
         Self {
@@ -64,7 +67,7 @@ impl ScriptedSource {
     fn inputs(
         outcome: impl Fn() -> Result<TransitionOutcome, dash_sdk::Error> + Send + Sync + 'static,
     ) -> Self {
-        Self::answering(|| Ok(unknown()), outcome)
+        Self::answering(|| Ok(None), outcome)
     }
 
     fn status_reads(&self) -> usize {
@@ -77,12 +80,12 @@ impl ScriptedSource {
 }
 
 impl OutcomeSource for ScriptedSource {
-    async fn status_by_hash(
+    async fn receipt(
         &self,
-        hash: [u8; 32],
-    ) -> Result<TransitionStatusByHash, dash_sdk::Error> {
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
         assert_eq!(
-            hash,
+            raw.id(),
             attempt().hash,
             "asked by the hash of the stored bytes"
         );
@@ -97,23 +100,12 @@ impl OutcomeSource for ScriptedSource {
     }
 }
 
-fn unknown() -> TransitionStatusByHash {
-    TransitionStatusByHash::Unknown { node_height: None }
-}
-
-fn in_block(block_height: u64, code: u32) -> TransitionStatusByHash {
-    TransitionStatusByHash::InBlock {
+fn in_block(block_height: u64, code: u32) -> Option<VerifiedTransactionReceipt> {
+    Some(VerifiedTransactionReceipt {
         block_height,
-        block_hash: [3; 32],
-        block_time_ms: 0,
-        transaction: Box::new(BlockTransaction {
-            state_transition: transition(),
-            hash: attempt().hash,
-            code,
-            result_data: Vec::new(),
-            gas_used: 0,
-        }),
-    }
+        code,
+        gas_used: 0,
+    })
 }
 
 fn still_possible() -> Result<TransitionOutcome, dash_sdk::Error> {
@@ -258,34 +250,15 @@ async fn should_close_as_failed_and_paid_on_a_proved_block_with_an_error_code() 
 
 #[tokio::test]
 async fn should_not_decide_on_an_unproved_node_status() {
-    let unproved: [fn() -> TransitionStatusByHash; 4] = [
-        || TransitionStatusByHash::CommittedNotProved {
-            height: 5,
-            error: None,
-            node_height: Some(6),
-        },
-        || TransitionStatusByHash::CommittedRefuted {
-            height: 5,
-            node_height: None,
-        },
-        || TransitionStatusByHash::Pending { node_height: None },
-        unknown,
-    ];
-    for status in unproved {
-        let fixture = Fixture::new().await;
-        let id = fixture.dispatched(probe(Attribution::Landed { height: 1 }));
-        let source = ScriptedSource::answering(move || Ok(status()), still_possible);
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Landed { height: 1 }));
+    let source = ScriptedSource::inputs(still_possible);
 
-        let resolution = fixture.resolve(&source, id).await.expect("resolved");
+    let resolution = fixture.resolve(&source, id).await.expect("resolved");
 
-        assert!(
-            matches!(resolution, Resolution::StillPossible),
-            "{:?}: {resolution:?}",
-            status()
-        );
-        assert!(fixture.is_open_as(id, OperationState::Dispatched));
-        assert_eq!(source.outcome_reads(), 1);
-    }
+    assert!(matches!(resolution, Resolution::StillPossible));
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
+    assert_eq!(source.outcome_reads(), 1);
 }
 
 #[tokio::test]

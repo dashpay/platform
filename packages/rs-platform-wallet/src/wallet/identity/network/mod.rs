@@ -12,6 +12,8 @@ pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
 mod balance;
 mod batch;
+#[cfg(test)]
+mod test_versions;
 #[cfg(feature = "shielded")]
 pub(crate) use batch::is_pool_deposit;
 pub(crate) use batch::{AttachedBatchStore, StoreBatchNonces};

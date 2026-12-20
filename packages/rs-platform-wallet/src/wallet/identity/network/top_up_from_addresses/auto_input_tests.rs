@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use super::super::test_versions::split_version;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dash_sdk::{RequestSettings, Sdk, SdkBuilder};
 use dpp::address_funds::{AddressWitness, PlatformAddress};
@@ -17,6 +18,7 @@ use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::{StateTransition, StateTransitionEstimatedFeeValidation};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -206,6 +208,42 @@ fn should_keep_the_archive_fee_of_the_selected_inputs_on_top_of_the_reserve() {
         let before = PlatformVersion::get(15).expect("version 15");
         assert_eq!(kept(&inputs, before), RESERVE);
     }
+}
+
+#[test]
+fn should_size_and_price_both_fields_of_a_split_top_up() {
+    let mut version = version_charging_archive_fee();
+    version.consensus = split_version().consensus.clone();
+    version
+        .dpp
+        .state_transition_serialization_versions
+        .split_form = split_version()
+        .dpp
+        .state_transition_serialization_versions
+        .split_form
+        .clone();
+    let identity = Identifier::from(TARGET);
+    let candidates = vec![
+        (PlatformAddress::P2pkh([1; 20]), AMOUNT),
+        (PlatformAddress::P2pkh([2; 20]), AMOUNT),
+    ];
+    let inputs = candidates.iter().copied().collect();
+    let keys = BTreeMap::new();
+    let top_up = super::top_up_with_full_witnesses(identity, 0, &inputs, &keys).unwrap();
+    let raw = RawStateTransition::split(&top_up, None, &version).unwrap();
+    let tx = raw.transaction.len();
+    let witness = raw.witness.unwrap().len();
+    let size = top_up_size_for_inputs(identity, 0, || &version)(&inputs, &keys).unwrap();
+    assert_eq!(size, tx + witness);
+    let reserve =
+        top_up_fee_for_selection(identity, RESERVE, 0, &candidates, &keys, &version).unwrap();
+    let rates = &version.fee_version.archive;
+    assert_eq!(
+        reserve(&candidates),
+        RESERVE
+            + tx as u64 * rates.transaction_credit_per_byte
+            + witness as u64 * rates.witness_credit_per_byte
+    );
 }
 
 /// A signer for `P2pkh` addresses alone that records the addresses it signed for; with

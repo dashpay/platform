@@ -10,11 +10,11 @@
 use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::outcome::{
     CannotExecuteReason, OutcomeEvidence, TransitionOutcome,
 };
-use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
@@ -41,11 +41,11 @@ pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60
 /// The proved reads the resolver decides from. The production source is the
 /// SDK; the engine's tests script one.
 pub(crate) trait OutcomeSource {
-    /// What the network shows of the transition with this hash.
-    async fn status_by_hash(
+    /// A proved block result for the exact transaction, even after witness pruning.
+    async fn receipt(
         &self,
-        hash: [u8; 32],
-    ) -> Result<TransitionStatusByHash, dash_sdk::Error>;
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error>;
 
     /// What the transition's inputs show of it.
     async fn outcome(
@@ -55,11 +55,11 @@ pub(crate) trait OutcomeSource {
 }
 
 impl OutcomeSource for dash_sdk::Sdk {
-    async fn status_by_hash(
+    async fn receipt(
         &self,
-        hash: [u8; 32],
-    ) -> Result<TransitionStatusByHash, dash_sdk::Error> {
-        self.state_transition_status_by_hash(hash, None).await
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+        self.verified_transition_receipt(raw, None).await
     }
 
     async fn outcome(
@@ -313,29 +313,30 @@ impl Outbox {
         }
 
         for attempt in &record.attempts {
-            match source.status_by_hash(attempt.hash).await {
-                Ok(TransitionStatusByHash::InBlock {
-                    block_height,
-                    transaction,
-                    ..
-                }) => {
-                    return Ok(Finding::Outcome(if transaction.executed() {
-                        OperationState::Landed {
-                            height: block_height,
-                            by: LandedBy::Hash,
+            // A block may contain split transactions, including ones whose
+            // witnesses have been pruned. Match the transaction leaf directly.
+            let raw = RawStateTransition {
+                transaction: attempt.bytes.clone(),
+                witness: None,
+            };
+            if raw.id() != attempt.hash {
+                return Err(ResolveError::NotReplayable(record.id));
+            }
+            match source.receipt(&raw).await {
+                Ok(Some(receipt)) => {
+                    return Ok(Finding::Outcome(if receipt.proved_included_paid() {
+                        OperationState::FailedPaid {
+                            height: receipt.block_height,
+                            code: receipt.code,
                         }
                     } else {
-                        OperationState::FailedPaid {
-                            height: block_height,
-                            code: transaction.code,
+                        OperationState::Landed {
+                            height: receipt.block_height,
+                            by: LandedBy::Hash,
                         }
                     }))
                 }
-                // One node's word, which proves nothing.
-                Ok(TransitionStatusByHash::CommittedNotProved { .. })
-                | Ok(TransitionStatusByHash::CommittedRefuted { .. })
-                | Ok(TransitionStatusByHash::Pending { .. })
-                | Ok(TransitionStatusByHash::Unknown { .. }) => {}
+                Ok(None) => {}
                 // A network that does not serve the lookup yet, or a node
                 // that did not answer: the inputs still decide.
                 Err(error) => tracing::debug!(

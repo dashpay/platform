@@ -20,17 +20,6 @@
 //! that keeps them in memory. The types a store reads and writes are public
 //! for that; the engine itself is not.
 
-// The tests drive the engine through a scripted kind, which reads no
-// evidence and never fails, so what only a real kind reads is unused there;
-// a build with `test-utils` has that kind and still no caller of the engine.
-#![cfg_attr(
-    any(test, feature = "test-utils"),
-    allow(
-        dead_code,
-        reason = "the scripted test kind reads no evidence and never fails"
-    )
-)]
-
 pub mod kind;
 pub mod record;
 pub(crate) mod resolve;
@@ -53,6 +42,7 @@ use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 #[cfg(test)]
 use dpp::util::hash::hash_single;
+use dpp::version::PlatformVersion;
 use tokio::sync::Mutex as AsyncMutex;
 
 use self::kind::{DurablyApplied, OperationKind};
@@ -159,17 +149,8 @@ impl Drop for Reservation {
 #[derive(Debug)]
 pub(crate) struct Sent {
     /// The operation.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "its sender took the id at the reservation")
-    )]
     pub(crate) id: OperationId,
-    /// The hash of the bytes that were sent, the id the network knows the
-    /// transition by.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no sender waits by the hash yet")
-    )]
+    /// The transaction ID, excluding the separate witness.
     pub(crate) hash: [u8; 32],
     /// What the dispatches proved.
     pub(crate) delivery: SentDelivery,
@@ -408,6 +389,7 @@ impl Outbox {
         mut reservation: Reservation,
         signed: &(impl BroadcastRequestForStateTransition + Sync),
         settings: Option<PutSettings>,
+        version: &PlatformVersion,
     ) -> Result<Sent, SendError> {
         let id = reservation.id;
         if reservation.wallet_id != wallet.wallet_id() {
@@ -418,7 +400,6 @@ impl Outbox {
         if !wallet.core().is_current_generation().await {
             return Err(SendError::WalletRemoved);
         }
-        let version = sdk.version();
         let request = signed
             .broadcast_request_for_state_transition()
             .map_err(SendError::NeverSent)?;
