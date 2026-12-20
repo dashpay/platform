@@ -6764,6 +6764,7 @@ dependencies = [
  "hex",
  "hyper-util",
  "once_cell",
+ "platform-version",
  "prometheus",
  "prost-types",
  "quick_cache",
