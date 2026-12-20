@@ -1745,7 +1745,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "GiveUpNameView offers only the ways Rust reports (a contested name: tombstone only), refuses below protocol version 15 from the SDK's typed refusal, and drops the name through the persister after the network confirms it. The TEST_PLAN gates DPNS-09..13 are written but not yet run on a simulator or device. Restart is required and not yet met: the hold on a give-up that was sent but not confirmed is session-scoped, so after a process restart such a give-up is offered again until the name is seen gone."
+          "reason": "GiveUpNameView offers only the ways Rust reports (a contested name: tombstone only), refuses below protocol version 15 from the SDK's typed refusal, clears the main-name pick after a confirmed give-up only when Rust's platform_wallet_dpns_give_up_clears_main_name (ManagedPlatformWallet.giveUpClearsMainName) says the pick names the name, and drops the name through the persister after the network confirms it. The TEST_PLAN gates DPNS-09..13 are written but not yet run on a simulator or device. Restart is required and not yet met: the hold on a give-up that was sent but not confirmed is session-scoped, so after a process restart such a give-up is offered again until the name is seen gone."
         },
         "kotlin": {
           "sdk": "supported",
@@ -1801,6 +1801,14 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DpnsMarketplaceDecodingTests.swift",
           "id": "testUnknownOrInconsistentGivenUpResultsFailClosed",
           "command": "swift test --package-path packages/swift-sdk --filter DpnsMarketplaceDecodingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/DpnsNameGiveUpMainNameTests.swift",
+          "id": "testThePickClearsWhenItNamesTheSameNormalizedName",
+          "command": "swift test --package-path packages/swift-sdk --filter DpnsNameGiveUpMainNameTests",
           "covers_restart": false
         },
         {
@@ -3513,7 +3521,7 @@
           "sdk": "unsupported",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "Swift's persistence handler re-derives inline and has no queryable pending-keys surface or repair verification; the WalletKeyHealthSheet re-derive covers the user path but nothing is durable or typed. Port the pendingIdentityKeys/repairIdentityKey surface if iOS needs the same recoverability guarantees."
+          "reason": "Swift's persistence handler re-derives inline and has no queryable pending-keys surface. PlatformWalletManager.repairIdentityKey (Rust derives the key at the slot its stored row records and refuses any other key; the stored copy is read back and checked before the row records it) and probeIdentityKeyRecoverability cover the user's repair path from WalletKeyHealthSheet, but no pending-repair state is durable or typed. Port the pendingIdentityKeys surface if iOS needs the same restart guarantees."
         },
         "kotlin": {
           "sdk": "supported",
