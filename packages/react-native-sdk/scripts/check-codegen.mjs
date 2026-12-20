@@ -46,8 +46,8 @@ function readSpecs() {
       module,
       // Codegen names the protocol and the Java class after the file.
       specName: file.replace(/\.ts$/, 'Spec'),
-      methods: [...body.matchAll(/^ {2}([a-zA-Z]+)\(/gm)].map((match) => match[1]),
-      emitters: [...body.matchAll(/^ {2}readonly ([a-zA-Z]+): CodegenTypes\.EventEmitter</gm)].map((match) => match[1]),
+      methods: [...body.matchAll(/^ {2}([a-zA-Z][a-zA-Z0-9]*)\(/gm)].map((match) => match[1]),
+      emitters: [...body.matchAll(/^ {2}readonly ([a-zA-Z][a-zA-Z0-9]*): CodegenTypes\.EventEmitter</gm)].map((match) => match[1]),
     };
     if (spec.methods.length === 0) {
       throw new Error(`${file} declares no methods`);
