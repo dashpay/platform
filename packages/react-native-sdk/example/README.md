@@ -1,8 +1,8 @@
 # Example app of @dashevo/react-native-sdk
 
 A React Native 0.86 app (new architecture, iOS and Android) that calls
-`@dashevo/react-native-sdk` from this checkout. It has one screen per group of
-calls:
+`@dashevo/react-native-sdk` from this checkout. Its five screens hold a button
+for each of the package's 42 calls, and the Wallet screen the event stream:
 
 - **Wallet**: `openManager`, `closeManager`, `configureShielded`,
   `loadWallets`, `createWallet`, `deleteWallet`, `walletIdentityIds`,
@@ -12,8 +12,15 @@ calls:
   `paymentAddressString`, and the DashPay sync (`startDashPaySync`,
   `stopDashPaySync`, `setDashPaySyncInterval`, `dashPaySyncNow`) that fills the
   cache the first two read.
-
-Shielded payments and contacts have no screen yet.
+- **Shielded**: `bindShielded`, `startShieldedSync`, `stopShieldedSync`,
+  `setShieldedSyncInterval`, `syncShieldedNow`, `shieldedBalance`,
+  `shieldedActivity`, `shieldedDefaultAddress`,
+  `prepareShieldedIdentityAddress`, `shieldedIdentityBalance`,
+  `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
+  `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
+- **Contacts**: `sendContactRequest`, `sendPrivateContactRequest`,
+  `syncContactRequests`, `syncPrivateContactRequests`, `contactLists`,
+  `acceptContactRequest`, `privateContact`, `reserveContactPaymentAddress`.
 
 The app has no logic of its own. Every button makes exactly one call of the
 package with what the form holds and shows what came back, unchanged. It
@@ -26,7 +33,11 @@ screen shows.
 **Handles.** The bar above every screen holds the active `managerId`,
 `walletId` and `identityId` as plain text, used by every call that takes them.
 They are never checked and can always be edited, to try a call with a wrong
-handle. As a convenience a few results fill them in:
+handle. `identityId` is the wallet's own identity in every call that takes
+one: the profile owner, a tip's or a shielding's source identity, the sender
+of a contact request, the identity that accepts one or pays a contact. The
+other party of a call is a field of that call. As a convenience a few results
+fill in a handle or a field, which stays editable:
 
 | Call | Fills |
 |---|---|
@@ -34,12 +45,23 @@ handle. As a convenience a few results fill them in:
 | `createWallet` | `walletId` |
 | `loadWallets` | `walletId`, with the first id, when the list is not empty |
 | `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
+| `parseShieldedTipAmount` | `sendShieldedTip`'s `amount`, with the credits returned |
+| `reviewShieldedTip` | `sendShieldedTip`'s `expectedRecipient`, with the JSON of the `recipient` returned |
 
 **Fields.** Text is passed exactly as typed, the empty string included. An
 optional field left empty is left out of the call, so the SDK applies its own
 default. A number field is passed as `Number(text)`, so `1.5`, `-1` and `abc`
 (`NaN`) reach the module as they are; a required number left empty is passed
 as `undefined`. A choice of `omitted` leaves that option out.
+
+A JSON field (`sendShieldedTip`'s `expectedRecipient`) is passed as
+`JSON.parse(text)` when the text parses and as the text itself when it does
+not, so the module's refusal of a wrong value is what shows. A list of numbers
+(`bindShielded`'s `accounts`) is a JSON field when it starts with `[`, so
+`["a"]` reaches the module, and otherwise numbers separated by commas: `0, 1`
+is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
+from its account field, or `{ kind: 'identity', identityId }` with the
+session's `identityId`.
 
 The one suggested value is `configureShielded`'s `dbPath`:
 `<files folder>/shielded-<network>.db`, following the network chosen for
@@ -84,9 +106,13 @@ throws on Android for a top-level argument of the wrong type, shows as
 newest subscription; with two subscriptions every event shows twice. The log
 shows the newest 50 events, newest first, and counts all of them.
 
-**Reload.** The bar's reload button calls `DevSettings.reload()`, which
-reloads the JavaScript bundle (debug builds) and so tears the native module
-down: both SDKs close their managers, and `openManager` can be tried again.
+**Reload and calls in flight.** The bar's reload button calls
+`DevSettings.reload()`, which reloads the JavaScript bundle (debug builds) and
+so tears the native module down: both SDKs close their managers, and
+`openManager` can be tried again. Next to it the bar lists every call still
+running, as `<call> #<press>`, oldest first, until it settles. The package
+has no cancel call, so a running call ends by itself or with a reload, and
+this list is what a reload would drop.
 
 ## testIDs
 
@@ -95,12 +121,13 @@ Every element a test drives has a stable `testID`, the same on iOS
 
 | Element | testID |
 |---|---|
-| Tab, screen | `tab-<key>`, `screen-<key>`, for `wallet`, `names`, `profiles` |
+| Tab, screen | `tab-<key>`, `screen-<key>`, for `wallet`, `names`, `profiles`, `shielded`, `contacts` |
 | Handles | `session-managerId-input`, `session-walletId-input`, `session-identityId-input` |
 | Reload | `dev-reload-button` |
+| Calls in flight | `inflight-status` (`in flight: <n>`), `inflight-output` (a JSON list such as `["syncShieldedNow #1"]`; empty when none runs) |
 | A call | `<call>-button`, `<call>-status` (`idle`, `running`, `ok`, `error`), `<call>-output` |
 | A call's field | `<call>-<field>-input`, for example `createWallet-mnemonic-input` |
-| A call's choice | `<call>-<field>-<option>`, for example `openManager-network-mainnet` |
+| A call's choice | `<call>-<field>-<option>`, for example `openManager-network-mainnet` or `sendShieldedTip-sourceKind-identity` |
 | Events | `events-subscribe-button`, `events-unsubscribe-button`, `events-clear-button`, `events-status` (`subscriptions: <n>`), `events-count` (`received: <n>`), `events-output` |
 
 `<call>` is the package's function name, such as `openManager`. A new screen
@@ -230,5 +257,10 @@ module never shows a prompt.
 ```bash
 npm run typecheck
 npm run lint
+npx prettier --check src __tests__ jest
 npm test             # jest, the native module mocked
 ```
+
+`__tests__/Coverage.test.tsx` reads the package's exports and fails when a
+call has no button, or a button on more than one tab; it also presses every
+button once and checks it makes exactly one native call of the same name.

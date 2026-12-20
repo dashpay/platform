@@ -7,14 +7,21 @@
  * @format
  */
 
-import React from 'react';
-import ReactTestRenderer, {
-  ReactTestInstance,
-  ReactTestRenderer as Renderer,
-} from 'react-test-renderer';
 import { NATIVE_ERROR_CODE } from '@dashevo/react-native-sdk';
-import App from '../src/App';
 import { SCREENS } from '../src/screens';
+import {
+  allByTestId,
+  FILES,
+  inputValue,
+  output,
+  press,
+  pressable,
+  renderApp,
+  settle,
+  text,
+  type,
+  unmountApp,
+} from '../jest/harness';
 import {
   emitNativeEvent,
   nativeCalls,
@@ -28,80 +35,15 @@ jest.mock('../../src/NativeDashSdk', () => ({
   default: require('../jest/nativeDashSdkMock').nativeModule,
 }));
 
-const FILES = '/data/user/0/org.dashfoundation.dashsdk.example/files';
 const WALLET_ID = 'ab'.repeat(32);
 const IDENTITY_ID = 'cd'.repeat(32);
 
-let renderer: Renderer;
-
 beforeEach(async () => {
   resetNativeModule();
-  await ReactTestRenderer.act(async () => {
-    renderer = ReactTestRenderer.create(<App filesDirectory={FILES} />);
-  });
+  await renderApp();
 });
 
-afterEach(async () => {
-  await ReactTestRenderer.act(async () => renderer.unmount());
-});
-
-/** Every element carrying `testID`; a composite and its host element both do. */
-function allByTestId(testID: string): ReactTestInstance[] {
-  return renderer.root.findAll(node => node.props.testID === testID);
-}
-
-function pressable(testID: string): ReactTestInstance {
-  const node = allByTestId(testID).find(
-    candidate => typeof candidate.props.onPress === 'function',
-  );
-  if (node === undefined) {
-    throw new Error(`no pressable ${testID}`);
-  }
-  return node;
-}
-
-async function press(testID: string): Promise<void> {
-  await ReactTestRenderer.act(async () => {
-    pressable(testID).props.onPress();
-  });
-}
-
-async function type(testID: string, value: string): Promise<void> {
-  const node = allByTestId(testID).find(
-    candidate => typeof candidate.props.onChangeText === 'function',
-  );
-  if (node === undefined) {
-    throw new Error(`no input ${testID}`);
-  }
-  await ReactTestRenderer.act(async () => {
-    node.props.onChangeText(value);
-  });
-}
-
-function inputValue(testID: string): string {
-  const node = allByTestId(testID).find(
-    candidate => typeof candidate.props.onChangeText === 'function',
-  );
-  if (node === undefined) {
-    throw new Error(`no input ${testID}`);
-  }
-  return node.props.value;
-}
-
-function text(testID: string): string {
-  const node = allByTestId(testID).find(
-    candidate => typeof candidate.type === 'string',
-  );
-  if (node === undefined) {
-    throw new Error(`no host element ${testID}`);
-  }
-  const { children } = node.props;
-  return Array.isArray(children) ? children.join('') : String(children ?? '');
-}
-
-function output(call: string): unknown {
-  return JSON.parse(text(`${call}-output`));
-}
+afterEach(unmountApp);
 
 test('every screen and its tab render with their testIDs', () => {
   for (const { key } of SCREENS) {
@@ -373,9 +315,9 @@ test('each press is one call, numbered, also while an earlier one runs', async (
     value: { success: 0, errors: 0, syncUnixSeconds: '0' },
   });
 
-  await ReactTestRenderer.act(async () => {
-    resolveFirst({ success: 1, errors: 0, syncUnixSeconds: '1700000000' });
-  });
+  await settle(() =>
+    resolveFirst({ success: 1, errors: 0, syncUnixSeconds: '1700000000' }),
+  );
   expect(text('dashPaySyncNow-status')).toBe('ok');
   expect(output('dashPaySyncNow')).toMatchObject({ call: 1, ok: true });
   expect(nativeModule.dashPaySyncNow).toHaveBeenCalledTimes(2);
@@ -392,7 +334,7 @@ test('the event log subscribes, shows events as they came, and unsubscribes', as
   expect(text('events-status')).toBe('subscriptions: 1');
   expect(subscriptionCount()).toBe(1);
 
-  await ReactTestRenderer.act(async () => emitNativeEvent(event));
+  await settle(() => emitNativeEvent(event));
   expect(text('events-count')).toBe('received: 1');
   expect(JSON.parse(text('events-output'))).toEqual([
     { received: 1, subscription: 1, event },
@@ -401,7 +343,7 @@ test('the event log subscribes, shows events as they came, and unsubscribes', as
   await press('events-unsubscribe-button');
   expect(text('events-status')).toBe('subscriptions: 0');
   expect(subscriptionCount()).toBe(0);
-  await ReactTestRenderer.act(async () => emitNativeEvent(event));
+  await settle(() => emitNativeEvent(event));
   expect(text('events-count')).toBe('received: 1');
 
   await press('events-clear-button');

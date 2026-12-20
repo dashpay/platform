@@ -11,11 +11,14 @@
  *
  * The button is never disabled: every press makes a call, also while an
  * earlier one runs, so concurrent calls can be tried. The output carries the
- * press number (`call`) to tell them apart.
+ * press number (`call`) to tell them apart. Each press is also listed as
+ * `<call> #<press>` in the bar's in-flight list until it settles
+ * (`inflight.tsx`).
  */
 import React, { ReactNode, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { failureText, successText } from '../format';
+import { useInFlightTracker } from '../inflight';
 import { monospace, usePalette } from '../theme';
 import { Button, Section } from './fields';
 
@@ -38,6 +41,7 @@ export function Action<T>({
   children?: ReactNode;
 }) {
   const palette = usePalette();
+  const track = useInFlightTracker();
   const presses = useRef(0);
   const [inFlight, setInFlight] = useState(0);
   const [last, setLast] = useState<{
@@ -49,6 +53,7 @@ export function Action<T>({
     presses.current += 1;
     const number = presses.current;
     setInFlight(count => count + 1);
+    const settled = track(`${call} #${number}`);
     let promise: Promise<T>;
     try {
       promise = run();
@@ -65,7 +70,10 @@ export function Action<T>({
           setLast({ outcome: 'error', text: failureText(number, error) });
         },
       )
-      .finally(() => setInFlight(count => count - 1));
+      .finally(() => {
+        setInFlight(count => count - 1);
+        settled();
+      });
   };
 
   const status: ActionStatus =
