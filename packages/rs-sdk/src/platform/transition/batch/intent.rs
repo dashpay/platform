@@ -3,8 +3,8 @@ use super::bundle::confirming;
 use super::{BatchBundleSigner, BatchError, VerifiedTransactionReceipt};
 use crate::internal_cache::NonceRange;
 use crate::platform::transition::broadcast::{
-    batch_broadcast_error, finish_broadcast, handle_broadcast_error, StateTransitionWaitResult,
-    WaitPolicy,
+    batch_broadcast_error, finish_broadcast, handle_broadcast_error, track_admission,
+    StateTransitionWaitResult, WaitPolicy,
 };
 use crate::platform::transition::broadcast_request::{
     checked_raw_broadcast_request, BroadcastRequestForStateTransition, TransitionSubmission,
@@ -13,7 +13,6 @@ use crate::platform::transition::node_status::NodeTransitionStatus;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use async_trait::async_trait;
-use dapi_grpc::tonic::Status;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
@@ -131,22 +130,8 @@ pub struct BatchIntent<'a> {
     first_contract: Identifier,
     settings: PutSettings,
     fallback_signed: bool,
+    possibly_admitted: bool,
     resolution: Option<Resolution>,
-}
-
-fn grpc_status(error: &Error) -> Option<&Status> {
-    match error {
-        Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status))) => {
-            Some(status)
-        }
-        Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(inner)) => {
-            let TransportError::Grpc(status) = inner.as_ref();
-            Some(status)
-        }
-        Error::NoAvailableAddressesToRetry(inner)
-        | Error::StateTransitionResultUnconfirmed(inner) => grpc_status(inner),
-        _ => None,
-    }
 }
 
 impl<'a> BatchIntent<'a> {
@@ -166,6 +151,7 @@ impl<'a> BatchIntent<'a> {
             first_contract,
             settings,
             fallback_signed: false,
+            possibly_admitted: false,
             resolution: None,
         }
     }
@@ -174,8 +160,8 @@ impl<'a> BatchIntent<'a> {
         &self.attempts
     }
 
-    fn current_attempt(&self) -> Result<&BatchAttempt, Error> {
-        self.attempts
+    fn current_attempt(attempts: &[BatchAttempt]) -> Result<&BatchAttempt, Error> {
+        attempts
             .last()
             .ok_or_else(|| Error::InvalidRequest("missing signed batch attempt".into()))
     }
@@ -196,6 +182,7 @@ impl<'a> BatchIntent<'a> {
 
     /// Resend the latest signed bytes until resolved. Only a witness refusal
     /// can cause a new signature, and only once, to switch to legacy form.
+    /// A previous uncertain or cancelled dispatch rules out replacement.
     pub async fn submit<S: Signer<IdentityPublicKey>>(
         &mut self,
         signer: &S,
@@ -226,16 +213,21 @@ impl<'a> BatchIntent<'a> {
         if self.is_resolved() {
             return Err(Error::InvalidRequest("batch already resolved".into()).into());
         }
-        let attempt = self.current_attempt()?;
-        let mut settings = self.settings;
+        let attempt = Self::current_attempt(&self.attempts)?;
         if attempt.raw.form() == StateTransitionForm::Split {
+            let mut settings = self.settings;
             // A custom relay owns one dispatch. The SDK's DAPI client handles
             // node failover internally, including ambiguous cache hits.
             if relay.is_some() {
                 settings.request_settings.retries = Some(0);
             }
             let relay = relay.unwrap_or(self.sdk);
-            match relay.broadcast_pair(&attempt.raw, settings).await {
+            match track_admission(
+                &mut self.possibly_admitted,
+                relay.broadcast_pair(&attempt.raw, settings),
+            )
+            .await
+            {
                 Ok(()) => return Ok(()),
                 Err(error)
                     if !self.fallback_signed
@@ -248,18 +240,17 @@ impl<'a> BatchIntent<'a> {
                         .await?;
                     self.attempts.push(legacy);
                     self.fallback_signed = true;
-                    before_fallback_send(self.current_attempt()?).await?;
+                    before_fallback_send(Self::current_attempt(&self.attempts)?).await?;
                 }
                 Err(error) => return admission(error),
             }
         }
-        settings.request_settings.retries = Some(0);
-        let attempt = self.current_attempt()?;
+        let attempt = Self::current_attempt(&self.attempts)?;
         let (_, result) = TransitionSubmission::submit_request(
             &attempt.transition,
             attempt.raw.broadcast_request_for_state_transition()?,
             self.sdk,
-            Some(settings),
+            Some(self.settings),
         )
         .await?;
         result.or_else(admission)
@@ -375,13 +366,17 @@ impl<'a> BatchIntent<'a> {
 fn admission(error: Error) -> Result<(), BatchError> {
     if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) {
         Ok(())
+    } else if error.is_state_transition_result_unconfirmed() {
+        Err(error.into())
     } else {
         Err(broadcast_error(error))
     }
 }
 
 fn broadcast_error(error: Error) -> BatchError {
-    let status = grpc_status(&error);
+    let status = error
+        .transport_error()
+        .map(|TransportError::Grpc(status)| status);
     let item_index = status
         .and_then(|status| status.metadata().get("dash-batch-item-index"))
         .and_then(|value| value.to_str().ok())

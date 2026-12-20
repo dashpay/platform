@@ -31,7 +31,7 @@ use dpp::state_transition::proof_result::StateTransitionProofGuarantee::{
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
 };
-use dpp::state_transition::split_form::{RawStateTransition, ENVELOPE_MARKER};
+use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm, ENVELOPE_MARKER};
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::SystemDataContract;
 use dpp::version::feature_initial_protocol_versions::{
@@ -42,7 +42,7 @@ use dpp::version::feature_initial_protocol_versions::{
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
 use drive_proof_verifier::verify_wait_transaction_receipt;
-use rs_dapi_client::transport::TransportError;
+use rs_dapi_client::transport::{TransportError, TransportRequest};
 use rs_dapi_client::AddressList;
 use rs_dapi_client::CanRetry;
 use rs_dapi_client::ExecutionError;
@@ -429,10 +429,39 @@ impl BroadcastStateTransition for StateTransition {
     }
 }
 
+impl Sdk {
+    /// Discover a missing split codec through proven epoch metadata before
+    /// decoding saved bytes. Explicit version pins and legacy records never
+    /// require a refresh. An unknown codec still fails closed in DPP.
+    pub async fn retained_submission_version(
+        &self,
+        raw: &RawStateTransition,
+        settings: Option<PutSettings>,
+    ) -> Result<&'static PlatformVersion, Error> {
+        let version = self.version();
+        if raw.form() == StateTransitionForm::Split
+            && version
+                .dpp
+                .state_transition_serialization_versions
+                .split_form
+                .is_none()
+        {
+            let (_, failure) = self
+                .refresh_protocol_version_or_failure(settings.map(|s| s.request_settings))
+                .await;
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            return Ok(self.version());
+        }
+        Ok(version)
+    }
+}
+
 #[async_trait::async_trait]
 impl BroadcastStateTransition for RawStateTransition {
     async fn broadcast(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error> {
-        let version = sdk.version();
+        let version = sdk.retained_submission_version(self, settings).await?;
         let transition = decode_submission(self, version)?;
         let request = checked_raw_broadcast_request(self, version)?;
         TransitionSubmission::submit_request(&transition, request, sdk, settings)
@@ -446,7 +475,8 @@ impl BroadcastStateTransition for RawStateTransition {
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error> {
-        let transition = decode_submission(self, sdk.version())?;
+        let version = sdk.retained_submission_version(self, settings).await?;
+        let transition = decode_submission(self, version)?;
         TransitionSubmission::from_request(
             &transition,
             self.broadcast_request_for_state_transition()?,
@@ -461,14 +491,34 @@ impl BroadcastStateTransition for RawStateTransition {
         require: StateTransitionProofGuarantee,
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error> {
-        let version = sdk.version();
-        let transition = decode_submission(self, version)?;
-        let request = checked_raw_broadcast_request(self, version)?;
+        let version = sdk.retained_submission_version(self, settings).await?;
+        broadcast_and_wait_at(self, sdk, require, settings, None, version).await
+    }
+}
+
+pub(super) async fn broadcast_and_wait_at(
+    raw: &RawStateTransition,
+    sdk: &Sdk,
+    require: StateTransitionProofGuarantee,
+    settings: Option<PutSettings>,
+    possibly_admitted: Option<&mut bool>,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransitionWaitResult, Error> {
+    let transition = decode_submission(raw, platform_version)?;
+    let request = checked_raw_broadcast_request(raw, platform_version)?;
+    let dispatch = async {
         let (submission, broadcast) =
             TransitionSubmission::submit_request(&transition, request, sdk, settings).await?;
         check_broadcast_for_wait(broadcast)?;
-        submission.wait_after_send(sdk, require, settings).await
-    }
+        Ok(submission)
+    };
+    // A verified paid refusal settles the transaction even after an earlier
+    // timeout. Keep dispatch ambiguity separate from the proof result.
+    let submission = match possibly_admitted {
+        Some(history) => track_admission(history, dispatch).await?,
+        None => dispatch.await?,
+    };
+    submission.wait_after_send(sdk, require, settings).await
 }
 
 impl TransitionSubmission<'_> {
@@ -700,6 +750,31 @@ fn check_broadcast_for_wait(broadcast: Result<(), Error>) -> Result<(), Error> {
         );
     }
     Ok(())
+}
+
+/// A cancelled dispatch leaves the signed bytes live. A later refusal
+/// describes only that node and cannot authorize a replacement signature.
+pub(super) async fn track_admission<T>(
+    possibly_admitted: &mut bool,
+    dispatch: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let previous = std::mem::replace(possibly_admitted, true);
+    dispatch.await.map_err(|error| {
+        // A custom relay can return a bare status without DAPI's execution envelope.
+        *possibly_admitted = previous
+            || broadcast_may_have_been_accepted(&error)
+            || matches!(error, Error::Cancelled(_))
+            || error.transport_error().is_some_and(|cause| {
+                BroadcastStateTransitionRequest::default()
+                    .classify_error(cause)
+                    .possibly_accepted
+            });
+        if *possibly_admitted {
+            error.into_unconfirmed()
+        } else {
+            error
+        }
+    })
 }
 
 fn broadcast_may_have_been_accepted(error: &Error) -> bool {

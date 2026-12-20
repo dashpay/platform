@@ -3,8 +3,14 @@ use super::submit::BatchKeyRequirement;
 use super::*;
 use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::wallet::platform_wallet::PlatformWallet;
+use crate::test_support::prelude::FixtureWallets;
+use crate::wallet::core::WalletGeneration;
 use async_trait::async_trait;
 use dash_sdk::dapi_client::mock::MockResult;
+use dash_sdk::platform::types::epoch::EpochQuery;
+use dash_sdk::platform::LimitQuery;
+use dash_sdk::query_types::ExtendedEpochInfos;
+use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
 use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError, ExecutionResponse};
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
@@ -1987,7 +1993,47 @@ async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
             .unwrap();
         (batch.record().intent_id, batch.record().attempts[0].raw())
     };
-    let sdk = batch_sdk(0).await;
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let network_at = batch_version().protocol_version;
+    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+        index: 0,
+        first_block_time: 0,
+        first_block_height: 0,
+        first_core_block_height: 0,
+        fee_multiplier_permille: 0,
+        protocol_version: network_at,
+    });
+    sdk.mock().set_response_protocol_version(network_at);
+    sdk.mock()
+        .expect_fetch::<ExtendedEpochInfo, _>(
+            LimitQuery {
+                query: EpochQuery::genesis(),
+                limit: Some(1),
+                start_info: None,
+            },
+            Some(epoch.clone()),
+        )
+        .await
+        .expect("expects the epoch probe");
+    sdk.mock()
+        .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+            LimitQuery {
+                query: EpochQuery::ascending_from(0),
+                limit: Some(2),
+                start_info: None,
+            },
+            Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+        )
+        .await
+        .expect("expects the epoch refresh");
+    sdk.mock()
+        .expect_fetch((OWNER, CONTRACT), Some(IdentityContractNonceFetcher(0)))
+        .await
+        .unwrap();
+    sdk.mock().set_response_height(42);
     let wallet = wallet_on(&sdk).await;
     let request = BroadcastStateTransitionRequest {
         state_transition: raw.transaction,
@@ -2001,6 +2047,7 @@ async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
         .retry_pending_batch(&OWNER, intent_id, &store)
         .await
         .unwrap();
+    assert_eq!(sdk.protocol_version_number(), network_at);
     assert_eq!(sdk.clone().mock().request_count(&request).await, 1);
     assert_eq!(next_singleton_nonce(&sdk).await, 3);
 
@@ -2078,4 +2125,116 @@ async fn should_resolve_a_committed_hint_on_batch_retry_only_from_a_proved_block
         .await
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn should_reconcile_mismatched_attempt_by_nonce_without_ever_resending() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let store = InMemoryPendingBatchStore::default();
+    let mut record = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap()
+        .into_record();
+    let request = BroadcastStateTransitionRequest {
+        state_transition: record.attempts[0].transaction.clone(),
+        witness: vec![],
+    };
+    record.attempts[0].id[0] ^= 1;
+    store.store_pending_batch(&record).await.unwrap();
+    identity
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap_err();
+    assert_eq!(sdk.clone().mock().request_count(&request).await, 0);
+    let error = identity
+        .resolve_pending_batch(record.clone(), &store)
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    set_stored_nonce(&sdk, 1, 43).await;
+    let settled = identity
+        .resolve_pending_batch(record, &store)
+        .await
+        .unwrap();
+    assert_eq!(settled.state, PendingBatchState::FirstNonceConsumed);
+    assert!(store
+        .pending_batches(settled.wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn should_classify_missing_and_corrupt_retry_records_as_maybe_sent() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let store = InMemoryPendingBatchStore::default();
+    let mut record = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap()
+        .into_record();
+    record.attempts[0].transaction.clear();
+    store.store_pending_batch(&record).await.unwrap();
+    for id in [[7; 32], record.intent_id] {
+        let error = identity
+            .retry_pending_batch(&OWNER, id, &store)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::MaybeSent,
+            "{error}"
+        );
+        assert!(!error.is_retryable());
+        assert!(matches!(
+            error,
+            PlatformWalletError::PendingBatchResolution(_)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn should_block_batch_retry_during_teardown_and_refuse_the_old_generation() {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let identity = wallet.identity();
+    let store = InMemoryPendingBatchStore::default();
+    let record = identity
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, Default::default(), &store)
+        .await
+        .unwrap()
+        .into_record();
+    let attempt = record.attempts[0].raw();
+    Answers::new().accept(&attempt).load(&sdk);
+    let guard = identity.core.generation().teardown_guard().await;
+    let mut retry = Box::pin(identity.retry_pending_batch(&OWNER, record.intent_id, &store));
+    assert!(futures::poll!(&mut retry).is_pending());
+    identity
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&identity.core.wallet_id)
+        .generation = Arc::new(WalletGeneration::new());
+    drop(guard);
+    let error = retry.await.unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert!(
+        matches!(error, PlatformWalletError::PendingBatchResolution(inner) if matches!(*inner, PlatformWalletError::WalletRemovedBeforeSend(_)))
+    );
+    assert_eq!(
+        sdk.clone()
+            .mock()
+            .request_count(&BroadcastStateTransitionRequest {
+                state_transition: attempt.transaction,
+                witness: vec![]
+            })
+            .await,
+        0
+    );
 }

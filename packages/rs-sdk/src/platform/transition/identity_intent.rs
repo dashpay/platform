@@ -1,5 +1,5 @@
 //! Retained single-signature state transitions.
-use super::broadcast::{BroadcastStateTransition, StateTransitionWaitResult};
+use super::broadcast::{broadcast_and_wait_at, StateTransitionWaitResult};
 use super::broadcast_request::{sign_identity_transition, sign_legacy_identity_transition};
 use super::put_settings::PutSettings;
 use crate::{Error, Sdk};
@@ -18,6 +18,8 @@ pub struct IdentityTransitionIntent {
     key: IdentityPublicKey,
     first: RawStateTransition,
     fallback: Option<LegacyAttempt>,
+    platform_version: Box<PlatformVersion>,
+    possibly_admitted: bool,
 }
 
 struct LegacyAttempt {
@@ -47,6 +49,8 @@ impl IdentityTransitionIntent {
             key: key.clone(),
             first,
             fallback: None,
+            platform_version: Box::new(platform_version.clone()),
+            possibly_admitted: false,
         })
     }
 
@@ -63,7 +67,8 @@ impl IdentityTransitionIntent {
     }
 
     /// Broadcast and wait for the requested proof. A definite refusal of a
-    /// split witness permits one legacy attempt with the same key and nonce.
+    /// split witness permits one legacy attempt with the same key and nonce
+    /// only if no earlier call could have delivered the split transaction.
     /// Keep both attempts in the callback. A failed or cancelled write stops
     /// dispatch and the next submission retries the write with the same bytes.
     pub async fn submit_with_before_fallback_send<S, F, Fut>(
@@ -80,17 +85,22 @@ impl IdentityTransitionIntent {
         Fut: Future<Output = Result<(), Error>>,
     {
         if self.fallback.is_none() {
-            match self
-                .first
-                .broadcast_and_wait_for_outcome(sdk, require, settings)
-                .await
+            match broadcast_and_wait_at(
+                &self.first,
+                sdk,
+                require,
+                settings,
+                Some(&mut self.possibly_admitted),
+                &self.platform_version,
+            )
+            .await
             {
                 Err(error) if self.first.witness.is_some() && error.is_witnesses_forbidden() => {
                     let raw = sign_legacy_identity_transition(
                         self.unsigned.clone(),
                         &self.key,
                         signer,
-                        sdk.version(),
+                        &self.platform_version,
                     )
                     .await?;
                     self.fallback = Some(LegacyAttempt {
@@ -107,8 +117,14 @@ impl IdentityTransitionIntent {
                 attempt.persisted = true;
             }
         }
-        self.current_attempt()
-            .broadcast_and_wait_for_outcome(sdk, require, settings)
-            .await
+        broadcast_and_wait_at(
+            self.current_attempt(),
+            sdk,
+            require,
+            settings,
+            None,
+            &self.platform_version,
+        )
+        .await
     }
 }

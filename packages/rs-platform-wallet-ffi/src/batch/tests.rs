@@ -936,6 +936,11 @@ fn should_keep_an_unresolved_batch_on_a_node_report_alone() {
         .unwrap();
     let mut batch = record(PendingBatchState::Unresolved);
     batch.wallet_id = wallet.wallet_id();
+    // Use real transaction IDs so settlement reaches each mocked node report.
+    for attempt in &mut batch.attempts {
+        attempt.id = attempt.raw().id();
+    }
+    batch.intent_id = batch.attempts[0].id;
     runtime()
         .block_on(store.store_pending_batch(&batch))
         .unwrap();

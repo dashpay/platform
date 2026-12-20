@@ -12,8 +12,8 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::split_form::{
-    validate_broadcast_size, DecodedStateTransition, RawStateTransition, SplitStateTransition,
-    StateTransitionForm,
+    validate_broadcast_size, DeclaredWitnessBytes, DecodedStateTransition, RawStateTransition,
+    SplitStateTransition, StateTransitionForm,
 };
 use dpp::state_transition::{
     validate_state_transition_bytes_size, GetDataContractSecurityLevelRequirementFn,
@@ -173,6 +173,17 @@ pub async fn sign_identity_transition<S: Signer<IdentityPublicKey>>(
     let limit = witness_limit(verified_max_witness_bytes, platform_version);
     if limit == 0 {
         return sign_legacy_identity_transition(transition, key, signer, platform_version).await;
+    }
+    // A single identity signature is the only slot this helper authorizes.
+    let declared = DeclaredWitnessBytes {
+        has_identity_key_slot: true,
+        ..Default::default()
+    }
+    .total(Some(key.key_type()))?;
+    if declared > limit {
+        return Err(Error::InvalidRequest(
+            "transition exceeds the verified block witness limit".into(),
+        ));
     }
     let requirement = None::<GetDataContractSecurityLevelRequirementFn>;
     transition

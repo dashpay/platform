@@ -4,6 +4,7 @@ use crate::internal_cache::IdentityContractPair;
 use crate::platform::emergency_switches::{
     EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
 };
+use crate::platform::transition::broadcast::retry_tests::{retrying_broadcast, Attempt};
 use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
     decode_submission, sign_identity_transition, BroadcastRequestForStateTransition,
@@ -13,6 +14,7 @@ use crate::platform::transition::identity_intent::IdentityTransitionIntent;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::transfer::TransferToIdentity;
 use crate::platform::Fetch;
+use crate::sdk::test::expect_epoch_refresh;
 use crate::{Error, Sdk, SdkBuilder};
 use async_trait::async_trait;
 use dapi_grpc::platform::v0::get_blocks_request::{self, GetBlocksRequestV0};
@@ -2180,7 +2182,7 @@ async fn should_refresh_stopped_keys_after_an_indexed_split_refusal() {
     assert!(sdk.stopped_key_types().contains(KeyType::ECDSA_SECP256K1));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn should_keep_retries_and_fall_back_through_the_default_split_relay() {
     let original = sdk(0).await;
     let sdk = sdk(0).await;
@@ -2218,9 +2220,36 @@ async fn should_keep_retries_and_fall_back_through_the_default_split_relay() {
     intent.submit(&signer, None, None).await.unwrap();
     let dapi = sdk.mock_dapi().lock().await;
     assert_eq!(dapi.last_request_settings(&first).unwrap().retries, Some(3));
+    let retries = dapi
+        .last_request_settings(&expected)
+        .unwrap()
+        .retries
+        .unwrap();
+    assert_eq!(retries, 3);
     assert_eq!(dapi.request_count(&expected), 1);
     assert_eq!(intent.attempts().len(), 2);
     assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+    drop(dapi);
+    let mut cache = Status::already_exists("cached");
+    cache
+        .metadata_mut()
+        .insert("code", "-32000".parse().unwrap());
+    let (outcome, sent, _) = retrying_broadcast(
+        intent.attempts()[1].transition(),
+        vec![Attempt::Error(cache), Attempt::Success],
+        retries,
+    )
+    .await;
+    outcome.unwrap();
+    assert_eq!(
+        sent,
+        vec![expected.state_transition.clone(), expected.state_transition]
+    );
+    intent
+        .submit(&BatchSigner([0; 32]), None, None)
+        .await
+        .unwrap();
+    assert_eq!(intent.attempts().len(), 2);
 }
 
 fn transfer_owner(key: &IdentityPublicKey) -> Identity {
@@ -2410,4 +2439,298 @@ async fn should_keep_a_single_signature_fallback_until_the_store_accepts_it() {
         .unwrap_err();
     assert!(error.is_state_transition_result_unconfirmed());
     assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 1);
+}
+
+#[tokio::test]
+async fn should_check_single_signature_size_before_prompting_the_signer() {
+    let (mut key, signer) = signer();
+    key.set_purpose(Purpose::TRANSFER);
+    let count = AtomicUsize::new(0);
+    let error = sign_identity_transition(
+        unsigned_transfer(),
+        &key,
+        &CountingSigner(&signer, &count),
+        Some(1),
+        &TEST_PLATFORM_V8,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest(_)));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn should_discover_the_codec_before_replaying_a_retained_split_pair() {
+    let (mut key, signer) = signer();
+    key.set_purpose(Purpose::TRANSFER);
+    let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, &TEST_PLATFORM_V8)
+        .await
+        .unwrap();
+    let request = raw.broadcast_request_for_state_transition().unwrap();
+    let wait = raw.wait_for_state_transition_result_request().unwrap();
+    enum Replay {
+        Broadcast,
+        Wait,
+        BroadcastAndWait,
+    }
+    for mode in [Replay::Broadcast, Replay::Wait, Replay::BroadcastAndWait] {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_initial_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        expect_epoch_refresh(&mut sdk).await;
+        sdk.mock()
+            .set_response_protocol_version(TEST_PLATFORM_V8.protocol_version);
+        {
+            let mut dapi = sdk.mock_dapi().lock().await;
+            dapi.expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+                .unwrap();
+            dapi.expect(
+                &wait,
+                &Ok(response(WaitForStateTransitionResultResponse::default())),
+            )
+            .unwrap();
+        }
+        let require = StateTransitionProofGuarantee::AffectedState;
+        match mode {
+            Replay::Broadcast => raw.broadcast(&sdk, None).await.unwrap(),
+            Replay::Wait => {
+                raw.wait_for_outcome(&sdk, require, None).await.unwrap_err();
+            }
+            Replay::BroadcastAndWait => {
+                raw.broadcast_and_wait_for_outcome(&sdk, require, None)
+                    .await
+                    .unwrap_err();
+            }
+        }
+        assert_eq!(
+            sdk.protocol_version_number(),
+            TEST_PLATFORM_V8.protocol_version
+        );
+        let dapi = sdk.mock_dapi().lock().await;
+        assert_eq!(
+            dapi.request_count(&request),
+            usize::from(!matches!(mode, Replay::Wait))
+        );
+        assert_eq!(
+            dapi.request_count(&wait),
+            usize::from(!matches!(mode, Replay::Broadcast))
+        );
+    }
+    let mut pinned = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    expect_epoch_refresh(&mut pinned).await;
+    pinned
+        .mock()
+        .set_response_protocol_version(TEST_PLATFORM_V8.protocol_version);
+    raw.broadcast(&pinned, None).await.unwrap_err();
+    assert_eq!(
+        pinned.protocol_version_number(),
+        PlatformVersion::latest().protocol_version
+    );
+    assert_eq!(pinned.mock_dapi().lock().await.request_count(&request), 0);
+}
+
+#[tokio::test]
+async fn should_keep_the_construction_version_for_identity_fallback() {
+    let sdk = sdk(0).await;
+    let (mut key, signer) = signer();
+    key.set_purpose(Purpose::TRANSFER);
+    let mut intent =
+        IdentityTransitionIntent::sign(unsigned_transfer(), &key, &signer, None, &TEST_PLATFORM_V8)
+            .await
+            .unwrap();
+    let request = intent
+        .first_attempt()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Err(witness_refusal(false)))
+        .unwrap();
+    let error = intent
+        .submit_with_before_fallback_send(
+            &sdk,
+            &signer,
+            StateTransitionProofGuarantee::AffectedState,
+            None,
+            |_| async { Err(Error::Generic("stored".into())) },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error,Error::Generic(ref m) if m=="stored"),
+        "{error:?}"
+    );
+    assert_eq!(intent.current_attempt().form(), StateTransitionForm::Legacy);
+}
+
+#[tokio::test]
+async fn should_remember_uncertain_identity_dispatch_before_a_later_witness_refusal() {
+    for cancelled in [false, true] {
+        let sdk = SdkBuilder::new_mock()
+            .with_version(&TEST_PLATFORM_V8)
+            .build()
+            .unwrap();
+        let (mut key, signer) = signer();
+        key.set_purpose(Purpose::TRANSFER);
+        let count = AtomicUsize::new(0);
+        let signer = CountingSigner(&signer, &count);
+        let mut intent = IdentityTransitionIntent::sign(
+            unsigned_transfer(),
+            &key,
+            &signer,
+            None,
+            &TEST_PLATFORM_V8,
+        )
+        .await
+        .unwrap();
+        let request = intent
+            .first_attempt()
+            .broadcast_request_for_state_transition()
+            .unwrap();
+        let require = StateTransitionProofGuarantee::AffectedState;
+        let hook = |_: &RawStateTransition| async { Ok(()) };
+        if cancelled {
+            let _lock = sdk.mock_dapi().lock().await;
+            let mut submit = Box::pin(
+                intent.submit_with_before_fallback_send(&sdk, &signer, require, None, hook),
+            );
+            assert!(futures::poll!(&mut submit).is_pending());
+        } else {
+            sdk.mock_dapi()
+                .lock()
+                .await
+                .expect(
+                    &request,
+                    &Err(refused(Status::deadline_exceeded("timeout"), true)),
+                )
+                .unwrap();
+            let error = intent
+                .submit_with_before_fallback_send(&sdk, &signer, require, None, hook)
+                .await
+                .unwrap_err();
+            assert!(error.is_state_transition_result_unconfirmed());
+            assert!(sdk.mock_dapi().lock().await.remove(&request));
+        }
+        sdk.mock_dapi()
+            .lock()
+            .await
+            .expect(&request, &Err(witness_refusal(false)))
+            .unwrap();
+        let error = intent
+            .submit_with_before_fallback_send(&sdk, &signer, require, None, hook)
+            .await
+            .unwrap_err();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        assert_eq!(intent.current_attempt(), intent.first_attempt());
+        assert!(error.is_state_transition_result_unconfirmed());
+    }
+}
+
+struct TimedOutRelay;
+
+#[async_trait]
+impl SplitBatchTransport for TimedOutRelay {
+    async fn broadcast_pair(&self, _: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        Err(Error::DapiClientError(DapiClientError::Transport(
+            TransportError::Grpc(Status::deadline_exceeded("uncertain delivery")),
+        )))
+    }
+}
+
+struct StalledRelay;
+#[async_trait]
+impl SplitBatchTransport for StalledRelay {
+    async fn broadcast_pair(&self, _: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn should_remember_uncertain_batch_dispatch_before_a_later_witness_refusal() {
+    for relay in [
+        None,
+        Some(&TimedOutRelay as &dyn SplitBatchTransport),
+        Some(&StalledRelay),
+    ] {
+        let sdk = sdk(0).await;
+        let version = version();
+        let (key, signer) = signer();
+        let mut intent = two(u64::MAX)
+            .with_verified_max_witness_bytes(9999)
+            .build_at(&sdk, &key, &signer, None, &version)
+            .await
+            .unwrap();
+        if let Some(relay) = relay {
+            let mut submit = Box::pin(intent.submit(&signer, None, Some(relay)));
+            if let std::task::Poll::Ready(result) = futures::poll!(&mut submit) {
+                assert!(
+                    matches!(result, Err(BatchError::Sdk(e)) if e.is_state_transition_result_unconfirmed())
+                );
+            }
+        } else {
+            let first = intent.attempts()[0]
+                .raw()
+                .broadcast_request_for_state_transition()
+                .unwrap();
+            sdk.mock_dapi()
+                .lock()
+                .await
+                .expect(
+                    &first,
+                    &Err(refused(Status::deadline_exceeded("timeout"), true)),
+                )
+                .unwrap();
+            assert!(
+                matches!(intent.submit(&signer, None, None).await, Err(BatchError::Sdk(e)) if e.is_state_transition_result_unconfirmed())
+            );
+        }
+        let error = intent
+            .submit(&signer, None, Some(&Forbidden(AtomicUsize::new(0))))
+            .await
+            .unwrap_err();
+        assert_eq!(intent.attempts().len(), 1);
+        assert!(matches!(error, BatchError::Sdk(e) if e.is_state_transition_result_unconfirmed()));
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_unconfirmed_indexed_batch_refusals() {
+    let sdk = sdk(0).await;
+    let version = version();
+    let (key, signer) = signer();
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(9999)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let request = intent.attempts()[0]
+        .raw()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    let cause = ConsensusError::from(BatchDocumentEraseError::new(1));
+    let mut status = Status::invalid_argument("indexed");
+    status
+        .metadata_mut()
+        .insert("dash-batch-item-index", "1".parse().unwrap());
+    status.metadata_mut().insert_bin(
+        "dash-serialized-consensus-error-bin",
+        MetadataValue::from_bytes(
+            &cause
+                .serialize_to_bytes_with_platform_version(sdk.version())
+                .unwrap(),
+        ),
+    );
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Err(refused(status, true)))
+        .unwrap();
+    assert!(
+        matches!(intent.submit(&signer, None, None).await, Err(BatchError::Sdk(e)) if e.is_state_transition_result_unconfirmed())
+    );
 }

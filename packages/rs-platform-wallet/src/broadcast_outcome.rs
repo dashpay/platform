@@ -7,12 +7,7 @@ use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 
 pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
-    match err {
-        dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(_)) => true,
-        dash_sdk::Error::StateTransitionBroadcastError(e) => e.cause.is_some(),
-        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => carries_consensus_rejection(inner),
-        _ => false,
-    }
+    err.is_definite_consensus_refusal()
 }
 
 /// A final consensus or server refusal, failed connection or lack of addresses can explain a

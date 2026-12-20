@@ -225,15 +225,14 @@ fn describe_proven_protocol_version(
 }
 
 impl Error {
-    /// The typed node hint, including a hint inside a retry or uncertainty envelope.
-    pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
+    pub(crate) fn transport_error(&self) -> Option<&TransportError> {
         let transport = match self {
             Self::DapiClientError(DapiClientError::Transport(error)) => error,
             Self::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(error)) => {
                 error.as_ref()
             }
             Self::NoAvailableAddressesToRetry(error)
-            | Self::StateTransitionResultUnconfirmed(error) => return error.tenderdash_code(),
+            | Self::StateTransitionResultUnconfirmed(error) => return error.transport_error(),
             Self::DapiClientError(..)
             | Self::Config(..)
             | Self::InvalidRequest(..)
@@ -264,14 +263,31 @@ impl Error {
             | Self::EncryptedFor(..)
             | Self::ProtocolVersionNotActive { .. } => return None,
         };
-        let TransportError::Grpc(status) = transport;
-        if status
-            .metadata()
-            .contains_key("dash-serialized-consensus-error-bin")
-        {
+        Some(transport)
+    }
+
+    fn has_consensus_metadata(&self) -> bool {
+        self.transport_error()
+            .is_some_and(|TransportError::Grpc(status)| {
+                status
+                    .metadata()
+                    .contains_key("dash-serialized-consensus-error-bin")
+            })
+    }
+
+    /// Stop relaying on a definite CheckTx refusal, even when the original
+    /// status is retained for its batch item index. This does not prove failure.
+    pub fn is_definite_consensus_refusal(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && (self.consensus_error().is_some() || self.has_consensus_metadata())
+    }
+
+    /// The typed node hint, including a hint inside a retry or uncertainty envelope.
+    pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
+        if self.has_consensus_metadata() {
             return None;
         }
-        transport.tenderdash_code()
+        self.transport_error()?.tenderdash_code()
     }
 
     /// Only a definite refusal permits a new signature. A previous dispatch

@@ -369,7 +369,21 @@ impl IdentityWallet {
     /// inclusion or consumption of the first nonce. Retry the same bytes once
     /// witnesses are accepted. Only a live [`WalletBatch`] with its signer
     /// can create and persist a legacy fallback.
+    ///
+    /// Even a local recovery failure leaves delivery of the earlier signed
+    /// attempt uncertain. Reconcile it before initiating another payment.
     pub async fn retry_pending_batch(
+        &self,
+        identity_id: &Identifier,
+        intent_id: [u8; 32],
+        store: &dyn PendingBatchStore,
+    ) -> Result<PendingBatch, PlatformWalletError> {
+        self.retry_stored_attempt(identity_id, intent_id, store)
+            .await
+            .map_err(|error| PlatformWalletError::PendingBatchResolution(Box::new(error)))
+    }
+
+    async fn retry_stored_attempt(
         &self,
         identity_id: &Identifier,
         intent_id: [u8; 32],
@@ -389,7 +403,8 @@ impl IdentityWallet {
             .ok_or_else(|| PlatformWalletError::InvalidParameter("missing batch attempt".into()))?;
         let raw = attempt.raw();
         let sdk = &self.core.sdk;
-        let transition = decode_submission(&raw, sdk.version())?;
+        let version = sdk.retained_submission_version(&raw, None).await?;
+        let transition = decode_submission(&raw, version)?;
         if raw.id() != attempt.id
             || batch.attempts.first().map(|first| first.id) != Some(intent_id)
             || !matches!(transition, StateTransition::Batch(_))
@@ -399,6 +414,12 @@ impl IdentityWallet {
                 "invalid stored batch attempt".into(),
             ));
         }
+        let lifecycle = self.core.generation_payment_guard().await;
+        if !self.core.is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id(),
+            )));
+        }
         let admitted = self
             .operations
             .attached_batch_store
@@ -406,12 +427,13 @@ impl IdentityWallet {
             .await?;
         let result = raw.broadcast(sdk, None).await;
         drop(admitted);
+        drop(lifecycle);
         match result {
             Ok(()) => Ok(batch),
             Err(error)
                 if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) =>
             {
-                self.resolve_pending_batch(batch, store).await
+                self.settle_pending_batch(batch, store).await
             }
             Err(error) => Err(error.into()),
         }
@@ -460,9 +482,10 @@ impl IdentityWallet {
         for attempt in &batch.attempts {
             let raw = attempt.raw();
             if raw.id() != attempt.id {
-                return Err(PlatformWalletError::InvalidParameter(
-                    "invalid stored batch id".into(),
-                ));
+                lookup_failure.get_or_insert_with(|| {
+                    dash_sdk::Error::InvalidRequest("invalid stored batch id".into())
+                });
+                continue;
             }
             match self.core.sdk.verified_transition_receipt(&raw, None).await {
                 Ok(Some(receipt)) => {
