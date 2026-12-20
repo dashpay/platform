@@ -289,6 +289,7 @@ mod tests {
         for version in PLATFORM_VERSIONS {
             let limit = version.system_limits.max_contract_state_transition_size as usize;
             let request = BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: vec![0; limit],
             };
             assert!(request.encoded_len() <= MAX_PLATFORM_DECODING_BYTES);
