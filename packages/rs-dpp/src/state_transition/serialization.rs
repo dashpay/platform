@@ -34,6 +34,21 @@ impl StateTransition {
         )
     }
 
+    /// Like [Self::deserialize_committed_in_version], but also refuse trailing
+    /// legacy bytes. Split envelopes always consume the entire transaction.
+    pub fn deserialize_committed_exact_in_version(
+        bytes: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::decode_committed(
+            bytes,
+            |bytes| {
+                Self::deserialize_from_bytes_untrusted_exact_in_version(bytes, platform_version)
+            },
+            platform_version,
+        )
+    }
+
     fn decode_committed(
         bytes: &[u8],
         decode_legacy: impl FnOnce(&[u8]) -> Result<Self, ProtocolError>,

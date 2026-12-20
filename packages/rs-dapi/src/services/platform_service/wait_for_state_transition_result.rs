@@ -2273,23 +2273,10 @@ mod tests {
                         .await;
                 }
             };
-            let wait = async {
-                if PlatformVersion::latest()
-                    .consensus
-                    .segregated_witness_active
-                {
-                    fixture
-                        .service
-                        .wait_for_state_transition_result_impl(request)
-                        .await
-                } else {
-                    fixture
-                        .service
-                        .wait_for_result(request, &split_version())
-                        .await
-                }
-            };
-            let (answer, ()) = tokio::join!(wait, deliver);
+            // Use the same split rules for constructing the transaction and reading it.
+            let version = split_version();
+            let (answer, ()) =
+                tokio::join!(fixture.service.wait_for_result(request, &version), deliver);
             answer.unwrap().into_inner().version.unwrap()
         }
 

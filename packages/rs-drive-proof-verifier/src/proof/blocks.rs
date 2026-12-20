@@ -1234,8 +1234,8 @@ mod tests {
             Err(Error::UnusableVerifiedResult { .. })
         ));
 
-        // Exercise the verified bytes with split enabled even before the activation
-        // tables ship. Both full-block and owner proofs use this same decoder.
+        // Full-block and owner proofs share this decoder. Exercise it with split
+        // enabled independently of the network version selected by the header.
         let app = u64::from(version.protocol_version);
         let block = block_answer_of(QUORUM_HASH, header_under(app, &transactions), &transactions);
         let (_, hashes) = verify_block(HEIGHT, &block, &TestQuorum::new()).unwrap();
