@@ -52,6 +52,63 @@ export const GROUP_ACTION = {
   params: { amount: '1000', recipient: identityId, publicNote: null },
 };
 
+/** A batch the wallet signed and holds, unresolved. */
+export const PENDING_BATCH = {
+  intentId: actionId,
+  attempts: [{ id: actionId, form: 'split' }],
+  state: { type: 'unresolved' },
+  mayStillExecute: true,
+  neverSent: null,
+  wallet: {
+    identityId,
+    firstContract: contractId,
+    nonces: [{ contractId, first: '7', last: '8' }],
+    heldNonces: [{ contractId, first: '7', last: '8' }],
+    consumedNonces: [],
+    notesSpentElsewhere: [],
+  },
+};
+
+/** The same batch, settled: a block holds it and it executed. */
+export const SETTLED_BATCH = {
+  ...PENDING_BATCH,
+  state: {
+    type: 'included',
+    attemptId: actionId,
+    receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
+  },
+  mayStillExecute: false,
+  neverSent: false,
+};
+
+export const BATCH_RESULT = {
+  items: [
+    {
+      itemIndex: 0,
+      kind: { type: 'tokenTransfer' },
+      entries: [
+        {
+          key: { type: 'tokenBalance', tokenId: 'ee'.repeat(32), identityId },
+          state: { type: 'value', value: { type: 'tokenAmount', amount: '995' } },
+        },
+      ],
+    },
+  ],
+  batchEntries: [],
+  guarantee: { type: 'affectedState' },
+  ownerBalance: '1000',
+  metadata: {
+    height: '42',
+    coreChainLockedHeight: 7,
+    epoch: 3,
+    timeMs: '1766000000000',
+    protocolVersion: 16,
+    chainId: 'local',
+  },
+  receipt: { blockHeight: '42', code: 0, gasUsed: '1200' },
+  intent: SETTLED_BATCH,
+};
+
 export const RESULTS: Readonly<Record<string, unknown>> = {
   storedTokens: [STORED_TOKEN],
   storedTokenBalances: [
@@ -72,6 +129,9 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
   calculateTokenId: 'ee'.repeat(32),
   tokenTransfer: { [identityId]: '995' },
   tokenPendingGroupActions: [GROUP_ACTION],
+  executeBatch: BATCH_RESULT,
+  listPendingBatches: [PENDING_BATCH],
+  resolvePendingBatch: SETTLED_BATCH,
   tokenGroupActionSigners: [{ identityId, power: 1 }],
   tokenHistory: {
     entries: [

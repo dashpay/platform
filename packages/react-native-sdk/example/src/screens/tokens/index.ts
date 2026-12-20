@@ -1,11 +1,13 @@
 /**
  * Tokens (the package's `tokens.ts`), under Settings as in the reference
- * apps; the token and group queries under Settings > Platform queries.
+ * apps; the token and group queries under Settings > Platform queries, and
+ * batch transactions under Settings > State transitions.
  *
  * This area's screens, in the order its rows appear. See "Adding a screen"
  * in the README.
  */
 import type { ScreenEntry } from '../../navigation/types';
+import { BatchTransactionsScreen } from './BatchTransactionsScreen';
 import { GroupQueriesScreen } from './GroupQueriesScreen';
 import { TokenActionsScreen } from './TokenActionsScreen';
 import { TokenCoSignScreen } from './TokenCoSignScreen';
@@ -85,5 +87,12 @@ export const screens: readonly ScreenEntry[] = [
     key: 'group-queries',
     title: 'Group queries',
     Component: GroupQueriesScreen,
+  },
+  {
+    tab: 'settings',
+    section: 'State transitions',
+    key: 'batch-transactions',
+    title: 'Batch transactions',
+    Component: BatchTransactionsScreen,
   },
 ];

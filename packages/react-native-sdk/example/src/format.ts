@@ -20,6 +20,8 @@ export interface DashSdkErrorJson {
   consensusKind: unknown;
   delivery: unknown;
   retryable: unknown;
+  batchIntent: unknown;
+  batchMayStillExecute: unknown;
   message: string;
 }
 
@@ -50,6 +52,8 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
       consensusKind: error.consensusKind,
       delivery: error.delivery,
       retryable: error.retryable,
+      batchIntent: error.batchIntent,
+      batchMayStillExecute: error.batchMayStillExecute,
       message: error.message,
     };
   }
