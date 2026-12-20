@@ -249,10 +249,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                      known can be given up on"
                 )),
                 OutboxStoreError::Unreadable(_) => refused("it is already closed".to_string()),
-                other @ (OutboxStoreError::AlreadyOpen { .. }
-                | OutboxStoreError::WrongNetwork { .. }
-                | OutboxStoreError::UnknownSchema(_)
-                | OutboxStoreError::Storage(_)) => {
+                other @ OutboxStoreError::Storage(_) => {
                     PlatformWalletError::PendingOperationStore(other.to_string())
                 }
             })

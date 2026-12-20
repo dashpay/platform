@@ -198,9 +198,9 @@ service Platform {
   // Streams every committed, successfully executed state transition that matches
   // one of the request's filters, block by block, from a chosen height onward.
   // Served by DAPI from the Tenderdash block store; see
-  // `SubscribeToStateTransitionsResponse` for the stream contract.
-  rpc subscribeToStateTransitions(SubscribeToStateTransitionsRequest)
-      returns (stream SubscribeToStateTransitionsResponse);
+  // `SubscribeToEventsResponse` for the stream contract.
+  rpc subscribeToEvents(SubscribeToEventsRequest)
+      returns (stream SubscribeToEventsResponse);
 }
 
 // Proof message includes cryptographic proofs for validating responses
@@ -238,7 +238,12 @@ enum KeyPurpose {
   VOTING = 5;
 }
 
-message BroadcastStateTransitionRequest { bytes state_transition = 1; }
+message BroadcastStateTransitionRequest {
+  // state_transition_hash is SHA-256 of this field alone.
+  bytes state_transition = 1;
+  // Omitted for a legacy transaction.
+  bytes witness = 2;
+}
 
 message BroadcastStateTransitionResponse {}
 
@@ -2901,16 +2906,33 @@ message WaitForStateTransitionResultRequest {
     // Flag to request, with `prove`, a proof of the transition's keys at the
     // block before the one that executed it (`state_before_block` in the
     // response). The node can only make it when it is asked before that block
-    // is finalized, and only for credit transfers, top-ups and credit
-    // withdrawals of an identity. When the node has it, the response's `proof`
-    // and `metadata` are of the block that executed the transition, which can
-    // be behind the node's latest block; without this flag they stay of the
-    // node's latest block. While the node keeps the pair, any caller who knows
-    // the transition's hash gets it: its presence shows that this node was
-    // asked for it before the block was finalized, though not by whom.
+    // is finalized, from protocol version 16 on, for every kind of state
+    // transition but a batch of several items. When the node has it, the
+    // response's `proof` and `metadata` are of the block that executed the
+    // transition, which can be behind the node's latest block; without this
+    // flag they stay of the node's latest block. While the node keeps the pair,
+    // any caller who knows the transition's hash gets it: its presence shows
+    // that this node was asked for it before the block was finalized, though
+    // not by whom.
     bool prove_state_before_block = 4;
   }
-  oneof version { WaitForStateTransitionResultRequestV0 v0 = 1; }
+  // Version 1 wait request. Accepts single-item transitions and multi-item
+  // batches; `state_transition_hash` is the transition id (in split form, the
+  // SHA-256 hash of the transaction).
+  message WaitForStateTransitionResultRequestV1 {
+    bytes state_transition_hash =
+        1;          // The hash of the state transition to wait for
+    bool prove = 2; // Flag to request a proof as the response
+    // Same semantics as V0: unproved owner balance when `prove` is false.
+    bool request_user_balance = 3;
+    // Same semantics as V0 for single-item transitions; ignored for multi-item
+    // batches, which never carry `state_before_block`.
+    bool prove_state_before_block = 4;
+  }
+  oneof version {
+    WaitForStateTransitionResultRequestV0 v0 = 1;
+    WaitForStateTransitionResultRequestV1 v1 = 2;
+  }
 }
 
 message WaitForStateTransitionResultResponse {
@@ -2940,13 +2962,64 @@ message WaitForStateTransitionResultResponse {
     // then of whatever block the node had reached when it answered.
     StateBeforeBlock state_before_block = 5;
   }
+  message WaitForStateTransitionResultResponseV1 {
+    // State transition refusal reported by a version 1 wait. Keeps the exact
+    // serialized `ConsensusError` bytes in `data` unchanged from V0 and adds
+    // `item_index` for refusals of one item in a multi-item batch.
+    message Error {
+      uint32 code = 1;
+      string message = 2;
+      bytes data = 3;
+      // Zero-based index of the refused item in the batch as signed. Set only
+      // for the refusal of one item of a multi-item batch.
+      optional uint32 item_index = 4;
+    }
+    // The signed block and the paths proving inclusion and the ABCI result.
+    // The error details and item_index remain unproved hints.
+    message TransactionReceipt {
+      // 0 if executed, otherwise the ABCI code of the error the signer paid for
+      uint32 code = 1;
+      // The data of the transaction's execution result (covered by results_hash)
+      bytes result_data = 2;
+      // The gas of the transaction's execution result (covered by results_hash)
+      int64 gas_used = 3 [ jstype = JS_STRING ];
+      // The block, signed by the quorum that committed it
+      TenderdashBlockProof block_proof = 4;
+      // Merkle paths of the transaction and its result to `block_proof.header`
+      TenderdashTransactionProof transaction_proof = 5;
+    }
+    oneof result {
+      Error error =
+          1; // Any error that occurred during the state transition broadcast or wait
+      // Requested state proof. For a multi-item batch this is a merged proof
+      // of the affected keys' final state at the proof's block. Only
+      // transaction_receipt proves inclusion and execution of this batch.
+      Proof proof = 2;
+      // Success with the owner's balance, unproved, when the request asked
+      // for it and for no proof
+      SuccessWithOwnerBalance success_with_owner_balance = 4;
+    }
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+    // Same semantics as V0 for single-item transitions. Always absent for
+    // multi-item batches.
+    StateBeforeBlock state_before_block = 5;
+    // On committed success or paid refusal, even when prove is false.
+    // Absence leaves inclusion and execution unresolved. A receipt may be
+    // missing on older nodes, without a block, when local state-proof generation
+    // fails, when block data is unavailable or when the receipt budget expires.
+    // Callers needing only execution evidence can wait with prove = false.
+    TransactionReceipt transaction_receipt = 6;
+  }
   // A proof of a state transition's keys at the block before the one that
   // executed it, with that block's metadata
   message StateBeforeBlock {
     Proof proof = 1;
     ResponseMetadata metadata = 2;
   }
-  oneof version { WaitForStateTransitionResultResponseV0 v0 = 1; }
+  oneof version {
+    WaitForStateTransitionResultResponseV0 v0 = 1;
+    WaitForStateTransitionResultResponseV1 v1 = 2;
+  }
 }
 
 // The answering node's own view of a state transition, read from its Tenderdash
@@ -3187,6 +3260,11 @@ message GetFinalizedEpochInfosResponse {
           [ jstype = JS_STRING ]; // Rewards from core blocks
       repeated BlockProposer block_proposers =
           13; // List of block proposers and their counts
+      // V0 omits both archive totals. V1 includes both even when zero.
+      optional uint64 total_distributed_archive_fees = 14
+          [ jstype = JS_STRING ]; // Gross archive fees distributed from this epoch's pool
+      optional uint64 total_created_archive_fees = 15
+          [ jstype = JS_STRING ]; // Archive fees spread or retained at payout
     }
 
     // BlockProposer represents a block proposer and their block count
@@ -5084,7 +5162,7 @@ message GetBlocksResponse {
 // changed. Nothing is known about a document before the transition changed it
 // beyond its `$id`. A transition that failed is never delivered, even one that
 // was charged for and still changed the balance of an address it names.
-message SubscribeToStateTransitionsRequest {
+message SubscribeToEventsRequest {
   // Which side of a transition a watched address must be on.
   enum Role {
     // Either side.
@@ -5164,7 +5242,7 @@ message SubscribeToStateTransitionsRequest {
     }
   }
 
-  message SubscribeToStateTransitionsRequestV0 {
+  message SubscribeToEventsRequestV0 {
     repeated StateTransitionFilter filters = 1;
     // First block height to scan. Unset: start after the current tip. A node
     // asked for a height above the block after its tip scans from that block:
@@ -5174,7 +5252,7 @@ message SubscribeToStateTransitionsRequest {
     optional uint64 from_block_height = 2 [jstype = JS_STRING];
   }
 
-  oneof version { SubscribeToStateTransitionsRequestV0 v0 = 1; }
+  oneof version { SubscribeToEventsRequestV0 v0 = 1; }
 }
 
 // One message of a state transition subscription stream.
@@ -5210,8 +5288,8 @@ message SubscribeToStateTransitionsRequest {
 // proved transition itself), and that nothing was left out: a node can still
 // skip a match below a checkpoint. A client checks the latter by streaming
 // from more than one node, or by reading what it acts on with a proved query.
-message SubscribeToStateTransitionsResponse {
-  message SubscribeToStateTransitionsResponseV0 {
+message SubscribeToEventsResponse {
+  message SubscribeToEventsResponseV0 {
     message StateTransitionMatch {
       // The height, time and protocol version repeat `block_proof.header`'s
       // `height`, time and `app_version`.
@@ -5253,5 +5331,5 @@ message SubscribeToStateTransitionsResponse {
     }
   }
 
-  oneof version { SubscribeToStateTransitionsResponseV0 v0 = 1; }
+  oneof version { SubscribeToEventsResponseV0 v0 = 1; }
 }

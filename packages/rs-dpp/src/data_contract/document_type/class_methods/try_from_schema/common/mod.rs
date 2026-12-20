@@ -69,6 +69,7 @@ use crate::data_contract::document_type::token_costs::TokenCosts;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::DocumentTypeRef;
+#[cfg(feature = "validation")]
 use crate::data_contract::document_type::MAX_DOCUMENT_TYPE_NAME_LENGTH;
 use crate::data_contract::document_type::{property_names, ContestedPatterns, DocumentType};
 use crate::data_contract::document_type::{PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS};

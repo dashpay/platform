@@ -12,10 +12,11 @@ use crate::pending_operation_store::{host_rows, PendingOperationStoreCallbacksFF
 use crate::persistence::{
     FFIPersister, FreePrivateContactScanStateFn, FreePrivateContactScanStateWalletsFn,
     FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, FreeWalletP2pqkhAddressesFn,
-    LoadAssetLockOperationIdFn, LoadAssetLockShieldedRecipientFn, LoadIdentityBalanceBlockTimeFn,
-    LoadPrivateContactScanStateFn, LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn,
-    LoadWalletLockedOutpointsFn, LoadWalletP2pqkhAddressesFn, PersistAssetLockOperationIdFn,
-    PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
+    LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn, LoadAssetLockShieldedRecipientFn,
+    LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
+    LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
+    LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
+    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
     PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
     PersistTrackedMasternodesFn, PersistWalletChangesetChainLockHeightFn,
     PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
@@ -31,8 +32,9 @@ use dash_context_provider::SpvSourceLease;
 use dash_sdk::Sdk;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PlatformWalletPersistence;
+use platform_wallet::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use platform_wallet::{
-    claim_spv_quorum_lease, OperationRowStore, PendingOperationStore, PlatformWalletManager,
+    claim_spv_quorum_lease, host_outbox_store, OperationRowStore, PlatformWalletManager,
 };
 use platform_wallet::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
 use std::os::raw::c_void;
@@ -578,6 +580,14 @@ unsafe fn persistence_extension_callbacks(
             on_load_wallet_p2pqkh_addresses_free_fn,
             FreeWalletP2pqkhAddressesFn
         ),
+        persist_asset_lock_identity_recipient: slot!(
+            on_persist_asset_lock_identity_recipient_fn,
+            PersistAssetLockIdentityRecipientFn
+        ),
+        load_asset_lock_identity_recipient: slot!(
+            on_load_asset_lock_identity_recipient_fn,
+            LoadAssetLockIdentityRecipientFn
+        ),
     }
 }
 
@@ -691,9 +701,9 @@ unsafe fn platform_wallet_manager_create_impl(
     // return and leaves the spawned task running on that runtime.
     let _runtime_guard = runtime().enter();
 
-    let pending_operations = match pending_operations {
-        Some(rows) => PendingOperationStore::host(rows),
-        None => PendingOperationStore::in_memory(),
+    let pending_operations: Arc<dyn OutboxStore> = match pending_operations {
+        Some(rows) => host_outbox_store(rows),
+        None => Arc::new(InMemoryOutboxStore::new()),
     };
     let manager = PlatformWalletManager::with_pending_operation_store(
         sdk,

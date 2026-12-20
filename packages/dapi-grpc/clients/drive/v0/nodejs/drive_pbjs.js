@@ -4812,35 +4812,35 @@ $root.org = (function() {
                          */
 
                         /**
-                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#subscribeToStateTransitions}.
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#subscribeToEvents}.
                          * @memberof org.dash.platform.dapi.v0.Platform
-                         * @typedef subscribeToStateTransitionsCallback
+                         * @typedef subscribeToEventsCallback
                          * @type {function}
                          * @param {Error|null} error Error, if any
-                         * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} [response] SubscribeToStateTransitionsResponse
+                         * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse} [response] SubscribeToEventsResponse
                          */
 
                         /**
-                         * Calls subscribeToStateTransitions.
-                         * @function subscribeToStateTransitions
+                         * Calls subscribeToEvents.
+                         * @function subscribeToEvents
                          * @memberof org.dash.platform.dapi.v0.Platform
                          * @instance
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsRequest} request SubscribeToStateTransitionsRequest message or plain object
-                         * @param {org.dash.platform.dapi.v0.Platform.subscribeToStateTransitionsCallback} callback Node-style callback called with the error, if any, and SubscribeToStateTransitionsResponse
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsRequest} request SubscribeToEventsRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.subscribeToEventsCallback} callback Node-style callback called with the error, if any, and SubscribeToEventsResponse
                          * @returns {undefined}
                          * @variation 1
                          */
-                        Object.defineProperty(Platform.prototype.subscribeToStateTransitions = function subscribeToStateTransitions(request, callback) {
-                            return this.rpcCall(subscribeToStateTransitions, $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest, $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse, request, callback);
-                        }, "name", { value: "subscribeToStateTransitions" });
+                        Object.defineProperty(Platform.prototype.subscribeToEvents = function subscribeToEvents(request, callback) {
+                            return this.rpcCall(subscribeToEvents, $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest, $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse, request, callback);
+                        }, "name", { value: "subscribeToEvents" });
 
                         /**
-                         * Calls subscribeToStateTransitions.
-                         * @function subscribeToStateTransitions
+                         * Calls subscribeToEvents.
+                         * @function subscribeToEvents
                          * @memberof org.dash.platform.dapi.v0.Platform
                          * @instance
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsRequest} request SubscribeToStateTransitionsRequest message or plain object
-                         * @returns {Promise<org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse>} Promise
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsRequest} request SubscribeToEventsRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.SubscribeToEventsResponse>} Promise
                          * @variation 2
                          */
 
@@ -5775,6 +5775,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IBroadcastStateTransitionRequest
                          * @property {Uint8Array|null} [stateTransition] BroadcastStateTransitionRequest stateTransition
+                         * @property {Uint8Array|null} [witness] BroadcastStateTransitionRequest witness
                          */
 
                         /**
@@ -5799,6 +5800,14 @@ $root.org = (function() {
                          * @instance
                          */
                         BroadcastStateTransitionRequest.prototype.stateTransition = $util.newBuffer([]);
+
+                        /**
+                         * BroadcastStateTransitionRequest witness.
+                         * @member {Uint8Array} witness
+                         * @memberof org.dash.platform.dapi.v0.BroadcastStateTransitionRequest
+                         * @instance
+                         */
+                        BroadcastStateTransitionRequest.prototype.witness = $util.newBuffer([]);
 
                         /**
                          * Creates a new BroadcastStateTransitionRequest instance using the specified properties.
@@ -5826,6 +5835,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.stateTransition != null && Object.hasOwnProperty.call(message, "stateTransition"))
                                 writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.stateTransition);
+                            if (message.witness != null && Object.hasOwnProperty.call(message, "witness"))
+                                writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.witness);
                             return writer;
                         };
 
@@ -5862,6 +5873,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.stateTransition = reader.bytes();
+                                    break;
+                                case 2:
+                                    message.witness = reader.bytes();
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -5901,6 +5915,9 @@ $root.org = (function() {
                             if (message.stateTransition != null && message.hasOwnProperty("stateTransition"))
                                 if (!(message.stateTransition && typeof message.stateTransition.length === "number" || $util.isString(message.stateTransition)))
                                     return "stateTransition: buffer expected";
+                            if (message.witness != null && message.hasOwnProperty("witness"))
+                                if (!(message.witness && typeof message.witness.length === "number" || $util.isString(message.witness)))
+                                    return "witness: buffer expected";
                             return null;
                         };
 
@@ -5921,6 +5938,11 @@ $root.org = (function() {
                                     $util.base64.decode(object.stateTransition, message.stateTransition = $util.newBuffer($util.base64.length(object.stateTransition)), 0);
                                 else if (object.stateTransition.length >= 0)
                                     message.stateTransition = object.stateTransition;
+                            if (object.witness != null)
+                                if (typeof object.witness === "string")
+                                    $util.base64.decode(object.witness, message.witness = $util.newBuffer($util.base64.length(object.witness)), 0);
+                                else if (object.witness.length >= 0)
+                                    message.witness = object.witness;
                             return message;
                         };
 
@@ -5937,7 +5959,7 @@ $root.org = (function() {
                             if (!options)
                                 options = {};
                             var object = {};
-                            if (options.defaults)
+                            if (options.defaults) {
                                 if (options.bytes === String)
                                     object.stateTransition = "";
                                 else {
@@ -5945,8 +5967,18 @@ $root.org = (function() {
                                     if (options.bytes !== Array)
                                         object.stateTransition = $util.newBuffer(object.stateTransition);
                                 }
+                                if (options.bytes === String)
+                                    object.witness = "";
+                                else {
+                                    object.witness = [];
+                                    if (options.bytes !== Array)
+                                        object.witness = $util.newBuffer(object.witness);
+                                }
+                            }
                             if (message.stateTransition != null && message.hasOwnProperty("stateTransition"))
                                 object.stateTransition = options.bytes === String ? $util.base64.encode(message.stateTransition, 0, message.stateTransition.length) : options.bytes === Array ? Array.prototype.slice.call(message.stateTransition) : message.stateTransition;
+                            if (message.witness != null && message.hasOwnProperty("witness"))
+                                object.witness = options.bytes === String ? $util.base64.encode(message.witness, 0, message.witness.length) : options.bytes === Array ? Array.prototype.slice.call(message.witness) : message.witness;
                             return object;
                         };
 
@@ -65106,6 +65138,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IWaitForStateTransitionResultRequest
                          * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.IWaitForStateTransitionResultRequestV0|null} [v0] WaitForStateTransitionResultRequest v0
+                         * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.IWaitForStateTransitionResultRequestV1|null} [v1] WaitForStateTransitionResultRequest v1
                          */
 
                         /**
@@ -65131,17 +65164,25 @@ $root.org = (function() {
                          */
                         WaitForStateTransitionResultRequest.prototype.v0 = null;
 
+                        /**
+                         * WaitForStateTransitionResultRequest v1.
+                         * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.IWaitForStateTransitionResultRequestV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest
+                         * @instance
+                         */
+                        WaitForStateTransitionResultRequest.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * WaitForStateTransitionResultRequest version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest
                          * @instance
                          */
                         Object.defineProperty(WaitForStateTransitionResultRequest.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -65171,6 +65212,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -65207,6 +65250,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -65252,6 +65298,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -65271,6 +65327,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -65292,6 +65353,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -65570,6 +65636,269 @@ $root.org = (function() {
                             return WaitForStateTransitionResultRequestV0;
                         })();
 
+                        WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1 = (function() {
+
+                            /**
+                             * Properties of a WaitForStateTransitionResultRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest
+                             * @interface IWaitForStateTransitionResultRequestV1
+                             * @property {Uint8Array|null} [stateTransitionHash] WaitForStateTransitionResultRequestV1 stateTransitionHash
+                             * @property {boolean|null} [prove] WaitForStateTransitionResultRequestV1 prove
+                             * @property {boolean|null} [requestUserBalance] WaitForStateTransitionResultRequestV1 requestUserBalance
+                             * @property {boolean|null} [proveStateBeforeBlock] WaitForStateTransitionResultRequestV1 proveStateBeforeBlock
+                             */
+
+                            /**
+                             * Constructs a new WaitForStateTransitionResultRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest
+                             * @classdesc Represents a WaitForStateTransitionResultRequestV1.
+                             * @implements IWaitForStateTransitionResultRequestV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.IWaitForStateTransitionResultRequestV1=} [properties] Properties to set
+                             */
+                            function WaitForStateTransitionResultRequestV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * WaitForStateTransitionResultRequestV1 stateTransitionHash.
+                             * @member {Uint8Array} stateTransitionHash
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultRequestV1.prototype.stateTransitionHash = $util.newBuffer([]);
+
+                            /**
+                             * WaitForStateTransitionResultRequestV1 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultRequestV1.prototype.prove = false;
+
+                            /**
+                             * WaitForStateTransitionResultRequestV1 requestUserBalance.
+                             * @member {boolean} requestUserBalance
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultRequestV1.prototype.requestUserBalance = false;
+
+                            /**
+                             * WaitForStateTransitionResultRequestV1 proveStateBeforeBlock.
+                             * @member {boolean} proveStateBeforeBlock
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultRequestV1.prototype.proveStateBeforeBlock = false;
+
+                            /**
+                             * Creates a new WaitForStateTransitionResultRequestV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.IWaitForStateTransitionResultRequestV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1} WaitForStateTransitionResultRequestV1 instance
+                             */
+                            WaitForStateTransitionResultRequestV1.create = function create(properties) {
+                                return new WaitForStateTransitionResultRequestV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified WaitForStateTransitionResultRequestV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.IWaitForStateTransitionResultRequestV1} message WaitForStateTransitionResultRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            WaitForStateTransitionResultRequestV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.stateTransitionHash != null && Object.hasOwnProperty.call(message, "stateTransitionHash"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.stateTransitionHash);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).bool(message.prove);
+                                if (message.requestUserBalance != null && Object.hasOwnProperty.call(message, "requestUserBalance"))
+                                    writer.uint32(/* id 3, wireType 0 =*/24).bool(message.requestUserBalance);
+                                if (message.proveStateBeforeBlock != null && Object.hasOwnProperty.call(message, "proveStateBeforeBlock"))
+                                    writer.uint32(/* id 4, wireType 0 =*/32).bool(message.proveStateBeforeBlock);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified WaitForStateTransitionResultRequestV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.IWaitForStateTransitionResultRequestV1} message WaitForStateTransitionResultRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            WaitForStateTransitionResultRequestV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a WaitForStateTransitionResultRequestV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1} WaitForStateTransitionResultRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            WaitForStateTransitionResultRequestV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.stateTransitionHash = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.prove = reader.bool();
+                                        break;
+                                    case 3:
+                                        message.requestUserBalance = reader.bool();
+                                        break;
+                                    case 4:
+                                        message.proveStateBeforeBlock = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a WaitForStateTransitionResultRequestV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1} WaitForStateTransitionResultRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            WaitForStateTransitionResultRequestV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a WaitForStateTransitionResultRequestV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            WaitForStateTransitionResultRequestV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
+                                    if (!(message.stateTransitionHash && typeof message.stateTransitionHash.length === "number" || $util.isString(message.stateTransitionHash)))
+                                        return "stateTransitionHash: buffer expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                if (message.requestUserBalance != null && message.hasOwnProperty("requestUserBalance"))
+                                    if (typeof message.requestUserBalance !== "boolean")
+                                        return "requestUserBalance: boolean expected";
+                                if (message.proveStateBeforeBlock != null && message.hasOwnProperty("proveStateBeforeBlock"))
+                                    if (typeof message.proveStateBeforeBlock !== "boolean")
+                                        return "proveStateBeforeBlock: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a WaitForStateTransitionResultRequestV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1} WaitForStateTransitionResultRequestV1
+                             */
+                            WaitForStateTransitionResultRequestV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1();
+                                if (object.stateTransitionHash != null)
+                                    if (typeof object.stateTransitionHash === "string")
+                                        $util.base64.decode(object.stateTransitionHash, message.stateTransitionHash = $util.newBuffer($util.base64.length(object.stateTransitionHash)), 0);
+                                    else if (object.stateTransitionHash.length >= 0)
+                                        message.stateTransitionHash = object.stateTransitionHash;
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                if (object.requestUserBalance != null)
+                                    message.requestUserBalance = Boolean(object.requestUserBalance);
+                                if (object.proveStateBeforeBlock != null)
+                                    message.proveStateBeforeBlock = Boolean(object.proveStateBeforeBlock);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a WaitForStateTransitionResultRequestV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1} message WaitForStateTransitionResultRequestV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            WaitForStateTransitionResultRequestV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.stateTransitionHash = "";
+                                    else {
+                                        object.stateTransitionHash = [];
+                                        if (options.bytes !== Array)
+                                            object.stateTransitionHash = $util.newBuffer(object.stateTransitionHash);
+                                    }
+                                    object.prove = false;
+                                    object.requestUserBalance = false;
+                                    object.proveStateBeforeBlock = false;
+                                }
+                                if (message.stateTransitionHash != null && message.hasOwnProperty("stateTransitionHash"))
+                                    object.stateTransitionHash = options.bytes === String ? $util.base64.encode(message.stateTransitionHash, 0, message.stateTransitionHash.length) : options.bytes === Array ? Array.prototype.slice.call(message.stateTransitionHash) : message.stateTransitionHash;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                if (message.requestUserBalance != null && message.hasOwnProperty("requestUserBalance"))
+                                    object.requestUserBalance = message.requestUserBalance;
+                                if (message.proveStateBeforeBlock != null && message.hasOwnProperty("proveStateBeforeBlock"))
+                                    object.proveStateBeforeBlock = message.proveStateBeforeBlock;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this WaitForStateTransitionResultRequestV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            WaitForStateTransitionResultRequestV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return WaitForStateTransitionResultRequestV1;
+                        })();
+
                         return WaitForStateTransitionResultRequest;
                     })();
 
@@ -65580,6 +65909,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IWaitForStateTransitionResultResponse
                          * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IWaitForStateTransitionResultResponseV0|null} [v0] WaitForStateTransitionResultResponse v0
+                         * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IWaitForStateTransitionResultResponseV1|null} [v1] WaitForStateTransitionResultResponse v1
                          */
 
                         /**
@@ -65605,17 +65935,25 @@ $root.org = (function() {
                          */
                         WaitForStateTransitionResultResponse.prototype.v0 = null;
 
+                        /**
+                         * WaitForStateTransitionResultResponse v1.
+                         * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IWaitForStateTransitionResultResponseV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse
+                         * @instance
+                         */
+                        WaitForStateTransitionResultResponse.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * WaitForStateTransitionResultResponse version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse
                          * @instance
                          */
                         Object.defineProperty(WaitForStateTransitionResultResponse.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -65645,6 +65983,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -65681,6 +66021,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -65726,6 +66069,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -65745,6 +66098,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -65766,6 +66124,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -66315,6 +66678,940 @@ $root.org = (function() {
                             };
 
                             return WaitForStateTransitionResultResponseV0;
+                        })();
+
+                        WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1 = (function() {
+
+                            /**
+                             * Properties of a WaitForStateTransitionResultResponseV1.
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse
+                             * @interface IWaitForStateTransitionResultResponseV1
+                             * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.IError|null} [error] WaitForStateTransitionResultResponseV1 error
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] WaitForStateTransitionResultResponseV1 proof
+                             * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.ISuccessWithOwnerBalance|null} [successWithOwnerBalance] WaitForStateTransitionResultResponseV1 successWithOwnerBalance
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] WaitForStateTransitionResultResponseV1 metadata
+                             * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock|null} [stateBeforeBlock] WaitForStateTransitionResultResponseV1 stateBeforeBlock
+                             * @property {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt|null} [transactionReceipt] WaitForStateTransitionResultResponseV1 transactionReceipt
+                             */
+
+                            /**
+                             * Constructs a new WaitForStateTransitionResultResponseV1.
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse
+                             * @classdesc Represents a WaitForStateTransitionResultResponseV1.
+                             * @implements IWaitForStateTransitionResultResponseV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IWaitForStateTransitionResultResponseV1=} [properties] Properties to set
+                             */
+                            function WaitForStateTransitionResultResponseV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * WaitForStateTransitionResultResponseV1 error.
+                             * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.IError|null|undefined} error
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV1.prototype.error = null;
+
+                            /**
+                             * WaitForStateTransitionResultResponseV1 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV1.prototype.proof = null;
+
+                            /**
+                             * WaitForStateTransitionResultResponseV1 successWithOwnerBalance.
+                             * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.ISuccessWithOwnerBalance|null|undefined} successWithOwnerBalance
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV1.prototype.successWithOwnerBalance = null;
+
+                            /**
+                             * WaitForStateTransitionResultResponseV1 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV1.prototype.metadata = null;
+
+                            /**
+                             * WaitForStateTransitionResultResponseV1 stateBeforeBlock.
+                             * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IStateBeforeBlock|null|undefined} stateBeforeBlock
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV1.prototype.stateBeforeBlock = null;
+
+                            /**
+                             * WaitForStateTransitionResultResponseV1 transactionReceipt.
+                             * @member {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt|null|undefined} transactionReceipt
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             */
+                            WaitForStateTransitionResultResponseV1.prototype.transactionReceipt = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * WaitForStateTransitionResultResponseV1 result.
+                             * @member {"error"|"proof"|"successWithOwnerBalance"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             */
+                            Object.defineProperty(WaitForStateTransitionResultResponseV1.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["error", "proof", "successWithOwnerBalance"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new WaitForStateTransitionResultResponseV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IWaitForStateTransitionResultResponseV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} WaitForStateTransitionResultResponseV1 instance
+                             */
+                            WaitForStateTransitionResultResponseV1.create = function create(properties) {
+                                return new WaitForStateTransitionResultResponseV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified WaitForStateTransitionResultResponseV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IWaitForStateTransitionResultResponseV1} message WaitForStateTransitionResultResponseV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            WaitForStateTransitionResultResponseV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.error != null && Object.hasOwnProperty.call(message, "error"))
+                                    $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.encode(message.error, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                if (message.successWithOwnerBalance != null && Object.hasOwnProperty.call(message, "successWithOwnerBalance"))
+                                    $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.encode(message.successWithOwnerBalance, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
+                                if (message.stateBeforeBlock != null && Object.hasOwnProperty.call(message, "stateBeforeBlock"))
+                                    $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.encode(message.stateBeforeBlock, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
+                                if (message.transactionReceipt != null && Object.hasOwnProperty.call(message, "transactionReceipt"))
+                                    $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.encode(message.transactionReceipt, writer.uint32(/* id 6, wireType 2 =*/50).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified WaitForStateTransitionResultResponseV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.IWaitForStateTransitionResultResponseV1} message WaitForStateTransitionResultResponseV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            WaitForStateTransitionResultResponseV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a WaitForStateTransitionResultResponseV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} WaitForStateTransitionResultResponseV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            WaitForStateTransitionResultResponseV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 4:
+                                        message.successWithOwnerBalance = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    case 5:
+                                        message.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.decode(reader, reader.uint32());
+                                        break;
+                                    case 6:
+                                        message.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a WaitForStateTransitionResultResponseV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} WaitForStateTransitionResultResponseV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            WaitForStateTransitionResultResponseV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a WaitForStateTransitionResultResponseV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            WaitForStateTransitionResultResponseV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.error != null && message.hasOwnProperty("error")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.verify(message.error);
+                                        if (error)
+                                            return "error." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.successWithOwnerBalance != null && message.hasOwnProperty("successWithOwnerBalance")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.verify(message.successWithOwnerBalance);
+                                        if (error)
+                                            return "successWithOwnerBalance." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                if (message.stateBeforeBlock != null && message.hasOwnProperty("stateBeforeBlock")) {
+                                    var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.verify(message.stateBeforeBlock);
+                                    if (error)
+                                        return "stateBeforeBlock." + error;
+                                }
+                                if (message.transactionReceipt != null && message.hasOwnProperty("transactionReceipt")) {
+                                    var error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.verify(message.transactionReceipt);
+                                    if (error)
+                                        return "transactionReceipt." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a WaitForStateTransitionResultResponseV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} WaitForStateTransitionResultResponseV1
+                             */
+                            WaitForStateTransitionResultResponseV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1();
+                                if (object.error != null) {
+                                    if (typeof object.error !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.error: object expected");
+                                    message.error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.fromObject(object.error);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.successWithOwnerBalance != null) {
+                                    if (typeof object.successWithOwnerBalance !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.successWithOwnerBalance: object expected");
+                                    message.successWithOwnerBalance = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.fromObject(object.successWithOwnerBalance);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                if (object.stateBeforeBlock != null) {
+                                    if (typeof object.stateBeforeBlock !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.stateBeforeBlock: object expected");
+                                    message.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.fromObject(object.stateBeforeBlock);
+                                }
+                                if (object.transactionReceipt != null) {
+                                    if (typeof object.transactionReceipt !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.transactionReceipt: object expected");
+                                    message.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.fromObject(object.transactionReceipt);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a WaitForStateTransitionResultResponseV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1} message WaitForStateTransitionResultResponseV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            WaitForStateTransitionResultResponseV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    object.metadata = null;
+                                    object.stateBeforeBlock = null;
+                                    object.transactionReceipt = null;
+                                }
+                                if (message.error != null && message.hasOwnProperty("error")) {
+                                    object.error = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.toObject(message.error, options);
+                                    if (options.oneofs)
+                                        object.result = "error";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                if (message.successWithOwnerBalance != null && message.hasOwnProperty("successWithOwnerBalance")) {
+                                    object.successWithOwnerBalance = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.SuccessWithOwnerBalance.toObject(message.successWithOwnerBalance, options);
+                                    if (options.oneofs)
+                                        object.result = "successWithOwnerBalance";
+                                }
+                                if (message.stateBeforeBlock != null && message.hasOwnProperty("stateBeforeBlock"))
+                                    object.stateBeforeBlock = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.StateBeforeBlock.toObject(message.stateBeforeBlock, options);
+                                if (message.transactionReceipt != null && message.hasOwnProperty("transactionReceipt"))
+                                    object.transactionReceipt = $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.toObject(message.transactionReceipt, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this WaitForStateTransitionResultResponseV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            WaitForStateTransitionResultResponseV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            WaitForStateTransitionResultResponseV1.Error = (function() {
+
+                                /**
+                                 * Properties of an Error.
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                                 * @interface IError
+                                 * @property {number|null} [code] Error code
+                                 * @property {string|null} [message] Error message
+                                 * @property {Uint8Array|null} [data] Error data
+                                 * @property {number|null} [itemIndex] Error itemIndex
+                                 */
+
+                                /**
+                                 * Constructs a new Error.
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                                 * @classdesc Represents an Error.
+                                 * @implements IError
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.IError=} [properties] Properties to set
+                                 */
+                                function Error(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * Error code.
+                                 * @member {number} code
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @instance
+                                 */
+                                Error.prototype.code = 0;
+
+                                /**
+                                 * Error message.
+                                 * @member {string} message
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @instance
+                                 */
+                                Error.prototype.message = "";
+
+                                /**
+                                 * Error data.
+                                 * @member {Uint8Array} data
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @instance
+                                 */
+                                Error.prototype.data = $util.newBuffer([]);
+
+                                /**
+                                 * Error itemIndex.
+                                 * @member {number} itemIndex
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @instance
+                                 */
+                                Error.prototype.itemIndex = 0;
+
+                                /**
+                                 * Creates a new Error instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.IError=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error} Error instance
+                                 */
+                                Error.create = function create(properties) {
+                                    return new Error(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified Error message. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.IError} message Error message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Error.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.code != null && Object.hasOwnProperty.call(message, "code"))
+                                        writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.code);
+                                    if (message.message != null && Object.hasOwnProperty.call(message, "message"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).string(message.message);
+                                    if (message.data != null && Object.hasOwnProperty.call(message, "data"))
+                                        writer.uint32(/* id 3, wireType 2 =*/26).bytes(message.data);
+                                    if (message.itemIndex != null && Object.hasOwnProperty.call(message, "itemIndex"))
+                                        writer.uint32(/* id 4, wireType 0 =*/32).uint32(message.itemIndex);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified Error message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.IError} message Error message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                Error.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an Error message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error} Error
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Error.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.code = reader.uint32();
+                                            break;
+                                        case 2:
+                                            message.message = reader.string();
+                                            break;
+                                        case 3:
+                                            message.data = reader.bytes();
+                                            break;
+                                        case 4:
+                                            message.itemIndex = reader.uint32();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an Error message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error} Error
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                Error.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an Error message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                Error.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.code != null && message.hasOwnProperty("code"))
+                                        if (!$util.isInteger(message.code))
+                                            return "code: integer expected";
+                                    if (message.message != null && message.hasOwnProperty("message"))
+                                        if (!$util.isString(message.message))
+                                            return "message: string expected";
+                                    if (message.data != null && message.hasOwnProperty("data"))
+                                        if (!(message.data && typeof message.data.length === "number" || $util.isString(message.data)))
+                                            return "data: buffer expected";
+                                    if (message.itemIndex != null && message.hasOwnProperty("itemIndex"))
+                                        if (!$util.isInteger(message.itemIndex))
+                                            return "itemIndex: integer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an Error message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error} Error
+                                 */
+                                Error.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error();
+                                    if (object.code != null)
+                                        message.code = object.code >>> 0;
+                                    if (object.message != null)
+                                        message.message = String(object.message);
+                                    if (object.data != null)
+                                        if (typeof object.data === "string")
+                                            $util.base64.decode(object.data, message.data = $util.newBuffer($util.base64.length(object.data)), 0);
+                                        else if (object.data.length >= 0)
+                                            message.data = object.data;
+                                    if (object.itemIndex != null)
+                                        message.itemIndex = object.itemIndex >>> 0;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an Error message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error} message Error
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                Error.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.code = 0;
+                                        object.message = "";
+                                        if (options.bytes === String)
+                                            object.data = "";
+                                        else {
+                                            object.data = [];
+                                            if (options.bytes !== Array)
+                                                object.data = $util.newBuffer(object.data);
+                                        }
+                                        object.itemIndex = 0;
+                                    }
+                                    if (message.code != null && message.hasOwnProperty("code"))
+                                        object.code = message.code;
+                                    if (message.message != null && message.hasOwnProperty("message"))
+                                        object.message = message.message;
+                                    if (message.data != null && message.hasOwnProperty("data"))
+                                        object.data = options.bytes === String ? $util.base64.encode(message.data, 0, message.data.length) : options.bytes === Array ? Array.prototype.slice.call(message.data) : message.data;
+                                    if (message.itemIndex != null && message.hasOwnProperty("itemIndex"))
+                                        object.itemIndex = message.itemIndex;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this Error to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.Error
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                Error.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return Error;
+                            })();
+
+                            WaitForStateTransitionResultResponseV1.TransactionReceipt = (function() {
+
+                                /**
+                                 * Properties of a TransactionReceipt.
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                                 * @interface ITransactionReceipt
+                                 * @property {number|null} [code] TransactionReceipt code
+                                 * @property {Uint8Array|null} [resultData] TransactionReceipt resultData
+                                 * @property {number|Long|null} [gasUsed] TransactionReceipt gasUsed
+                                 * @property {org.dash.platform.dapi.v0.ITenderdashBlockProof|null} [blockProof] TransactionReceipt blockProof
+                                 * @property {org.dash.platform.dapi.v0.ITenderdashTransactionProof|null} [transactionProof] TransactionReceipt transactionProof
+                                 */
+
+                                /**
+                                 * Constructs a new TransactionReceipt.
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1
+                                 * @classdesc Represents a TransactionReceipt.
+                                 * @implements ITransactionReceipt
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt=} [properties] Properties to set
+                                 */
+                                function TransactionReceipt(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * TransactionReceipt code.
+                                 * @member {number} code
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.code = 0;
+
+                                /**
+                                 * TransactionReceipt resultData.
+                                 * @member {Uint8Array} resultData
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.resultData = $util.newBuffer([]);
+
+                                /**
+                                 * TransactionReceipt gasUsed.
+                                 * @member {number|Long} gasUsed
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.gasUsed = $util.Long ? $util.Long.fromBits(0,0,false) : 0;
+
+                                /**
+                                 * TransactionReceipt blockProof.
+                                 * @member {org.dash.platform.dapi.v0.ITenderdashBlockProof|null|undefined} blockProof
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.blockProof = null;
+
+                                /**
+                                 * TransactionReceipt transactionProof.
+                                 * @member {org.dash.platform.dapi.v0.ITenderdashTransactionProof|null|undefined} transactionProof
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 */
+                                TransactionReceipt.prototype.transactionProof = null;
+
+                                /**
+                                 * Creates a new TransactionReceipt instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} TransactionReceipt instance
+                                 */
+                                TransactionReceipt.create = function create(properties) {
+                                    return new TransactionReceipt(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified TransactionReceipt message. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt} message TransactionReceipt message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                TransactionReceipt.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.code != null && Object.hasOwnProperty.call(message, "code"))
+                                        writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.code);
+                                    if (message.resultData != null && Object.hasOwnProperty.call(message, "resultData"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.resultData);
+                                    if (message.gasUsed != null && Object.hasOwnProperty.call(message, "gasUsed"))
+                                        writer.uint32(/* id 3, wireType 0 =*/24).int64(message.gasUsed);
+                                    if (message.blockProof != null && Object.hasOwnProperty.call(message, "blockProof"))
+                                        $root.org.dash.platform.dapi.v0.TenderdashBlockProof.encode(message.blockProof, writer.uint32(/* id 4, wireType 2 =*/34).fork()).ldelim();
+                                    if (message.transactionProof != null && Object.hasOwnProperty.call(message, "transactionProof"))
+                                        $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.encode(message.transactionProof, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified TransactionReceipt message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.ITransactionReceipt} message TransactionReceipt message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                TransactionReceipt.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes a TransactionReceipt message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} TransactionReceipt
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                TransactionReceipt.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.code = reader.uint32();
+                                            break;
+                                        case 2:
+                                            message.resultData = reader.bytes();
+                                            break;
+                                        case 3:
+                                            message.gasUsed = reader.int64();
+                                            break;
+                                        case 4:
+                                            message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.decode(reader, reader.uint32());
+                                            break;
+                                        case 5:
+                                            message.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.decode(reader, reader.uint32());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes a TransactionReceipt message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} TransactionReceipt
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                TransactionReceipt.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies a TransactionReceipt message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                TransactionReceipt.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.code != null && message.hasOwnProperty("code"))
+                                        if (!$util.isInteger(message.code))
+                                            return "code: integer expected";
+                                    if (message.resultData != null && message.hasOwnProperty("resultData"))
+                                        if (!(message.resultData && typeof message.resultData.length === "number" || $util.isString(message.resultData)))
+                                            return "resultData: buffer expected";
+                                    if (message.gasUsed != null && message.hasOwnProperty("gasUsed"))
+                                        if (!$util.isInteger(message.gasUsed) && !(message.gasUsed && $util.isInteger(message.gasUsed.low) && $util.isInteger(message.gasUsed.high)))
+                                            return "gasUsed: integer|Long expected";
+                                    if (message.blockProof != null && message.hasOwnProperty("blockProof")) {
+                                        var error = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.verify(message.blockProof);
+                                        if (error)
+                                            return "blockProof." + error;
+                                    }
+                                    if (message.transactionProof != null && message.hasOwnProperty("transactionProof")) {
+                                        var error = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.verify(message.transactionProof);
+                                        if (error)
+                                            return "transactionProof." + error;
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates a TransactionReceipt message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} TransactionReceipt
+                                 */
+                                TransactionReceipt.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt();
+                                    if (object.code != null)
+                                        message.code = object.code >>> 0;
+                                    if (object.resultData != null)
+                                        if (typeof object.resultData === "string")
+                                            $util.base64.decode(object.resultData, message.resultData = $util.newBuffer($util.base64.length(object.resultData)), 0);
+                                        else if (object.resultData.length >= 0)
+                                            message.resultData = object.resultData;
+                                    if (object.gasUsed != null)
+                                        if ($util.Long)
+                                            (message.gasUsed = $util.Long.fromValue(object.gasUsed)).unsigned = false;
+                                        else if (typeof object.gasUsed === "string")
+                                            message.gasUsed = parseInt(object.gasUsed, 10);
+                                        else if (typeof object.gasUsed === "number")
+                                            message.gasUsed = object.gasUsed;
+                                        else if (typeof object.gasUsed === "object")
+                                            message.gasUsed = new $util.LongBits(object.gasUsed.low >>> 0, object.gasUsed.high >>> 0).toNumber();
+                                    if (object.blockProof != null) {
+                                        if (typeof object.blockProof !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.blockProof: object expected");
+                                        message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.fromObject(object.blockProof);
+                                    }
+                                    if (object.transactionProof != null) {
+                                        if (typeof object.transactionProof !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt.transactionProof: object expected");
+                                        message.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.fromObject(object.transactionProof);
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from a TransactionReceipt message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt} message TransactionReceipt
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                TransactionReceipt.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.code = 0;
+                                        if (options.bytes === String)
+                                            object.resultData = "";
+                                        else {
+                                            object.resultData = [];
+                                            if (options.bytes !== Array)
+                                                object.resultData = $util.newBuffer(object.resultData);
+                                        }
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, false);
+                                            object.gasUsed = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.gasUsed = options.longs === String ? "0" : 0;
+                                        object.blockProof = null;
+                                        object.transactionProof = null;
+                                    }
+                                    if (message.code != null && message.hasOwnProperty("code"))
+                                        object.code = message.code;
+                                    if (message.resultData != null && message.hasOwnProperty("resultData"))
+                                        object.resultData = options.bytes === String ? $util.base64.encode(message.resultData, 0, message.resultData.length) : options.bytes === Array ? Array.prototype.slice.call(message.resultData) : message.resultData;
+                                    if (message.gasUsed != null && message.hasOwnProperty("gasUsed"))
+                                        if (typeof message.gasUsed === "number")
+                                            object.gasUsed = options.longs === String ? String(message.gasUsed) : message.gasUsed;
+                                        else
+                                            object.gasUsed = options.longs === String ? $util.Long.prototype.toString.call(message.gasUsed) : options.longs === Number ? new $util.LongBits(message.gasUsed.low >>> 0, message.gasUsed.high >>> 0).toNumber() : message.gasUsed;
+                                    if (message.blockProof != null && message.hasOwnProperty("blockProof"))
+                                        object.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.toObject(message.blockProof, options);
+                                    if (message.transactionProof != null && message.hasOwnProperty("transactionProof"))
+                                        object.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.toObject(message.transactionProof, options);
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this TransactionReceipt to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.WaitForStateTransitionResultResponse.WaitForStateTransitionResultResponseV1.TransactionReceipt
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                TransactionReceipt.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return TransactionReceipt;
+                            })();
+
+                            return WaitForStateTransitionResultResponseV1;
                         })();
 
                         WaitForStateTransitionResultResponse.StateBeforeBlock = (function() {
@@ -74673,6 +75970,8 @@ $root.org = (function() {
                                  * @property {number|Long|null} [totalCreatedStorageFees] FinalizedEpochInfo totalCreatedStorageFees
                                  * @property {number|Long|null} [coreBlockRewards] FinalizedEpochInfo coreBlockRewards
                                  * @property {Array.<org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.IBlockProposer>|null} [blockProposers] FinalizedEpochInfo blockProposers
+                                 * @property {number|Long|null} [totalDistributedArchiveFees] FinalizedEpochInfo totalDistributedArchiveFees
+                                 * @property {number|Long|null} [totalCreatedArchiveFees] FinalizedEpochInfo totalCreatedArchiveFees
                                  */
 
                                 /**
@@ -74796,6 +76095,22 @@ $root.org = (function() {
                                 FinalizedEpochInfo.prototype.blockProposers = $util.emptyArray;
 
                                 /**
+                                 * FinalizedEpochInfo totalDistributedArchiveFees.
+                                 * @member {number|Long} totalDistributedArchiveFees
+                                 * @memberof org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo
+                                 * @instance
+                                 */
+                                FinalizedEpochInfo.prototype.totalDistributedArchiveFees = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
+                                 * FinalizedEpochInfo totalCreatedArchiveFees.
+                                 * @member {number|Long} totalCreatedArchiveFees
+                                 * @memberof org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo
+                                 * @instance
+                                 */
+                                FinalizedEpochInfo.prototype.totalCreatedArchiveFees = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                                /**
                                  * Creates a new FinalizedEpochInfo instance using the specified properties.
                                  * @function create
                                  * @memberof org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.FinalizedEpochInfo
@@ -74846,6 +76161,10 @@ $root.org = (function() {
                                     if (message.blockProposers != null && message.blockProposers.length)
                                         for (var i = 0; i < message.blockProposers.length; ++i)
                                             $root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.encode(message.blockProposers[i], writer.uint32(/* id 13, wireType 2 =*/106).fork()).ldelim();
+                                    if (message.totalDistributedArchiveFees != null && Object.hasOwnProperty.call(message, "totalDistributedArchiveFees"))
+                                        writer.uint32(/* id 14, wireType 0 =*/112).uint64(message.totalDistributedArchiveFees);
+                                    if (message.totalCreatedArchiveFees != null && Object.hasOwnProperty.call(message, "totalCreatedArchiveFees"))
+                                        writer.uint32(/* id 15, wireType 0 =*/120).uint64(message.totalCreatedArchiveFees);
                                     return writer;
                                 };
 
@@ -74920,6 +76239,12 @@ $root.org = (function() {
                                             if (!(message.blockProposers && message.blockProposers.length))
                                                 message.blockProposers = [];
                                             message.blockProposers.push($root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.decode(reader, reader.uint32()));
+                                            break;
+                                        case 14:
+                                            message.totalDistributedArchiveFees = reader.uint64();
+                                            break;
+                                        case 15:
+                                            message.totalCreatedArchiveFees = reader.uint64();
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -75001,6 +76326,12 @@ $root.org = (function() {
                                                 return "blockProposers." + error;
                                         }
                                     }
+                                    if (message.totalDistributedArchiveFees != null && message.hasOwnProperty("totalDistributedArchiveFees"))
+                                        if (!$util.isInteger(message.totalDistributedArchiveFees) && !(message.totalDistributedArchiveFees && $util.isInteger(message.totalDistributedArchiveFees.low) && $util.isInteger(message.totalDistributedArchiveFees.high)))
+                                            return "totalDistributedArchiveFees: integer|Long expected";
+                                    if (message.totalCreatedArchiveFees != null && message.hasOwnProperty("totalCreatedArchiveFees"))
+                                        if (!$util.isInteger(message.totalCreatedArchiveFees) && !(message.totalCreatedArchiveFees && $util.isInteger(message.totalCreatedArchiveFees.low) && $util.isInteger(message.totalCreatedArchiveFees.high)))
+                                            return "totalCreatedArchiveFees: integer|Long expected";
                                     return null;
                                 };
 
@@ -75099,6 +76430,24 @@ $root.org = (function() {
                                             message.blockProposers[i] = $root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.fromObject(object.blockProposers[i]);
                                         }
                                     }
+                                    if (object.totalDistributedArchiveFees != null)
+                                        if ($util.Long)
+                                            (message.totalDistributedArchiveFees = $util.Long.fromValue(object.totalDistributedArchiveFees)).unsigned = true;
+                                        else if (typeof object.totalDistributedArchiveFees === "string")
+                                            message.totalDistributedArchiveFees = parseInt(object.totalDistributedArchiveFees, 10);
+                                        else if (typeof object.totalDistributedArchiveFees === "number")
+                                            message.totalDistributedArchiveFees = object.totalDistributedArchiveFees;
+                                        else if (typeof object.totalDistributedArchiveFees === "object")
+                                            message.totalDistributedArchiveFees = new $util.LongBits(object.totalDistributedArchiveFees.low >>> 0, object.totalDistributedArchiveFees.high >>> 0).toNumber(true);
+                                    if (object.totalCreatedArchiveFees != null)
+                                        if ($util.Long)
+                                            (message.totalCreatedArchiveFees = $util.Long.fromValue(object.totalCreatedArchiveFees)).unsigned = true;
+                                        else if (typeof object.totalCreatedArchiveFees === "string")
+                                            message.totalCreatedArchiveFees = parseInt(object.totalCreatedArchiveFees, 10);
+                                        else if (typeof object.totalCreatedArchiveFees === "number")
+                                            message.totalCreatedArchiveFees = object.totalCreatedArchiveFees;
+                                        else if (typeof object.totalCreatedArchiveFees === "object")
+                                            message.totalCreatedArchiveFees = new $util.LongBits(object.totalCreatedArchiveFees.low >>> 0, object.totalCreatedArchiveFees.high >>> 0).toNumber(true);
                                     return message;
                                 };
 
@@ -75158,6 +76507,16 @@ $root.org = (function() {
                                             object.coreBlockRewards = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
                                         } else
                                             object.coreBlockRewards = options.longs === String ? "0" : 0;
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, true);
+                                            object.totalDistributedArchiveFees = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.totalDistributedArchiveFees = options.longs === String ? "0" : 0;
+                                        if ($util.Long) {
+                                            var long = new $util.Long(0, 0, true);
+                                            object.totalCreatedArchiveFees = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                        } else
+                                            object.totalCreatedArchiveFees = options.longs === String ? "0" : 0;
                                     }
                                     if (message.number != null && message.hasOwnProperty("number"))
                                         object.number = message.number;
@@ -75209,6 +76568,16 @@ $root.org = (function() {
                                         for (var j = 0; j < message.blockProposers.length; ++j)
                                             object.blockProposers[j] = $root.org.dash.platform.dapi.v0.GetFinalizedEpochInfosResponse.GetFinalizedEpochInfosResponseV0.BlockProposer.toObject(message.blockProposers[j], options);
                                     }
+                                    if (message.totalDistributedArchiveFees != null && message.hasOwnProperty("totalDistributedArchiveFees"))
+                                        if (typeof message.totalDistributedArchiveFees === "number")
+                                            object.totalDistributedArchiveFees = options.longs === String ? String(message.totalDistributedArchiveFees) : message.totalDistributedArchiveFees;
+                                        else
+                                            object.totalDistributedArchiveFees = options.longs === String ? $util.Long.prototype.toString.call(message.totalDistributedArchiveFees) : options.longs === Number ? new $util.LongBits(message.totalDistributedArchiveFees.low >>> 0, message.totalDistributedArchiveFees.high >>> 0).toNumber(true) : message.totalDistributedArchiveFees;
+                                    if (message.totalCreatedArchiveFees != null && message.hasOwnProperty("totalCreatedArchiveFees"))
+                                        if (typeof message.totalCreatedArchiveFees === "number")
+                                            object.totalCreatedArchiveFees = options.longs === String ? String(message.totalCreatedArchiveFees) : message.totalCreatedArchiveFees;
+                                        else
+                                            object.totalCreatedArchiveFees = options.longs === String ? $util.Long.prototype.toString.call(message.totalCreatedArchiveFees) : options.longs === Number ? new $util.LongBits(message.totalCreatedArchiveFees.low >>> 0, message.totalCreatedArchiveFees.high >>> 0).toNumber(true) : message.totalCreatedArchiveFees;
                                     return object;
                                 };
 
@@ -148777,24 +150146,24 @@ $root.org = (function() {
                         return GetBlocksResponse;
                     })();
 
-                    v0.SubscribeToStateTransitionsRequest = (function() {
+                    v0.SubscribeToEventsRequest = (function() {
 
                         /**
-                         * Properties of a SubscribeToStateTransitionsRequest.
+                         * Properties of a SubscribeToEventsRequest.
                          * @memberof org.dash.platform.dapi.v0
-                         * @interface ISubscribeToStateTransitionsRequest
-                         * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.ISubscribeToStateTransitionsRequestV0|null} [v0] SubscribeToStateTransitionsRequest v0
+                         * @interface ISubscribeToEventsRequest
+                         * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.ISubscribeToEventsRequestV0|null} [v0] SubscribeToEventsRequest v0
                          */
 
                         /**
-                         * Constructs a new SubscribeToStateTransitionsRequest.
+                         * Constructs a new SubscribeToEventsRequest.
                          * @memberof org.dash.platform.dapi.v0
-                         * @classdesc Represents a SubscribeToStateTransitionsRequest.
-                         * @implements ISubscribeToStateTransitionsRequest
+                         * @classdesc Represents a SubscribeToEventsRequest.
+                         * @implements ISubscribeToEventsRequest
                          * @constructor
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsRequest=} [properties] Properties to set
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsRequest=} [properties] Properties to set
                          */
-                        function SubscribeToStateTransitionsRequest(properties) {
+                        function SubscribeToEventsRequest(properties) {
                             if (properties)
                                 for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
                                     if (properties[keys[i]] != null)
@@ -148802,89 +150171,89 @@ $root.org = (function() {
                         }
 
                         /**
-                         * SubscribeToStateTransitionsRequest v0.
-                         * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.ISubscribeToStateTransitionsRequestV0|null|undefined} v0
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * SubscribeToEventsRequest v0.
+                         * @member {org.dash.platform.dapi.v0.SubscribeToEventsRequest.ISubscribeToEventsRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @instance
                          */
-                        SubscribeToStateTransitionsRequest.prototype.v0 = null;
+                        SubscribeToEventsRequest.prototype.v0 = null;
 
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
-                         * SubscribeToStateTransitionsRequest version.
+                         * SubscribeToEventsRequest version.
                          * @member {"v0"|undefined} version
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @instance
                          */
-                        Object.defineProperty(SubscribeToStateTransitionsRequest.prototype, "version", {
+                        Object.defineProperty(SubscribeToEventsRequest.prototype, "version", {
                             get: $util.oneOfGetter($oneOfFields = ["v0"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
                         /**
-                         * Creates a new SubscribeToStateTransitionsRequest instance using the specified properties.
+                         * Creates a new SubscribeToEventsRequest instance using the specified properties.
                          * @function create
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @static
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsRequest=} [properties] Properties to set
-                         * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} SubscribeToStateTransitionsRequest instance
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest} SubscribeToEventsRequest instance
                          */
-                        SubscribeToStateTransitionsRequest.create = function create(properties) {
-                            return new SubscribeToStateTransitionsRequest(properties);
+                        SubscribeToEventsRequest.create = function create(properties) {
+                            return new SubscribeToEventsRequest(properties);
                         };
 
                         /**
-                         * Encodes the specified SubscribeToStateTransitionsRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.verify|verify} messages.
+                         * Encodes the specified SubscribeToEventsRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.verify|verify} messages.
                          * @function encode
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @static
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsRequest} message SubscribeToStateTransitionsRequest message or plain object to encode
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsRequest} message SubscribeToEventsRequest message or plain object to encode
                          * @param {$protobuf.Writer} [writer] Writer to encode to
                          * @returns {$protobuf.Writer} Writer
                          */
-                        SubscribeToStateTransitionsRequest.encode = function encode(message, writer) {
+                        SubscribeToEventsRequest.encode = function encode(message, writer) {
                             if (!writer)
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
-                                $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                             return writer;
                         };
 
                         /**
-                         * Encodes the specified SubscribeToStateTransitionsRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.verify|verify} messages.
+                         * Encodes the specified SubscribeToEventsRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.verify|verify} messages.
                          * @function encodeDelimited
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @static
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsRequest} message SubscribeToStateTransitionsRequest message or plain object to encode
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsRequest} message SubscribeToEventsRequest message or plain object to encode
                          * @param {$protobuf.Writer} [writer] Writer to encode to
                          * @returns {$protobuf.Writer} Writer
                          */
-                        SubscribeToStateTransitionsRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                        SubscribeToEventsRequest.encodeDelimited = function encodeDelimited(message, writer) {
                             return this.encode(message, writer).ldelim();
                         };
 
                         /**
-                         * Decodes a SubscribeToStateTransitionsRequest message from the specified reader or buffer.
+                         * Decodes a SubscribeToEventsRequest message from the specified reader or buffer.
                          * @function decode
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @static
                          * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                          * @param {number} [length] Message length if known beforehand
-                         * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} SubscribeToStateTransitionsRequest
+                         * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest} SubscribeToEventsRequest
                          * @throws {Error} If the payload is not a reader or valid buffer
                          * @throws {$protobuf.util.ProtocolError} If required fields are missing
                          */
-                        SubscribeToStateTransitionsRequest.decode = function decode(reader, length) {
+                        SubscribeToEventsRequest.decode = function decode(reader, length) {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
-                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest();
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest();
                             while (reader.pos < end) {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.v0 = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.decode(reader, reader.uint32());
+                                    message.v0 = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -148895,37 +150264,37 @@ $root.org = (function() {
                         };
 
                         /**
-                         * Decodes a SubscribeToStateTransitionsRequest message from the specified reader or buffer, length delimited.
+                         * Decodes a SubscribeToEventsRequest message from the specified reader or buffer, length delimited.
                          * @function decodeDelimited
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @static
                          * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                         * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} SubscribeToStateTransitionsRequest
+                         * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest} SubscribeToEventsRequest
                          * @throws {Error} If the payload is not a reader or valid buffer
                          * @throws {$protobuf.util.ProtocolError} If required fields are missing
                          */
-                        SubscribeToStateTransitionsRequest.decodeDelimited = function decodeDelimited(reader) {
+                        SubscribeToEventsRequest.decodeDelimited = function decodeDelimited(reader) {
                             if (!(reader instanceof $Reader))
                                 reader = new $Reader(reader);
                             return this.decode(reader, reader.uint32());
                         };
 
                         /**
-                         * Verifies a SubscribeToStateTransitionsRequest message.
+                         * Verifies a SubscribeToEventsRequest message.
                          * @function verify
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @static
                          * @param {Object.<string,*>} message Plain object to verify
                          * @returns {string|null} `null` if valid, otherwise the reason why it is not
                          */
-                        SubscribeToStateTransitionsRequest.verify = function verify(message) {
+                        SubscribeToEventsRequest.verify = function verify(message) {
                             if (typeof message !== "object" || message === null)
                                 return "object expected";
                             var properties = {};
                             if (message.v0 != null && message.hasOwnProperty("v0")) {
                                 properties.version = 1;
                                 {
-                                    var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.verify(message.v0);
+                                    var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.verify(message.v0);
                                     if (error)
                                         return "v0." + error;
                                 }
@@ -148934,40 +150303,40 @@ $root.org = (function() {
                         };
 
                         /**
-                         * Creates a SubscribeToStateTransitionsRequest message from a plain object. Also converts values to their respective internal types.
+                         * Creates a SubscribeToEventsRequest message from a plain object. Also converts values to their respective internal types.
                          * @function fromObject
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @static
                          * @param {Object.<string,*>} object Plain object
-                         * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} SubscribeToStateTransitionsRequest
+                         * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest} SubscribeToEventsRequest
                          */
-                        SubscribeToStateTransitionsRequest.fromObject = function fromObject(object) {
-                            if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest)
+                        SubscribeToEventsRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest)
                                 return object;
-                            var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest();
+                            var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest();
                             if (object.v0 != null) {
                                 if (typeof object.v0 !== "object")
-                                    throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.v0: object expected");
-                                message.v0 = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.fromObject(object.v0);
+                                    throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.fromObject(object.v0);
                             }
                             return message;
                         };
 
                         /**
-                         * Creates a plain object from a SubscribeToStateTransitionsRequest message. Also converts values to other types if specified.
+                         * Creates a plain object from a SubscribeToEventsRequest message. Also converts values to other types if specified.
                          * @function toObject
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @static
-                         * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest} message SubscribeToStateTransitionsRequest
+                         * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest} message SubscribeToEventsRequest
                          * @param {$protobuf.IConversionOptions} [options] Conversion options
                          * @returns {Object.<string,*>} Plain object
                          */
-                        SubscribeToStateTransitionsRequest.toObject = function toObject(message, options) {
+                        SubscribeToEventsRequest.toObject = function toObject(message, options) {
                             if (!options)
                                 options = {};
                             var object = {};
                             if (message.v0 != null && message.hasOwnProperty("v0")) {
-                                object.v0 = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.toObject(message.v0, options);
+                                object.v0 = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
                             }
@@ -148975,25 +150344,25 @@ $root.org = (function() {
                         };
 
                         /**
-                         * Converts this SubscribeToStateTransitionsRequest to JSON.
+                         * Converts this SubscribeToEventsRequest to JSON.
                          * @function toJSON
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                          * @instance
                          * @returns {Object.<string,*>} JSON object
                          */
-                        SubscribeToStateTransitionsRequest.prototype.toJSON = function toJSON() {
+                        SubscribeToEventsRequest.prototype.toJSON = function toJSON() {
                             return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                         };
 
                         /**
                          * Role enum.
-                         * @name org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role
+                         * @name org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role
                          * @enum {number}
                          * @property {number} ANY=0 ANY value
                          * @property {number} SENDER=1 SENDER value
                          * @property {number} RECIPIENT=2 RECIPIENT value
                          */
-                        SubscribeToStateTransitionsRequest.Role = (function() {
+                        SubscribeToEventsRequest.Role = (function() {
                             var valuesById = {}, values = Object.create(valuesById);
                             values[valuesById[0] = "ANY"] = 0;
                             values[valuesById[1] = "SENDER"] = 1;
@@ -149001,25 +150370,25 @@ $root.org = (function() {
                             return values;
                         })();
 
-                        SubscribeToStateTransitionsRequest.DocumentFilter = (function() {
+                        SubscribeToEventsRequest.DocumentFilter = (function() {
 
                             /**
                              * Properties of a DocumentFilter.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                              * @interface IDocumentFilter
                              * @property {Uint8Array|null} [dataContractId] DocumentFilter dataContractId
                              * @property {string|null} [documentTypeName] DocumentFilter documentTypeName
-                             * @property {Array.<org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IActionMatch>|null} [actions] DocumentFilter actions
+                             * @property {Array.<org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IActionMatch>|null} [actions] DocumentFilter actions
                              * @property {Uint8Array|null} [batchOwnerId] DocumentFilter batchOwnerId
                              */
 
                             /**
                              * Constructs a new DocumentFilter.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                              * @classdesc Represents a DocumentFilter.
                              * @implements IDocumentFilter
                              * @constructor
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IDocumentFilter=} [properties] Properties to set
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IDocumentFilter=} [properties] Properties to set
                              */
                             function DocumentFilter(properties) {
                                 this.actions = [];
@@ -149032,7 +150401,7 @@ $root.org = (function() {
                             /**
                              * DocumentFilter dataContractId.
                              * @member {Uint8Array} dataContractId
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @instance
                              */
                             DocumentFilter.prototype.dataContractId = $util.newBuffer([]);
@@ -149040,15 +150409,15 @@ $root.org = (function() {
                             /**
                              * DocumentFilter documentTypeName.
                              * @member {string} documentTypeName
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @instance
                              */
                             DocumentFilter.prototype.documentTypeName = "";
 
                             /**
                              * DocumentFilter actions.
-                             * @member {Array.<org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IActionMatch>} actions
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @member {Array.<org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IActionMatch>} actions
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @instance
                              */
                             DocumentFilter.prototype.actions = $util.emptyArray;
@@ -149056,7 +150425,7 @@ $root.org = (function() {
                             /**
                              * DocumentFilter batchOwnerId.
                              * @member {Uint8Array} batchOwnerId
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @instance
                              */
                             DocumentFilter.prototype.batchOwnerId = $util.newBuffer([]);
@@ -149064,21 +150433,21 @@ $root.org = (function() {
                             /**
                              * Creates a new DocumentFilter instance using the specified properties.
                              * @function create
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IDocumentFilter=} [properties] Properties to set
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} DocumentFilter instance
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IDocumentFilter=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} DocumentFilter instance
                              */
                             DocumentFilter.create = function create(properties) {
                                 return new DocumentFilter(properties);
                             };
 
                             /**
-                             * Encodes the specified DocumentFilter message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.verify|verify} messages.
+                             * Encodes the specified DocumentFilter message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.verify|verify} messages.
                              * @function encode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IDocumentFilter} message DocumentFilter message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IDocumentFilter} message DocumentFilter message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
@@ -149091,18 +150460,18 @@ $root.org = (function() {
                                     writer.uint32(/* id 2, wireType 2 =*/18).string(message.documentTypeName);
                                 if (message.actions != null && message.actions.length)
                                     for (var i = 0; i < message.actions.length; ++i)
-                                        $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.encode(message.actions[i], writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                        $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.encode(message.actions[i], writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
                                 if (message.batchOwnerId != null && Object.hasOwnProperty.call(message, "batchOwnerId"))
                                     writer.uint32(/* id 4, wireType 2 =*/34).bytes(message.batchOwnerId);
                                 return writer;
                             };
 
                             /**
-                             * Encodes the specified DocumentFilter message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.verify|verify} messages.
+                             * Encodes the specified DocumentFilter message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.verify|verify} messages.
                              * @function encodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IDocumentFilter} message DocumentFilter message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IDocumentFilter} message DocumentFilter message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
@@ -149113,18 +150482,18 @@ $root.org = (function() {
                             /**
                              * Decodes a DocumentFilter message from the specified reader or buffer.
                              * @function decode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                              * @param {number} [length] Message length if known beforehand
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} DocumentFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} DocumentFilter
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
                             DocumentFilter.decode = function decode(reader, length) {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
-                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter();
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter();
                                 while (reader.pos < end) {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
@@ -149137,7 +150506,7 @@ $root.org = (function() {
                                     case 3:
                                         if (!(message.actions && message.actions.length))
                                             message.actions = [];
-                                        message.actions.push($root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.decode(reader, reader.uint32()));
+                                        message.actions.push($root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.decode(reader, reader.uint32()));
                                         break;
                                     case 4:
                                         message.batchOwnerId = reader.bytes();
@@ -149153,10 +150522,10 @@ $root.org = (function() {
                             /**
                              * Decodes a DocumentFilter message from the specified reader or buffer, length delimited.
                              * @function decodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} DocumentFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} DocumentFilter
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
@@ -149169,7 +150538,7 @@ $root.org = (function() {
                             /**
                              * Verifies a DocumentFilter message.
                              * @function verify
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @static
                              * @param {Object.<string,*>} message Plain object to verify
                              * @returns {string|null} `null` if valid, otherwise the reason why it is not
@@ -149187,7 +150556,7 @@ $root.org = (function() {
                                     if (!Array.isArray(message.actions))
                                         return "actions: array expected";
                                     for (var i = 0; i < message.actions.length; ++i) {
-                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.verify(message.actions[i]);
+                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.verify(message.actions[i]);
                                         if (error)
                                             return "actions." + error;
                                     }
@@ -149201,15 +150570,15 @@ $root.org = (function() {
                             /**
                              * Creates a DocumentFilter message from a plain object. Also converts values to their respective internal types.
                              * @function fromObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @static
                              * @param {Object.<string,*>} object Plain object
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} DocumentFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} DocumentFilter
                              */
                             DocumentFilter.fromObject = function fromObject(object) {
-                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter)
+                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter)
                                     return object;
-                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter();
+                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter();
                                 if (object.dataContractId != null)
                                     if (typeof object.dataContractId === "string")
                                         $util.base64.decode(object.dataContractId, message.dataContractId = $util.newBuffer($util.base64.length(object.dataContractId)), 0);
@@ -149219,12 +150588,12 @@ $root.org = (function() {
                                     message.documentTypeName = String(object.documentTypeName);
                                 if (object.actions) {
                                     if (!Array.isArray(object.actions))
-                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.actions: array expected");
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.actions: array expected");
                                     message.actions = [];
                                     for (var i = 0; i < object.actions.length; ++i) {
                                         if (typeof object.actions[i] !== "object")
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.actions: object expected");
-                                        message.actions[i] = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.fromObject(object.actions[i]);
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.actions: object expected");
+                                        message.actions[i] = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.fromObject(object.actions[i]);
                                     }
                                 }
                                 if (object.batchOwnerId != null)
@@ -149238,9 +150607,9 @@ $root.org = (function() {
                             /**
                              * Creates a plain object from a DocumentFilter message. Also converts values to other types if specified.
                              * @function toObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter} message DocumentFilter
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter} message DocumentFilter
                              * @param {$protobuf.IConversionOptions} [options] Conversion options
                              * @returns {Object.<string,*>} Plain object
                              */
@@ -149274,7 +150643,7 @@ $root.org = (function() {
                                 if (message.actions && message.actions.length) {
                                     object.actions = [];
                                     for (var j = 0; j < message.actions.length; ++j)
-                                        object.actions[j] = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.toObject(message.actions[j], options);
+                                        object.actions[j] = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.toObject(message.actions[j], options);
                                 }
                                 if (message.batchOwnerId != null && message.hasOwnProperty("batchOwnerId"))
                                     object.batchOwnerId = options.bytes === String ? $util.base64.encode(message.batchOwnerId, 0, message.batchOwnerId.length) : options.bytes === Array ? Array.prototype.slice.call(message.batchOwnerId) : message.batchOwnerId;
@@ -149284,7 +150653,7 @@ $root.org = (function() {
                             /**
                              * Converts this DocumentFilter to JSON.
                              * @function toJSON
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                              * @instance
                              * @returns {Object.<string,*>} JSON object
                              */
@@ -149294,7 +150663,7 @@ $root.org = (function() {
 
                             /**
                              * Action enum.
-                             * @name org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action
+                             * @name org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action
                              * @enum {number}
                              * @property {number} CREATE=0 CREATE value
                              * @property {number} REPLACE=1 REPLACE value
@@ -149318,7 +150687,7 @@ $root.org = (function() {
 
                                 /**
                                  * Properties of a PriceClause.
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                                  * @interface IPriceClause
                                  * @property {org.dash.platform.dapi.v0.GetDocumentsRequest.WhereOperator|null} [operator] PriceClause operator
                                  * @property {org.dash.platform.dapi.v0.GetDocumentsRequest.IDocumentFieldValue|null} [value] PriceClause value
@@ -149326,11 +150695,11 @@ $root.org = (function() {
 
                                 /**
                                  * Constructs a new PriceClause.
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                                  * @classdesc Represents a PriceClause.
                                  * @implements IPriceClause
                                  * @constructor
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IPriceClause=} [properties] Properties to set
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IPriceClause=} [properties] Properties to set
                                  */
                                 function PriceClause(properties) {
                                     if (properties)
@@ -149342,7 +150711,7 @@ $root.org = (function() {
                                 /**
                                  * PriceClause operator.
                                  * @member {org.dash.platform.dapi.v0.GetDocumentsRequest.WhereOperator} operator
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @instance
                                  */
                                 PriceClause.prototype.operator = 0;
@@ -149350,7 +150719,7 @@ $root.org = (function() {
                                 /**
                                  * PriceClause value.
                                  * @member {org.dash.platform.dapi.v0.GetDocumentsRequest.IDocumentFieldValue|null|undefined} value
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @instance
                                  */
                                 PriceClause.prototype.value = null;
@@ -149358,21 +150727,21 @@ $root.org = (function() {
                                 /**
                                  * Creates a new PriceClause instance using the specified properties.
                                  * @function create
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IPriceClause=} [properties] Properties to set
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} PriceClause instance
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IPriceClause=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} PriceClause instance
                                  */
                                 PriceClause.create = function create(properties) {
                                     return new PriceClause(properties);
                                 };
 
                                 /**
-                                 * Encodes the specified PriceClause message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.verify|verify} messages.
+                                 * Encodes the specified PriceClause message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.verify|verify} messages.
                                  * @function encode
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IPriceClause} message PriceClause message or plain object to encode
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IPriceClause} message PriceClause message or plain object to encode
                                  * @param {$protobuf.Writer} [writer] Writer to encode to
                                  * @returns {$protobuf.Writer} Writer
                                  */
@@ -149387,11 +150756,11 @@ $root.org = (function() {
                                 };
 
                                 /**
-                                 * Encodes the specified PriceClause message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.verify|verify} messages.
+                                 * Encodes the specified PriceClause message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.verify|verify} messages.
                                  * @function encodeDelimited
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IPriceClause} message PriceClause message or plain object to encode
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IPriceClause} message PriceClause message or plain object to encode
                                  * @param {$protobuf.Writer} [writer] Writer to encode to
                                  * @returns {$protobuf.Writer} Writer
                                  */
@@ -149402,18 +150771,18 @@ $root.org = (function() {
                                 /**
                                  * Decodes a PriceClause message from the specified reader or buffer.
                                  * @function decode
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @static
                                  * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                                  * @param {number} [length] Message length if known beforehand
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} PriceClause
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} PriceClause
                                  * @throws {Error} If the payload is not a reader or valid buffer
                                  * @throws {$protobuf.util.ProtocolError} If required fields are missing
                                  */
                                 PriceClause.decode = function decode(reader, length) {
                                     if (!(reader instanceof $Reader))
                                         reader = $Reader.create(reader);
-                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause();
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause();
                                     while (reader.pos < end) {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
@@ -149434,10 +150803,10 @@ $root.org = (function() {
                                 /**
                                  * Decodes a PriceClause message from the specified reader or buffer, length delimited.
                                  * @function decodeDelimited
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @static
                                  * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} PriceClause
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} PriceClause
                                  * @throws {Error} If the payload is not a reader or valid buffer
                                  * @throws {$protobuf.util.ProtocolError} If required fields are missing
                                  */
@@ -149450,7 +150819,7 @@ $root.org = (function() {
                                 /**
                                  * Verifies a PriceClause message.
                                  * @function verify
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @static
                                  * @param {Object.<string,*>} message Plain object to verify
                                  * @returns {string|null} `null` if valid, otherwise the reason why it is not
@@ -149490,15 +150859,15 @@ $root.org = (function() {
                                 /**
                                  * Creates a PriceClause message from a plain object. Also converts values to their respective internal types.
                                  * @function fromObject
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @static
                                  * @param {Object.<string,*>} object Plain object
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} PriceClause
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} PriceClause
                                  */
                                 PriceClause.fromObject = function fromObject(object) {
-                                    if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause)
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause)
                                         return object;
-                                    var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause();
+                                    var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause();
                                     switch (object.operator) {
                                     case "EQUAL":
                                     case 0:
@@ -149563,7 +150932,7 @@ $root.org = (function() {
                                     }
                                     if (object.value != null) {
                                         if (typeof object.value !== "object")
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.value: object expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.value: object expected");
                                         message.value = $root.org.dash.platform.dapi.v0.GetDocumentsRequest.DocumentFieldValue.fromObject(object.value);
                                     }
                                     return message;
@@ -149572,9 +150941,9 @@ $root.org = (function() {
                                 /**
                                  * Creates a plain object from a PriceClause message. Also converts values to other types if specified.
                                  * @function toObject
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause} message PriceClause
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause} message PriceClause
                                  * @param {$protobuf.IConversionOptions} [options] Conversion options
                                  * @returns {Object.<string,*>} Plain object
                                  */
@@ -149596,7 +150965,7 @@ $root.org = (function() {
                                 /**
                                  * Converts this PriceClause to JSON.
                                  * @function toJSON
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause
                                  * @instance
                                  * @returns {Object.<string,*>} JSON object
                                  */
@@ -149611,22 +150980,22 @@ $root.org = (function() {
 
                                 /**
                                  * Properties of an ActionMatch.
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                                  * @interface IActionMatch
-                                 * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action|null} [action] ActionMatch action
+                                 * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action|null} [action] ActionMatch action
                                  * @property {Array.<org.dash.platform.dapi.v0.GetDocumentsRequest.IWhereClause>|null} [newDocumentWhere] ActionMatch newDocumentWhere
                                  * @property {Array.<org.dash.platform.dapi.v0.GetDocumentsRequest.IWhereClause>|null} [originalDocumentWhere] ActionMatch originalDocumentWhere
                                  * @property {Array.<Uint8Array>|null} [ownerIds] ActionMatch ownerIds
-                                 * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IPriceClause|null} [price] ActionMatch price
+                                 * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IPriceClause|null} [price] ActionMatch price
                                  */
 
                                 /**
                                  * Constructs a new ActionMatch.
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter
                                  * @classdesc Represents an ActionMatch.
                                  * @implements IActionMatch
                                  * @constructor
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IActionMatch=} [properties] Properties to set
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IActionMatch=} [properties] Properties to set
                                  */
                                 function ActionMatch(properties) {
                                     this.newDocumentWhere = [];
@@ -149640,8 +151009,8 @@ $root.org = (function() {
 
                                 /**
                                  * ActionMatch action.
-                                 * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action} action
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @member {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action} action
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @instance
                                  */
                                 ActionMatch.prototype.action = 0;
@@ -149649,7 +151018,7 @@ $root.org = (function() {
                                 /**
                                  * ActionMatch newDocumentWhere.
                                  * @member {Array.<org.dash.platform.dapi.v0.GetDocumentsRequest.IWhereClause>} newDocumentWhere
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @instance
                                  */
                                 ActionMatch.prototype.newDocumentWhere = $util.emptyArray;
@@ -149657,7 +151026,7 @@ $root.org = (function() {
                                 /**
                                  * ActionMatch originalDocumentWhere.
                                  * @member {Array.<org.dash.platform.dapi.v0.GetDocumentsRequest.IWhereClause>} originalDocumentWhere
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @instance
                                  */
                                 ActionMatch.prototype.originalDocumentWhere = $util.emptyArray;
@@ -149665,15 +151034,15 @@ $root.org = (function() {
                                 /**
                                  * ActionMatch ownerIds.
                                  * @member {Array.<Uint8Array>} ownerIds
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @instance
                                  */
                                 ActionMatch.prototype.ownerIds = $util.emptyArray;
 
                                 /**
                                  * ActionMatch price.
-                                 * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IPriceClause|null|undefined} price
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @member {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IPriceClause|null|undefined} price
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @instance
                                  */
                                 ActionMatch.prototype.price = null;
@@ -149681,21 +151050,21 @@ $root.org = (function() {
                                 /**
                                  * Creates a new ActionMatch instance using the specified properties.
                                  * @function create
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IActionMatch=} [properties] Properties to set
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} ActionMatch instance
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IActionMatch=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} ActionMatch instance
                                  */
                                 ActionMatch.create = function create(properties) {
                                     return new ActionMatch(properties);
                                 };
 
                                 /**
-                                 * Encodes the specified ActionMatch message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.verify|verify} messages.
+                                 * Encodes the specified ActionMatch message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.verify|verify} messages.
                                  * @function encode
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IActionMatch} message ActionMatch message or plain object to encode
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IActionMatch} message ActionMatch message or plain object to encode
                                  * @param {$protobuf.Writer} [writer] Writer to encode to
                                  * @returns {$protobuf.Writer} Writer
                                  */
@@ -149714,16 +151083,16 @@ $root.org = (function() {
                                         for (var i = 0; i < message.ownerIds.length; ++i)
                                             writer.uint32(/* id 4, wireType 2 =*/34).bytes(message.ownerIds[i]);
                                     if (message.price != null && Object.hasOwnProperty.call(message, "price"))
-                                        $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.encode(message.price, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
+                                        $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.encode(message.price, writer.uint32(/* id 5, wireType 2 =*/42).fork()).ldelim();
                                     return writer;
                                 };
 
                                 /**
-                                 * Encodes the specified ActionMatch message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.verify|verify} messages.
+                                 * Encodes the specified ActionMatch message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.verify|verify} messages.
                                  * @function encodeDelimited
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.IActionMatch} message ActionMatch message or plain object to encode
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.IActionMatch} message ActionMatch message or plain object to encode
                                  * @param {$protobuf.Writer} [writer] Writer to encode to
                                  * @returns {$protobuf.Writer} Writer
                                  */
@@ -149734,18 +151103,18 @@ $root.org = (function() {
                                 /**
                                  * Decodes an ActionMatch message from the specified reader or buffer.
                                  * @function decode
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @static
                                  * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                                  * @param {number} [length] Message length if known beforehand
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} ActionMatch
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} ActionMatch
                                  * @throws {Error} If the payload is not a reader or valid buffer
                                  * @throws {$protobuf.util.ProtocolError} If required fields are missing
                                  */
                                 ActionMatch.decode = function decode(reader, length) {
                                     if (!(reader instanceof $Reader))
                                         reader = $Reader.create(reader);
-                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch();
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch();
                                     while (reader.pos < end) {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
@@ -149768,7 +151137,7 @@ $root.org = (function() {
                                             message.ownerIds.push(reader.bytes());
                                             break;
                                         case 5:
-                                            message.price = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.decode(reader, reader.uint32());
+                                            message.price = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.decode(reader, reader.uint32());
                                             break;
                                         default:
                                             reader.skipType(tag & 7);
@@ -149781,10 +151150,10 @@ $root.org = (function() {
                                 /**
                                  * Decodes an ActionMatch message from the specified reader or buffer, length delimited.
                                  * @function decodeDelimited
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @static
                                  * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} ActionMatch
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} ActionMatch
                                  * @throws {Error} If the payload is not a reader or valid buffer
                                  * @throws {$protobuf.util.ProtocolError} If required fields are missing
                                  */
@@ -149797,7 +151166,7 @@ $root.org = (function() {
                                 /**
                                  * Verifies an ActionMatch message.
                                  * @function verify
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @static
                                  * @param {Object.<string,*>} message Plain object to verify
                                  * @returns {string|null} `null` if valid, otherwise the reason why it is not
@@ -149843,7 +151212,7 @@ $root.org = (function() {
                                                 return "ownerIds: buffer[] expected";
                                     }
                                     if (message.price != null && message.hasOwnProperty("price")) {
-                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.verify(message.price);
+                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.verify(message.price);
                                         if (error)
                                             return "price." + error;
                                     }
@@ -149853,15 +151222,15 @@ $root.org = (function() {
                                 /**
                                  * Creates an ActionMatch message from a plain object. Also converts values to their respective internal types.
                                  * @function fromObject
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @static
                                  * @param {Object.<string,*>} object Plain object
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} ActionMatch
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} ActionMatch
                                  */
                                 ActionMatch.fromObject = function fromObject(object) {
-                                    if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch)
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch)
                                         return object;
-                                    var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch();
+                                    var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch();
                                     switch (object.action) {
                                     case "CREATE":
                                     case 0:
@@ -149890,27 +151259,27 @@ $root.org = (function() {
                                     }
                                     if (object.newDocumentWhere) {
                                         if (!Array.isArray(object.newDocumentWhere))
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.newDocumentWhere: array expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.newDocumentWhere: array expected");
                                         message.newDocumentWhere = [];
                                         for (var i = 0; i < object.newDocumentWhere.length; ++i) {
                                             if (typeof object.newDocumentWhere[i] !== "object")
-                                                throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.newDocumentWhere: object expected");
+                                                throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.newDocumentWhere: object expected");
                                             message.newDocumentWhere[i] = $root.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause.fromObject(object.newDocumentWhere[i]);
                                         }
                                     }
                                     if (object.originalDocumentWhere) {
                                         if (!Array.isArray(object.originalDocumentWhere))
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.originalDocumentWhere: array expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.originalDocumentWhere: array expected");
                                         message.originalDocumentWhere = [];
                                         for (var i = 0; i < object.originalDocumentWhere.length; ++i) {
                                             if (typeof object.originalDocumentWhere[i] !== "object")
-                                                throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.originalDocumentWhere: object expected");
+                                                throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.originalDocumentWhere: object expected");
                                             message.originalDocumentWhere[i] = $root.org.dash.platform.dapi.v0.GetDocumentsRequest.WhereClause.fromObject(object.originalDocumentWhere[i]);
                                         }
                                     }
                                     if (object.ownerIds) {
                                         if (!Array.isArray(object.ownerIds))
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.ownerIds: array expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.ownerIds: array expected");
                                         message.ownerIds = [];
                                         for (var i = 0; i < object.ownerIds.length; ++i)
                                             if (typeof object.ownerIds[i] === "string")
@@ -149920,8 +151289,8 @@ $root.org = (function() {
                                     }
                                     if (object.price != null) {
                                         if (typeof object.price !== "object")
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch.price: object expected");
-                                        message.price = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.fromObject(object.price);
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch.price: object expected");
+                                        message.price = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.fromObject(object.price);
                                     }
                                     return message;
                                 };
@@ -149929,9 +151298,9 @@ $root.org = (function() {
                                 /**
                                  * Creates a plain object from an ActionMatch message. Also converts values to other types if specified.
                                  * @function toObject
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch} message ActionMatch
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch} message ActionMatch
                                  * @param {$protobuf.IConversionOptions} [options] Conversion options
                                  * @returns {Object.<string,*>} Plain object
                                  */
@@ -149949,7 +151318,7 @@ $root.org = (function() {
                                         object.price = null;
                                     }
                                     if (message.action != null && message.hasOwnProperty("action"))
-                                        object.action = options.enums === String ? $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.Action[message.action] : message.action;
+                                        object.action = options.enums === String ? $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.Action[message.action] : message.action;
                                     if (message.newDocumentWhere && message.newDocumentWhere.length) {
                                         object.newDocumentWhere = [];
                                         for (var j = 0; j < message.newDocumentWhere.length; ++j)
@@ -149966,14 +151335,14 @@ $root.org = (function() {
                                             object.ownerIds[j] = options.bytes === String ? $util.base64.encode(message.ownerIds[j], 0, message.ownerIds[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.ownerIds[j]) : message.ownerIds[j];
                                     }
                                     if (message.price != null && message.hasOwnProperty("price"))
-                                        object.price = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.PriceClause.toObject(message.price, options);
+                                        object.price = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.PriceClause.toObject(message.price, options);
                                     return object;
                                 };
 
                                 /**
                                  * Converts this ActionMatch to JSON.
                                  * @function toJSON
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.ActionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.ActionMatch
                                  * @instance
                                  * @returns {Object.<string,*>} JSON object
                                  */
@@ -149987,23 +151356,23 @@ $root.org = (function() {
                             return DocumentFilter;
                         })();
 
-                        SubscribeToStateTransitionsRequest.AddressFilter = (function() {
+                        SubscribeToEventsRequest.AddressFilter = (function() {
 
                             /**
                              * Properties of an AddressFilter.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                              * @interface IAddressFilter
                              * @property {Array.<Uint8Array>|null} [addresses] AddressFilter addresses
-                             * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role|null} [role] AddressFilter role
+                             * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role|null} [role] AddressFilter role
                              */
 
                             /**
                              * Constructs a new AddressFilter.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                              * @classdesc Represents an AddressFilter.
                              * @implements IAddressFilter
                              * @constructor
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IAddressFilter=} [properties] Properties to set
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IAddressFilter=} [properties] Properties to set
                              */
                             function AddressFilter(properties) {
                                 this.addresses = [];
@@ -150016,15 +151385,15 @@ $root.org = (function() {
                             /**
                              * AddressFilter addresses.
                              * @member {Array.<Uint8Array>} addresses
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @instance
                              */
                             AddressFilter.prototype.addresses = $util.emptyArray;
 
                             /**
                              * AddressFilter role.
-                             * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role} role
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @member {org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role} role
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @instance
                              */
                             AddressFilter.prototype.role = 0;
@@ -150032,21 +151401,21 @@ $root.org = (function() {
                             /**
                              * Creates a new AddressFilter instance using the specified properties.
                              * @function create
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IAddressFilter=} [properties] Properties to set
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} AddressFilter instance
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IAddressFilter=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} AddressFilter instance
                              */
                             AddressFilter.create = function create(properties) {
                                 return new AddressFilter(properties);
                             };
 
                             /**
-                             * Encodes the specified AddressFilter message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.verify|verify} messages.
+                             * Encodes the specified AddressFilter message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.verify|verify} messages.
                              * @function encode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IAddressFilter} message AddressFilter message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IAddressFilter} message AddressFilter message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
@@ -150062,11 +151431,11 @@ $root.org = (function() {
                             };
 
                             /**
-                             * Encodes the specified AddressFilter message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.verify|verify} messages.
+                             * Encodes the specified AddressFilter message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.verify|verify} messages.
                              * @function encodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IAddressFilter} message AddressFilter message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IAddressFilter} message AddressFilter message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
@@ -150077,18 +151446,18 @@ $root.org = (function() {
                             /**
                              * Decodes an AddressFilter message from the specified reader or buffer.
                              * @function decode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                              * @param {number} [length] Message length if known beforehand
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} AddressFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} AddressFilter
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
                             AddressFilter.decode = function decode(reader, length) {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
-                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter();
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter();
                                 while (reader.pos < end) {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
@@ -150111,10 +151480,10 @@ $root.org = (function() {
                             /**
                              * Decodes an AddressFilter message from the specified reader or buffer, length delimited.
                              * @function decodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} AddressFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} AddressFilter
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
@@ -150127,7 +151496,7 @@ $root.org = (function() {
                             /**
                              * Verifies an AddressFilter message.
                              * @function verify
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @static
                              * @param {Object.<string,*>} message Plain object to verify
                              * @returns {string|null} `null` if valid, otherwise the reason why it is not
@@ -150157,18 +151526,18 @@ $root.org = (function() {
                             /**
                              * Creates an AddressFilter message from a plain object. Also converts values to their respective internal types.
                              * @function fromObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @static
                              * @param {Object.<string,*>} object Plain object
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} AddressFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} AddressFilter
                              */
                             AddressFilter.fromObject = function fromObject(object) {
-                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter)
+                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter)
                                     return object;
-                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter();
+                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter();
                                 if (object.addresses) {
                                     if (!Array.isArray(object.addresses))
-                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.addresses: array expected");
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.addresses: array expected");
                                     message.addresses = [];
                                     for (var i = 0; i < object.addresses.length; ++i)
                                         if (typeof object.addresses[i] === "string")
@@ -150196,9 +151565,9 @@ $root.org = (function() {
                             /**
                              * Creates a plain object from an AddressFilter message. Also converts values to other types if specified.
                              * @function toObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter} message AddressFilter
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter} message AddressFilter
                              * @param {$protobuf.IConversionOptions} [options] Conversion options
                              * @returns {Object.<string,*>} Plain object
                              */
@@ -150216,14 +151585,14 @@ $root.org = (function() {
                                         object.addresses[j] = options.bytes === String ? $util.base64.encode(message.addresses[j], 0, message.addresses[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.addresses[j]) : message.addresses[j];
                                 }
                                 if (message.role != null && message.hasOwnProperty("role"))
-                                    object.role = options.enums === String ? $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.Role[message.role] : message.role;
+                                    object.role = options.enums === String ? $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.Role[message.role] : message.role;
                                 return object;
                             };
 
                             /**
                              * Converts this AddressFilter to JSON.
                              * @function toJSON
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter
                              * @instance
                              * @returns {Object.<string,*>} JSON object
                              */
@@ -150234,23 +151603,23 @@ $root.org = (function() {
                             return AddressFilter;
                         })();
 
-                        SubscribeToStateTransitionsRequest.StateTransitionFilter = (function() {
+                        SubscribeToEventsRequest.StateTransitionFilter = (function() {
 
                             /**
                              * Properties of a StateTransitionFilter.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                              * @interface IStateTransitionFilter
-                             * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IDocumentFilter|null} [documents] StateTransitionFilter documents
-                             * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IAddressFilter|null} [addresses] StateTransitionFilter addresses
+                             * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IDocumentFilter|null} [documents] StateTransitionFilter documents
+                             * @property {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IAddressFilter|null} [addresses] StateTransitionFilter addresses
                              */
 
                             /**
                              * Constructs a new StateTransitionFilter.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
                              * @classdesc Represents a StateTransitionFilter.
                              * @implements IStateTransitionFilter
                              * @constructor
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IStateTransitionFilter=} [properties] Properties to set
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IStateTransitionFilter=} [properties] Properties to set
                              */
                             function StateTransitionFilter(properties) {
                                 if (properties)
@@ -150261,16 +151630,16 @@ $root.org = (function() {
 
                             /**
                              * StateTransitionFilter documents.
-                             * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IDocumentFilter|null|undefined} documents
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @member {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IDocumentFilter|null|undefined} documents
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @instance
                              */
                             StateTransitionFilter.prototype.documents = null;
 
                             /**
                              * StateTransitionFilter addresses.
-                             * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IAddressFilter|null|undefined} addresses
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @member {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IAddressFilter|null|undefined} addresses
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @instance
                              */
                             StateTransitionFilter.prototype.addresses = null;
@@ -150281,7 +151650,7 @@ $root.org = (function() {
                             /**
                              * StateTransitionFilter filter.
                              * @member {"documents"|"addresses"|undefined} filter
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @instance
                              */
                             Object.defineProperty(StateTransitionFilter.prototype, "filter", {
@@ -150292,21 +151661,21 @@ $root.org = (function() {
                             /**
                              * Creates a new StateTransitionFilter instance using the specified properties.
                              * @function create
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IStateTransitionFilter=} [properties] Properties to set
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} StateTransitionFilter instance
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IStateTransitionFilter=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} StateTransitionFilter instance
                              */
                             StateTransitionFilter.create = function create(properties) {
                                 return new StateTransitionFilter(properties);
                             };
 
                             /**
-                             * Encodes the specified StateTransitionFilter message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.verify|verify} messages.
+                             * Encodes the specified StateTransitionFilter message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.verify|verify} messages.
                              * @function encode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IStateTransitionFilter} message StateTransitionFilter message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IStateTransitionFilter} message StateTransitionFilter message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
@@ -150314,18 +151683,18 @@ $root.org = (function() {
                                 if (!writer)
                                     writer = $Writer.create();
                                 if (message.documents != null && Object.hasOwnProperty.call(message, "documents"))
-                                    $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.encode(message.documents, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.encode(message.documents, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                                 if (message.addresses != null && Object.hasOwnProperty.call(message, "addresses"))
-                                    $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.encode(message.addresses, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                    $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.encode(message.addresses, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                                 return writer;
                             };
 
                             /**
-                             * Encodes the specified StateTransitionFilter message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.verify|verify} messages.
+                             * Encodes the specified StateTransitionFilter message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.verify|verify} messages.
                              * @function encodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IStateTransitionFilter} message StateTransitionFilter message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.IStateTransitionFilter} message StateTransitionFilter message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
@@ -150336,26 +151705,26 @@ $root.org = (function() {
                             /**
                              * Decodes a StateTransitionFilter message from the specified reader or buffer.
                              * @function decode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                              * @param {number} [length] Message length if known beforehand
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} StateTransitionFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} StateTransitionFilter
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
                             StateTransitionFilter.decode = function decode(reader, length) {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
-                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter();
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter();
                                 while (reader.pos < end) {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.documents = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.decode(reader, reader.uint32());
+                                        message.documents = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.decode(reader, reader.uint32());
                                         break;
                                     case 2:
-                                        message.addresses = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.decode(reader, reader.uint32());
+                                        message.addresses = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.decode(reader, reader.uint32());
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -150368,10 +151737,10 @@ $root.org = (function() {
                             /**
                              * Decodes a StateTransitionFilter message from the specified reader or buffer, length delimited.
                              * @function decodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} StateTransitionFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} StateTransitionFilter
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
@@ -150384,7 +151753,7 @@ $root.org = (function() {
                             /**
                              * Verifies a StateTransitionFilter message.
                              * @function verify
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @static
                              * @param {Object.<string,*>} message Plain object to verify
                              * @returns {string|null} `null` if valid, otherwise the reason why it is not
@@ -150396,7 +151765,7 @@ $root.org = (function() {
                                 if (message.documents != null && message.hasOwnProperty("documents")) {
                                     properties.filter = 1;
                                     {
-                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.verify(message.documents);
+                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.verify(message.documents);
                                         if (error)
                                             return "documents." + error;
                                     }
@@ -150406,7 +151775,7 @@ $root.org = (function() {
                                         return "filter: multiple values";
                                     properties.filter = 1;
                                     {
-                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.verify(message.addresses);
+                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.verify(message.addresses);
                                         if (error)
                                             return "addresses." + error;
                                     }
@@ -150417,24 +151786,24 @@ $root.org = (function() {
                             /**
                              * Creates a StateTransitionFilter message from a plain object. Also converts values to their respective internal types.
                              * @function fromObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @static
                              * @param {Object.<string,*>} object Plain object
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} StateTransitionFilter
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} StateTransitionFilter
                              */
                             StateTransitionFilter.fromObject = function fromObject(object) {
-                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter)
+                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter)
                                     return object;
-                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter();
+                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter();
                                 if (object.documents != null) {
                                     if (typeof object.documents !== "object")
-                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.documents: object expected");
-                                    message.documents = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.fromObject(object.documents);
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.documents: object expected");
+                                    message.documents = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.fromObject(object.documents);
                                 }
                                 if (object.addresses != null) {
                                     if (typeof object.addresses !== "object")
-                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.addresses: object expected");
-                                    message.addresses = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.fromObject(object.addresses);
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.addresses: object expected");
+                                    message.addresses = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.fromObject(object.addresses);
                                 }
                                 return message;
                             };
@@ -150442,9 +151811,9 @@ $root.org = (function() {
                             /**
                              * Creates a plain object from a StateTransitionFilter message. Also converts values to other types if specified.
                              * @function toObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter} message StateTransitionFilter
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter} message StateTransitionFilter
                              * @param {$protobuf.IConversionOptions} [options] Conversion options
                              * @returns {Object.<string,*>} Plain object
                              */
@@ -150453,12 +151822,12 @@ $root.org = (function() {
                                     options = {};
                                 var object = {};
                                 if (message.documents != null && message.hasOwnProperty("documents")) {
-                                    object.documents = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.DocumentFilter.toObject(message.documents, options);
+                                    object.documents = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.DocumentFilter.toObject(message.documents, options);
                                     if (options.oneofs)
                                         object.filter = "documents";
                                 }
                                 if (message.addresses != null && message.hasOwnProperty("addresses")) {
-                                    object.addresses = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.AddressFilter.toObject(message.addresses, options);
+                                    object.addresses = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.AddressFilter.toObject(message.addresses, options);
                                     if (options.oneofs)
                                         object.filter = "addresses";
                                 }
@@ -150468,7 +151837,7 @@ $root.org = (function() {
                             /**
                              * Converts this StateTransitionFilter to JSON.
                              * @function toJSON
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter
                              * @instance
                              * @returns {Object.<string,*>} JSON object
                              */
@@ -150479,25 +151848,25 @@ $root.org = (function() {
                             return StateTransitionFilter;
                         })();
 
-                        SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0 = (function() {
+                        SubscribeToEventsRequest.SubscribeToEventsRequestV0 = (function() {
 
                             /**
-                             * Properties of a SubscribeToStateTransitionsRequestV0.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
-                             * @interface ISubscribeToStateTransitionsRequestV0
-                             * @property {Array.<org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IStateTransitionFilter>|null} [filters] SubscribeToStateTransitionsRequestV0 filters
-                             * @property {number|Long|null} [fromBlockHeight] SubscribeToStateTransitionsRequestV0 fromBlockHeight
+                             * Properties of a SubscribeToEventsRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
+                             * @interface ISubscribeToEventsRequestV0
+                             * @property {Array.<org.dash.platform.dapi.v0.SubscribeToEventsRequest.IStateTransitionFilter>|null} [filters] SubscribeToEventsRequestV0 filters
+                             * @property {number|Long|null} [fromBlockHeight] SubscribeToEventsRequestV0 fromBlockHeight
                              */
 
                             /**
-                             * Constructs a new SubscribeToStateTransitionsRequestV0.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest
-                             * @classdesc Represents a SubscribeToStateTransitionsRequestV0.
-                             * @implements ISubscribeToStateTransitionsRequestV0
+                             * Constructs a new SubscribeToEventsRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest
+                             * @classdesc Represents a SubscribeToEventsRequestV0.
+                             * @implements ISubscribeToEventsRequestV0
                              * @constructor
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.ISubscribeToStateTransitionsRequestV0=} [properties] Properties to set
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.ISubscribeToEventsRequestV0=} [properties] Properties to set
                              */
-                            function SubscribeToStateTransitionsRequestV0(properties) {
+                            function SubscribeToEventsRequestV0(properties) {
                                 this.filters = [];
                                 if (properties)
                                     for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
@@ -150506,88 +151875,88 @@ $root.org = (function() {
                             }
 
                             /**
-                             * SubscribeToStateTransitionsRequestV0 filters.
-                             * @member {Array.<org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.IStateTransitionFilter>} filters
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * SubscribeToEventsRequestV0 filters.
+                             * @member {Array.<org.dash.platform.dapi.v0.SubscribeToEventsRequest.IStateTransitionFilter>} filters
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @instance
                              */
-                            SubscribeToStateTransitionsRequestV0.prototype.filters = $util.emptyArray;
+                            SubscribeToEventsRequestV0.prototype.filters = $util.emptyArray;
 
                             /**
-                             * SubscribeToStateTransitionsRequestV0 fromBlockHeight.
+                             * SubscribeToEventsRequestV0 fromBlockHeight.
                              * @member {number|Long} fromBlockHeight
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @instance
                              */
-                            SubscribeToStateTransitionsRequestV0.prototype.fromBlockHeight = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+                            SubscribeToEventsRequestV0.prototype.fromBlockHeight = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
 
                             /**
-                             * Creates a new SubscribeToStateTransitionsRequestV0 instance using the specified properties.
+                             * Creates a new SubscribeToEventsRequestV0 instance using the specified properties.
                              * @function create
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.ISubscribeToStateTransitionsRequestV0=} [properties] Properties to set
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} SubscribeToStateTransitionsRequestV0 instance
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.ISubscribeToEventsRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} SubscribeToEventsRequestV0 instance
                              */
-                            SubscribeToStateTransitionsRequestV0.create = function create(properties) {
-                                return new SubscribeToStateTransitionsRequestV0(properties);
+                            SubscribeToEventsRequestV0.create = function create(properties) {
+                                return new SubscribeToEventsRequestV0(properties);
                             };
 
                             /**
-                             * Encodes the specified SubscribeToStateTransitionsRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.verify|verify} messages.
+                             * Encodes the specified SubscribeToEventsRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.verify|verify} messages.
                              * @function encode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.ISubscribeToStateTransitionsRequestV0} message SubscribeToStateTransitionsRequestV0 message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.ISubscribeToEventsRequestV0} message SubscribeToEventsRequestV0 message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
-                            SubscribeToStateTransitionsRequestV0.encode = function encode(message, writer) {
+                            SubscribeToEventsRequestV0.encode = function encode(message, writer) {
                                 if (!writer)
                                     writer = $Writer.create();
                                 if (message.filters != null && message.filters.length)
                                     for (var i = 0; i < message.filters.length; ++i)
-                                        $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.encode(message.filters[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                        $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.encode(message.filters[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                                 if (message.fromBlockHeight != null && Object.hasOwnProperty.call(message, "fromBlockHeight"))
                                     writer.uint32(/* id 2, wireType 0 =*/16).uint64(message.fromBlockHeight);
                                 return writer;
                             };
 
                             /**
-                             * Encodes the specified SubscribeToStateTransitionsRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.verify|verify} messages.
+                             * Encodes the specified SubscribeToEventsRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.verify|verify} messages.
                              * @function encodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.ISubscribeToStateTransitionsRequestV0} message SubscribeToStateTransitionsRequestV0 message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.ISubscribeToEventsRequestV0} message SubscribeToEventsRequestV0 message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
-                            SubscribeToStateTransitionsRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                            SubscribeToEventsRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
                                 return this.encode(message, writer).ldelim();
                             };
 
                             /**
-                             * Decodes a SubscribeToStateTransitionsRequestV0 message from the specified reader or buffer.
+                             * Decodes a SubscribeToEventsRequestV0 message from the specified reader or buffer.
                              * @function decode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                              * @param {number} [length] Message length if known beforehand
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} SubscribeToStateTransitionsRequestV0
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} SubscribeToEventsRequestV0
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
-                            SubscribeToStateTransitionsRequestV0.decode = function decode(reader, length) {
+                            SubscribeToEventsRequestV0.decode = function decode(reader, length) {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
-                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0();
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0();
                                 while (reader.pos < end) {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
                                         if (!(message.filters && message.filters.length))
                                             message.filters = [];
-                                        message.filters.push($root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.decode(reader, reader.uint32()));
+                                        message.filters.push($root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.decode(reader, reader.uint32()));
                                         break;
                                     case 2:
                                         message.fromBlockHeight = reader.uint64();
@@ -150601,37 +151970,37 @@ $root.org = (function() {
                             };
 
                             /**
-                             * Decodes a SubscribeToStateTransitionsRequestV0 message from the specified reader or buffer, length delimited.
+                             * Decodes a SubscribeToEventsRequestV0 message from the specified reader or buffer, length delimited.
                              * @function decodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} SubscribeToStateTransitionsRequestV0
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} SubscribeToEventsRequestV0
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
-                            SubscribeToStateTransitionsRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                            SubscribeToEventsRequestV0.decodeDelimited = function decodeDelimited(reader) {
                                 if (!(reader instanceof $Reader))
                                     reader = new $Reader(reader);
                                 return this.decode(reader, reader.uint32());
                             };
 
                             /**
-                             * Verifies a SubscribeToStateTransitionsRequestV0 message.
+                             * Verifies a SubscribeToEventsRequestV0 message.
                              * @function verify
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @static
                              * @param {Object.<string,*>} message Plain object to verify
                              * @returns {string|null} `null` if valid, otherwise the reason why it is not
                              */
-                            SubscribeToStateTransitionsRequestV0.verify = function verify(message) {
+                            SubscribeToEventsRequestV0.verify = function verify(message) {
                                 if (typeof message !== "object" || message === null)
                                     return "object expected";
                                 if (message.filters != null && message.hasOwnProperty("filters")) {
                                     if (!Array.isArray(message.filters))
                                         return "filters: array expected";
                                     for (var i = 0; i < message.filters.length; ++i) {
-                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.verify(message.filters[i]);
+                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.verify(message.filters[i]);
                                         if (error)
                                             return "filters." + error;
                                     }
@@ -150643,25 +152012,25 @@ $root.org = (function() {
                             };
 
                             /**
-                             * Creates a SubscribeToStateTransitionsRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * Creates a SubscribeToEventsRequestV0 message from a plain object. Also converts values to their respective internal types.
                              * @function fromObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @static
                              * @param {Object.<string,*>} object Plain object
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} SubscribeToStateTransitionsRequestV0
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} SubscribeToEventsRequestV0
                              */
-                            SubscribeToStateTransitionsRequestV0.fromObject = function fromObject(object) {
-                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0)
+                            SubscribeToEventsRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0)
                                     return object;
-                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0();
+                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0();
                                 if (object.filters) {
                                     if (!Array.isArray(object.filters))
-                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.filters: array expected");
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.filters: array expected");
                                     message.filters = [];
                                     for (var i = 0; i < object.filters.length; ++i) {
                                         if (typeof object.filters[i] !== "object")
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0.filters: object expected");
-                                        message.filters[i] = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.fromObject(object.filters[i]);
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0.filters: object expected");
+                                        message.filters[i] = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.fromObject(object.filters[i]);
                                     }
                                 }
                                 if (object.fromBlockHeight != null)
@@ -150677,15 +152046,15 @@ $root.org = (function() {
                             };
 
                             /**
-                             * Creates a plain object from a SubscribeToStateTransitionsRequestV0 message. Also converts values to other types if specified.
+                             * Creates a plain object from a SubscribeToEventsRequestV0 message. Also converts values to other types if specified.
                              * @function toObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0} message SubscribeToStateTransitionsRequestV0
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0} message SubscribeToEventsRequestV0
                              * @param {$protobuf.IConversionOptions} [options] Conversion options
                              * @returns {Object.<string,*>} Plain object
                              */
-                            SubscribeToStateTransitionsRequestV0.toObject = function toObject(message, options) {
+                            SubscribeToEventsRequestV0.toObject = function toObject(message, options) {
                                 if (!options)
                                     options = {};
                                 var object = {};
@@ -150700,7 +152069,7 @@ $root.org = (function() {
                                 if (message.filters && message.filters.length) {
                                     object.filters = [];
                                     for (var j = 0; j < message.filters.length; ++j)
-                                        object.filters[j] = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.StateTransitionFilter.toObject(message.filters[j], options);
+                                        object.filters[j] = $root.org.dash.platform.dapi.v0.SubscribeToEventsRequest.StateTransitionFilter.toObject(message.filters[j], options);
                                 }
                                 if (message.fromBlockHeight != null && message.hasOwnProperty("fromBlockHeight"))
                                     if (typeof message.fromBlockHeight === "number")
@@ -150711,40 +152080,40 @@ $root.org = (function() {
                             };
 
                             /**
-                             * Converts this SubscribeToStateTransitionsRequestV0 to JSON.
+                             * Converts this SubscribeToEventsRequestV0 to JSON.
                              * @function toJSON
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsRequest.SubscribeToStateTransitionsRequestV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsRequest.SubscribeToEventsRequestV0
                              * @instance
                              * @returns {Object.<string,*>} JSON object
                              */
-                            SubscribeToStateTransitionsRequestV0.prototype.toJSON = function toJSON() {
+                            SubscribeToEventsRequestV0.prototype.toJSON = function toJSON() {
                                 return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                             };
 
-                            return SubscribeToStateTransitionsRequestV0;
+                            return SubscribeToEventsRequestV0;
                         })();
 
-                        return SubscribeToStateTransitionsRequest;
+                        return SubscribeToEventsRequest;
                     })();
 
-                    v0.SubscribeToStateTransitionsResponse = (function() {
+                    v0.SubscribeToEventsResponse = (function() {
 
                         /**
-                         * Properties of a SubscribeToStateTransitionsResponse.
+                         * Properties of a SubscribeToEventsResponse.
                          * @memberof org.dash.platform.dapi.v0
-                         * @interface ISubscribeToStateTransitionsResponse
-                         * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.ISubscribeToStateTransitionsResponseV0|null} [v0] SubscribeToStateTransitionsResponse v0
+                         * @interface ISubscribeToEventsResponse
+                         * @property {org.dash.platform.dapi.v0.SubscribeToEventsResponse.ISubscribeToEventsResponseV0|null} [v0] SubscribeToEventsResponse v0
                          */
 
                         /**
-                         * Constructs a new SubscribeToStateTransitionsResponse.
+                         * Constructs a new SubscribeToEventsResponse.
                          * @memberof org.dash.platform.dapi.v0
-                         * @classdesc Represents a SubscribeToStateTransitionsResponse.
-                         * @implements ISubscribeToStateTransitionsResponse
+                         * @classdesc Represents a SubscribeToEventsResponse.
+                         * @implements ISubscribeToEventsResponse
                          * @constructor
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsResponse=} [properties] Properties to set
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsResponse=} [properties] Properties to set
                          */
-                        function SubscribeToStateTransitionsResponse(properties) {
+                        function SubscribeToEventsResponse(properties) {
                             if (properties)
                                 for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
                                     if (properties[keys[i]] != null)
@@ -150752,89 +152121,89 @@ $root.org = (function() {
                         }
 
                         /**
-                         * SubscribeToStateTransitionsResponse v0.
-                         * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.ISubscribeToStateTransitionsResponseV0|null|undefined} v0
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * SubscribeToEventsResponse v0.
+                         * @member {org.dash.platform.dapi.v0.SubscribeToEventsResponse.ISubscribeToEventsResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @instance
                          */
-                        SubscribeToStateTransitionsResponse.prototype.v0 = null;
+                        SubscribeToEventsResponse.prototype.v0 = null;
 
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
-                         * SubscribeToStateTransitionsResponse version.
+                         * SubscribeToEventsResponse version.
                          * @member {"v0"|undefined} version
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @instance
                          */
-                        Object.defineProperty(SubscribeToStateTransitionsResponse.prototype, "version", {
+                        Object.defineProperty(SubscribeToEventsResponse.prototype, "version", {
                             get: $util.oneOfGetter($oneOfFields = ["v0"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
                         /**
-                         * Creates a new SubscribeToStateTransitionsResponse instance using the specified properties.
+                         * Creates a new SubscribeToEventsResponse instance using the specified properties.
                          * @function create
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @static
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsResponse=} [properties] Properties to set
-                         * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} SubscribeToStateTransitionsResponse instance
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse} SubscribeToEventsResponse instance
                          */
-                        SubscribeToStateTransitionsResponse.create = function create(properties) {
-                            return new SubscribeToStateTransitionsResponse(properties);
+                        SubscribeToEventsResponse.create = function create(properties) {
+                            return new SubscribeToEventsResponse(properties);
                         };
 
                         /**
-                         * Encodes the specified SubscribeToStateTransitionsResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.verify|verify} messages.
+                         * Encodes the specified SubscribeToEventsResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsResponse.verify|verify} messages.
                          * @function encode
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @static
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsResponse} message SubscribeToStateTransitionsResponse message or plain object to encode
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsResponse} message SubscribeToEventsResponse message or plain object to encode
                          * @param {$protobuf.Writer} [writer] Writer to encode to
                          * @returns {$protobuf.Writer} Writer
                          */
-                        SubscribeToStateTransitionsResponse.encode = function encode(message, writer) {
+                        SubscribeToEventsResponse.encode = function encode(message, writer) {
                             if (!writer)
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
-                                $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                             return writer;
                         };
 
                         /**
-                         * Encodes the specified SubscribeToStateTransitionsResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.verify|verify} messages.
+                         * Encodes the specified SubscribeToEventsResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsResponse.verify|verify} messages.
                          * @function encodeDelimited
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @static
-                         * @param {org.dash.platform.dapi.v0.ISubscribeToStateTransitionsResponse} message SubscribeToStateTransitionsResponse message or plain object to encode
+                         * @param {org.dash.platform.dapi.v0.ISubscribeToEventsResponse} message SubscribeToEventsResponse message or plain object to encode
                          * @param {$protobuf.Writer} [writer] Writer to encode to
                          * @returns {$protobuf.Writer} Writer
                          */
-                        SubscribeToStateTransitionsResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                        SubscribeToEventsResponse.encodeDelimited = function encodeDelimited(message, writer) {
                             return this.encode(message, writer).ldelim();
                         };
 
                         /**
-                         * Decodes a SubscribeToStateTransitionsResponse message from the specified reader or buffer.
+                         * Decodes a SubscribeToEventsResponse message from the specified reader or buffer.
                          * @function decode
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @static
                          * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                          * @param {number} [length] Message length if known beforehand
-                         * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} SubscribeToStateTransitionsResponse
+                         * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse} SubscribeToEventsResponse
                          * @throws {Error} If the payload is not a reader or valid buffer
                          * @throws {$protobuf.util.ProtocolError} If required fields are missing
                          */
-                        SubscribeToStateTransitionsResponse.decode = function decode(reader, length) {
+                        SubscribeToEventsResponse.decode = function decode(reader, length) {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
-                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse();
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse();
                             while (reader.pos < end) {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
-                                    message.v0 = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.decode(reader, reader.uint32());
+                                    message.v0 = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -150845,37 +152214,37 @@ $root.org = (function() {
                         };
 
                         /**
-                         * Decodes a SubscribeToStateTransitionsResponse message from the specified reader or buffer, length delimited.
+                         * Decodes a SubscribeToEventsResponse message from the specified reader or buffer, length delimited.
                          * @function decodeDelimited
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @static
                          * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                         * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} SubscribeToStateTransitionsResponse
+                         * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse} SubscribeToEventsResponse
                          * @throws {Error} If the payload is not a reader or valid buffer
                          * @throws {$protobuf.util.ProtocolError} If required fields are missing
                          */
-                        SubscribeToStateTransitionsResponse.decodeDelimited = function decodeDelimited(reader) {
+                        SubscribeToEventsResponse.decodeDelimited = function decodeDelimited(reader) {
                             if (!(reader instanceof $Reader))
                                 reader = new $Reader(reader);
                             return this.decode(reader, reader.uint32());
                         };
 
                         /**
-                         * Verifies a SubscribeToStateTransitionsResponse message.
+                         * Verifies a SubscribeToEventsResponse message.
                          * @function verify
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @static
                          * @param {Object.<string,*>} message Plain object to verify
                          * @returns {string|null} `null` if valid, otherwise the reason why it is not
                          */
-                        SubscribeToStateTransitionsResponse.verify = function verify(message) {
+                        SubscribeToEventsResponse.verify = function verify(message) {
                             if (typeof message !== "object" || message === null)
                                 return "object expected";
                             var properties = {};
                             if (message.v0 != null && message.hasOwnProperty("v0")) {
                                 properties.version = 1;
                                 {
-                                    var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.verify(message.v0);
+                                    var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.verify(message.v0);
                                     if (error)
                                         return "v0." + error;
                                 }
@@ -150884,40 +152253,40 @@ $root.org = (function() {
                         };
 
                         /**
-                         * Creates a SubscribeToStateTransitionsResponse message from a plain object. Also converts values to their respective internal types.
+                         * Creates a SubscribeToEventsResponse message from a plain object. Also converts values to their respective internal types.
                          * @function fromObject
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @static
                          * @param {Object.<string,*>} object Plain object
-                         * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} SubscribeToStateTransitionsResponse
+                         * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse} SubscribeToEventsResponse
                          */
-                        SubscribeToStateTransitionsResponse.fromObject = function fromObject(object) {
-                            if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse)
+                        SubscribeToEventsResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse)
                                 return object;
-                            var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse();
+                            var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse();
                             if (object.v0 != null) {
                                 if (typeof object.v0 !== "object")
-                                    throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.v0: object expected");
-                                message.v0 = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.fromObject(object.v0);
+                                    throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.fromObject(object.v0);
                             }
                             return message;
                         };
 
                         /**
-                         * Creates a plain object from a SubscribeToStateTransitionsResponse message. Also converts values to other types if specified.
+                         * Creates a plain object from a SubscribeToEventsResponse message. Also converts values to other types if specified.
                          * @function toObject
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @static
-                         * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse} message SubscribeToStateTransitionsResponse
+                         * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse} message SubscribeToEventsResponse
                          * @param {$protobuf.IConversionOptions} [options] Conversion options
                          * @returns {Object.<string,*>} Plain object
                          */
-                        SubscribeToStateTransitionsResponse.toObject = function toObject(message, options) {
+                        SubscribeToEventsResponse.toObject = function toObject(message, options) {
                             if (!options)
                                 options = {};
                             var object = {};
                             if (message.v0 != null && message.hasOwnProperty("v0")) {
-                                object.v0 = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.toObject(message.v0, options);
+                                object.v0 = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
                             }
@@ -150925,35 +152294,35 @@ $root.org = (function() {
                         };
 
                         /**
-                         * Converts this SubscribeToStateTransitionsResponse to JSON.
+                         * Converts this SubscribeToEventsResponse to JSON.
                          * @function toJSON
-                         * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
+                         * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
                          * @instance
                          * @returns {Object.<string,*>} JSON object
                          */
-                        SubscribeToStateTransitionsResponse.prototype.toJSON = function toJSON() {
+                        SubscribeToEventsResponse.prototype.toJSON = function toJSON() {
                             return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                         };
 
-                        SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0 = (function() {
+                        SubscribeToEventsResponse.SubscribeToEventsResponseV0 = (function() {
 
                             /**
-                             * Properties of a SubscribeToStateTransitionsResponseV0.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
-                             * @interface ISubscribeToStateTransitionsResponseV0
-                             * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.IStateTransitionMatch|null} [stateTransition] SubscribeToStateTransitionsResponseV0 stateTransition
-                             * @property {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ICheckpoint|null} [checkpoint] SubscribeToStateTransitionsResponseV0 checkpoint
+                             * Properties of a SubscribeToEventsResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
+                             * @interface ISubscribeToEventsResponseV0
+                             * @property {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.IStateTransitionMatch|null} [stateTransition] SubscribeToEventsResponseV0 stateTransition
+                             * @property {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ICheckpoint|null} [checkpoint] SubscribeToEventsResponseV0 checkpoint
                              */
 
                             /**
-                             * Constructs a new SubscribeToStateTransitionsResponseV0.
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse
-                             * @classdesc Represents a SubscribeToStateTransitionsResponseV0.
-                             * @implements ISubscribeToStateTransitionsResponseV0
+                             * Constructs a new SubscribeToEventsResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse
+                             * @classdesc Represents a SubscribeToEventsResponseV0.
+                             * @implements ISubscribeToEventsResponseV0
                              * @constructor
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.ISubscribeToStateTransitionsResponseV0=} [properties] Properties to set
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.ISubscribeToEventsResponseV0=} [properties] Properties to set
                              */
-                            function SubscribeToStateTransitionsResponseV0(properties) {
+                            function SubscribeToEventsResponseV0(properties) {
                                 if (properties)
                                     for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
                                         if (properties[keys[i]] != null)
@@ -150961,102 +152330,102 @@ $root.org = (function() {
                             }
 
                             /**
-                             * SubscribeToStateTransitionsResponseV0 stateTransition.
-                             * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.IStateTransitionMatch|null|undefined} stateTransition
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * SubscribeToEventsResponseV0 stateTransition.
+                             * @member {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.IStateTransitionMatch|null|undefined} stateTransition
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @instance
                              */
-                            SubscribeToStateTransitionsResponseV0.prototype.stateTransition = null;
+                            SubscribeToEventsResponseV0.prototype.stateTransition = null;
 
                             /**
-                             * SubscribeToStateTransitionsResponseV0 checkpoint.
-                             * @member {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ICheckpoint|null|undefined} checkpoint
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * SubscribeToEventsResponseV0 checkpoint.
+                             * @member {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ICheckpoint|null|undefined} checkpoint
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @instance
                              */
-                            SubscribeToStateTransitionsResponseV0.prototype.checkpoint = null;
+                            SubscribeToEventsResponseV0.prototype.checkpoint = null;
 
                             // OneOf field names bound to virtual getters and setters
                             var $oneOfFields;
 
                             /**
-                             * SubscribeToStateTransitionsResponseV0 responses.
+                             * SubscribeToEventsResponseV0 responses.
                              * @member {"stateTransition"|"checkpoint"|undefined} responses
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @instance
                              */
-                            Object.defineProperty(SubscribeToStateTransitionsResponseV0.prototype, "responses", {
+                            Object.defineProperty(SubscribeToEventsResponseV0.prototype, "responses", {
                                 get: $util.oneOfGetter($oneOfFields = ["stateTransition", "checkpoint"]),
                                 set: $util.oneOfSetter($oneOfFields)
                             });
 
                             /**
-                             * Creates a new SubscribeToStateTransitionsResponseV0 instance using the specified properties.
+                             * Creates a new SubscribeToEventsResponseV0 instance using the specified properties.
                              * @function create
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.ISubscribeToStateTransitionsResponseV0=} [properties] Properties to set
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} SubscribeToStateTransitionsResponseV0 instance
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.ISubscribeToEventsResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} SubscribeToEventsResponseV0 instance
                              */
-                            SubscribeToStateTransitionsResponseV0.create = function create(properties) {
-                                return new SubscribeToStateTransitionsResponseV0(properties);
+                            SubscribeToEventsResponseV0.create = function create(properties) {
+                                return new SubscribeToEventsResponseV0(properties);
                             };
 
                             /**
-                             * Encodes the specified SubscribeToStateTransitionsResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.verify|verify} messages.
+                             * Encodes the specified SubscribeToEventsResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.verify|verify} messages.
                              * @function encode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.ISubscribeToStateTransitionsResponseV0} message SubscribeToStateTransitionsResponseV0 message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.ISubscribeToEventsResponseV0} message SubscribeToEventsResponseV0 message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
-                            SubscribeToStateTransitionsResponseV0.encode = function encode(message, writer) {
+                            SubscribeToEventsResponseV0.encode = function encode(message, writer) {
                                 if (!writer)
                                     writer = $Writer.create();
                                 if (message.stateTransition != null && Object.hasOwnProperty.call(message, "stateTransition"))
-                                    $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.encode(message.stateTransition, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.encode(message.stateTransition, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
                                 if (message.checkpoint != null && Object.hasOwnProperty.call(message, "checkpoint"))
-                                    $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.encode(message.checkpoint, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                    $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.encode(message.checkpoint, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                                 return writer;
                             };
 
                             /**
-                             * Encodes the specified SubscribeToStateTransitionsResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.verify|verify} messages.
+                             * Encodes the specified SubscribeToEventsResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.verify|verify} messages.
                              * @function encodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.ISubscribeToStateTransitionsResponseV0} message SubscribeToStateTransitionsResponseV0 message or plain object to encode
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.ISubscribeToEventsResponseV0} message SubscribeToEventsResponseV0 message or plain object to encode
                              * @param {$protobuf.Writer} [writer] Writer to encode to
                              * @returns {$protobuf.Writer} Writer
                              */
-                            SubscribeToStateTransitionsResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                            SubscribeToEventsResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
                                 return this.encode(message, writer).ldelim();
                             };
 
                             /**
-                             * Decodes a SubscribeToStateTransitionsResponseV0 message from the specified reader or buffer.
+                             * Decodes a SubscribeToEventsResponseV0 message from the specified reader or buffer.
                              * @function decode
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                              * @param {number} [length] Message length if known beforehand
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} SubscribeToStateTransitionsResponseV0
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} SubscribeToEventsResponseV0
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
-                            SubscribeToStateTransitionsResponseV0.decode = function decode(reader, length) {
+                            SubscribeToEventsResponseV0.decode = function decode(reader, length) {
                                 if (!(reader instanceof $Reader))
                                     reader = $Reader.create(reader);
-                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0();
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0();
                                 while (reader.pos < end) {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
-                                        message.stateTransition = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.decode(reader, reader.uint32());
+                                        message.stateTransition = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.decode(reader, reader.uint32());
                                         break;
                                     case 2:
-                                        message.checkpoint = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.decode(reader, reader.uint32());
+                                        message.checkpoint = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.decode(reader, reader.uint32());
                                         break;
                                     default:
                                         reader.skipType(tag & 7);
@@ -151067,37 +152436,37 @@ $root.org = (function() {
                             };
 
                             /**
-                             * Decodes a SubscribeToStateTransitionsResponseV0 message from the specified reader or buffer, length delimited.
+                             * Decodes a SubscribeToEventsResponseV0 message from the specified reader or buffer, length delimited.
                              * @function decodeDelimited
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @static
                              * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} SubscribeToStateTransitionsResponseV0
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} SubscribeToEventsResponseV0
                              * @throws {Error} If the payload is not a reader or valid buffer
                              * @throws {$protobuf.util.ProtocolError} If required fields are missing
                              */
-                            SubscribeToStateTransitionsResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                            SubscribeToEventsResponseV0.decodeDelimited = function decodeDelimited(reader) {
                                 if (!(reader instanceof $Reader))
                                     reader = new $Reader(reader);
                                 return this.decode(reader, reader.uint32());
                             };
 
                             /**
-                             * Verifies a SubscribeToStateTransitionsResponseV0 message.
+                             * Verifies a SubscribeToEventsResponseV0 message.
                              * @function verify
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @static
                              * @param {Object.<string,*>} message Plain object to verify
                              * @returns {string|null} `null` if valid, otherwise the reason why it is not
                              */
-                            SubscribeToStateTransitionsResponseV0.verify = function verify(message) {
+                            SubscribeToEventsResponseV0.verify = function verify(message) {
                                 if (typeof message !== "object" || message === null)
                                     return "object expected";
                                 var properties = {};
                                 if (message.stateTransition != null && message.hasOwnProperty("stateTransition")) {
                                     properties.responses = 1;
                                     {
-                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.verify(message.stateTransition);
+                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.verify(message.stateTransition);
                                         if (error)
                                             return "stateTransition." + error;
                                     }
@@ -151107,7 +152476,7 @@ $root.org = (function() {
                                         return "responses: multiple values";
                                     properties.responses = 1;
                                     {
-                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.verify(message.checkpoint);
+                                        var error = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.verify(message.checkpoint);
                                         if (error)
                                             return "checkpoint." + error;
                                     }
@@ -151116,50 +152485,50 @@ $root.org = (function() {
                             };
 
                             /**
-                             * Creates a SubscribeToStateTransitionsResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * Creates a SubscribeToEventsResponseV0 message from a plain object. Also converts values to their respective internal types.
                              * @function fromObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @static
                              * @param {Object.<string,*>} object Plain object
-                             * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} SubscribeToStateTransitionsResponseV0
+                             * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} SubscribeToEventsResponseV0
                              */
-                            SubscribeToStateTransitionsResponseV0.fromObject = function fromObject(object) {
-                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0)
+                            SubscribeToEventsResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0)
                                     return object;
-                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0();
+                                var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0();
                                 if (object.stateTransition != null) {
                                     if (typeof object.stateTransition !== "object")
-                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.stateTransition: object expected");
-                                    message.stateTransition = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.fromObject(object.stateTransition);
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.stateTransition: object expected");
+                                    message.stateTransition = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.fromObject(object.stateTransition);
                                 }
                                 if (object.checkpoint != null) {
                                     if (typeof object.checkpoint !== "object")
-                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.checkpoint: object expected");
-                                    message.checkpoint = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.fromObject(object.checkpoint);
+                                        throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.checkpoint: object expected");
+                                    message.checkpoint = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.fromObject(object.checkpoint);
                                 }
                                 return message;
                             };
 
                             /**
-                             * Creates a plain object from a SubscribeToStateTransitionsResponseV0 message. Also converts values to other types if specified.
+                             * Creates a plain object from a SubscribeToEventsResponseV0 message. Also converts values to other types if specified.
                              * @function toObject
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @static
-                             * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0} message SubscribeToStateTransitionsResponseV0
+                             * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0} message SubscribeToEventsResponseV0
                              * @param {$protobuf.IConversionOptions} [options] Conversion options
                              * @returns {Object.<string,*>} Plain object
                              */
-                            SubscribeToStateTransitionsResponseV0.toObject = function toObject(message, options) {
+                            SubscribeToEventsResponseV0.toObject = function toObject(message, options) {
                                 if (!options)
                                     options = {};
                                 var object = {};
                                 if (message.stateTransition != null && message.hasOwnProperty("stateTransition")) {
-                                    object.stateTransition = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.toObject(message.stateTransition, options);
+                                    object.stateTransition = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.toObject(message.stateTransition, options);
                                     if (options.oneofs)
                                         object.responses = "stateTransition";
                                 }
                                 if (message.checkpoint != null && message.hasOwnProperty("checkpoint")) {
-                                    object.checkpoint = $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.toObject(message.checkpoint, options);
+                                    object.checkpoint = $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.toObject(message.checkpoint, options);
                                     if (options.oneofs)
                                         object.responses = "checkpoint";
                                 }
@@ -151167,21 +152536,21 @@ $root.org = (function() {
                             };
 
                             /**
-                             * Converts this SubscribeToStateTransitionsResponseV0 to JSON.
+                             * Converts this SubscribeToEventsResponseV0 to JSON.
                              * @function toJSON
-                             * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                             * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                              * @instance
                              * @returns {Object.<string,*>} JSON object
                              */
-                            SubscribeToStateTransitionsResponseV0.prototype.toJSON = function toJSON() {
+                            SubscribeToEventsResponseV0.prototype.toJSON = function toJSON() {
                                 return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
                             };
 
-                            SubscribeToStateTransitionsResponseV0.StateTransitionMatch = (function() {
+                            SubscribeToEventsResponseV0.StateTransitionMatch = (function() {
 
                                 /**
                                  * Properties of a StateTransitionMatch.
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                                  * @interface IStateTransitionMatch
                                  * @property {number|Long|null} [blockHeight] StateTransitionMatch blockHeight
                                  * @property {number|Long|null} [blockTimeMs] StateTransitionMatch blockTimeMs
@@ -151198,11 +152567,11 @@ $root.org = (function() {
 
                                 /**
                                  * Constructs a new StateTransitionMatch.
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                                  * @classdesc Represents a StateTransitionMatch.
                                  * @implements IStateTransitionMatch
                                  * @constructor
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.IStateTransitionMatch=} [properties] Properties to set
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.IStateTransitionMatch=} [properties] Properties to set
                                  */
                                 function StateTransitionMatch(properties) {
                                     this.matchedFilters = [];
@@ -151216,7 +152585,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch blockHeight.
                                  * @member {number|Long} blockHeight
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.blockHeight = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
@@ -151224,7 +152593,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch blockTimeMs.
                                  * @member {number|Long} blockTimeMs
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.blockTimeMs = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
@@ -151232,7 +152601,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch protocolVersion.
                                  * @member {number} protocolVersion
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.protocolVersion = 0;
@@ -151240,7 +152609,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch stateTransitionHash.
                                  * @member {Uint8Array} stateTransitionHash
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.stateTransitionHash = $util.newBuffer([]);
@@ -151248,7 +152617,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch stateTransition.
                                  * @member {Uint8Array} stateTransition
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.stateTransition = $util.newBuffer([]);
@@ -151256,7 +152625,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch matchedFilters.
                                  * @member {Array.<number>} matchedFilters
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.matchedFilters = $util.emptyArray;
@@ -151264,7 +152633,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch matchedBatchPositions.
                                  * @member {Array.<number>} matchedBatchPositions
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.matchedBatchPositions = $util.emptyArray;
@@ -151272,7 +152641,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch resultData.
                                  * @member {Uint8Array} resultData
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.resultData = $util.newBuffer([]);
@@ -151280,7 +152649,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch gasUsed.
                                  * @member {number|Long} gasUsed
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.gasUsed = $util.Long ? $util.Long.fromBits(0,0,false) : 0;
@@ -151288,7 +152657,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch blockProof.
                                  * @member {org.dash.platform.dapi.v0.ITenderdashBlockProof|null|undefined} blockProof
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.blockProof = null;
@@ -151296,7 +152665,7 @@ $root.org = (function() {
                                 /**
                                  * StateTransitionMatch transactionProof.
                                  * @member {org.dash.platform.dapi.v0.ITenderdashTransactionProof|null|undefined} transactionProof
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  */
                                 StateTransitionMatch.prototype.transactionProof = null;
@@ -151304,21 +152673,21 @@ $root.org = (function() {
                                 /**
                                  * Creates a new StateTransitionMatch instance using the specified properties.
                                  * @function create
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.IStateTransitionMatch=} [properties] Properties to set
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} StateTransitionMatch instance
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.IStateTransitionMatch=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} StateTransitionMatch instance
                                  */
                                 StateTransitionMatch.create = function create(properties) {
                                     return new StateTransitionMatch(properties);
                                 };
 
                                 /**
-                                 * Encodes the specified StateTransitionMatch message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.verify|verify} messages.
+                                 * Encodes the specified StateTransitionMatch message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.verify|verify} messages.
                                  * @function encode
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.IStateTransitionMatch} message StateTransitionMatch message or plain object to encode
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.IStateTransitionMatch} message StateTransitionMatch message or plain object to encode
                                  * @param {$protobuf.Writer} [writer] Writer to encode to
                                  * @returns {$protobuf.Writer} Writer
                                  */
@@ -151359,11 +152728,11 @@ $root.org = (function() {
                                 };
 
                                 /**
-                                 * Encodes the specified StateTransitionMatch message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.verify|verify} messages.
+                                 * Encodes the specified StateTransitionMatch message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.verify|verify} messages.
                                  * @function encodeDelimited
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.IStateTransitionMatch} message StateTransitionMatch message or plain object to encode
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.IStateTransitionMatch} message StateTransitionMatch message or plain object to encode
                                  * @param {$protobuf.Writer} [writer] Writer to encode to
                                  * @returns {$protobuf.Writer} Writer
                                  */
@@ -151374,18 +152743,18 @@ $root.org = (function() {
                                 /**
                                  * Decodes a StateTransitionMatch message from the specified reader or buffer.
                                  * @function decode
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @static
                                  * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                                  * @param {number} [length] Message length if known beforehand
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} StateTransitionMatch
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} StateTransitionMatch
                                  * @throws {Error} If the payload is not a reader or valid buffer
                                  * @throws {$protobuf.util.ProtocolError} If required fields are missing
                                  */
                                 StateTransitionMatch.decode = function decode(reader, length) {
                                     if (!(reader instanceof $Reader))
                                         reader = $Reader.create(reader);
-                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch();
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch();
                                     while (reader.pos < end) {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
@@ -151447,10 +152816,10 @@ $root.org = (function() {
                                 /**
                                  * Decodes a StateTransitionMatch message from the specified reader or buffer, length delimited.
                                  * @function decodeDelimited
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @static
                                  * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} StateTransitionMatch
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} StateTransitionMatch
                                  * @throws {Error} If the payload is not a reader or valid buffer
                                  * @throws {$protobuf.util.ProtocolError} If required fields are missing
                                  */
@@ -151463,7 +152832,7 @@ $root.org = (function() {
                                 /**
                                  * Verifies a StateTransitionMatch message.
                                  * @function verify
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @static
                                  * @param {Object.<string,*>} message Plain object to verify
                                  * @returns {string|null} `null` if valid, otherwise the reason why it is not
@@ -151522,15 +152891,15 @@ $root.org = (function() {
                                 /**
                                  * Creates a StateTransitionMatch message from a plain object. Also converts values to their respective internal types.
                                  * @function fromObject
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @static
                                  * @param {Object.<string,*>} object Plain object
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} StateTransitionMatch
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} StateTransitionMatch
                                  */
                                 StateTransitionMatch.fromObject = function fromObject(object) {
-                                    if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch)
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch)
                                         return object;
-                                    var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch();
+                                    var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch();
                                     if (object.blockHeight != null)
                                         if ($util.Long)
                                             (message.blockHeight = $util.Long.fromValue(object.blockHeight)).unsigned = true;
@@ -151563,14 +152932,14 @@ $root.org = (function() {
                                             message.stateTransition = object.stateTransition;
                                     if (object.matchedFilters) {
                                         if (!Array.isArray(object.matchedFilters))
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.matchedFilters: array expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.matchedFilters: array expected");
                                         message.matchedFilters = [];
                                         for (var i = 0; i < object.matchedFilters.length; ++i)
                                             message.matchedFilters[i] = object.matchedFilters[i] >>> 0;
                                     }
                                     if (object.matchedBatchPositions) {
                                         if (!Array.isArray(object.matchedBatchPositions))
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.matchedBatchPositions: array expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.matchedBatchPositions: array expected");
                                         message.matchedBatchPositions = [];
                                         for (var i = 0; i < object.matchedBatchPositions.length; ++i)
                                             message.matchedBatchPositions[i] = object.matchedBatchPositions[i] >>> 0;
@@ -151591,12 +152960,12 @@ $root.org = (function() {
                                             message.gasUsed = new $util.LongBits(object.gasUsed.low >>> 0, object.gasUsed.high >>> 0).toNumber();
                                     if (object.blockProof != null) {
                                         if (typeof object.blockProof !== "object")
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.blockProof: object expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.blockProof: object expected");
                                         message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.fromObject(object.blockProof);
                                     }
                                     if (object.transactionProof != null) {
                                         if (typeof object.transactionProof !== "object")
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch.transactionProof: object expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch.transactionProof: object expected");
                                         message.transactionProof = $root.org.dash.platform.dapi.v0.TenderdashTransactionProof.fromObject(object.transactionProof);
                                     }
                                     return message;
@@ -151605,9 +152974,9 @@ $root.org = (function() {
                                 /**
                                  * Creates a plain object from a StateTransitionMatch message. Also converts values to other types if specified.
                                  * @function toObject
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch} message StateTransitionMatch
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch} message StateTransitionMatch
                                  * @param {$protobuf.IConversionOptions} [options] Conversion options
                                  * @returns {Object.<string,*>} Plain object
                                  */
@@ -151703,7 +153072,7 @@ $root.org = (function() {
                                 /**
                                  * Converts this StateTransitionMatch to JSON.
                                  * @function toJSON
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.StateTransitionMatch
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.StateTransitionMatch
                                  * @instance
                                  * @returns {Object.<string,*>} JSON object
                                  */
@@ -151714,11 +153083,11 @@ $root.org = (function() {
                                 return StateTransitionMatch;
                             })();
 
-                            SubscribeToStateTransitionsResponseV0.Checkpoint = (function() {
+                            SubscribeToEventsResponseV0.Checkpoint = (function() {
 
                                 /**
                                  * Properties of a Checkpoint.
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                                  * @interface ICheckpoint
                                  * @property {number|Long|null} [blockHeight] Checkpoint blockHeight
                                  * @property {org.dash.platform.dapi.v0.ITenderdashBlockProof|null} [blockProof] Checkpoint blockProof
@@ -151726,11 +153095,11 @@ $root.org = (function() {
 
                                 /**
                                  * Constructs a new Checkpoint.
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0
                                  * @classdesc Represents a Checkpoint.
                                  * @implements ICheckpoint
                                  * @constructor
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ICheckpoint=} [properties] Properties to set
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ICheckpoint=} [properties] Properties to set
                                  */
                                 function Checkpoint(properties) {
                                     if (properties)
@@ -151742,7 +153111,7 @@ $root.org = (function() {
                                 /**
                                  * Checkpoint blockHeight.
                                  * @member {number|Long} blockHeight
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @instance
                                  */
                                 Checkpoint.prototype.blockHeight = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
@@ -151750,7 +153119,7 @@ $root.org = (function() {
                                 /**
                                  * Checkpoint blockProof.
                                  * @member {org.dash.platform.dapi.v0.ITenderdashBlockProof|null|undefined} blockProof
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @instance
                                  */
                                 Checkpoint.prototype.blockProof = null;
@@ -151758,21 +153127,21 @@ $root.org = (function() {
                                 /**
                                  * Creates a new Checkpoint instance using the specified properties.
                                  * @function create
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ICheckpoint=} [properties] Properties to set
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} Checkpoint instance
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ICheckpoint=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} Checkpoint instance
                                  */
                                 Checkpoint.create = function create(properties) {
                                     return new Checkpoint(properties);
                                 };
 
                                 /**
-                                 * Encodes the specified Checkpoint message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.verify|verify} messages.
+                                 * Encodes the specified Checkpoint message. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.verify|verify} messages.
                                  * @function encode
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ICheckpoint} message Checkpoint message or plain object to encode
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ICheckpoint} message Checkpoint message or plain object to encode
                                  * @param {$protobuf.Writer} [writer] Writer to encode to
                                  * @returns {$protobuf.Writer} Writer
                                  */
@@ -151787,11 +153156,11 @@ $root.org = (function() {
                                 };
 
                                 /**
-                                 * Encodes the specified Checkpoint message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.verify|verify} messages.
+                                 * Encodes the specified Checkpoint message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.verify|verify} messages.
                                  * @function encodeDelimited
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.ICheckpoint} message Checkpoint message or plain object to encode
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.ICheckpoint} message Checkpoint message or plain object to encode
                                  * @param {$protobuf.Writer} [writer] Writer to encode to
                                  * @returns {$protobuf.Writer} Writer
                                  */
@@ -151802,18 +153171,18 @@ $root.org = (function() {
                                 /**
                                  * Decodes a Checkpoint message from the specified reader or buffer.
                                  * @function decode
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @static
                                  * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
                                  * @param {number} [length] Message length if known beforehand
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} Checkpoint
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} Checkpoint
                                  * @throws {Error} If the payload is not a reader or valid buffer
                                  * @throws {$protobuf.util.ProtocolError} If required fields are missing
                                  */
                                 Checkpoint.decode = function decode(reader, length) {
                                     if (!(reader instanceof $Reader))
                                         reader = $Reader.create(reader);
-                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint();
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint();
                                     while (reader.pos < end) {
                                         var tag = reader.uint32();
                                         switch (tag >>> 3) {
@@ -151834,10 +153203,10 @@ $root.org = (function() {
                                 /**
                                  * Decodes a Checkpoint message from the specified reader or buffer, length delimited.
                                  * @function decodeDelimited
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @static
                                  * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} Checkpoint
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} Checkpoint
                                  * @throws {Error} If the payload is not a reader or valid buffer
                                  * @throws {$protobuf.util.ProtocolError} If required fields are missing
                                  */
@@ -151850,7 +153219,7 @@ $root.org = (function() {
                                 /**
                                  * Verifies a Checkpoint message.
                                  * @function verify
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @static
                                  * @param {Object.<string,*>} message Plain object to verify
                                  * @returns {string|null} `null` if valid, otherwise the reason why it is not
@@ -151872,15 +153241,15 @@ $root.org = (function() {
                                 /**
                                  * Creates a Checkpoint message from a plain object. Also converts values to their respective internal types.
                                  * @function fromObject
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @static
                                  * @param {Object.<string,*>} object Plain object
-                                 * @returns {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} Checkpoint
+                                 * @returns {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} Checkpoint
                                  */
                                 Checkpoint.fromObject = function fromObject(object) {
-                                    if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint)
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint)
                                         return object;
-                                    var message = new $root.org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint();
+                                    var message = new $root.org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint();
                                     if (object.blockHeight != null)
                                         if ($util.Long)
                                             (message.blockHeight = $util.Long.fromValue(object.blockHeight)).unsigned = true;
@@ -151892,7 +153261,7 @@ $root.org = (function() {
                                             message.blockHeight = new $util.LongBits(object.blockHeight.low >>> 0, object.blockHeight.high >>> 0).toNumber(true);
                                     if (object.blockProof != null) {
                                         if (typeof object.blockProof !== "object")
-                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint.blockProof: object expected");
+                                            throw TypeError(".org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint.blockProof: object expected");
                                         message.blockProof = $root.org.dash.platform.dapi.v0.TenderdashBlockProof.fromObject(object.blockProof);
                                     }
                                     return message;
@@ -151901,9 +153270,9 @@ $root.org = (function() {
                                 /**
                                  * Creates a plain object from a Checkpoint message. Also converts values to other types if specified.
                                  * @function toObject
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @static
-                                 * @param {org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint} message Checkpoint
+                                 * @param {org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint} message Checkpoint
                                  * @param {$protobuf.IConversionOptions} [options] Conversion options
                                  * @returns {Object.<string,*>} Plain object
                                  */
@@ -151932,7 +153301,7 @@ $root.org = (function() {
                                 /**
                                  * Converts this Checkpoint to JSON.
                                  * @function toJSON
-                                 * @memberof org.dash.platform.dapi.v0.SubscribeToStateTransitionsResponse.SubscribeToStateTransitionsResponseV0.Checkpoint
+                                 * @memberof org.dash.platform.dapi.v0.SubscribeToEventsResponse.SubscribeToEventsResponseV0.Checkpoint
                                  * @instance
                                  * @returns {Object.<string,*>} JSON object
                                  */
@@ -151943,10 +153312,10 @@ $root.org = (function() {
                                 return Checkpoint;
                             })();
 
-                            return SubscribeToStateTransitionsResponseV0;
+                            return SubscribeToEventsResponseV0;
                         })();
 
-                        return SubscribeToStateTransitionsResponse;
+                        return SubscribeToEventsResponse;
                     })();
 
                     return v0;

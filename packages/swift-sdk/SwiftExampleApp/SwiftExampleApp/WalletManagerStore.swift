@@ -318,7 +318,11 @@ final class WalletManagerStore: ObservableObject {
         }
         let manager = PlatformWalletManager()
         do {
-            try manager.configure(sdk: sdk, modelContainer: modelContainer)
+            // The SDK stores the wallets' own post-quantum Platform
+            // addresses only when asked: `PostQuantumAddressesView` shows
+            // them.
+            try manager.configure(
+                sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
             activationFailures[network] = nil
         } catch {
             // The replaced manager is gone for good. Drop it from the cache

@@ -7,6 +7,8 @@
 //! the bytes it already executed answers the same as one that refuses bytes
 //! that never ran.
 
+use std::time::Duration;
+
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::outcome::{
     CannotExecuteReason, OutcomeEvidence, TransitionOutcome,
@@ -24,6 +26,16 @@ use super::{now, Outbox};
 use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::PlatformWalletError;
 use crate::wallet::PlatformWallet;
+
+/// How long after it was recorded an operation whose inputs are consumed, and
+/// whose handler cannot tell by what, is asked about again before it is closed
+/// as [`OperationState::Unattributed`].
+///
+/// Until then it keeps its intent key: it may have executed, and closing it
+/// would let the same payment be made twice and stop the reads that could
+/// still prove it. The wait ends, because a network that does not serve the
+/// lookup by hash would otherwise hold the key forever.
+pub(crate) const ATTRIBUTION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The proved reads the resolver decides from. The production source is the
 /// SDK; the engine's tests script one.
@@ -76,6 +88,15 @@ pub(crate) enum Resolution {
     Closed(OperationState),
     /// It has not executed and still may. The record stays dispatched.
     StillPossible,
+    /// Its inputs are consumed, so it can no longer execute, and nothing
+    /// shows yet whether it did. The record stays dispatched and keeps its
+    /// intent key and gates, so a later resolution can still prove it; past
+    /// [`ATTRIBUTION_WINDOW`] it is closed as
+    /// [`OperationState::Unattributed`].
+    NotYetAttributed {
+        /// The height by which its inputs were consumed.
+        consumed_by_height: u64,
+    },
     /// Its outcome is known and recorded, and is not in the wallet's state
     /// yet. The record stays open, and resolving it again applies it again.
     NotApplied {
@@ -102,8 +123,7 @@ pub(crate) enum ResolveError {
     /// The stored bytes do not decode to a transition.
     #[error("the stored bytes of pending operation {0} do not decode")]
     NotReplayable(OperationId),
-    /// The wallet was removed, or re-created under its id, since the handle
-    /// was taken: nothing is sent for it.
+    /// The wallet was removed, and its records go with it.
     #[error("the wallet of pending operation {0} was removed")]
     WalletRemoved(OperationId),
     /// A proved read failed.
@@ -123,6 +143,8 @@ enum Finding {
     Outcome(OperationState),
     /// It may still execute.
     StillPossible,
+    /// Its inputs are consumed, and a later read may still show by what.
+    NotYetAttributed { consumed_by_height: u64 },
 }
 
 impl Outbox {
@@ -132,6 +154,10 @@ impl Outbox {
     /// `wait` is the proof of the result wait, when the caller has one. The
     /// record is closed only once its outcome is durably in the wallet's
     /// state.
+    ///
+    /// It takes the wallet's generation payment guard itself. The caller
+    /// must not hold it: a teardown queued between the two would wait for
+    /// the caller's, and this one for the teardown.
     pub(crate) async fn resolve(
         &self,
         source: &impl OutcomeSource,
@@ -139,17 +165,26 @@ impl Outbox {
         id: OperationId,
         wait: Option<WaitProof<'_>>,
     ) -> Result<Resolution, ResolveError> {
-        let record = self.load(wallet, id)?;
+        // Taken before the record is read: a second resolver of the same
+        // operation waits, then reads what the first one left.
+        let resolving = self.resolving_lock(id);
+        let _resolving = resolving.lock().await;
+        let mut record = self.load(wallet, id)?;
         let context = HandlerContext { wallet };
         let outcome = match record.state {
             OperationState::Recorded => return Err(ResolveError::NotDispatched(id)),
             OperationState::Dispatched => match self.find(source, context, &record, wait).await? {
                 Finding::StillPossible => return Ok(Resolution::StillPossible),
+                Finding::NotYetAttributed { consumed_by_height } => {
+                    return Ok(Resolution::NotYetAttributed { consumed_by_height })
+                }
                 Finding::Outcome(outcome) => {
                     self.store()
                         .set_outcome(id, outcome)
                         .map_err(ResolveError::Store)?;
                     self.reached(Stage::OutcomeKnown);
+                    // The handler sees the record as a later resolve reads it.
+                    record.state = outcome;
                     outcome
                 }
             },
@@ -157,7 +192,7 @@ impl Outbox {
             | OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
             | OperationState::Unattributed { .. }
-            | OperationState::Abandoned { .. }) => outcome,
+            | OperationState::Abandoned) => outcome,
         };
         // Applied, or given up on: nothing is written for it any more.
         if record.applied || !record.is_open() {
@@ -173,7 +208,11 @@ impl Outbox {
                 error: ApplyError::WalletRemoved,
             });
         }
-        match record.kind.apply(context, &outcome, &generation).await {
+        match record
+            .kind
+            .apply(context, &record, &outcome, &generation)
+            .await
+        {
             Ok(_durably_applied) => {
                 self.reached(Stage::Applied);
                 self.close(id).map_err(ResolveError::Store)?;
@@ -188,17 +227,14 @@ impl Outbox {
     /// The network executes the same bytes at most once, so this is always
     /// safe. Whatever the node answers, the record's state stays as it was:
     /// only [`Self::resolve`] decides an outcome.
-    ///
-    /// Sent under the lifecycle gate of the wallet's generation, found
-    /// current under it: nothing is sent for a wallet that was removed, or
-    /// re-created under its id, however long ago the caller found the
-    /// operation due.
     pub(crate) async fn rebroadcast_once(
         &self,
         sdk: &dash_sdk::Sdk,
         wallet: &PlatformWallet,
         id: OperationId,
     ) -> Result<BroadcastDelivery, ResolveError> {
+        // Held until the dispatch is over, so the wallet's removal, which
+        // purges the record, waits for it. The caller must not hold it.
         let _generation = wallet.core().generation_payment_guard().await;
         if !wallet.core().is_current_generation().await {
             return Err(ResolveError::WalletRemoved(id));
@@ -208,11 +244,18 @@ impl Outbox {
             return Err(ResolveError::NotDispatched(id));
         }
         let transition = latest_transition(&record)?;
-        let delivery = broadcast_tracking_delivery(sdk, &transition, None).await;
+        // Noted before the dispatch: from here the first send, should it
+        // still be running and end with nothing sent, cannot withdraw the
+        // record. A record withdrawn first is not found, and nothing is sent.
         self.store()
             .note_rebroadcast(id, now())
-            .map_err(ResolveError::Store)?;
-        Ok(delivery)
+            .map_err(|error| match error {
+                OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
+                other @ (OutboxStoreError::NotAllowed { .. }
+                | OutboxStoreError::Unreadable(_)
+                | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
+            })?;
+        Ok(broadcast_tracking_delivery(sdk, &transition, None).await)
     }
 
     fn load(
@@ -242,7 +285,7 @@ impl Outbox {
         let attribute = |evidence| async move {
             record
                 .kind
-                .attribute(context, evidence)
+                .attribute(context, record, evidence)
                 .await
                 .map_err(|error| ResolveError::Handler(Box::new(error)))
         };
@@ -313,7 +356,12 @@ impl Outbox {
                     Attribution::NotLanded => OperationState::CannotLand {
                         reason: CannotLandReason::EffectAbsent,
                     },
-                    Attribution::Unknown => OperationState::Unattributed { consumed_by_height },
+                    Attribution::Unknown => {
+                        if now().saturating_sub(record.created_at) < ATTRIBUTION_WINDOW.as_secs() {
+                            return Ok(Finding::NotYetAttributed { consumed_by_height });
+                        }
+                        OperationState::Unattributed { consumed_by_height }
+                    }
                 }
             }
             // No generic read judges this transition (an asset lock funds

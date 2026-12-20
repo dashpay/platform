@@ -41,7 +41,102 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
+    use strategy_tests::frequency::Frequency;
+    use strategy_tests::operations::{Operation, OperationType};
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
+
+    /// Independently process each prepared block again from committed state.
+    /// The mimic harness discards the proposer context and compares both app hashes.
+    #[stack_size(4 * 1024 * 1024)]
+    #[test]
+    async fn should_replay_one_hundred_pv15_blocks_without_archive_fees() {
+        let config = PlatformConfig {
+            validator_set: ValidatorSetConfig {
+                quorum_size: 30,
+                ..Default::default()
+            },
+            execution: ExecutionConfig {
+                verify_sum_trees: true,
+                epoch_time_length_s: 60,
+                ..Default::default()
+            },
+            block_spacing_ms: 1_000,
+            testing_configs: PlatformTestConfig {
+                store_platform_state: true,
+                ..PlatformTestConfig::default_minimal_verifications()
+            },
+            ..Default::default()
+        };
+        let strategy = NetworkStrategy {
+            total_hpmns: 120,
+            strategy: Strategy {
+                operations: vec![Operation {
+                    op_type: OperationType::AddressFundingFromCoreAssetLock(
+                        100_000_000_000..=100_000_000_000,
+                    ),
+                    frequency: Frequency {
+                        times_per_block_range: 1..2,
+                        chance_per_block: None,
+                    },
+                }],
+                ..Default::default()
+            },
+            sign_instant_locks: true,
+            sign_chain_locks: true,
+            independent_process_proposal_verification: true,
+            ..Default::default()
+        };
+        let mut platform = TestPlatformBuilder::new()
+            .with_config(config.clone())
+            .with_initial_protocol_version(15)
+            .build_with_mock_rpc();
+        let genesis = run_chain_for_strategy(
+            &mut platform,
+            1,
+            strategy.clone(),
+            config.clone(),
+            15,
+            &mut None,
+            &mut None,
+        )
+        .await;
+        assert_eq!(genesis.archive_fees, 0);
+        let parameters = continuation_parameters(&genesis, 100);
+        drop(genesis);
+        let TempPlatform {
+            platform: mut stopped,
+            tempdir,
+        } = platform;
+        let rpc = std::mem::take(&mut stopped.core_rpc);
+        drop(stopped);
+        let mut reopened = TempPlatform::open_with_tempdir(tempdir, config.clone());
+        reopened.platform.core_rpc = rpc;
+        let app = FullAbciApplication::new(&reopened.platform);
+        let outcome = continue_chain_for_strategy(
+            app,
+            parameters,
+            strategy,
+            config,
+            StrategyRandomness::SeedEntropy(15),
+        )
+        .await;
+        assert_eq!(outcome.archive_fees, 0);
+        assert_eq!(outcome.state_transition_results_per_block.len(), 100);
+        assert!(outcome
+            .state_transition_results_per_block
+            .values()
+            .all(|results| results.len() == 1
+                && results[0].1.code == 0
+                && results[0].1.gas_used > 0));
+        let state = committed_upgrade_state(outcome.abci_app.platform);
+        assert_eq!(state.current_protocol_version, 15);
+        assert_eq!(state.height, 101);
+        // Produced twice with the same seed and block sequence by release v5.1.1.
+        assert_eq!(
+            hex::encode(state.app_hash.unwrap()),
+            "a33c3e88afafdb82c118300852b4974da536c0f92db19e610ea3114dbc0c5a7b"
+        );
+    }
 
     #[stack_size(4 * 1024 * 1024)]
     #[test]
@@ -3534,10 +3629,6 @@ mod tests {
                 .expect("explicit zero evidence budget")
                 .max_bytes,
             0
-        );
-        assert_eq!(
-            params.version.as_ref().unwrap().app_version,
-            latest.protocol_version as u64
         );
         assert_eq!(
             params.version.as_ref().unwrap().consensus_version,

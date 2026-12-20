@@ -29,6 +29,12 @@ impl BlockFeesV0Getters for BlockFees {
         }
     }
 
+    fn archive_fee(&self) -> u64 {
+        match self {
+            BlockFees::V0(v0) => v0.archive_fee(),
+        }
+    }
+
     fn refunds_per_epoch(&self) -> &CreditsPerEpoch {
         match self {
             BlockFees::V0(v0) => v0.refunds_per_epoch(),

@@ -10,12 +10,15 @@
 //! What is verified is that pair of adjacent snapshots. That the transition is in the later
 //! block is what the node reports, not something these proofs show: neither proof covers the
 //! transition's hash or its result. A client that needs it proves the transaction's inclusion
-//! and result in that block separately, with the block proofs of `getBlocks`.
+//! and result in that block separately, with the wait receipt or `getBlocks`.
 //!
 //! The pair shows the change of the block, not of one transition: another transition of the
 //! same block that touched the same keys is part of it.
 
-use super::{proof_query_platform_version, verify_state_transition_proof_outcome};
+use super::{
+    proof_block_info, proof_query_platform_version, verify_state_transition_proof_outcome,
+    verify_wait_transaction_receipt, with_contract_lookup,
+};
 use crate::error::MapGroveDbError;
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
 use crate::{ContextProvider, Error};
@@ -23,12 +26,13 @@ use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
+use dpp::fee::Credits;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
 use dpp::state_transition::StateTransition;
-use dpp::version::PlatformVersion;
+use dpp::version::{PlatformVersion, LATEST_VERSION};
 use drive::drive::Drive;
 
 /// The verified state of a state transition's keys at the block before the one the node reports
@@ -36,9 +40,17 @@ use drive::drive::Drive;
 #[derive(Debug)]
 pub struct StateBeforeBlock {
     /// The state of the keys in that block: `VerifiedBalanceTransfer` for a credit transfer,
-    /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal. A balance that did not exist
-    /// yet is `None`.
+    /// `VerifiedPartialIdentity` for a top-up or a credit withdrawal, where a balance that did
+    /// not exist yet is `None`, `VerifiedBatchFinalState` for a batch of one document or
+    /// token item, and `VerifiedStateEntries` for the other kinds that are read. In the last two
+    /// each key is a value or absent.
     pub state: StateTransitionProofResult,
+    /// The credit balance of the transition's owner in that block, for the kinds whose proof
+    /// carries it beside their own keys: a batch, a contract create or update, an identity
+    /// update, a key limits update and a contract moderation. `None` when the owner had no
+    /// balance yet. For every other kind it is always `None`, and says nothing of a balance:
+    /// the balances a credit transfer, a top-up and a credit withdrawal move are in `state`.
+    pub owner_balance: Option<Credits>,
     /// The block the state is of: the one right before the block the response's own proof is
     /// of, on the same chain. The quorum signature covers its height, time, protocol version,
     /// Core chain locked height and chain id; `epoch` is what the node reports, not signed.
@@ -53,9 +65,11 @@ pub enum StateBeforeBlockVerification {
     /// The response carries no state before the block: the client did not ask for it, or the
     /// node was not asked before the transition's block was finalized, or did not prove it.
     NotInResponse,
-    /// The response carries a proof of the state before the block, and this kind of state
-    /// transition has no reader for the state before it
-    /// (`Drive::state_transition_prior_state_is_readable`). Nothing of that proof was verified.
+    /// The response carries a proof of the state before the block that is not read: this kind
+    /// of state transition has no reader for the state before it
+    /// (`Drive::state_transition_prior_state_is_readable`), or the caller or the node that made
+    /// the proof is at a protocol version before 16, where no kind has one. Nothing of that
+    /// proof was verified.
     NotReadable,
     /// The state before the block, verified against the quorum signature of its own block.
     Verified(Box<StateBeforeBlock>),
@@ -82,12 +96,17 @@ pub struct StateTransitionResultAroundBlock {
 /// carries it. The state transition is decoded once for both proofs.
 ///
 /// Both proofs are verified against the quorum signature of their own block, the two blocks
-/// must be of the same chain, and they must follow one another. The transition's inclusion in
-/// the later block is not verified: see the module documentation.
+/// must be of the same chain, and they must follow one another. A V1 receipt, when
+/// present, must prove execution in the later block. Without one, inclusion remains
+/// unproved by the pair.
 ///
-/// The state before the block is read for credit transfers, top-ups and credit withdrawals of
-/// an identity. For the other kinds the answer is [`StateBeforeBlockVerification::NotReadable`],
-/// and the response's own proof is still verified and returned.
+/// The state before the block is read when the caller and the node that made the proof are
+/// both at protocol version 16 or later, for every kind whose proof names keys that can be
+/// listed: credit transfers, top-ups and credit withdrawals of an identity, a batch of one
+/// document or token item, and every other kind, read as entries. For a batch of several
+/// items, and for any kind when the caller or that node is at an earlier protocol version,
+/// the answer is [`StateBeforeBlockVerification::NotReadable`], and the response's own proof
+/// is still verified and returned.
 ///
 /// The network is the one `provider` answers quorum keys for: the two blocks are checked to be
 /// of one chain, and each signature against the key `provider` gives for its quorum, so a
@@ -105,12 +124,29 @@ where
     let request: BroadcastStateTransitionRequest = request.into();
     let mut response: WaitForStateTransitionResultResponse = response.into();
 
-    // What can be refused without verifying a proof is refused first. The response's own proof
-    // is verified without the state before the block, so it is taken out rather than copied.
+    // Check the receipt while both sides of any proof pair are still present.
+    verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
+
+    // Take the prior snapshot out so the response's own proof can be verified without a copy.
     let before = match &mut response.version {
         Some(Version::V0(v0)) => v0.state_before_block.take(),
+        Some(Version::V1(v1)) => v1.state_before_block.take(),
         None => return Err(Error::EmptyVersion),
     };
+
+    let state_transition = StateTransition::deserialize_from_bytes_untrusted(
+        &request.state_transition,
+    )
+    .map_err(|e| Error::ProtocolError {
+        error: e.to_string(),
+    })?;
+
+    if before.is_some() && Drive::state_transition_may_have_merged_proof(&state_transition) {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof must not include state_before_block".to_owned(),
+        });
+    }
+
     let before = match before {
         Some(before) => {
             let proof = before.proof.ok_or(Error::NoProofInResult)?;
@@ -139,13 +175,6 @@ where
         None => None,
     };
 
-    let state_transition = StateTransition::deserialize_from_bytes_untrusted(
-        &request.state_transition,
-    )
-    .map_err(|e| Error::ProtocolError {
-        error: e.to_string(),
-    })?;
-
     // Decoded once, for the response's own proof and for the state before the block. The
     // response's proof is lent, not copied: only its metadata is kept.
     let (outcome, metadata, _) = verify_state_transition_proof_outcome(
@@ -162,6 +191,7 @@ where
             &state_transition,
             proof,
             before_metadata,
+            &metadata,
             provider,
             platform_version,
         )?,
@@ -180,17 +210,20 @@ fn response_metadata(
 ) -> Result<&ResponseMetadata, Error> {
     match &response.version {
         Some(Version::V0(v0)) => v0.metadata.as_ref().ok_or(Error::EmptyResponseMetadata),
+        Some(Version::V1(v1)) => v1.metadata.as_ref().ok_or(Error::EmptyResponseMetadata),
         None => Err(Error::EmptyVersion),
     }
 }
 
 /// Verifies the proof of the state before the response's block against the signature of the
 /// block it names. The caller has checked that block is the one before the response's, on the
-/// same chain.
+/// same chain. `block_metadata` is of the response's block, the one that executed the
+/// transition.
 fn verify_state_before_block(
     state_transition: &StateTransition,
     proof: Proof,
     metadata: ResponseMetadata,
+    block_metadata: &ResponseMetadata,
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<StateBeforeBlockVerification, Error> {
@@ -202,28 +235,56 @@ fn verify_state_before_block(
 
     // The same refusal as for the response's own proof: a producer version this build does not
     // have is refused unless it is newer than the newest one, which is read with the newest
-    // tables. The proof of the state before the block needs no producer's tables: it reads an
+    // tables. A credit transfer, a top-up and a credit withdrawal are read so: they read an
     // identity's balance and revision at paths no protocol version has moved. That is what
     // makes it sound, not the signed root alone: the balance query accepts an absence proof,
     // so a balance moved elsewhere would prove absent at its old path under a genuine root.
     // Moving either path needs a client that reads the new one first.
-    proof_query_platform_version(&metadata)?;
-
-    let Some((root_hash, state)) = Drive::verify_state_transition_prior_state_with_proof(
+    //
+    // Every other kind is read with its producer's tables: its keys follow from them, and its
+    // proof reports explicit absence. A producer newer than this build may keep those keys
+    // elsewhere, so its proof is not read with the newest tables this build has: nothing of
+    // it is verified, as for a kind without a reader.
+    //
+    // A producer older than the protocol version that introduces the proof makes none, and
+    // the reader below answers that nothing is read for it.
+    let reads_paths_no_version_moved = matches!(
         state_transition,
-        supported_grovedb_proof_bytes(&proof)?,
-        platform_version,
-    )
-    .map_drive_error(&proof, &metadata)?
-    else {
+        StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::IdentityTopUp(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+    );
+    if !reads_paths_no_version_moved && metadata.protocol_version > LATEST_VERSION {
+        return Ok(StateBeforeBlockVerification::NotReadable);
+    }
+    let query_platform_version = proof_query_platform_version(&metadata)?;
+
+    // The block that executed the transition, as the reader of the response's own proof is
+    // given it
+    let block_info = proof_block_info(block_metadata);
+
+    let read = with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
+        Drive::verify_state_transition_prior_state_with_proof(
+            state_transition,
+            &block_info,
+            supported_grovedb_proof_bytes(&proof)?,
+            contracts_provider_fn,
+            query_platform_version,
+            platform_version,
+        )
+        .map_drive_error(&proof, &metadata)
+    })?;
+    let Some((root_hash, outcome)) = read else {
         return Ok(StateBeforeBlockVerification::NotReadable);
     };
 
     verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
 
+    let (_, state, owner_balance) = outcome.into_parts();
     Ok(StateBeforeBlockVerification::Verified(Box::new(
         StateBeforeBlock {
             state,
+            owner_balance,
             metadata,
             proof,
         },
@@ -241,8 +302,13 @@ mod tests {
     use dpp::data_contract::{DataContract, TokenConfiguration};
     use dpp::prelude::{CoreBlockHeight, Identifier};
     use dpp::serialization::PlatformSerializable;
-    use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
-    use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+    use dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransitionV0;
+    use dpp::state_transition::batch_transition::batched_transition::{
+        BatchedTransition, DocumentDeleteTransition, DocumentTransition,
+    };
+    use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+    use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+    use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use std::sync::Arc;
@@ -286,6 +352,7 @@ mod tests {
             IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0::default())
                 .into();
         BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: state_transition
                 .serialize_to_bytes()
                 .expect("expected to serialize"),
@@ -394,19 +461,31 @@ mod tests {
 
     #[test]
     fn should_not_read_the_state_before_block_of_a_kind_without_a_reader() {
-        // An identity create's proof is checked against the identity it creates, which the
-        // state before its block does not hold
-        let state_transition: StateTransition =
-            IdentityCreateTransition::V0(IdentityCreateTransitionV0 {
-                identity_id: Identifier::from([7; 32]),
-                ..Default::default()
-            })
-            .into();
+        // A batch of several items is the one kind without a reader: a wait answers it with
+        // no state before its block
+        let item = || {
+            BatchedTransition::Document(DocumentTransition::Delete(DocumentDeleteTransition::V0(
+                DocumentDeleteTransitionV0 {
+                    base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                        id: Identifier::from([8; 32]),
+                        identity_contract_nonce: 1,
+                        document_type_name: "note".to_string(),
+                        data_contract_id: Identifier::from([9; 32]),
+                    }),
+                },
+            )))
+        };
+        let state_transition = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            owner_id: Identifier::from([7; 32]),
+            transitions: vec![item(), item()],
+            ..Default::default()
+        }));
 
         let verification = verify_state_before_block(
             &state_transition,
             Proof::default(),
             metadata_at(9),
+            &metadata_at(10),
             &UnreachableContextProvider,
             PlatformVersion::latest(),
         )

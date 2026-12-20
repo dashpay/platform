@@ -22,6 +22,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::{Bytes32, Value};
 use dpp::prelude::Identifier;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION;
 use platform_encryption::{
@@ -821,8 +822,15 @@ impl Sdk {
         // same signed transition.
         let (submission, broadcast) =
             TransitionSubmission::submit(&state_transition, self, None).await?;
-        let platform_document =
-            wait_after_broadcast(broadcast, submission.wait_for_document(self, None, true)).await?;
+        let platform_document = wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document(
+                self,
+                None,
+                StateTransitionProofGuarantee::ExecutionProved,
+            ),
+        )
+        .await?;
 
         // Return the result with recipient ID and account reference we saved earlier
         Ok(SendContactRequestResult {

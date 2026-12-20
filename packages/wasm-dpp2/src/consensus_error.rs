@@ -1,6 +1,7 @@
 use crate::error::WasmDppResult;
 use crate::impl_wasm_type_info;
 use dpp::consensus::ConsensusError;
+use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -429,6 +430,28 @@ impl DocumentPermissionErrorCodeWasm {
     }
 }
 
+/// Structural errors in document and token batches.
+#[wasm_bindgen(js_name = "BatchErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum BatchErrorCodeWasm {
+    /// Contract nonces must increase in wire order across documents and tokens.
+    NonIncreasingNonce = 10429,
+    /// At most one item can carry a shielded bundle.
+    MultipleShieldedBundles = 10430,
+    /// History erasure must be submitted alone.
+    DocumentErase = 10431,
+    /// A mint must name its recipient.
+    MintMissingRecipient = 10432,
+}
+
+/// Paid failures specific to claims into a token pool.
+#[wasm_bindgen(js_name = "TokenClaimToPoolErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TokenClaimToPoolErrorCodeWasm {
+    /// The distribution no longer pays the amount the claimant proved.
+    AmountMismatch = 40727,
+}
+
 #[wasm_bindgen(js_name = "ConsensusError")]
 pub struct ConsensusErrorWasm(ConsensusError);
 
@@ -505,6 +528,42 @@ impl ConsensusErrorWasm {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
     }
 
+    /// The batch structure error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "batchErrorCode")]
+    pub fn batch_error_code(&self) -> Option<BatchErrorCodeWasm> {
+        let code = self.0.code();
+        [
+            BatchErrorCodeWasm::NonIncreasingNonce,
+            BatchErrorCodeWasm::MultipleShieldedBundles,
+            BatchErrorCodeWasm::DocumentErase,
+            BatchErrorCodeWasm::MintMissingRecipient,
+        ]
+        .into_iter()
+        .find(|kind| *kind as u32 == code)
+    }
+
+    /// Zero-based wire index of the offending batch item, or `undefined` for other errors.
+    #[wasm_bindgen(getter = "batchItemIndex")]
+    pub fn batch_item_index(&self) -> Option<u16> {
+        let ConsensusError::BasicError(error) = &self.0 else {
+            return None;
+        };
+        match error {
+            BasicError::NonIncreasingBatchNonceError(e) => Some(e.item_index()),
+            BasicError::MultipleBatchShieldedBundlesError(e) => Some(e.item_index()),
+            BasicError::BatchDocumentEraseError(e) => Some(e.item_index()),
+            BasicError::BatchMintMissingRecipientError(e) => Some(e.item_index()),
+            _ => None,
+        }
+    }
+
+    /// The claim error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "tokenClaimToPoolErrorCode")]
+    pub fn token_claim_to_pool_error_code(&self) -> Option<TokenClaimToPoolErrorCodeWasm> {
+        let mismatch = TokenClaimToPoolErrorCodeWasm::AmountMismatch;
+        (self.0.code() == mismatch as u32).then_some(mismatch)
+    }
+
     /// The permissions error this is, or `undefined` when it is not code
     /// 40156.
     #[wasm_bindgen(getter = "documentPermissionErrorCode")]
@@ -524,8 +583,11 @@ impl_wasm_type_info!(ConsensusErrorWasm, ConsensusError);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dpp::consensus::basic::BasicError;
-    use dpp::consensus::basic::document::DocumentReferencePreimageInvalidError;
+    use dpp::consensus::basic::document::{
+        BatchDocumentEraseError, BatchMintMissingRecipientError,
+        DocumentReferencePreimageInvalidError, MultipleBatchShieldedBundlesError,
+        NonIncreasingBatchNonceError,
+    };
     use dpp::consensus::state::document::referenced_contract_requirement_not_met_error::ReferencedContractRequirementNotMetError;
     use dpp::consensus::state::document::referenced_document_list_invalid_error::ReferencedDocumentListInvalidError;
     use dpp::consensus::state::document::referenced_document_lookup_invalid_error::ReferencedDocumentLookupInvalidError;
@@ -546,6 +608,7 @@ mod tests {
     use dpp::consensus::state::document::referenced_identity_key_requirement_not_met_error::ReferencedIdentityKeyRequirementNotMetError;
     use dpp::consensus::state::document::referenced_key_id_property_invalid_error::ReferencedKeyIdPropertyInvalidError;
     use dpp::consensus::state::state_error::StateError;
+    use dpp::consensus::state::token::TokenClaimToPoolAmountMismatchError;
     use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
     use dpp::prelude::Identifier;
 
@@ -583,6 +646,49 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentImmutabilityErrorCodeWasm::from_code(40127), None);
+    }
+
+    #[test]
+    fn should_mirror_batch_error_codes_and_item_indices() {
+        let errors: [(ConsensusError, BatchErrorCodeWasm, u16); 4] = [
+            (
+                NonIncreasingBatchNonceError::new(2).into(),
+                BatchErrorCodeWasm::NonIncreasingNonce,
+                2,
+            ),
+            (
+                MultipleBatchShieldedBundlesError::new(1).into(),
+                BatchErrorCodeWasm::MultipleShieldedBundles,
+                1,
+            ),
+            (
+                BatchDocumentEraseError::new(0).into(),
+                BatchErrorCodeWasm::DocumentErase,
+                0,
+            ),
+            (
+                BatchMintMissingRecipientError::new(3).into(),
+                BatchErrorCodeWasm::MintMissingRecipient,
+                3,
+            ),
+        ];
+        for (error, expected, index) in errors {
+            let error = ConsensusErrorWasm(error);
+            assert_eq!(error.batch_error_code(), Some(expected));
+            assert_eq!(error.batch_item_index(), Some(index));
+        }
+        let other = ConsensusErrorWasm(ConsensusError::DefaultError);
+        assert_eq!(other.batch_error_code(), None);
+        assert_eq!(other.batch_item_index(), None);
+    }
+
+    #[test]
+    fn should_mirror_the_claim_to_pool_amount_mismatch_code() {
+        let error = TokenClaimToPoolAmountMismatchError::new(id(), 444, 445);
+        assert_eq!(
+            ConsensusErrorWasm(error.into()).token_claim_to_pool_error_code(),
+            Some(TokenClaimToPoolErrorCodeWasm::AmountMismatch)
+        );
     }
 
     /// Built from the real DPP error, for the same reason as the test above.

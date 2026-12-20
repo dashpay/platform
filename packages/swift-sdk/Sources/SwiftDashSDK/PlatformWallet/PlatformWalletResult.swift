@@ -275,9 +275,13 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `payment` rather than this code.
     case errorAssetLockTooManyInputs = 60
     /// A shielded fund-from-asset-lock resume named a different Orchard
-    /// recipient than the one its tracked lock recorded. This call submitted
-    /// nothing new, but the lock is held (`.lockHeld`): resume it with the
-    /// recorded recipient.
+    /// recipient than the one its tracked lock recorded, or an unbound identity
+    /// top-up lock was resumed or assigned to a different identity than the one
+    /// its row recorded. This call submitted nothing new. Read the error's
+    /// `payment?.delivery`: `.lockHeld` supplies the held outpoint, so resume
+    /// it with the recorded recipient; `.maybeSent` (a lock recovered from the
+    /// chain, whose Platform use is unknown) supplies none, so reconcile the
+    /// tracked locks rather than assume a lock is held.
     case errorAssetLockRecipientMismatch = 61
     /// A key of a DashPay invitation claim already belongs to another
     /// identity; the message is a JSON detail naming it.
@@ -418,6 +422,19 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `errorWalletOperation`. Distinct from
     /// `errorShieldedSpendUnconfirmed`, which must NOT be retried.
     case errorShieldedMerkleWitnessUnavailable = 88
+    /// An unbound identity top-up lock records no identity to pay (it was
+    /// rebuilt from the chain, for example after a restore from the seed, or
+    /// recovered from a host's record), so no resume pays it. Nothing was
+    /// submitted or paid. Not retryable as is: assign it a recipient the user
+    /// chooses, acknowledging that Platform may already have used it, then
+    /// resume it.
+    case errorAssetLockRecipientUnknown = 89
+    /// An unbound identity top-up lock that records no identity may already
+    /// have been used on Platform, which the wallet cannot tell, so it was
+    /// not assigned a recipient.
+    /// Nothing was stored or paid. Assign it again only after telling the
+    /// user, with `acknowledgeUnknownConsumption`.
+    case errorAssetLockConsumptionUnknown = 90
     /// An identity create from the shielded pool did not create its identity
     /// and can never execute, as proven reads show: every nullifier it
     /// publishes is spent and the identity is absent. The wallet keeps the notes reserved until a
@@ -429,6 +446,14 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// the withdrawal was planned: nothing was signed or sent, and another
     /// amount fits. The amount preflight reports the range.
     case errorWithdrawalAmountOutOfRange = 92
+    /// An asset lock was built but its row could not be stored, so it was
+    /// removed with its inputs released before anything was sent. Nothing was
+    /// paid, and a new call cannot pay twice; the error's
+    /// `payment?.isRetryable` says whether the store's failure was transient
+    /// or a permanent refusal. An outpoint an operation already reported for
+    /// the lock (a build callback, as the CoinJoin drain's) names the
+    /// abandoned lock: never resume it.
+    case errorAssetLockAbandonedBeforeSend = 93
     /// A fixed-amount asset lock built with a fee ceiling would pay a higher
     /// Core miner fee than the one the user approved. Abandoned before it was
     /// tracked or broadcast, with its inputs released: nothing was sent. The
@@ -481,6 +506,36 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorPendingOperationStore = 103
     /// A pending operation was not given up on; nothing was changed.
     case errorPendingOperationNotAbandoned = 104
+    /// A new identity's keys carry the classical DashPay pair on a network
+    /// with the key exchange contract (protocol version 16 on), where a new
+    /// identity no longer registers it. Refused on every way the wallet
+    /// creates an identity, and not retryable as it is. On a fresh create it
+    /// is refused before anything is funded, as not sent; a resumed or
+    /// already funded lock is reported held, with that lock's class. The
+    /// message is JSON (`keyIds`, `networkVersion`); the typed case decodes
+    /// it.
+    case errorNewIdentityClassicalDashPayKeys = 105
+    /// An identity update would add a key the identity already holds, by its
+    /// key id or as the same key. Refused before anything was signed: nothing
+    /// was sent, and it is not retryable as it is. The message is JSON
+    /// (`identityId`, `keyIds`); the typed case decodes it.
+    case errorIdentityUpdateKeysAlreadyHeld = 106
+    /// The wallet's own post-quantum (P2PQKH) Platform addresses were asked
+    /// for on a manager that does not store them. Refused before the mnemonic
+    /// was read: nothing was derived or sent. Not retryable: only a manager
+    /// configured to store them lifts it.
+    case errorP2pqkhAddressStorageUnsupported = 107
+    /// The wallet has no durable pending-batch store attached, so it can
+    /// neither sign a batch nor read the batches it signed before.
+    case errorPendingBatchStoreUnavailable = 110
+    /// No stored batch matches this wallet, identity and intent. Absence does
+    /// not establish that the batch did not execute.
+    case errorPendingBatchNotFound = 111
+    /// The store could not list the identity's pending batches.
+    case errorPendingBatchLookup = 112
+    /// Proof lookup or nonce reconciliation failed, or the result could not
+    /// be persisted. The signed batch stays recorded: do not sign it again.
+    case errorPendingBatchResolution = 113
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -642,10 +697,16 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorShieldedBalanceBusy
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_MERKLE_WITNESS_UNAVAILABLE:
             self = .errorShieldedMerkleWitnessUnavailable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_RECIPIENT_UNKNOWN:
+            self = .errorAssetLockRecipientUnknown
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_CONSUMPTION_UNKNOWN:
+            self = .errorAssetLockConsumptionUnknown
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_SHIELDED_IDENTITY_CREATE_INPUTS_CONSUMED:
             self = .errorShieldedIdentityCreateInputsConsumed
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_WITHDRAWAL_AMOUNT_OUT_OF_RANGE:
             self = .errorWithdrawalAmountOutOfRange
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_ABANDONED_BEFORE_SEND:
+            self = .errorAssetLockAbandonedBeforeSend
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_FEE_ABOVE_CEILING:
             self = .errorAssetLockFeeAboveCeiling
         case PLATFORM_WALLET_FFI_RESULT_CODE_NOT_FOUND:
@@ -662,6 +723,20 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorPendingOperationStore
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_OPERATION_NOT_ABANDONED:
             self = .errorPendingOperationNotAbandoned
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_NEW_IDENTITY_CLASSICAL_DASH_PAY_KEYS:
+            self = .errorNewIdentityClassicalDashPayKeys
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_UPDATE_KEYS_ALREADY_HELD:
+            self = .errorIdentityUpdateKeysAlreadyHeld
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_P2PQKH_ADDRESS_STORAGE_UNSUPPORTED:
+            self = .errorP2pqkhAddressStorageUnsupported
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_STORE_UNAVAILABLE:
+            self = .errorPendingBatchStoreUnavailable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_NOT_FOUND:
+            self = .errorPendingBatchNotFound
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_LOOKUP:
+            self = .errorPendingBatchLookup
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION:
+            self = .errorPendingBatchResolution
         default:
             self = .errorUnknown
         }
@@ -918,7 +993,10 @@ final class PlatformWalletResult {
 /// gave it on the result the error was built from (see `payment`), `nil`
 /// when no wallet error classified it or Swift threw the case itself without
 /// a result.
-public enum PlatformWalletError: LocalizedError {
+///
+/// Equatable so that an error carrying one (`BatchError.resolutionFailed`)
+/// stays comparable.
+public enum PlatformWalletError: LocalizedError, Equatable {
     case nullPointer(String, payment: PlatformPaymentClass? = nil)
     case invalidHandle(String, payment: PlatformPaymentClass? = nil)
     case invalidParameter(String, payment: PlatformPaymentClass? = nil)
@@ -1011,17 +1089,95 @@ public enum PlatformWalletError: LocalizedError {
     /// no such open operation, it is not one that can be given up on, or
     /// the possible execution was not acknowledged. Nothing was changed.
     case pendingOperationNotAbandoned(String, payment: PlatformPaymentClass? = nil)
+    /// A new identity's keys carry the classical DashPay pair (an ENCRYPTION
+    /// or a DECRYPTION secp256k1 key bound to DashPay's `contactRequest`
+    /// documents, at `keyIds`) on a network with the key exchange contract,
+    /// which runs protocol version `networkVersion` (16 on), where a new
+    /// identity no longer registers the pair (code 105). Refused on every way
+    /// the wallet creates an identity (asset lock, Platform addresses,
+    /// shielded pool, invitation claim), not retryable as it is. On a fresh
+    /// create it is refused before anything is funded, and Rust classes it
+    /// `.notSent`: create the identity again without the pair. A resumed or
+    /// already funded lock is reported held, with that lock's class in
+    /// `payment` (`.lockHeld`, or `.maybeSent`): never fund a new one. Read
+    /// `payment`, not this case, for what to offer. A host asks before
+    /// adding the pair
+    /// (`ManagedPlatformWallet.newIdentityTakesClassicalDashPayKeys()`, or
+    /// `NewIdentityKeySet.takesClassicalDashPayKeys`) and never infers it.
+    case newIdentityClassicalDashPayKeys(keyIds: [UInt32], networkVersion: UInt32, payment: PlatformPaymentClass? = nil)
+    /// An identity update would add a key the identity (base58 `identityId`,
+    /// as Rust sends it) already holds, by its key id or as the same key: the
+    /// update's keys at `keyIds` (code 106). Refused before anything was
+    /// signed: Rust classes it `.notSent`, not retryable as it is. Plan the
+    /// keys again from the identity as the network holds it now (for the key
+    /// exchange keys, `ManagedPlatformWallet.prePersistKeyExchangeKeys(identityId:keychain:storage:)`
+    /// again).
+    case identityUpdateKeysAlreadyHeld(identityId: String, keyIds: [UInt32], payment: PlatformPaymentClass? = nil)
+    /// The wallet's own post-quantum (P2PQKH) Platform addresses were asked
+    /// for on a manager that does not store them, so the wallet holds none.
+    /// Refused before the mnemonic was read from the keychain: nothing was
+    /// derived or sent. A manager configured with
+    /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)` stores them.
+    case p2pqkhAddressStorageUnsupported(String, payment: PlatformPaymentClass? = nil)
+    /// The wallet has no durable pending-batch store attached (code 110): it
+    /// signs no batch, and cannot read the batches it signed before. A
+    /// wallet bound to its shielded store keeps them there.
+    case pendingBatchStoreUnavailable(String, payment: PlatformPaymentClass? = nil)
+    /// No stored batch matches this wallet, identity and intent (code 111).
+    /// A missing record does not establish that the batch did not execute.
+    case pendingBatchNotFound(String, payment: PlatformPaymentClass? = nil)
+    /// The store could not list the identity's pending batches (code 112).
+    case pendingBatchLookup(String, payment: PlatformPaymentClass? = nil)
+    /// Resolving a stored batch failed (code 113): a proof could not be
+    /// read, the nonces could not be reconciled, or the result could not be
+    /// persisted. The batch stays recorded and may still execute; Rust
+    /// classes it `.maybeSent`. Do not sign its items again.
+    case pendingBatchResolution(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
-    /// submitted or paid; resume with the recorded recipient
-    /// (`PersistentAssetLock.shieldedRecipientRaw43` /
+    /// submitted or paid; when `payment?.delivery` is `.lockHeld`, resume with
+    /// the recorded recipient (`PersistentAssetLock.shieldedRecipientRaw43` /
     /// `TrackedAssetLock.shieldedRecipientRaw43`). Locks tracked before the
-    /// recipient was recorded carry none and accept the caller's.
+    /// recipient was recorded carry none and accept the caller's. Also an
+    /// unbound identity top-up lock resumed or assigned to a different
+    /// identity than the one its row recorded.
     ///
-    /// `payment` is Rust's class: `.lockHeld` with the tracked lock to resume
-    /// with the recorded recipient.
+    /// `payment` is Rust's class; read `delivery`, not this case: `.lockHeld`
+    /// supplies the tracked lock to resume with the recorded recipient;
+    /// `.maybeSent` (a lock recovered from the chain, whose Platform use is
+    /// unknown) supplies none, so reconcile the tracked locks rather than
+    /// assume a lock is held.
     case assetLockRecipientMismatch(String, payment: PlatformPaymentClass? = nil)
+    /// Code 89: an unbound identity top-up lock records no identity to pay,
+    /// so no resume pays it; it may have been meant for someone else's
+    /// identity. Nothing was submitted or paid. Not retryable as is: the
+    /// user can assign it a recipient
+    /// (`ManagedPlatformWallet.assignTopUpRecipient`) and then resume it.
+    /// Platform may have consumed such a lock already, so assigning it is
+    /// refused with `assetLockConsumptionUnknown` unless the user was told so
+    /// and the assignment passes `acknowledgeUnknownConsumption`. The
+    /// tracked-lock lists flag the likely candidates
+    /// `identityRecipientUnassigned`; a `RecoveredFromChain` lock is not
+    /// flagged but is assigned the same way.
+    case assetLockRecipientUnknown(String, payment: PlatformPaymentClass? = nil)
+    /// Code 90: the lock records no identity to pay (it was rebuilt from the
+    /// chain or recovered from a host's record), so Platform may already have
+    /// used it, which the wallet cannot tell; it was not assigned a recipient
+    /// and nothing was stored or paid. Tell the user, then assign it with
+    /// `acknowledgeUnknownConsumption`: if Platform already used the outpoint,
+    /// the resume is refused there (`assetLockAlreadyConsumed`) and nothing is
+    /// paid twice.
+    case assetLockConsumptionUnknown(String, payment: PlatformPaymentClass? = nil)
+    /// Code 93: an asset lock was built but its row could not be stored, so it
+    /// was removed with its inputs released before anything was sent. Nothing
+    /// was paid, and a new call cannot pay twice; `payment?.isRetryable` says
+    /// whether the store's failure was transient or a permanent refusal. An
+    /// outpoint an operation already reported at build time (the external
+    /// identity top-up's `onAssetLockBuilt`, the CoinJoin drain's build
+    /// callback) names the abandoned lock: drop the record and never resume
+    /// it. The external top-up reports no outpoint for it after the call.
+    case assetLockAbandonedBeforeSend(String, payment: PlatformPaymentClass? = nil)
     /// The asset lock cannot be used yet: its transaction has not reached the
     /// queried node, or it needs a ChainLock proof and is not chain-locked
     /// yet. Produced today by `claimInvitation`. `payment` says when:
@@ -1510,6 +1666,13 @@ public enum PlatformWalletError: LocalizedError {
              .earlierOperationExecuted(_, let payment),
              .pendingOperationStore(_, let payment),
              .pendingOperationNotAbandoned(_, let payment),
+             .newIdentityClassicalDashPayKeys(_, _, let payment),
+             .identityUpdateKeysAlreadyHeld(_, _, let payment),
+             .p2pqkhAddressStorageUnsupported(_, let payment),
+             .pendingBatchStoreUnavailable(_, let payment),
+             .pendingBatchNotFound(_, let payment),
+             .pendingBatchLookup(_, let payment),
+             .pendingBatchResolution(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1541,6 +1704,8 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedSpendUnconfirmed(_, let payment),
              .shieldedNoRecordedAnchor(_, let payment), .shieldedMerkleWitnessUnavailable(_, let payment),
              .withdrawalAmountOutOfRange(_, let payment),
+             .assetLockRecipientUnknown(_, let payment), .assetLockConsumptionUnknown(_, let payment),
+             .assetLockAbandonedBeforeSend(_, let payment),
              .shieldedInsufficientBalance(_, let payment),
              .transactionBroadcastUnconfirmed(_, let payment),
              .masternodeWithdrawalUnconfirmed(_, let payment),
@@ -1588,6 +1753,121 @@ public enum PlatformWalletError: LocalizedError {
         payment?.isRetryable ?? false
     }
 
+    /// The `PlatformWalletResultCode` of this case: the code
+    /// `init(code:message:consensus:payment:)` builds the case from, as Rust
+    /// numbers it (`rawValue`), so a host that passes errors on (a bridge to
+    /// another language, a log) can carry a number instead of the case.
+    ///
+    /// It is the code of the case, not a record of what Rust sent. The two
+    /// differ for:
+    /// - `.unknown`, which reads `.errorUnknown` (99) also when it was built
+    ///   from a code newer than this mirror, from a code whose JSON detail
+    ///   did not decode, or from a success result;
+    /// - a case Swift raised itself before Rust was asked (a guard on an
+    ///   argument or on the manager's state), which reads the code of its
+    ///   case: the enum does not record whether Rust or Swift built it.
+    ///
+    /// `.consensusRejection` reads `.errorUnknown` (99), the only code it is
+    /// built from.
+    public var resultCode: PlatformWalletResultCode {
+        switch self {
+        case .nullPointer: return .errorNullPointer
+        case .invalidHandle: return .errorInvalidHandle
+        case .invalidParameter: return .errorInvalidParameter
+        case .invalidIdentifier: return .errorInvalidIdentifier
+        case .invalidNetwork: return .errorInvalidNetwork
+        case .walletOperation: return .errorWalletOperation
+        case .identityNotFound: return .errorIdentityNotFound
+        case .identityBalanceUnavailable: return .errorIdentityBalanceUnavailable
+        case .contactNotFound: return .errorContactNotFound
+        case .utf8Conversion: return .errorUtf8Conversion
+        case .serialization: return .errorSerialization
+        case .deserialization: return .errorDeserialization
+        case .memoryAllocation: return .errorMemoryAllocation
+        case .arithmeticOverflow: return .errorArithmeticOverflow
+        case .noSelectableInputs: return .errorNoSelectableInputs
+        case .coreInsufficientFunds: return .errorCoreInsufficientFunds
+        case .assetLockNotTracked: return .errorAssetLockNotTracked
+        case .assetLockAlreadyConsumed: return .errorAssetLockAlreadyConsumed
+        case .assetLockFundingMismatch: return .errorAssetLockFundingMismatch
+        case .assetLockInsufficientFunds: return .errorAssetLockInsufficientFunds
+        case .assetLockTooManyInputs: return .errorAssetLockTooManyInputs
+        case .assetLockFeeAboveCeiling: return .errorAssetLockFeeAboveCeiling
+        case .identityFundingBelowMinimum: return .errorIdentityFundingBelowMinimum
+        case .newIdentityClassicalDashPayKeys: return .errorNewIdentityClassicalDashPayKeys
+        case .identityUpdateKeysAlreadyHeld: return .errorIdentityUpdateKeysAlreadyHeld
+        case .p2pqkhAddressStorageUnsupported: return .errorP2pqkhAddressStorageUnsupported
+        case .pendingBatchStoreUnavailable: return .errorPendingBatchStoreUnavailable
+        case .pendingBatchNotFound: return .errorPendingBatchNotFound
+        case .pendingBatchLookup: return .errorPendingBatchLookup
+        case .pendingBatchResolution: return .errorPendingBatchResolution
+        case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
+        case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
+        case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
+        case .assetLockAbandonedBeforeSend: return .errorAssetLockAbandonedBeforeSend
+        case .assetLockNotChainLocked: return .errorAssetLockNotChainLocked
+        case .invitationKeysAlreadyRegistered: return .errorInvitationKeysAlreadyRegistered
+        case .invitationClaimedByThisWallet: return .errorInvitationClaimedByThisWallet
+        case .invitationNotReady: return .errorInvitationNotReady
+        case .privateContactRequestNeedsPrivateReply: return .errorPrivateContactRequestNeedsPrivateReply
+        case .shieldedBuildRequired: return .errorShieldedBuildRequired
+        case .protocolVersionNotActive: return .errorProtocolVersionNotActive
+        case .privateContactRequestPending: return .errorPrivateContactRequestPending
+        case .privateContactPaymentsNotRestored: return .errorPrivateContactPaymentsNotRestored
+        case .privateContactRecoveryUnsupported: return .errorPrivateContactRecoveryUnsupported
+        case .privateContactStoreNotRead: return .errorPrivateContactStoreNotRead
+        case .sdkPinnedBelowProtocolVersion: return .errorSdkPinnedBelowProtocolVersion
+        case .publicContactRequestUnconfirmed: return .errorPublicContactRequestUnconfirmed
+        case .shieldedPlanChanged: return .errorShieldedPlanChanged
+        case .shieldedSpendTooManyNotes: return .errorShieldedSpendTooManyNotes
+        case .shieldedWithdrawalAmountOutOfRange: return .errorShieldedWithdrawalAmountOutOfRange
+        case .networkProtocolVersionUnsupported: return .errorNetworkProtocolVersionUnsupported
+        case .identityLookupFailed: return .errorIdentityLookupFailed
+        case .balanceHistoryInconsistentHeights: return .errorBalanceHistoryInconsistentHeights
+        case .shieldedOperationInProgress: return .errorShieldedOperationInProgress
+        case .shieldedTipPending: return .errorShieldedTipPending
+        case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
+        case .shieldedBalanceBusy: return .errorShieldedBalanceBusy
+        case .walletAlreadyExists: return .errorWalletAlreadyExists
+        case .shieldedBroadcastFailed: return .errorShieldedBroadcastFailed
+        case .shieldedBroadcastUnconfirmed: return .errorShieldedBroadcastUnconfirmed
+        case .shieldedIdentityCreateInputsConsumed: return .errorShieldedIdentityCreateInputsConsumed
+        case .shieldedSpendUnconfirmed: return .errorShieldedSpendUnconfirmed
+        case .shieldedNoRecordedAnchor: return .errorShieldedNoRecordedAnchor
+        case .shieldedMerkleWitnessUnavailable: return .errorShieldedMerkleWitnessUnavailable
+        case .withdrawalAmountOutOfRange: return .errorWithdrawalAmountOutOfRange
+        case .shieldedInsufficientBalance: return .errorShieldedInsufficientBalance
+        case .transactionBroadcastUnconfirmed: return .errorTransactionBroadcastUnconfirmed
+        case .masternodeWithdrawalUnconfirmed: return .errorMasternodeWithdrawalUnconfirmed
+        case .masternodeListUnavailable: return .errorMasternodeListUnavailable
+        case .transactionBroadcastRejected: return .errorTransactionBroadcastRejected
+        case .addressNonceMismatch: return .errorAddressNonceMismatch
+        case .shutdownIncomplete: return .errorShutdownIncomplete
+        case .spvProcessRestartRequired: return .errorSpvProcessRestartRequired
+        case .signingKeyUnavailable: return .errorSigningKeyUnavailable
+        case .staleReservationToken: return .errorStaleReservationToken
+        case .reservationTokenConsumed: return .errorReservationTokenConsumed
+        case .reservationWalletMismatch: return .errorReservationWalletMismatch
+        case .notForSale: return .errorDocumentNotForSale
+        case .priceChanged: return .errorDocumentPriceChanged
+        case .insufficientIdentityCredits: return .errorInsufficientIdentityCredits
+        case .contestedNameNotTradable: return .errorContestedNameNotTradable
+        case .assetLockInputConflict: return .errorAssetLockInputConflict
+        case .assetLockInputContested: return .errorAssetLockInputContested
+        case .persisterLoadTransient: return .errorPersisterLoadTransient
+        case .persisterLoadFatal: return .errorPersisterLoadFatal
+        case .persisterStoreTransient: return .errorPersisterStoreTransient
+        case .persisterStoreFatal: return .errorPersisterStoreFatal
+        case .persisterStoreConstraint: return .errorPersisterStoreConstraint
+        case .persisterRestore: return .errorPersisterRestore
+        case .shieldedIdentityDebitPending: return .errorShieldedIdentityDebitPending
+        case .shieldedRecoveryCorrupted: return .errorShieldedRecoveryCorrupted
+        case .shieldedRecoveryKeysRequired: return .errorShieldedRecoveryKeysRequired
+        case .notFound: return .notFound
+        case .consensusRejection, .unknown: return .errorUnknown
+        }
+    }
+
     /// What to show a person. For most cases this is still the diagnostic
     /// detail Rust attached to the originating `PlatformWalletFFIResult` (or
     /// the context string a Swift-side guard chose when constructing the
@@ -1606,6 +1886,9 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockNotTracked(let m, _), .assetLockAlreadyConsumed(let m, _),
              .assetLockFundingMismatch(let m, _), .assetLockInsufficientFunds(let m, _),
              .assetLockTooManyInputs(let m, _), .assetLockRecipientMismatch(let m, _),
+             .p2pqkhAddressStorageUnsupported(let m, _),
+             .pendingBatchStoreUnavailable(let m, _), .pendingBatchNotFound(let m, _),
+             .pendingBatchLookup(let m, _), .pendingBatchResolution(let m, _),
              .assetLockNotChainLocked(let m, _), .invitationNotReady(let m, _),
              .pendingOperationStore(let m, _), .pendingOperationNotAbandoned(let m, _),
              .privateContactRequestNeedsPrivateReply(let m, _),
@@ -1626,6 +1909,8 @@ public enum PlatformWalletError: LocalizedError {
              .shieldedIdentityCreateInputsConsumed(let m, _),
              .shieldedNoRecordedAnchor(let m, _), .shieldedMerkleWitnessUnavailable(let m, _),
              .withdrawalAmountOutOfRange(let m, _),
+             .assetLockRecipientUnknown(let m, _), .assetLockConsumptionUnknown(let m, _),
+             .assetLockAbandonedBeforeSend(let m, _),
              .shieldedInsufficientBalance(let m, _),
              .shieldedIdentityDebitPending(let m, _),
              .shieldedRecoveryCorrupted(let m, _), .shieldedRecoveryKeysRequired(let m, _),
@@ -1686,6 +1971,21 @@ public enum PlatformWalletError: LocalizedError {
             return "An earlier request for this operation "
                 + "(\(operationId.map { String(format: "%02x", $0) }.joined())) was found to have "
                 + "executed. Nothing new was sent; check the result before asking again."
+        // Refused before anything is funded on a fresh create, but reported
+        // under a resumed or already funded lock with that lock's class: say
+        // nothing was sent only when the error's own class says so.
+        case .newIdentityClassicalDashPayKeys(let keyIds, let networkVersion, let payment):
+            let keys = keyIds.map { String($0) }.joined(separator: ", ")
+            let refusal = "A new identity no longer registers the classical DashPay keys \(keys) "
+                + "on a network with key exchanges (protocol version \(networkVersion))."
+            guard case .notSent? = payment?.delivery else {
+                return refusal
+            }
+            return refusal + " Nothing was sent; create the identity again."
+        case .identityUpdateKeysAlreadyHeld(let identityId, let keyIds, _):
+            let keys = keyIds.map { String($0) }.joined(separator: ", ")
+            return "The proposed keys \(keys) conflict with keys identity \(identityId) "
+                + "already holds. Nothing was sent; plan the keys again."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):
@@ -1813,6 +2113,34 @@ public enum PlatformWalletError: LocalizedError {
             self = .pendingOperationStore(detail, payment: payment)
         case .errorPendingOperationNotAbandoned:
             self = .pendingOperationNotAbandoned(detail, payment: payment)
+        case .errorNewIdentityClassicalDashPayKeys:
+            // JSON detail, decoded like code 100: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = NewIdentityClassicalDashPayKeysDetail.decode(detail) {
+                self = .newIdentityClassicalDashPayKeys(
+                    keyIds: d.keyIds, networkVersion: d.networkVersion, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorIdentityUpdateKeysAlreadyHeld:
+            // JSON detail, decoded like code 100: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let d = IdentityUpdateKeysAlreadyHeldDetail.decode(detail) {
+                self = .identityUpdateKeysAlreadyHeld(
+                    identityId: d.identityId, keyIds: d.keyIds, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorP2pqkhAddressStorageUnsupported:
+            self = .p2pqkhAddressStorageUnsupported(detail, payment: payment)
+        case .errorPendingBatchStoreUnavailable:
+            self = .pendingBatchStoreUnavailable(detail, payment: payment)
+        case .errorPendingBatchNotFound:
+            self = .pendingBatchNotFound(detail, payment: payment)
+        case .errorPendingBatchLookup:
+            self = .pendingBatchLookup(detail, payment: payment)
+        case .errorPendingBatchResolution:
+            self = .pendingBatchResolution(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -1883,6 +2211,9 @@ public enum PlatformWalletError: LocalizedError {
             self = .shieldedMerkleWitnessUnavailable(detail, payment: payment)
         case .errorWithdrawalAmountOutOfRange:
             self = .withdrawalAmountOutOfRange(detail, payment: payment)
+        case .errorAssetLockRecipientUnknown: self = .assetLockRecipientUnknown(detail, payment: payment)
+        case .errorAssetLockConsumptionUnknown: self = .assetLockConsumptionUnknown(detail, payment: payment)
+        case .errorAssetLockAbandonedBeforeSend: self = .assetLockAbandonedBeforeSend(detail, payment: payment)
         case .errorShieldedInsufficientBalance: self = .shieldedInsufficientBalance(detail, payment: payment)
         case .errorTransactionBroadcastUnconfirmed:
             self = .transactionBroadcastUnconfirmed(detail, payment: payment)
@@ -2083,6 +2414,30 @@ private enum PendingOperationDetail {
             bytes.append(byte)
         }
         return bytes
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 105 puts in the result
+/// `message`: `{"keyIds":[<u32>,...],"networkVersion":<u32>}`.
+private struct NewIdentityClassicalDashPayKeysDetail: Decodable {
+    let keyIds: [UInt32]
+    let networkVersion: UInt32
+
+    static func decode(_ message: String?) -> NewIdentityClassicalDashPayKeysDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(NewIdentityClassicalDashPayKeysDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result code 106 puts in the result
+/// `message`: `{"identityId":"<base58>","keyIds":[<u32>,...]}`.
+private struct IdentityUpdateKeysAlreadyHeldDetail: Decodable {
+    let identityId: String
+    let keyIds: [UInt32]
+
+    static func decode(_ message: String?) -> IdentityUpdateKeysAlreadyHeldDetail? {
+        guard let data = message?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(IdentityUpdateKeysAlreadyHeldDetail.self, from: data)
     }
 }
 

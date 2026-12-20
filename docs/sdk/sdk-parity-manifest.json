@@ -4,6 +4,7 @@
   "description": "Executable current Kotlin/Swift parity truth for the correctness, persistence, recovery, shared-policy, and immediate example-app capabilities audited from the PR #3999 baseline.",
   "declared_persistence_capabilities": [
     "asset_lock_funding_indices",
+    "asset_lock_identity_recipients",
     "asset_lock_operation_ids",
     "atomic_changesets",
     "dpns_name_states",
@@ -28,6 +29,8 @@
     "core_wallet_tx_builder_change_to_first_input": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "core_wallet_tx_builder_finalize": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "core_wallet_tx_builder_preserve_output_order": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+    "core_wallet_pooled_max_sendable": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+    "core_wallet_pooled_spendable_balance": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
     "dash_sdk_contested_resource_cast_vote_with_signer": "packages/rs-sdk-ffi/src/contested_resource/transitions/cast_vote.rs",
     "dash_sdk_contract_get_fee_pots": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
     "dash_sdk_contract_moderation_get_action_counts": "packages/rs-sdk-ffi/src/contract_moderation/queries.rs",
@@ -73,6 +76,22 @@
     "on_persist_shielded_viewing_keys_fn": "packages/rs-platform-wallet-ffi/src/persistence.rs",
     "platform_address_wallet_addresses_with_balances": "packages/rs-platform-wallet-ffi/src/platform_addresses/wallet.rs",
     "platform_address_wallet_balance_history": "packages/rs-platform-wallet-ffi/src/platform_addresses/balance_history.rs",
+    "platform_wallet_assign_identity_top_up_recipient": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
+    "platform_address_wallet_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_balance": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_receive_address": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_address_forms": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_addresses_to_derive": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_derive_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_p2pqkh_addresses_awaiting_storage": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_refresh_p2pqkh_addresses": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+    "platform_address_wallet_transfer_typed_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/transfer.rs",
+    "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_wallet_batch_list_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
+    "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_claim_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
@@ -97,6 +116,7 @@
     "platform_wallet_identity_withdrawals": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_identity_withdrawals_free": "packages/rs-platform-wallet-ffi/src/identity_withdrawals.rs",
     "platform_wallet_invitation_claim_status_for_identity": "packages/rs-platform-wallet-ffi/src/invitation.rs",
+    "platform_wallet_invitation_minimum_duffs": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_manager_accept_contact_request_replying_in_kind": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_manager_accept_private_contact_request": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
     "platform_wallet_manager_create_with_persistence_capabilities": "packages/rs-platform-wallet-ffi/src/manager.rs",
@@ -104,7 +124,7 @@
     "platform_wallet_manager_masternodes_by_voting_key": "packages/rs-platform-wallet-ffi/src/spv.rs",
     "platform_wallet_manager_persistence_capabilities": "packages/rs-platform-wallet-ffi/src/manager.rs",
     "platform_wallet_manager_send_private_contact_request": "packages/rs-platform-wallet-ffi/src/private_contact_request.rs",
-    "platform_wallet_manager_shielded_fund_from_wallet_drain": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
+    "platform_wallet_manager_shielded_fund_from_wallet_drain_v2": "packages/rs-platform-wallet-ffi/src/shielded_wallet_drain.rs",
     "platform_wallet_manager_shielded_identity_top_up_from_pool_with_plan": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_plan_spend": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_shield_from_identity_to_recipient": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -118,6 +138,7 @@
     "platform_wallet_preview_data_contract_update": "packages/rs-platform-wallet-ffi/src/data_contract.rs",
     "platform_wallet_private_document_read_free": "packages/rs-platform-wallet-ffi/src/private_documents.rs",
     "platform_wallet_read_private_document_entries": "packages/rs-platform-wallet-ffi/src/private_documents.rs",
+    "platform_wallet_resume_identity_top_up_to_recorded_recipient_signer": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
     "platform_wallet_resume_identity_with_existing_asset_lock_signer": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
     "platform_wallet_split_contract_update_source": "packages/rs-platform-wallet-ffi/src/data_contract.rs",
     "platform_wallet_sync_contested_dpns_names": "packages/rs-platform-wallet-ffi/src/dpns.rs",
@@ -134,6 +155,7 @@
     "platform_wallet_token_update_config_and_refresh": "packages/rs-platform-wallet-ffi/src/tokens/update_config.rs",
     "platform_wallet_top_up_external_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_register_identity_with_signer_auto": "packages/rs-platform-wallet-ffi/src/identity_registration_with_signer.rs",
+    "platform_wallet_top_up_external_identity_with_funding_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_top_up_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_top_up_identity_from_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/identity_top_up.rs",
     "platform_wallet_topup_identity_with_existing_asset_lock_signer": "packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs",
@@ -204,6 +226,11 @@
     "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs",
     "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
     "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs",
+    "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs",
+    "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs",
+    "platform_wallet_manager_fetch_dashpay_profile": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
+    "platform_wallet_reserve_dashpay_payment_address": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
+    "platform_wallet_resolve_dpns_name": "packages/rs-platform-wallet-ffi/src/dpns.rs",
     "platform_wallet_manager_create_with_sdk_and_options": "packages/rs-platform-wallet-ffi/src/manager.rs",
     "platform_wallet_manager_pending_operations": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
     "platform_wallet_manager_abandon_pending_operation": "packages/rs-platform-wallet-ffi/src/pending_operations.rs",
@@ -296,7 +323,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/core/transaction.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
           "id": "concurrent_same_account_finalizers_cannot_reserve_the_same_input",
           "command": "cargo test -p platform-wallet concurrent_same_account_finalizers_cannot_reserve_the_same_input",
           "covers_restart": false
@@ -304,7 +331,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/core/transaction.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
           "id": "validation_and_signing_failures_do_not_strand_reservations",
           "command": "cargo test -p platform-wallet validation_and_signing_failures_do_not_strand_reservations",
           "covers_restart": false
@@ -312,7 +339,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/core/transaction.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
           "id": "abandon_and_definitive_rejection_release_but_maybe_sent_retains",
           "command": "cargo test -p platform-wallet abandon_and_definitive_rejection_release_but_maybe_sent_retains",
           "covers_restart": false
@@ -395,7 +422,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/signed_payment_registry.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/signed_payment_registry/tests.rs",
           "id": "build_then_broadcast_sends_registered_bytes",
           "command": "cargo test -p platform-wallet build_then_broadcast_sends_registered_bytes",
           "covers_restart": false
@@ -403,7 +430,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/signed_payment_registry.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/signed_payment_registry/tests.rs",
           "id": "build_then_release_frees_the_reservation",
           "command": "cargo test -p platform-wallet build_then_release_frees_the_reservation",
           "covers_restart": false
@@ -411,7 +438,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/signed_payment_registry.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/signed_payment_registry/tests.rs",
           "id": "double_broadcast_is_a_stale_token_error",
           "command": "cargo test -p platform-wallet double_broadcast_is_a_stale_token_error",
           "covers_restart": false
@@ -713,6 +740,7 @@
       "area": "persistence",
       "shared_apis": [
         "platform_wallet_create_invitation",
+        "platform_wallet_invitation_minimum_duffs",
         "platform_wallet_claim_invitation",
         "platform_wallet_manager_create_with_persistence_capabilities",
         "platform_wallet_resume_identity_with_existing_asset_lock_signer",
@@ -745,6 +773,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/InvitationPersistenceTests.swift",
           "id": "testPersistInvitationsReportsSuccessOnCleanUpsert",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/InvitationPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/NewIdentityKeysTests.swift",
+          "id": "testTheInvitationMinimumOfAnUnknownWalletHandleIsNotFound",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/NewIdentityKeysTests/testTheInvitationMinimumOfAnUnknownWalletHandleIsNotFound",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/InvitationMinimumTest.kt",
+          "id": "shouldTakeAnAmountFromRustsMinimumToTheMaximum",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*InvitationMinimumTest*'",
           "covers_restart": false
         },
         {
@@ -829,7 +873,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/invitation.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/invitation/tests.rs",
           "id": "should_report_a_recorded_identity_as_this_wallets_claim",
           "command": "cargo test -p platform-wallet --all-features --lib invitation",
           "covers_restart": false
@@ -942,7 +986,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/payments.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/payments/tests.rs",
           "id": "send_payment_runs_pending_contact_crypto_drain",
           "command": "cargo test -p platform-wallet send_payment_runs_pending_contact_crypto_drain",
           "covers_restart": false
@@ -1000,7 +1044,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_contact_requests.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_contact_requests/tests.rs",
           "id": "should_send_read_and_accept_a_private_contact_request",
           "command": "cargo test -p platform-wallet --lib should_send_read_and_accept_a_private_contact_request",
           "covers_restart": false
@@ -1008,7 +1052,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_contact_requests.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_contact_requests/tests.rs",
           "id": "should_accept_a_public_request_replying_in_kind",
           "command": "cargo test -p platform-wallet --lib should_accept_a_public_request_replying_in_kind",
           "covers_restart": false
@@ -1319,7 +1363,7 @@
         {
           "host": "shared",
           "kind": "integration",
-          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/sync/recovery.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/sync/recovery/tests.rs",
           "id": "built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast",
           "command": "cargo test -p platform-wallet built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast",
           "covers_restart": false
@@ -1327,7 +1371,7 @@
         {
           "host": "shared",
           "kind": "integration",
-          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/sync/recovery.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/sync/recovery/tests.rs",
           "id": "topup_credit_output_path_rederives_after_restart",
           "command": "cargo test -p platform-wallet topup_credit_output_path_rederives_after_restart",
           "covers_restart": true
@@ -1335,10 +1379,140 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build/tests.rs",
           "id": "generic_resume_refuses_invitation_voucher_locks",
           "command": "cargo test -p platform-wallet generic_resume_refuses_invitation_voucher_locks",
           "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identity.top_up_any_identity_from_core",
+      "title": "Top up any identity from the Core balance, its recorded recipient kept across restart, assign and resume",
+      "area": "recovery",
+      "shared_apis": [
+        "platform_wallet_top_up_external_identity_with_funding_signer",
+        "platform_wallet_resume_identity_top_up_to_recorded_recipient_signer",
+        "platform_wallet_assign_identity_top_up_recipient",
+        "platform_wallet_tracked_asset_locks_list"
+      ],
+      "required_persistence_capabilities": [
+        "asset_lock_funding_indices",
+        "asset_lock_identity_recipients",
+        "atomic_changesets",
+        "tracked_asset_locks",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a snapshot conflicting with a row terminal (consumed or drain-completed) before the round skipped whole, an assignment refused on a missing row, on a consumed row unless it repeats the recorded identity, fail-closed loads) and the handler attests bit 18; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller as soon as the lock is built, as Kotlin does, with a post-return fallback and never twice), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. No example-app screen yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "Room v23 keeps the identity-recipient sidecar next to the operation-UUID and shielded-recipient ones (32 bytes only, immutable, carried through upserts and onto consumed rows, assignment rounds refused on terminal rows, fail-closed loads) and the handler attests bit 18 (0x40000); JNI binds the external top-up, the recorded-recipient resume and the assignment, and TrackedAssetLock carries the recipient and the unassigned flag; assignment takes an explicit acknowledgement that the lock may already be spent. The Top Up from Core screen resumes through the recorded recipient and assigns unassigned locks behind that acknowledgement, but has no screen for the external top-up itself. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldKeepTheRecipientThroughLaterSnapshotsAndAStoreReopen",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldAcceptTheSameRecipientAgainAndRefuseADifferentOne",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AssetLockIdentityRecipientPersistenceTests.swift",
+          "id": "testShouldRoundTripTheRecipientThroughTheExtensionCallbacks",
+          "command": "swift test --package-path packages/swift-sdk --filter AssetLockIdentityRecipientPersistenceTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/IdentityTopUpRecipientTests.swift",
+          "id": "testShouldReportNoOutPointWhenNothingWasBuilt",
+          "command": "swift test --package-path packages/swift-sdk --filter IdentityTopUpRecipientTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/AssetLockIdentityRecipientPersistenceTest.kt",
+          "id": "shouldStoreARecipientWithItsLockAndLoadItBack",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AssetLockIdentityRecipientPersistenceTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/AssetLockIdentityRecipientPersistenceTest.kt",
+          "id": "shouldRefuseADifferentRecipientForALiveLock",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AssetLockIdentityRecipientPersistenceTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/credits/RecipientTopUpTest.kt",
+          "id": "shouldResumeEveryIdentityTopUpLockByOutpointWithoutNamingAnIdentity",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*RecipientTopUpTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WalletManagerRoundTripTest.kt",
+          "id": "assetLockSidecarsRoundTripThroughAReload",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "assetLockIdentityRecipientCapabilityNeedsEveryOverride",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/assetlock/IdentityAssetLockRecoveryTest.kt",
+          "id": "should list an unassigned unbound topup apart and never as resumable",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build/tests.rs",
+          "id": "should_assign_an_unassigned_unbound_top_up_lock_once",
+          "command": "cargo test -p platform-wallet should_assign_an_unassigned_unbound_top_up_lock_once",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "integration",
+          "file": "packages/rs-platform-wallet-storage/tests/integration/sqlite_asset_locks_filter.rs",
+          "id": "should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
+          "command": "cargo test -p platform-wallet-storage --test integration should_preserve_identity_recipient_when_later_snapshot_lacks_it_and_reject_a_change",
+          "covers_restart": true
         }
       ]
     },
@@ -1528,7 +1702,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/changeset/changeset.rs",
+          "file": "packages/rs-platform-wallet/src/changeset/changeset/tests.rs",
           "id": "contested_dpns_merge_replaces_canonical_snapshot_and_allows_empty",
           "command": "cargo test -p platform-wallet contested_dpns_merge_replaces_canonical_snapshot_and_allows_empty",
           "covers_restart": false
@@ -1714,7 +1888,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/changeset/core_bridge.rs",
+          "file": "packages/rs-platform-wallet/src/changeset/core_bridge/tests.rs",
           "id": "watermark_is_still_stripped_after_a_fault",
           "command": "cargo test -p platform-wallet watermark_is_still_stripped_after_a_fault",
           "covers_restart": false
@@ -1722,7 +1896,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/changeset/core_bridge.rs",
+          "file": "packages/rs-platform-wallet/src/changeset/core_bridge/tests.rs",
           "id": "rejected_store_freezes_wallet_and_strips_watermark",
           "command": "cargo test -p platform-wallet rejected_store_freezes_wallet_and_strips_watermark",
           "covers_restart": false
@@ -1783,7 +1957,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/state/managed_identity/identity_ops.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/state/managed_identity/identity_ops/tests.rs",
           "id": "record_dashpay_payment_emits_single_row_overlay",
           "command": "cargo test -p platform-wallet record_dashpay_payment_emits_single_row_overlay",
           "covers_restart": false
@@ -2227,7 +2401,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents/tests.rs",
           "id": "should_read_the_entries_a_wallet_s_identity_received_and_sent",
           "command": "cargo test -p platform-wallet --lib should_read_the_entries_a_wallet_s_identity_received_and_sent",
           "covers_restart": false
@@ -2235,7 +2409,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents/tests.rs",
           "id": "should_read_on_from_the_cursor_a_bounded_read_stopped_at",
           "command": "cargo test -p platform-wallet --lib should_read_on_from_the_cursor_a_bounded_read_stopped_at",
           "covers_restart": false
@@ -2243,7 +2417,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents/tests.rs",
           "id": "should_keep_a_read_incomplete_below_a_store_size_an_earlier_read_proved",
           "command": "cargo test -p platform-wallet --lib should_keep_a_read_incomplete_below_a_store_size_an_earlier_read_proved",
           "covers_restart": false
@@ -2251,7 +2425,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents/tests.rs",
           "id": "should_read_a_payload_written_under_a_newer_version_of_the_type",
           "command": "cargo test -p platform-wallet --lib should_read_a_payload_written_under_a_newer_version_of_the_type",
           "covers_restart": false
@@ -2259,7 +2433,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_documents/tests.rs",
           "id": "should_list_a_key_its_identity_key_slot_does_not_derive_as_unscanned",
           "command": "cargo test -p platform-wallet --lib should_list_a_key_its_identity_key_slot_does_not_derive_as_unscanned",
           "covers_restart": false
@@ -2374,7 +2548,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_document_create.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_document_create/tests.rs",
           "id": "should_seal_an_entry_the_recipient_opens_and_the_sender_s_read_recovers",
           "command": "cargo test -p platform-wallet --lib should_seal_an_entry_the_recipient_opens_and_the_sender_s_read_recovers",
           "covers_restart": false
@@ -2382,7 +2556,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_document_create.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_document_create/tests.rs",
           "id": "should_refuse_what_cannot_be_sealed_before_the_signer",
           "command": "cargo test -p platform-wallet --lib should_refuse_what_cannot_be_sealed_before_the_signer",
           "covers_restart": false
@@ -2390,7 +2564,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_document_create.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/private_document_create/tests.rs",
           "id": "should_preview_the_fee_a_create_reserves_at_two_actions",
           "command": "cargo test -p platform-wallet --lib should_preview_the_fee_a_create_reserves_at_two_actions",
           "covers_restart": false
@@ -3037,6 +3211,150 @@
       ]
     },
     {
+      "id": "core.pooled_max_sendable",
+      "title": "Pooled Core spendable balance and max sendable amount",
+      "area": "correctness",
+      "shared_apis": [
+        "core_wallet_pooled_spendable_balance",
+        "core_wallet_pooled_max_sendable"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "The example app shows pooledSpendableBalance() as the DashPay sender's spendable balance (DP-03); nothing in the app uses pooledMaxSendable(), and there is no Max/send-all flow."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "The example app shows pooledSpendableBalance() as the DashPay sender's spendable balance (DP-03); nothing in the app uses pooledMaxSendable(), and there is no Max/send-all flow."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ManagedCoreWalletPooledTests.swift",
+          "id": "testShouldReportZeroForAnUnfundedWalletThroughThePublicApi",
+          "command": "swift test --package-path packages/swift-sdk --filter ManagedCoreWalletPooledTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ManagedCoreWalletPooledTests.swift",
+          "id": "testShouldMapAMissingAccountToATypedPlatformWalletError",
+          "command": "swift test --package-path packages/swift-sdk --filter ManagedCoreWalletPooledTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-03",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreWalletPooledMaxSendableBindingTest.kt",
+          "id": "shouldReportZeroForAnUnfundedWalletThroughThePublicApi",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/CoreWalletPooledMaxSendableBindingTest.kt",
+          "id": "shouldMapAMissingAccountToATypedPlatformWalletError",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ManagedCoreWalletPooledTest.kt",
+          "id": "ManagedCoreWalletPooledTest",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DP-03",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_spendable_balance_reports_the_funding_set_and_stays_strict",
+          "command": "cargo test -p platform-wallet pooled_spendable_balance_reports_the_funding_set_and_stays_strict",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_spendable_balance_counts_contacts_and_excludes_coinjoin",
+          "command": "cargo test -p platform-wallet pooled_spendable_balance_counts_contacts_and_excludes_coinjoin",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_is_an_amount_a_build_accepts",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_is_an_amount_a_build_accepts",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_respects_the_input_cap",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_respects_the_input_cap",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust",
+          "command": "cargo test -p platform-wallet pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/core/transaction/tests.rs",
+          "id": "should_count_only_final_coins_in_the_pooled_balance_and_max_sendable",
+          "command": "cargo test -p platform-wallet should_count_only_final_coins_in_the_pooled_balance_and_max_sendable",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+          "id": "pooled_spendable_balance_resolves_the_core_wallet_handle",
+          "command": "cargo test -p platform-wallet-ffi pooled_spendable_balance_resolves_the_core_wallet_handle",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/core_wallet/transaction_builder.rs",
+          "id": "pooled_max_sendable_resolves_the_core_wallet_handle",
+          "command": "cargo test -p platform-wallet-ffi pooled_max_sendable_resolves_the_core_wallet_handle",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "security.key_security_policy_alias_split",
       "title": "Identity-key security policy selects a dedicated Keystore alias (AUTH_GATED default / DEVICE_BOUND opt-in), with honest lockless degradation",
       "area": "shared_policy",
@@ -3291,7 +3609,7 @@
       "area": "recovery",
       "shared_apis": [
         "platform_wallet_manager_shielded_wallet_drain_preview",
-        "platform_wallet_manager_shielded_fund_from_wallet_drain",
+        "platform_wallet_manager_shielded_fund_from_wallet_drain_v2",
         "platform_wallet_manager_shielded_wallet_drain_status",
         "platform_wallet_wallet_drain_marker_decision",
         "platform_wallet_wallet_drain_recovery_action",
@@ -3350,7 +3668,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build/tests.rs",
           "id": "should_wallet_drain_panic_keep_exact_outpoint_and_pending_status",
           "command": "cargo test -p platform-wallet --features shielded --lib should_wallet_drain_panic_keep_exact_outpoint_and_pending_status",
           "covers_restart": false
@@ -3358,7 +3676,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/fund_from_asset_lock.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/fund_from_asset_lock/tests.rs",
           "id": "settle_completes_drain_on_exact_outpoint_already_consumed_report",
           "command": "cargo test -p platform-wallet --features shielded --lib settle_completes_drain_on_exact_outpoint_already_consumed_report",
           "covers_restart": true
@@ -3478,7 +3796,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/wallet_drain_recovery.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/wallet_drain_recovery/tests.rs",
           "id": "should_forget_a_stored_id_only_when_the_operation_needs_nothing_more",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet_drain_recovery",
           "covers_restart": false
@@ -3561,7 +3879,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/spend_plan_tests.rs",
           "id": "should_refuse_a_plan_whose_notes_moved_and_reserve_nothing",
           "command": "cargo test -p platform-wallet --features shielded --lib should_refuse_a_plan_whose_notes_moved_and_reserve_nothing",
           "covers_restart": false
@@ -3772,7 +4090,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/contract_fee_claim.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/contract_fee_claim/tests.rs",
           "id": "should_let_the_seated_leader_and_active_members_claim_and_not_the_interim_team",
           "command": "cargo test -p platform-wallet --lib contract_fee_claim",
           "covers_restart": false
@@ -3834,7 +4152,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/contract_user_moderation.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/contract_user_moderation/tests.rs",
           "id": "should_offer_the_seated_team_only_the_abilities_the_declaration_gives_it",
           "command": "cargo test -p platform-wallet --lib contract_user_moderation",
           "covers_restart": false
@@ -4394,6 +4712,111 @@
       ]
     },
     {
+      "id": "signer.additional_signing_keys",
+      "title": "Sign one operation with keys it is adding, held by the signer for that operation only",
+      "area": "correctness",
+      "shared_apis": [
+        "dash_sdk_sign_with_identity_private_key"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.withAdditionalSigningKeys holds the keys for one block on a signer made for that call only (the signer-level scope is internal, so no shared signer offers them), and signs an identity-key request for exactly their public-key bytes through dash_sdk_sign_with_identity_private_key, which refuses a private key that is not the key's. Unlike Swift, a held key does not answer a platform-address request (tag 0xFF): that is still derived from the wallet's mnemonic, because the Kotlin SDK has no raw-key signature over JNI. DashConnect's app keys are identity keys, so its login does not need it. Neither example app uses the scope; dashwallet-ios's DashConnect does, and dash-wallet's will. The keys are held in memory for one operation, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests.swift",
+          "id": "testAdditionalHash160KeyIsSignableWithinScopeAndUnavailableAfterwards",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests.swift",
+          "id": "testAdditionalSigningKeysAreZeroedAfterThrowingScope",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests.swift",
+          "id": "testScopedKeyThatIsNotTheRequestedKeysCompletesAsSigningKeyUnavailable",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldSignWithAnAdditionalKeyOnlyInsideItsScope",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldZeroHeldKeysWhenTheScopeEndsAndWhenItThrows",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldCompleteAWrongPrivateKeyAsUnavailableAndRecordNothing",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldLetTheInnermostScopeWinForTheSameKeyUntilItEnds",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldRefuseToStartAScopeOnAClosedSigner",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WithAdditionalSigningKeysTest.kt",
+          "id": "shouldSignWithAnAddedKeyOnlyThroughTheCallsOwnSigner",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WithAdditionalSigningKeysTest.kt",
+          "id": "shouldFreeTheCallsSignerWhenTheBlockThrows",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "voting.masternode_vote_wallet_key",
       "title": "Cast a masternode vote signed inside the wallet with its own HD voting key",
       "area": "example_app",
@@ -4734,7 +5157,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history/tests.rs",
           "id": "should_keep_only_wallet_addresses_in_recent_changes",
           "command": "cargo test -p platform-wallet --lib balance_history",
           "covers_restart": false
@@ -4742,7 +5165,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history/tests.rs",
           "id": "should_order_recent_changes_newest_block_first_then_by_address",
           "command": "cargo test -p platform-wallet --lib balance_history",
           "covers_restart": false
@@ -4750,7 +5173,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history/tests.rs",
           "id": "should_stop_paging_when_the_cursor_does_not_advance",
           "command": "cargo test -p platform-wallet --lib balance_history",
           "covers_restart": false
@@ -4758,7 +5181,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history/tests.rs",
           "id": "should_show_a_top_up_in_the_compaction_block_once_in_its_range",
           "command": "cargo test -p platform-wallet --lib balance_history",
           "covers_restart": false
@@ -4766,7 +5189,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history/tests.rs",
           "id": "should_hold_the_floor_instead_of_restarting_when_both_zones_lag",
           "command": "cargo test -p platform-wallet --lib balance_history",
           "covers_restart": false
@@ -4774,7 +5197,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history/tests.rs",
           "id": "should_keep_a_shown_top_up_when_the_next_read_starts_from_its_height",
           "command": "cargo test -p platform-wallet --lib balance_history",
           "covers_restart": false
@@ -4782,7 +5205,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/balance_history/tests.rs",
           "id": "should_read_both_zones_through_the_sdk_with_their_proved_heights",
           "command": "cargo test -p platform-wallet --lib balance_history",
           "covers_restart": false
@@ -4855,6 +5278,143 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "ADDR-10",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.own_p2pqkh",
+      "title": "The wallet's own post-quantum (P2PQKH) Platform addresses: list, balance, receive, derive, refresh",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_address_wallet_p2pqkh_addresses",
+        "platform_address_wallet_p2pqkh_balance",
+        "platform_address_wallet_p2pqkh_receive_address",
+        "platform_address_wallet_p2pqkh_address_forms",
+        "platform_address_wallet_p2pqkh_addresses_to_derive",
+        "platform_address_wallet_derive_p2pqkh_addresses",
+        "platform_address_wallet_p2pqkh_addresses_awaiting_storage",
+        "platform_address_wallet_refresh_p2pqkh_addresses"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets",
+        "wallet_restore"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "ManagedPlatformAddressWallet's P2PQKH calls copy what Rust returns; which addresses exist, which is offered and how many are missing is platform-wallet's. The storage is off unless the host asks for it (configure(sdk:modelContainer:storesP2pqkhAddresses:)); SwiftExampleApp does. No public network runs protocol version 16, so PostQuantumAddressesView (TEST_PLAN ADDR-13) has not been run against one."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "The JNI exposes neither the storage callbacks for these addresses nor the exports that read them, so an Android wallet holds none. Bridge both together."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+          "id": "should_list_the_addresses_a_storing_host_s_wallet_holds",
+          "command": "cargo test -p platform-wallet-ffi --lib p2pqkh",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/platform_addresses/p2pqkh.rs",
+          "id": "should_write_an_address_out_as_a_payer_and_the_typed_exports_take_it",
+          "command": "cargo test -p platform-wallet-ffi --lib p2pqkh",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldListTheAddressesInTheFormsAPayerAndTheTypedCallsTake",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldDeriveTheMissingAddressesFromTheMnemonicAndReadItOnlyThen",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressPersistenceTests.swift",
+          "id": "testShouldStoreWhatANativeWalletDerivesAndRestoreIt",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressPersistenceTests",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "ADDR-13",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "addresses.own_p2pqkh_spend",
+      "title": "Spend the wallet's own post-quantum (P2PQKH) Platform addresses: transfer, withdraw to Core, preflight",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_address_wallet_transfer_typed_with_mnemonic_resolver",
+        "platform_address_wallet_withdraw_to_address_with_mnemonic_resolver",
+        "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver",
+        "platform_address_wallet_preflight_withdrawal_with_p2pqkh",
+        "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh"
+      ],
+      "required_persistence_capabilities": [
+        "atomic_changesets"
+      ],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformAddressWallet's WithP2pqkh calls marshal only; the inputs, the fee and the protocol version they need are platform-wallet's. SwiftExampleApp has no screen for them, and no public network runs protocol version 16, so they have not been run against one."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "An Android wallet holds no P2PQKH address (see addresses.own_p2pqkh), so there is nothing to spend. Bridge these with those."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldReadTheMnemonicOnlyToSpendFromAnAddressTheWalletHolds",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldLeaveTheInputsToRustOnlyWhenNoneAreGiven",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/P2pqkhAddressWalletTests.swift",
+          "id": "testShouldCopyAPreflightAndKeepAnUnknownLimitApartFromZero",
+          "command": "swift test --package-path packages/swift-sdk --filter P2pqkhAddressWalletTests",
           "covers_restart": false
         }
       ]
@@ -5055,7 +5615,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/withdrawal.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/withdrawal/amount_plan_tests.rs",
           "id": "should_draw_five_from_the_two_largest_of_four_three_and_one",
           "command": "cargo test -p platform-wallet --lib amount_plan_tests",
           "covers_restart": false
@@ -5063,7 +5623,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/withdrawal.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/platform_addresses/withdrawal/amount_plan_tests.rs",
           "id": "should_refuse_an_amount_outside_the_range_with_both_bounds",
           "command": "cargo test -p platform-wallet --lib amount_plan_tests",
           "covers_restart": false
@@ -5197,7 +5757,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/file_store.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/file_store/tests.rs",
           "id": "identity_debit_guard_with_no_nullifiers_survives_reopen",
           "command": "cargo test -p platform-wallet --features shielded --lib identity_debit_guard_with_no_nullifiers_survives_reopen",
           "covers_restart": true
@@ -5323,7 +5883,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_purchase_from_pool_tests.rs",
           "id": "should_refuse_a_token_purchase_its_notes_cannot_pay_without_reserving_them",
           "command": "cargo test -p platform-wallet --features shielded --lib token_purchase_from_pool_tests",
           "covers_restart": false
@@ -5331,7 +5891,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/note_selection.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/note_selection/tests.rs",
           "id": "should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges",
           "command": "cargo test -p platform-wallet --features shielded --lib should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges",
           "covers_restart": false
@@ -5339,7 +5899,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_purchase_from_pool_tests.rs",
           "id": "should_keep_a_purchase_pending_when_platform_answers_with_the_pool_balance",
           "command": "cargo test -p platform-wallet --features shielded --lib token_purchase_from_pool_tests",
           "covers_restart": false
@@ -5347,7 +5907,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_purchase_from_pool_tests.rs",
           "id": "should_refuse_a_token_purchase_needing_more_notes_than_fit",
           "command": "cargo test -p platform-wallet --features shielded --lib token_purchase_from_pool_tests",
           "covers_restart": false
@@ -5355,7 +5915,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_purchase_from_pool_tests.rs",
           "id": "should_refuse_a_token_purchase_for_a_token_without_a_shielded_pool",
           "command": "cargo test -p platform-wallet --features shielded --lib token_purchase_from_pool_tests",
           "covers_restart": false
@@ -5539,7 +6099,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/key_limits.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/key_limits/tests.rs",
           "id": "should_submit_only_the_limits_and_signing_key_that_were_reviewed",
           "command": "cargo test -p platform-wallet --lib key_limits",
           "covers_restart": false
@@ -5547,7 +6107,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/key_limits.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/key_limits/tests.rs",
           "id": "should_refuse_a_change_that_is_not_a_raise",
           "command": "cargo test -p platform-wallet --lib key_limits",
           "covers_restart": false
@@ -6508,7 +7068,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
           "id": "should_refuse_a_zero_token_transfer_before_any_request",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
@@ -6516,7 +7076,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
           "id": "should_refuse_a_token_transfer_its_token_notes_cannot_cover_without_reserving",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
@@ -6524,7 +7084,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
           "id": "should_release_the_token_notes_when_the_fee_cannot_be_paid",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
@@ -6532,7 +7092,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
           "id": "should_release_both_reservations_of_a_transfer_that_fails_before_its_broadcast",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
@@ -6588,7 +7148,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
           "id": "should_preview_a_token_pool_spend_without_reserving",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
@@ -6676,7 +7236,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
           "id": "should_refuse_and_release_a_token_unshield_as_the_transfer_does",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
@@ -6684,7 +7244,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/operations/token_shielded_transfer_tests.rs",
           "id": "should_preview_a_token_pool_spend_without_reserving",
           "command": "cargo test -p platform-wallet --features shielded --lib wallet::shielded::operations::token_shielded_transfer_tests",
           "covers_restart": false
@@ -6783,7 +7343,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/address_patch_tests.rs",
           "id": "should_report_each_payment_address_the_network_contract_has",
           "command": "cargo test -p platform-wallet --lib should_report_each_payment_address_the_network_contract_has",
           "covers_restart": false
@@ -7395,7 +7955,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/payments.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/payments/tests.rs",
           "id": "should_store_the_shielded_address_of_a_contacts_incoming_request",
           "command": "cargo test -p platform-wallet --lib should_store_the_shielded_address_of_a_contacts_incoming_request",
           "covers_restart": false
@@ -7403,7 +7963,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/identity/network/contact_requests.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/contact_requests/sweep_tests.rs",
           "id": "should_not_take_the_senders_profile_address_from_a_contact_request",
           "command": "cargo test -p platform-wallet --lib should_not_take_the_senders_profile_address_from_a_contact_request",
           "covers_restart": false
@@ -7728,7 +8288,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/manager/platform_address_sync.rs",
+          "file": "packages/rs-platform-wallet/src/manager/platform_address_sync/tests.rs",
           "id": "should_stamp_a_completed_pass",
           "command": "cargo test -p platform-wallet should_stamp_a_completed_pass",
           "covers_restart": false
@@ -7788,7 +8348,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build/tests.rs",
           "id": "should_refuse_a_lock_whose_fee_is_above_the_ceiling",
           "command": "cargo test -p platform-wallet --lib asset_lock::build",
           "covers_restart": false
@@ -7796,7 +8356,7 @@
         {
           "host": "shared",
           "kind": "unit",
-          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build.rs",
+          "file": "packages/rs-platform-wallet/src/wallet/asset_lock/build/tests.rs",
           "id": "should_refuse_a_fee_ceiling_in_the_build_only_form",
           "command": "cargo test -p platform-wallet --lib asset_lock::build",
           "covers_restart": false
@@ -7823,6 +8383,218 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ErrorHandlingTests.swift",
           "id": "testShouldReportAnAssetLockFeeAboveTheCeilingWithBothFees",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ErrorHandlingTests",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "system.current_epoch_read",
+      "title": "Read the current epoch, with its protocol version, with proofs",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_system_get_current_epoch"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "SDK.getCurrentEpoch() (FFI/PlatformQueryExtensions.swift) returns the FFI's JSON as a dictionary and throws when the read fails; PlatformQueryOffMainTests checks it reaches the FFI without the main actor. The example app reaches it from the Platform Queries catalog and Diagnostics' Run All (Get Current Epoch), but no TEST_PLAN row gates it against a network. The read keeps nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Sdk.system.currentEpoch() (PlatformQueries.kt) wraps the read through rs-unified-sdk-jni's QueriesNative.systemGetCurrentEpoch and returns the FFI's JSON, null when Platform has no epoch yet, and throws when the read fails; CurrentEpochFfiTest checks the symbol, the descriptor and the null-handle refusal on a device. KotlinExampleApp reaches it from the Platform Queries catalog and Diagnostics' Run All (Get Current Epoch), as Swift does, but no TEST_PLAN row gates it against a network. The read keeps nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs",
+          "id": "null_handle_is_an_error",
+          "command": "cargo test -p rs-sdk-ffi --lib system::queries::current_epoch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests.swift",
+          "id": "testEpochContractKeysAndBudgetReadsDoNotNeedTheMainActor",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/PlatformQueryOffMainTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/CurrentEpochFfiTest.kt",
+          "id": "shouldRefuseANullSdkHandleWithAnError",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.CurrentEpochFfiTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.host_wallet_calls",
+      "title": "Resolve a name and reserve a contact's payment address through the wallet, and read any identity's DashPay profile from the network",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_resolve_dpns_name",
+        "platform_wallet_reserve_dashpay_payment_address",
+        "platform_wallet_manager_fetch_dashpay_profile"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.resolveDpnsName and reserveDashPayPaymentAddress were already bridged (DP-13 drives the resolve). PlatformWalletManager.fetchDashPayProfile(identityId:) (PlatformWalletManagerDashPaySync.swift) is new: it returns the DashPayProfile the cached reads return, or nil when the identity has no profile, and needs no wallet. It has no Swift test and has not been run against a network. The three are SDK calls for host wallets; SwiftExampleApp does not call the profile read. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "Dashpay.resolveDpnsName (the 32-byte id, or null for an unregistered name), Dashpay.reservePaymentAddress (keyed through the manager's mnemonicResolverHandle) and PlatformWalletManager.fetchDashPayProfile (the JSON shape of Dashpay.getProfile, or null) bridge the three exports through DashpayNative, one JNI export each. The SDK compiles with them; FfiSmokeTest.dashPayHostWalletSymbolsBindAndRejectInvalidInput checks the symbols and descriptors but has not been run on a device, and no call has been run against a network. The three are SDK calls for host wallets; KotlinExampleApp does not call them. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/tests.rs",
+          "id": "should_fetch_a_profile_without_a_wallet_in_its_cached_form",
+          "command": "cargo test -p platform-wallet --lib should_fetch_a_profile_without_a_wallet_in_its_cached_form",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/tests.rs",
+          "id": "should_fetch_no_profile_for_an_identity_without_one",
+          "command": "cargo test -p platform-wallet --lib should_fetch_no_profile_for_an_identity_without_one",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
+          "id": "should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use",
+          "command": "cargo test -p platform-wallet-ffi --lib should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-13",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "dashPayHostWalletSymbolsBindAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "batch.pending_recovery",
+      "title": "List a wallet's unresolved signed batches after a restart and resolve one by proof without signing again",
+      "area": "recovery",
+      "shared_apis": [
+        "platform_wallet_batch_list_pending",
+        "platform_wallet_batch_resolve_pending"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "ManagedPlatformWallet.listPendingBatches(identityId:) and resolvePendingBatch(identityId:intentId:) wrap the two exports. Codes 110 to 113 map to typed PlatformWalletError cases, BatchIntent.WalletRecord reads firstContract, and both ids are checked as 32 bytes before Rust is called. Every failed resolution throws BatchError.resolutionFailed with the wallet's typed error, which keeps Rust's MaybeSent class, and the stored record when Rust returns one; its mayStillExecute follows that class, also over a record whose state looks settled, and an id refused in Swift has no class and reads as possibly sent. BatchTransactionsView lists the chosen identity's records, keeps Sign and Send Batch disabled until the list is read, and resolves one on tap (TEST_PLAN DOC-21). Partial because no simulator or network run has listed a batch signed before a restart: the decoding, the codes and the id checks are unit-tested only."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.listPendingBatches and resolvePendingBatch bridge the two exports through rs-unified-sdk-jni. Codes 110 to 113 map to DashSdkError.PlatformWallet subtypes, and BatchException.mayStillExecute reads the native MaybeSent class Rust gives every failed resolution. BatchTransactionsScreen lists the records and resolves one on tap. Partial because no emulator or network run has listed a batch signed before a restart: the decoding is unit-tested and the JNI descriptors are covered only by FfiSmokeTest."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/batch/tests.rs",
+          "id": "should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_proof",
+          "command": "cargo test -p platform-wallet-ffi --lib batch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldReadEveryStoredBatchOfTheList",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldReadAFailedResolutionByRustsClass",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ErrorHandlingTests.swift",
+          "id": "testShouldReportPendingBatchRecoveryFailuresByTheirOwnCases",
+          "command": "swift test --package-path packages/swift-sdk --filter ErrorHandlingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DOC-21",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/batch/BatchTest.kt",
+          "id": "should_read_pending_records_and_each_recovery_outcome",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*BatchTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/batch/BatchTest.kt",
+          "id": "should_not_treat_a_missing_record_as_proof_that_a_batch_was_never_sent",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*BatchTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/errors/DashSdkErrorTest.kt",
+          "id": "should_map_pending_batch_recovery_codes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*DashSdkErrorTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/testDebug/java/org/dashfoundation/example/ui/tokens/BatchFailureTest.kt",
+          "id": "should_show_the_stored_record_and_resolve_only_on_tap",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*BatchFailureTest*'",
           "covers_restart": false
         }
       ]

@@ -12,6 +12,7 @@ use std::thread;
 
 use dpp::address_funds::PlatformAddress;
 use dpp::prelude::Identifier;
+use dpp::util::hash::hash_single;
 
 use super::kind::{AddressTopUp, OperationKind};
 use super::record::{
@@ -28,6 +29,18 @@ const CREATED_AT: u64 = 1_800_000_000;
 const LANDED: OperationState = OperationState::Landed {
     height: 100,
     by: LandedBy::Hash,
+};
+
+/// The bytes of the attempt the check stores: every byte value, so a host
+/// that mangles one is found.
+const BYTES: &[u8] = &{
+    let mut bytes = [0u8; 256];
+    let mut at = 0;
+    while at < 256 {
+        bytes[at] = at as u8;
+        at += 1;
+    }
+    bytes
 };
 
 type Checked = Result<(), String>;
@@ -69,8 +82,8 @@ fn operation(wallet_id: WalletId, intent: &str, gates: &[Gate]) -> NewOperation 
 
 fn attempt() -> Attempt {
     Attempt {
-        bytes: (0..=255).collect(),
-        hash: [9; 32],
+        bytes: BYTES.to_vec(),
+        hash: hash_single(BYTES),
         protocol_version: 12,
         dispatch: DispatchState::NotYet,
     }
@@ -417,7 +430,7 @@ fn abandons_only_a_dispatched_operation_of_the_wallet(store: &Arc<dyn OutboxStor
 
     let record = stored(store, id)?;
     expect!(
-        record.state == OperationState::Abandoned { at }
+        record.state == OperationState::Abandoned
             && record.closed_at == Some(at)
             && !record.applied
             && record.attempts.len() == 1,

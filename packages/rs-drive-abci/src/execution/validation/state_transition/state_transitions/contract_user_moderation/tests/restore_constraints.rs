@@ -525,6 +525,11 @@ async fn run_rule_free_restore_at(platform_version: &PlatformVersion, processing
         fee_result,
         FeeResult {
             storage_fee: 9_612_000,
+            archive_fee: if platform_version.protocol_version >= 16 {
+                1_478_250
+            } else {
+                0
+            },
             processing_fee,
             ..Default::default()
         }

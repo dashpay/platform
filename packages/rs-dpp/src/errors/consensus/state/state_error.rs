@@ -114,7 +114,7 @@ use crate::consensus::state::identity::identity_public_key_limit_not_raised_erro
 use crate::consensus::state::document::document_immutable_property_changed_error::DocumentImmutablePropertyChangedError;
 use crate::consensus::state::identity::identity_public_key_limit_not_set_error::IdentityPublicKeyLimitNotSetError;
 use crate::consensus::state::identity::gas_sponsor_insufficient_balance_error::GasSponsorInsufficientBalanceError;
-use crate::consensus::state::token::{GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
+use crate::consensus::state::token::{TokenClaimToPoolAmountMismatchError, GasFeesPaidByNotAllowedError, InconsistentGasFeesPaidByInBatchError};
 use crate::consensus::state::identity::identity_to_freeze_does_not_exist_error::IdentityToFreezeDoesNotExistError;
 use crate::consensus::state::identity::invalid_identity_contract_nonce_error::InvalidIdentityNonceError;
 use crate::consensus::state::identity::missing_transfer_key_error::MissingTransferKeyError;
@@ -830,6 +830,9 @@ pub enum StateError {
     // A document type's `permissions` refuse a document action (protocol version 16).
     #[error(transparent)]
     DocumentActionNotPermittedError(DocumentActionNotPermittedError),
+
+    #[error(transparent)]
+    TokenClaimToPoolAmountMismatchError(TokenClaimToPoolAmountMismatchError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1865,8 +1868,7 @@ mod tests {
             )),
             191
         );
-        // A document action its type's permissions refuse (protocol version 16): the tail of
-        // the enum.
+        // A document action its type's permissions refuse (protocol version 16).
         assert_eq!(
             discriminant_of(StateError::DocumentActionNotPermittedError(
                 DocumentActionNotPermittedError::new(
@@ -1878,6 +1880,12 @@ mod tests {
                 )
             )),
             192
+        );
+        assert_eq!(
+            discriminant_of(StateError::TokenClaimToPoolAmountMismatchError(
+                TokenClaimToPoolAmountMismatchError::new(identity_id, 444, 445)
+            )),
+            193
         );
     }
 }

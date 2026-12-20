@@ -14,6 +14,9 @@ mod tests {
         StrategyRandomness, UpgradingInfo,
     };
     use dash_platform_macros::stack_size;
+    use dpp::block::finalized_epoch_info::v0::getters::FinalizedEpochInfoGettersV0;
+    use dpp::block::finalized_epoch_info::v1::getters::FinalizedEpochInfoGettersV1;
+    use dpp::block::finalized_epoch_info::FinalizedEpochInfo;
     use dpp::dash_to_credits;
     use dpp::dash_to_duffs;
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
@@ -150,6 +153,8 @@ mod tests {
         /// For each contract, the hash of the contract itself (key 0) and of its documents
         /// (key 1).
         contracts: BTreeMap<Vec<u8>, BTreeMap<Vec<u8>, [u8; 32]>>,
+        /// DashPay's documents (its key 1), by the hash of each document type's tree.
+        dashpay_document_types: BTreeMap<Vec<u8>, [u8; 32]>,
     }
 
     fn state_by_hash(drive: &Drive, platform_version: &PlatformVersion) -> StateBefore {
@@ -168,6 +173,15 @@ mod tests {
                 (contract_id, parts)
             })
             .collect();
+        let dashpay_document_types = hashes_under(
+            drive,
+            vec![
+                vec![RootTree::DataContractDocuments as u8],
+                SystemDataContract::Dashpay.id().to_vec(),
+                vec![1],
+            ],
+            platform_version,
+        );
         StateBefore {
             root: hashes_under(drive, vec![], platform_version),
             tokens: under(RootTree::Tokens),
@@ -175,6 +189,7 @@ mod tests {
             votes: under(RootTree::Votes),
             address_balances: under(RootTree::AddressBalances),
             contracts,
+            dashpay_document_types,
         }
     }
 
@@ -265,6 +280,9 @@ mod tests {
         outcome: &ChainExecutionOutcome,
         stage: &str,
     ) -> BTreeMap<u8, usize> {
+        if committed(outcome.abci_app.platform).current_protocol_version == 15 {
+            assert_eq!(outcome.archive_fees, 0, "{stage}");
+        }
         let mut count = BTreeMap::new();
         for (height, results) in &outcome.state_transition_results_per_block {
             for (transition, result) in results {
@@ -970,6 +988,16 @@ mod tests {
                     .collect::<BTreeSet<_>>()
             );
             assert!(!after.contracts.contains_key(&token_market_id));
+            // DashPay's document types are as they were, and v4 adds one: the private
+            // `privateContactRequestV2`, its stores created empty
+            assert_eq!(
+                keys_added(
+                    "DashPay document types",
+                    &before.dashpay_document_types,
+                    &after.dashpay_document_types,
+                ),
+                BTreeSet::from([b"privateContactRequestV2".to_vec()])
+            );
             let key_exchange = drive
                 .fetch_contract(
                     SystemDataContract::KeyExchange.id().to_buffer(),
@@ -1000,7 +1028,8 @@ mod tests {
                     hex::encode(id)
                 );
                 // Everything else under the contract: its documents (key 1) and its version
-                // (key 2)
+                // (key 2). DashPay v4 adds the private `privateContactRequestV2` type, whose
+                // stores the upgrade creates, so DashPay's documents are compared by type below
                 let replaced = *id == dashpay_id;
                 for (key, hash) in parts_before {
                     if replaced && key.as_slice() == [2] {
@@ -1009,6 +1038,8 @@ mod tests {
                             Some(hash),
                             "the version DashPay is stored with must change"
                         );
+                    } else if replaced && key.as_slice() == [1] {
+                        continue;
                     } else if key.as_slice() != [0] {
                         assert_eq!(
                             parts_after.get(key),
@@ -1096,6 +1127,14 @@ mod tests {
                     .expect("expected the identity");
                 assert_eq!(&identity, identity_before);
             }
+
+            // A missing pool is an error even before any transition pays into it.
+            assert_eq!(
+                drive
+                    .get_archive_fees_from_distribution_pool(None, version_16)
+                    .unwrap(),
+                0
+            );
 
             // Protocol version 16 on the state of 15: the note operations are built from the
             // contract as state holds it now
@@ -1196,6 +1235,42 @@ mod tests {
                     .values()
                     .any(|key| key.key_type() == KeyType::ML_DSA_65_HASH256));
             }
+
+            assert!(outcome.archive_fees > 0);
+            assert_eq!(
+                outcome
+                    .abci_app
+                    .platform
+                    .drive
+                    .get_archive_fees_from_distribution_pool(None, version_16)
+                    .unwrap(),
+                outcome.archive_fees
+            );
+            // The first epoch's collections start paying proposers in the next epoch.
+            let (parameters, strategy) = continuation(&outcome, 3 * BLOCKS_PER_EPOCH, vec![]);
+            let outcome = continue_chain_for_strategy(
+                outcome.abci_app,
+                parameters,
+                strategy,
+                config.clone(),
+                StrategyRandomness::SeedEntropy(9),
+            )
+            .await;
+            let at = committed(outcome.abci_app.platform);
+            assert_eq!(at.epoch_index, 5);
+            let epochs: BTreeMap<u16, FinalizedEpochInfo> = outcome
+                .abci_app
+                .platform
+                .drive
+                .get_finalized_epoch_infos(2, true, 3, true, 2, None, version_16)
+                .unwrap();
+            assert_eq!(epochs[&2].total_distributed_archive_fees(), 0);
+            let second = &epochs[&3];
+            assert!(second.total_distributed_archive_fees() > 0);
+            assert!(second.block_proposers().keys().any(|id| outcome
+                .masternode_identity_balances
+                .get(&id.to_buffer())
+                .is_some_and(|balance| *balance > 0)));
 
             // A node restarted after the activation holds the same state
             let root = root_hash(&outcome.abci_app.platform.drive);

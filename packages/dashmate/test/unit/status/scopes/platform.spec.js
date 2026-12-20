@@ -86,7 +86,7 @@ describe('getPlatformScopeFactory', () => {
       mockDockerCompose.execCommand.withArgs(config, 'drive_abci', 'drive-abci version').resolves({ exitCode: 0, out: '1.4.1' });
       mockMNOWatchProvider.returns(Promise.resolve('OPEN'));
 
-      // node_info app differs from consensus params so the expectation pins the live source
+      // node_info app differs from the latest block so the expectation pins the live source
       const mockStatus = {
         node_info: {
           protocol_version: {
@@ -103,6 +103,7 @@ describe('getPlatformScopeFactory', () => {
         },
         sync_info: {
           catching_up: false,
+          latest_app_version: '3',
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1,
           latest_block_hash: 'DEADBEEF',
@@ -117,13 +118,6 @@ describe('getPlatformScopeFactory', () => {
           app_version: 4,
           last_block_height: 90,
           last_block_app_hash: 's0CySQxgRg96DrnJ7HCsql+k/Sk4JiT3y0psCaUI3TI=',
-        },
-      };
-      const mockConsensusParams = {
-        consensus_params: {
-          version: {
-            app_version: '3',
-          },
         },
       };
 
@@ -149,6 +143,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: false,
           latestBlockHash: 'DEADBEEF',
           latestBlockHeight: 1,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: 1337,
           latestAppHash: 'DEADBEEF',
           peers: 6,
@@ -169,9 +165,7 @@ describe('getPlatformScopeFactory', () => {
         .onSecondCall()
         .returns(Promise.resolve({ json: () => Promise.resolve(mockNetInfo) }))
         .onThirdCall()
-        .resolves({ json: () => Promise.resolve(mockAbciInfo) })
-        .onCall(3)
-        .resolves({ json: () => Promise.resolve(mockConsensusParams) });
+        .resolves({ json: () => Promise.resolve(mockAbciInfo) });
       mockMNOWatchProvider.returns(Promise.resolve('OPEN'));
 
       const scope = await getPlatformScope(config);
@@ -186,11 +180,12 @@ describe('getPlatformScopeFactory', () => {
      * @param {Object} options
      * @param {string} options.nodeInfoApp - node_info.protocol_version.app (process-start snapshot)
      * @param {number} options.abciAppVersion - abci_info app_version (installed/desired)
-     * @param {Object} [options.consensusParams] - /consensus_params response body
-     * @param {Error} [options.consensusParamsError] - reject the /consensus_params request instead
+     * @param {*} [options.latestAppVersion] - /status sync_info.latest_app_version
+     * @param {*} [options.witnessBase] - /status sync_info.witness_base
+     * @param {*} [options.validatedBase] - /status sync_info.validated_base
      */
     function mockHealthyPlatform({
-      nodeInfoApp, abciAppVersion, consensusParams, consensusParamsError,
+      nodeInfoApp, abciAppVersion, latestAppVersion, witnessBase, validatedBase,
     }) {
       mockDetermineDockerStatus.returns(DockerStatusEnum.running);
       mockRpcClient.mnsync.withArgs('status').returns({ result: { IsSynced: true } });
@@ -219,6 +214,9 @@ describe('getPlatformScopeFactory', () => {
         },
         sync_info: {
           catching_up: false,
+          latest_app_version: latestAppVersion,
+          witness_base: witnessBase,
+          validated_base: validatedBase,
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1,
           latest_block_hash: 'DEADBEEF',
@@ -242,19 +240,29 @@ describe('getPlatformScopeFactory', () => {
         .resolves({ json: () => Promise.resolve(mockNetInfo) })
         .onThirdCall()
         .resolves({ json: () => Promise.resolve(mockAbciInfo) });
-
-      if (consensusParamsError) {
-        mockFetch.onCall(3).rejects(consensusParamsError);
-      } else {
-        mockFetch.onCall(3).resolves({ json: () => Promise.resolve(consensusParams) });
-      }
     }
 
-    it('should fall back to node_info app version when consensus params omit app_version', async () => {
+    [
+      ['reported', '120', 110, 120, 110],
+      ['omitted', undefined, undefined, null, null],
+      ['zero', 0, '0', null, null],
+      ['invalid', '120.5', '-110', null, null],
+    ].forEach(([label, witnessBase, validatedBase, expectedWitness, expectedValidated]) => {
+      it(`should handle ${label} witness and validated base heights`, async () => {
+        mockHealthyPlatform({
+          nodeInfoApp: '3', abciAppVersion: 4, witnessBase, validatedBase,
+        });
+
+        const { tenderdash } = await getPlatformScope(config);
+        expect(tenderdash.witnessBase).to.equal(expectedWitness);
+        expect(tenderdash.validatedBase).to.equal(expectedValidated);
+      });
+    });
+
+    it('should fall back to node_info app version when status omits latest_app_version', async () => {
       mockHealthyPlatform({
         nodeInfoApp: '3',
         abciAppVersion: 4,
-        consensusParams: { consensus_params: { block: { max_bytes: '2097152' } } },
       });
 
       const scope = await getPlatformScope(config);
@@ -263,13 +271,13 @@ describe('getPlatformScopeFactory', () => {
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(4);
     });
 
-    it('should fall back to node_info app version when consensus params app_version is not a plain integer', async () => {
+    it('should fall back to node_info app version when latest_app_version is not a plain integer', async () => {
       // '3.5' would parseInt to 3 and mask the fallback; it must be rejected
       // whole. node_info is 2 here so a leaked prefix-parse (3) fails the test.
       mockHealthyPlatform({
         nodeInfoApp: '2',
         abciAppVersion: 4,
-        consensusParams: { consensus_params: { version: { app_version: '3.5' } } },
+        latestAppVersion: '3.5',
       });
 
       const scope = await getPlatformScope(config);
@@ -278,12 +286,12 @@ describe('getPlatformScopeFactory', () => {
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(4);
     });
 
-    it('should fall back to node_info app version when consensus params app_version is not a primitive', async () => {
+    it('should fall back to node_info app version when latest_app_version is not a primitive', async () => {
       // [3] would coerce to '3' via String(); non-primitives must be rejected.
       mockHealthyPlatform({
         nodeInfoApp: '2',
         abciAppVersion: 4,
-        consensusParams: { consensus_params: { version: { app_version: [3] } } },
+        latestAppVersion: [3],
       });
 
       const scope = await getPlatformScope(config);
@@ -292,11 +300,11 @@ describe('getPlatformScopeFactory', () => {
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(4);
     });
 
-    it('should fall back to node_info app version when the consensus params request fails', async () => {
+    it('should fall back to node_info app version before the first block', async () => {
       mockHealthyPlatform({
         nodeInfoApp: '3',
         abciAppVersion: 4,
-        consensusParamsError: new Error('consensus_params endpoint unavailable'),
+        latestAppVersion: '0',
       });
 
       const scope = await getPlatformScope(config);
@@ -306,16 +314,17 @@ describe('getPlatformScopeFactory', () => {
     });
 
     it('should keep active consensus protocol distinct from newer desired version during rollout', async () => {
-      // Mid-rollout (#4135): consensus already activated 11, the installed
+      // Consensus already activated 11, the installed
       // software supports 12, and node_info still snapshots pre-upgrade 10.
       mockHealthyPlatform({
         nodeInfoApp: '10',
         abciAppVersion: 12,
-        consensusParams: { consensus_params: { version: { app_version: '11' } } },
+        latestAppVersion: '11',
       });
 
       const scope = await getPlatformScope(config);
 
+      expect(mockFetch).to.have.been.calledThrice();
       expect(scope.tenderdash.protocolVersion).to.equal(11);
       expect(scope.tenderdash.desiredProtocolVersion).to.equal(12);
     });
@@ -345,7 +354,7 @@ describe('getPlatformScopeFactory', () => {
         mockHealthyPlatform({
           nodeInfoApp: '16',
           abciAppVersion: 16,
-          consensusParams: { consensus_params: { version: { app_version: '16' } } },
+          latestAppVersion: '16',
         });
       });
 
@@ -462,6 +471,7 @@ describe('getPlatformScopeFactory', () => {
         },
         sync_info: {
           catching_up: true,
+          latest_app_version: '3',
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1337,
           latest_block_hash: 'DEADBEEF',
@@ -476,13 +486,6 @@ describe('getPlatformScopeFactory', () => {
           app_version: 4,
           last_block_height: 90,
           last_block_app_hash: 's0CySQxgRg96DrnJ7HCsql+k/Sk4JiT3y0psCaUI3TI=',
-        },
-      };
-      const mockConsensusParams = {
-        consensus_params: {
-          version: {
-            app_version: '3',
-          },
         },
       };
 
@@ -508,6 +511,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: true,
           latestBlockHash: 'DEADBEEF',
           latestBlockHeight: 1337,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: 1337,
           latestAppHash: 'DEADBEEF',
           peers: 6,
@@ -528,9 +533,7 @@ describe('getPlatformScopeFactory', () => {
         .onSecondCall()
         .returns(Promise.resolve({ json: () => Promise.resolve(mockNetInfo) }))
         .onThirdCall()
-        .resolves({ json: () => Promise.resolve(mockAbciInfo) })
-        .onCall(3)
-        .resolves({ json: () => Promise.resolve(mockConsensusParams) });
+        .resolves({ json: () => Promise.resolve(mockAbciInfo) });
       mockMNOWatchProvider.returns(Promise.resolve('OPEN'));
 
       const scope = await getPlatformScope(config);
@@ -568,6 +571,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: null,
           latestBlockHash: null,
           latestBlockHeight: null,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: null,
           latestAppHash: null,
           peers: null,
@@ -624,6 +629,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: null,
           latestBlockHash: null,
           latestBlockHeight: null,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: null,
           latestAppHash: null,
           peers: null,
@@ -684,6 +691,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: null,
           latestBlockHash: null,
           latestBlockHeight: null,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: null,
           latestAppHash: null,
           peers: null,
@@ -741,6 +750,7 @@ describe('getPlatformScopeFactory', () => {
         },
         sync_info: {
           catching_up: false,
+          latest_app_version: '3',
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1,
           latest_block_hash: 'DEADBEEF',
@@ -757,13 +767,6 @@ describe('getPlatformScopeFactory', () => {
           last_block_app_hash: 's0CySQxgRg96DrnJ7HCsql+k/Sk4JiT3y0psCaUI3TI=',
         },
       };
-      const mockConsensusParams = {
-        consensus_params: {
-          version: {
-            app_version: '3',
-          },
-        },
-      };
 
       mockFetch
         .onFirstCall()
@@ -771,9 +774,7 @@ describe('getPlatformScopeFactory', () => {
         .onSecondCall()
         .returns(Promise.resolve({ json: () => Promise.resolve(mockNetInfo) }))
         .onThirdCall()
-        .resolves({ json: () => Promise.resolve(mockAbciInfo) })
-        .onCall(3)
-        .resolves({ json: () => Promise.resolve(mockConsensusParams) });
+        .resolves({ json: () => Promise.resolve(mockAbciInfo) });
 
       const expectedScope = {
         platformActivation: 'Activated (at height 1337)',
@@ -797,6 +798,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: false,
           latestBlockHash: 'DEADBEEF',
           latestBlockHeight: 1,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: 1337,
           latestAppHash: 'DEADBEEF',
           peers: 6,
@@ -856,6 +859,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: null,
           latestBlockHash: null,
           latestBlockHeight: null,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: null,
           latestAppHash: null,
           peers: null,

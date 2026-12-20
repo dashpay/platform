@@ -2,7 +2,7 @@
 use std::fmt::Debug;
 
 use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
-    Version, WaitForStateTransitionResultRequestV0,
+    Version, WaitForStateTransitionResultRequestV0, WaitForStateTransitionResultRequestV1,
 };
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, WaitForStateTransitionResultRequest,
@@ -64,6 +64,7 @@ impl BroadcastRequestForStateTransition for StateTransition {
         &self,
     ) -> Result<BroadcastStateTransitionRequest, Error> {
         Ok(BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: self.serialize_to_bytes()?,
         })
     }
@@ -120,6 +121,17 @@ impl<'a> TransitionSubmission<'a> {
 
     pub(super) fn id(&self) -> [u8; 32] {
         self.id
+    }
+
+    pub(super) fn wait_request_v1(&self) -> WaitForStateTransitionResultRequest {
+        WaitForStateTransitionResultRequest {
+            version: Some(Version::V1(WaitForStateTransitionResultRequestV1 {
+                state_transition_hash: self.id.to_vec(),
+                prove: true,
+                request_user_balance: false,
+                prove_state_before_block: false,
+            })),
+        }
     }
 
     pub(super) fn wait_request(&self) -> WaitForStateTransitionResultRequest {

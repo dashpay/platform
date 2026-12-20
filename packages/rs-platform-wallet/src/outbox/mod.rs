@@ -14,11 +14,17 @@
 //!
 //! An operation keeps only what is its own ([`kind`]): recognising its
 //! outcome, and writing it.
+//!
+//! Where the records are kept is the manager's host's choice: a store is an
+//! implementation of [`store::OutboxStore`], and this crate has only the one
+//! that keeps them in memory. The types a store reads and writes are public
+//! for that; the engine itself is not.
 
 // The tests drive the engine through a scripted kind, which reads no
-// evidence and never fails, so what only a real kind reads is unused there.
+// evidence and never fails, so what only a real kind reads is unused there;
+// a build with `test-utils` has that kind and still no caller of the engine.
 #![cfg_attr(
-    test,
+    any(test, feature = "test-utils"),
     allow(
         dead_code,
         reason = "the scripted test kind reads no evidence and never fails"
@@ -27,27 +33,28 @@
 
 pub mod conformance;
 pub(crate) mod crash_point;
-pub(crate) mod kind;
+pub mod kind;
 pub(crate) mod policy;
-pub(crate) mod record;
+pub mod record;
 pub(crate) mod resolve;
 pub mod row;
-pub(crate) mod sqlite_store;
-pub(crate) mod store;
+pub mod store;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod store_contract;
 #[cfg(test)]
 mod tests;
-pub(crate) mod view;
+pub mod view;
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dashcore::Network;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
+use tokio::sync::Mutex as AsyncMutex;
 
 use self::crash_point::Stage;
 use self::kind::{DurablyApplied, OperationKind};
@@ -56,8 +63,6 @@ use self::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
     OperationSummary, PendingOperation,
 };
-use self::row::{HostOutboxStore, OperationRowStore};
-use self::sqlite_store::SqliteOutboxStore;
 use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use self::view::{PendingOperationInfo, PendingOperationStoreStatus};
 use crate::broadcast_outcome::{
@@ -65,6 +70,7 @@ use crate::broadcast_outcome::{
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::PlatformWallet;
 
 /// The time, in seconds since the Unix epoch.
 pub(crate) fn now() -> u64 {
@@ -72,54 +78,6 @@ pub(crate) fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
-
-/// Where a wallet manager keeps the operations it sent and does not know the
-/// outcome of.
-///
-/// [`Self::in_memory`] forgets them when the process ends. [`Self::host`]
-/// keeps them in the host's own storage.
-/// [`Self::open_path`] keeps them in a file, so an operation interrupted by
-/// a restart is still known after it.
-pub struct PendingOperationStore(pub(crate) Arc<dyn OutboxStore>);
-
-impl PendingOperationStore {
-    /// A store that lives as long as the process.
-    pub fn in_memory() -> Self {
-        Self(Arc::new(InMemoryOutboxStore::new()))
-    }
-
-    /// Open, or create, the store in the SQLite file at `path`, for
-    /// `network`.
-    ///
-    /// The file belongs to this store alone: it is not a host's database,
-    /// and one live store has it open at a time. It holds signed transitions
-    /// and no key material. Opening is refused while another store has the
-    /// file open, for a file created for another network, and for a file a
-    /// newer build wrote with a schema this one does not know.
-    pub fn open_path(
-        path: impl AsRef<Path>,
-        network: Network,
-    ) -> Result<Self, PendingOperationStoreError> {
-        SqliteOutboxStore::open_path(path.as_ref(), network)
-            .map(|store| Self(Arc::new(store)))
-            .map_err(PendingOperationStoreError)
-    }
-
-    /// A store that keeps its records as rows in a host's own storage.
-    ///
-    /// The host stores and returns rows and decides nothing about them
-    /// ([`OperationRowStore`] states what it must guarantee). A call the
-    /// host fails refuses the operation that needed it, before anything is
-    /// signed; nothing is kept in memory in the host's place.
-    pub fn host(rows: Arc<dyn OperationRowStore>) -> Self {
-        Self(Arc::new(HostOutboxStore::new(rows)))
-    }
-}
-
-/// Why a [`PendingOperationStore`] could not be opened.
-#[derive(Debug, thiserror::Error)]
-#[error(transparent)]
-pub struct PendingOperationStoreError(OutboxStoreError);
 
 /// Why an operation was not reserved.
 #[derive(Debug, thiserror::Error)]
@@ -167,6 +125,8 @@ impl From<ReserveError> for PlatformWalletError {
 pub(crate) struct Reservation {
     store: Arc<dyn OutboxStore>,
     id: OperationId,
+    /// The wallet the operation was recorded for.
+    wallet_id: WalletId,
     /// Whether dropping still withdraws the record.
     withdraw_on_drop: bool,
 }
@@ -188,7 +148,11 @@ impl Drop for Reservation {
             Ok(()) | Err(OutboxStoreError::NotFound(_)) => {}
             // It stays recorded, holding its intent key, until the store is
             // next opened, which drops what was never dispatched.
-            Err(error) => tracing::warn!(
+            Err(
+                error @ (OutboxStoreError::NotAllowed { .. }
+                | OutboxStoreError::Unreadable(_)
+                | OutboxStoreError::Storage(_)),
+            ) => tracing::warn!(
                 operation = %self.id,
                 %error,
                 "a pending operation that was never dispatched could not be withdrawn"
@@ -241,10 +205,13 @@ pub(crate) enum SendError {
     /// was sent.
     #[error("the pending operation could not be recorded, so nothing was sent: {0}")]
     Store(OutboxStoreError),
-    /// The wallet's records were purged before the first dispatch. Nothing
-    /// was sent.
+    /// The wallet was removed, or re-created under its id, before the first
+    /// dispatch. Nothing was sent.
     #[error("the wallet was removed before the transition was sent")]
     WalletRemoved,
+    /// The operation was recorded for another wallet. Nothing was sent.
+    #[error("the pending operation belongs to another wallet")]
+    OtherWallet,
     /// No dispatch was sent, but the record, already marked dispatched,
     /// could not be withdrawn: a later rebroadcast may still send it.
     #[error(
@@ -276,9 +243,12 @@ pub(crate) struct Outbox {
     /// Told of each operation as it is closed.
     observer: Option<ClosedObserver>,
     /// Called as a stage of an operation is reached: where a test takes a
-    /// copy of the store's file, as a kill at that stage would leave it.
+    /// copy of the store's rows, as a kill at that stage would leave them.
     #[cfg(test)]
-    stage_hook: std::sync::Mutex<Option<StageHook>>,
+    stage_hook: Mutex<Option<StageHook>>,
+    /// One lock per operation being resolved: an outcome is applied by one
+    /// resolver at a time.
+    resolving: Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>,
 }
 
 impl Outbox {
@@ -288,7 +258,8 @@ impl Outbox {
             store,
             observer: None,
             #[cfg(test)]
-            stage_hook: std::sync::Mutex::new(None),
+            stage_hook: Mutex::new(None),
+            resolving: Mutex::new(HashMap::new()),
         }
     }
 
@@ -304,7 +275,7 @@ impl Outbox {
         *self
             .stage_hook
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
     }
 
     /// A stage of an operation is reached. A development build asked to stop
@@ -314,7 +285,7 @@ impl Outbox {
         if let Some(hook) = self
             .stage_hook
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
         {
             hook(stage);
@@ -341,10 +312,9 @@ impl Outbox {
             .collect())
     }
 
-    /// Give up on an open operation of the wallet: one that is dispatched,
-    /// or one this build cannot read. It is closed without an outcome and
-    /// holds nothing from here on; its bytes may have executed or may still
-    /// execute.
+    /// Give up on a dispatched operation of the wallet. It is closed
+    /// without an outcome and holds nothing from here on; its bytes may
+    /// have executed or may still execute.
     pub(crate) fn abandon(
         &self,
         wallet_id: WalletId,
@@ -357,7 +327,7 @@ impl Outbox {
 
     /// Close an operation whose outcome is durably in the wallet's state,
     /// and tell the observer, once: closing what is closed tells nobody.
-    fn close(&self, id: OperationId) -> Result<(), OutboxStoreError> {
+    pub(super) fn close(&self, id: OperationId) -> Result<(), OutboxStoreError> {
         let open = self.store.get(id)?.filter(PendingOperation::is_open);
         self.store.mark_applied(id, now())?;
         if let Some(record) = open {
@@ -384,6 +354,18 @@ impl Outbox {
         }
     }
 
+    /// The lock a resolver of the operation `id` holds from before it reads
+    /// the record until it is done with it.
+    pub(super) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+        let mut resolving = self
+            .resolving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Locks no resolver holds or waits for.
+        resolving.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(resolving.entry(id).or_default())
+    }
+
     /// An engine over a store of its own, in memory: what a wallet handle
     /// built outside a manager has.
     pub(crate) fn in_memory() -> Self {
@@ -402,8 +384,11 @@ impl Outbox {
         wallet_id: WalletId,
         kind: OperationKind,
         intent_key: IntentKey,
-        gates: Vec<Gate>,
+        mut gates: Vec<Gate>,
     ) -> Result<Reservation, ReserveError> {
+        // Once each and in one order, whatever the store.
+        gates.sort_unstable();
+        gates.dedup();
         let outcome = self
             .store
             .insert(NewOperation {
@@ -418,6 +403,7 @@ impl Outbox {
             InsertOutcome::Inserted(id) => Ok(Reservation {
                 store: Arc::clone(&self.store),
                 id,
+                wallet_id,
                 withdraw_on_drop: true,
             }),
             InsertOutcome::IntentHeld { by } => Err(ReserveError::InProgress { by }),
@@ -527,14 +513,29 @@ impl Outbox {
     /// Its exact bytes are stored before anything is dispatched, and the
     /// record is marked dispatched, durably, before the first dispatch. A
     /// store that cannot write either stops the send with nothing sent.
+    ///
+    /// Nothing is sent for a wallet that was removed, also when the operation
+    /// was reserved after the removal purged the wallet's records, or through
+    /// a handle kept from before it. The send takes the wallet's generation
+    /// payment guard itself and holds it until it is over, so a removal
+    /// waits for it. The caller must not hold the guard.
     pub(crate) async fn send_recorded(
         &self,
         sdk: &dash_sdk::Sdk,
+        wallet: &PlatformWallet,
         mut reservation: Reservation,
         state_transition: &StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<Sent, SendError> {
         let id = reservation.id;
+        if reservation.wallet_id != wallet.wallet_id() {
+            return Err(SendError::OtherWallet);
+        }
+        // Held across the generation check and every dispatch it allows.
+        let _generation = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Err(SendError::WalletRemoved);
+        }
         let bytes = checked_broadcast_request(state_transition, sdk.version())
             .map_err(SendError::NeverSent)?
             .state_transition;
@@ -544,7 +545,9 @@ impl Outbox {
         let hash = hash_single(&bytes);
         let stored = |error| match error {
             OutboxStoreError::NotFound(_) => SendError::WalletRemoved,
-            other => SendError::Store(other),
+            other @ (OutboxStoreError::NotAllowed { .. }
+            | OutboxStoreError::Unreadable(_)
+            | OutboxStoreError::Storage(_)) => SendError::Store(other),
         };
         self.store
             .record_attempt(
@@ -559,20 +562,22 @@ impl Outbox {
             .map_err(stored)?;
         self.reached(Stage::BytesStored);
 
-        let mut claimed = false;
+        // From the claim on the bytes may be on the network, and the record
+        // is no longer the reservation's to withdraw. The reservation learns
+        // it inside the check, so a send cancelled while a dispatch is in
+        // flight leaves the record dispatched.
+        let unclaimed = &mut reservation.withdraw_on_drop;
         let delivery = broadcast_tracking_delivery_checked(sdk, state_transition, settings, || {
-            if claimed {
+            if !*unclaimed {
                 return Ok(());
             }
             self.store.claim_dispatch(id, now())?;
-            claimed = true;
+            *unclaimed = false;
             self.reached(Stage::DispatchClaimed);
             Ok::<(), OutboxStoreError>(())
         })
         .await;
-        // From the claim on the bytes may be on the network, and the record
-        // is no longer the reservation's to withdraw.
-        reservation.withdraw_on_drop = !claimed;
+        let claimed = !reservation.withdraw_on_drop;
         if claimed && !matches!(delivery, Ok(BroadcastDelivery::NeverDelivered(_))) {
             self.reached(Stage::Dispatched);
         }
@@ -603,7 +608,11 @@ impl Outbox {
                     Ok(()) | Err(OutboxStoreError::NotFound(_)) => {
                         Err(SendError::NeverSent(never_sent))
                     }
-                    Err(store) => Err(SendError::NotWithdrawn { never_sent, store }),
+                    Err(
+                        store @ (OutboxStoreError::NotAllowed { .. }
+                        | OutboxStoreError::Unreadable(_)
+                        | OutboxStoreError::Storage(_)),
+                    ) => Err(SendError::NotWithdrawn { never_sent, store }),
                 }
             }
             Err(DispatchStopped {

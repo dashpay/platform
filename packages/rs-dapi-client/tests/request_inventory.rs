@@ -131,7 +131,7 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ),
     // Added in 5.2: a 5.1 node does not know the method.
     (
-        "rpc subscribeToStateTransitions SubscribeToStateTransitionsRequest",
+        "rpc subscribeToEvents SubscribeToEventsRequest",
         Verdict::Gate(16),
     ),
     // Added in 5.2: the identity requests that say which keys they want, and the keys
@@ -156,6 +156,14 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     (
         "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.prove_state_before_block = 4 bool",
         Verdict::NoGate("a node that drops it answers with a proof of current state and no state_before_block, which the result allows"),
+    ),
+    // A 5.1 gateway drops the witness and forwards the transaction alone.
+    ("field BroadcastStateTransitionRequest.witness = 2 bytes", Verdict::Gate(16)),
+    // Added in 5.2: version 1 wait carries multi-item batch proofs and item-level refusals.
+    // A node before protocol 16 refuses V1, which gets it banned.
+    (
+        "field WaitForStateTransitionResultRequest.v1 = 2 WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV1",
+        Verdict::Gate(16),
     ),
 ];
 
@@ -273,7 +281,7 @@ requests!(
     GetShieldedPoolStateRequest,
     GetShieldedNotesCountRequest,
     GetShieldedNullifiersRequest,
-    SubscribeToStateTransitionsRequest,
+    SubscribeToEventsRequest,
 );
 
 // ---------------------------------------------------------------------------------------

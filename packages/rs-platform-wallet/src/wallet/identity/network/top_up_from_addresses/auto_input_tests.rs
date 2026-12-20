@@ -23,13 +23,16 @@ use dpp::ProtocolError;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{Mnemonic, Network};
 
-use super::{top_up_fee_for_inputs, top_up_intent_key, top_up_size_for_inputs};
+use super::{
+    top_up_fee_for_inputs, top_up_fee_for_selection, top_up_intent_key, top_up_size_for_inputs,
+};
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
 use crate::outbox::kind::{AddressTopUp, OperationKind};
 use crate::outbox::record::Gate;
 use crate::test_support::P2pqkhStoringTestPersister;
 use crate::wallet::persister::NoPlatformPersistence;
+use crate::wallet::platform_addresses::version_charging_archive_fee;
 use crate::wallet::platform_addresses::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhSeedSigner, DEFAULT_P2PQKH_KEY_TYPE,
 };
@@ -170,6 +173,39 @@ async fn should_work_out_a_size_no_smaller_than_the_signed_top_up() {
         error.to_string().contains("no witness of a known size"),
         "{error}"
     );
+}
+
+/// The paying input keeps the archive fee of the top-up's bytes on top of the reserve the caller
+/// names, for the inputs selected, and nothing more where no archive fee is charged.
+#[test]
+fn should_keep_the_archive_fee_of_the_selected_inputs_on_top_of_the_reserve() {
+    let (classic, post_quantum) = (
+        PlatformAddress::P2pkh([1; 20]),
+        PlatformAddress::P2pqkh([2; 32]),
+    );
+    let candidates = vec![(classic, AMOUNT), (post_quantum, AMOUNT)];
+    let key_types = BTreeMap::from([(post_quantum, KeyType::ML_DSA_65)]);
+    let identity_id = Identifier::from(TARGET);
+    let kept = |inputs: &Vec<(PlatformAddress, Credits)>, version: &PlatformVersion| {
+        top_up_fee_for_selection(identity_id, RESERVE, 0, &candidates, &key_types, version)
+            .expect("a fee")(inputs)
+    };
+    let charging = version_charging_archive_fee();
+    for inputs in [
+        vec![(classic, AMOUNT)],
+        vec![(post_quantum, AMOUNT)],
+        candidates.clone(),
+    ] {
+        let size = top_up_size_for_inputs(identity_id, 0, || &charging)(
+            &inputs.iter().copied().collect(),
+            &key_types,
+        )
+        .expect("a size") as Credits;
+        let archive = size * charging.fee_version.archive.transaction_credit_per_byte;
+        assert_eq!(kept(&inputs, &charging), RESERVE + archive);
+        let before = PlatformVersion::get(15).expect("version 15");
+        assert_eq!(kept(&inputs, before), RESERVE);
+    }
 }
 
 /// A signer for `P2pkh` addresses alone that records the addresses it signed for; with

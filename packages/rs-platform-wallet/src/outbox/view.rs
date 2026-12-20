@@ -15,7 +15,8 @@ use crate::wallet::platform_wallet::WalletId;
 pub enum PendingOperationStoreStatus {
     /// In memory, as the manager was built: a restart forgets them.
     InMemory,
-    /// In the file the manager was built with.
+    /// In a database file a Rust store of the manager owns (the wallet
+    /// database's `SqliteOutboxStore`).
     File,
     /// In the storage of the host the manager was built with. A call the
     /// host fails refuses what needed it, before anything is signed.
@@ -114,7 +115,7 @@ impl PendingOperationInfo {
                     identity_id: top_up.identity_id,
                 }
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-utils"))]
             Some(OperationKind::Probe(_)) => PendingOperationKind::Unknown {
                 tag: summary.kind_tag,
             },
@@ -137,7 +138,7 @@ impl PendingOperationInfo {
                     height: consumed_by_height,
                 }
             }
-            Some(OperationState::Abandoned { .. }) => PendingOperationStatus::Abandoned,
+            Some(OperationState::Abandoned) => PendingOperationStatus::Abandoned,
             None => PendingOperationStatus::Unreadable,
         };
         let dispatched = summary.state == Some(OperationState::Dispatched);

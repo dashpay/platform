@@ -810,7 +810,11 @@ async fn should_wait_for_the_hash_of_every_dpns_retry() {
         },
         ..Default::default()
     });
-    let result = wait_after_broadcast(broadcast, submission.wait_for_outcome(&sdk, settings)).await;
+    let result = wait_after_broadcast(
+        broadcast,
+        submission.wait_for_outcome(&sdk, StateTransitionProofGuarantee::AffectedState, settings),
+    )
+    .await;
 
     assert!(result.is_err(), "the mock returned no proof");
     assert_eq!(sdk.mock_dapi().lock().await.request_count(&wait), 1);

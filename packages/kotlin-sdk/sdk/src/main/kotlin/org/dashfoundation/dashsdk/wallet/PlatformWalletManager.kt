@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
@@ -42,12 +43,11 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
-import org.dashfoundation.dashsdk.persistence.hexToByteArray
 import org.dashfoundation.dashsdk.persistence.logReference
-import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
 import org.json.JSONArray
+import org.dashfoundation.dashsdk.security.AdditionalSigningKey
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver
 import org.dashfoundation.dashsdk.security.KeystoreSigner
@@ -119,6 +119,17 @@ data class PlatformWalletPersistenceCapabilities(
          */
         const val ASSET_LOCK_OPERATION_IDS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_OPERATION_IDS
+
+        /**
+         * The identity an unbound identity top-up pays survives store and
+         * load with its row. Required before native builds a top-up lock for
+         * an identity this wallet does not manage
+         * ([org.dashfoundation.dashsdk.credits.IdentityCredits.topUpExternalIdentityFromCore])
+         * or assigns one a recipient. Mirrors
+         * `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS` (bit 18).
+         */
+        const val ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
     }
 }
 
@@ -713,6 +724,51 @@ class PlatformWalletManager(
         }
     }
 
+    /**
+     * Runs [block] with the handle of a signer that signs with this manager's identity keys
+     * and, for the whole block, with each of [keys] too — for an operation that has to sign
+     * with keys it is adding, for example an identity update that adds an app's encryption
+     * keys, which Platform has those new keys sign too. Port of dashwallet-ios wrapping such an
+     * update in Swift `KeychainSigner.withAdditionalSigningKeys` (`FFI/KeychainSigner.swift`);
+     * see [KeystoreSigner.withAdditionalSigningKeys] for how a held key signs.
+     *
+     * The signer is made for this call only, through the same factory as this manager's own
+     * identity signers, so what signing learns about a wallet key is recorded as always; nothing
+     * is recorded about a held key. This manager's own signer ([signerHandle]) never holds
+     * [keys], so they cannot change what a concurrent wallet operation signs with. Pass the
+     * handle [block] gets wherever the operation takes a signer handle, for example
+     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle)`.
+     * When [block] returns or throws, the held keys are zeroed and the signer is freed, so
+     * [block] must not start a signing operation that outlives it.
+     *
+     * The keys are copied; zeroing [keys]' arrays is the caller's. The manager's teardown waits
+     * for the whole call.
+     *
+     * [block]'s result is returned even when the caller is cancelled after [block] completed,
+     * as a paid call's is (`opReturningCompletedResult`), so a confirmed update is not mistaken
+     * for one that never happened and retried. The caller is still cancelled, so it must take
+     * the result before suspending again.
+     *
+     * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
+     */
+    suspend fun <T> withAdditionalSigningKeys(
+        keys: List<AdditionalSigningKey>,
+        block: suspend (signerHandle: Long) -> T,
+    ): T = withAdditionalSigningKeysSigner(keys) { dedicated -> block(dedicated.nativeHandle) }
+
+    /**
+     * [withAdditionalSigningKeys], handing [block] the signer made for the call rather than its
+     * handle, so a test can sign through it and see it freed afterwards.
+     */
+    internal suspend fun <T> withAdditionalSigningKeysSigner(
+        keys: List<AdditionalSigningKey>,
+        block: suspend (signer: KeystoreSigner) -> T,
+    ): T = teardownGate.opReturningCompletedResult {
+        identityKeySigners.newSigner().use { dedicated ->
+            dedicated.withAdditionalSigningKeys(keys) { block(dedicated) }
+        }
+    }
+
     /** This manager's own signer, for tests that check what it can sign. */
     internal val signerForTesting: KeystoreSigner get() = signer
 
@@ -1176,13 +1232,17 @@ class PlatformWalletManager(
      *   device whose false-locked Keystore defect is already on record
      *   (mnemonic writes target the never-lock-bound alias, which no lock
      *   state can deny).
+     *
+     * Holds [walletLifecycleLock] for the whole call, rollback included, so a
+     * [removeWallet] on any manager of the process waits for it and then
+     * sees the rows it wrote.
      */
     suspend fun createWallet(
         mnemonic: String,
         name: String? = null,
         createDefaultAccounts: Boolean = true,
         birthHeight: UInt? = null,
-    ): ManagedPlatformWallet = withContext(Dispatchers.IO) {
+    ): ManagedPlatformWallet = walletLifecycleLock.withLock { withContext(Dispatchers.IO) {
         // Fail-fast pre-check BEFORE the native create: on a locked device
         // whose MASTER_ALIAS key is lock-bound (setUnlockedDeviceRequired)
         // the storeMnemonic step below is guaranteed to be denied, which
@@ -1341,7 +1401,7 @@ class PlatformWalletManager(
         }
         _wallets.update { it + (walletId.toHex() to managed) }
         managed
-    }
+    } }
 
     // ── Wallet deletion ───────────────────────────────────────────────
 
@@ -1349,6 +1409,15 @@ class PlatformWalletManager(
      * Fully wipe a wallet's Rust, Room, and Keystore footprint — port of
      * Swift `PlatformWalletManager.deleteWallet(walletId:)` (drives the
      * WalletDetailScreen "Delete Wallet" action / test CORE-17).
+     *
+     * A wallet whose stored row names another network, or does not record
+     * its network, is refused with [IllegalArgumentException] before
+     * anything is removed: a wallet id belongs to one network, and every step
+     * below goes by the id alone, so it would delete that network's wallet.
+     * Remove it with the manager of its own network. The check and every
+     * step after it run under [walletLifecycleLock], which [createWallet] on
+     * any manager of the process also holds, so a wallet another manager is
+     * creating is never deleted halfway: this call waits for that create.
      *
      * Ordering is chosen for retry-safety and for serialization against
      * every key-producing path:
@@ -1397,103 +1466,39 @@ class PlatformWalletManager(
      * wipe leaves no identity-key ciphertext behind.
      *
      * Deleting an already-removed wallet succeeds (each step is a no-op).
+     * A wallet with no stored row is not refused, so the retry of an
+     * interrupted removal still succeeds.
+     *
+     * The body is [removeWalletFromDevice]; steps 1 and 2 are its
+     * `unregister`.
      *
      * @param walletId the 32-byte network-scoped wallet id.
+     * @throws IllegalArgumentException when [walletId] is not 32 bytes, or
+     *   names a stored wallet of another network or of no recorded network
+     *   (nothing is removed).
      */
     suspend fun removeWallet(walletId: ByteArray) = withContext(Dispatchers.IO) {
         require(walletId.size == 32) {
             "walletId must be 32 bytes, got ${walletId.size}"
         }
 
-        // 1. Unregister in the Rust manager. Native calls are forbidden
-        //    inside the exclusion section below — see the KDoc.
-        mapNativeErrors { WalletManagerNative.removeWallet(managerHandle, walletId) }
+        removeWalletFromDevice(walletId, network, persistenceHandler, database, walletStorage) {
+            // 1. Unregister in the Rust manager. Native calls are forbidden
+            //    inside the exclusion section — see the KDoc.
+            mapNativeErrors { WalletManagerNative.removeWallet(managerHandle, walletId) }
 
-        // 2. Drop the wrapper + banner state.
-        val key = walletId.toHex()
-        _wallets.value[key]?.let { runCatching { it.close() } }
-        _wallets.update { it - key }
-        _dashPayUnlockStatus.update { it - key }
-        // A TXO-store reconcile in flight for any wallet stops at its next
-        // page or store step (each re-checks under the callback gate, so
-        // none writes after the cascade below). Coarse on purpose — the
-        // cadence re-runs the others. The native removal above already
-        // forgot the wallet's reconcile cadence and place.
-        txoReconcileEpoch.incrementAndGet()
-
-        // 3. Snapshot → atomic secret delete → Room cascade, with both
-        //    persistence callbacks and app-side key writers excluded.
-        persistenceHandler.withCallbackExclusion {
-            walletStorage.withPrivateKeyExclusion {
-                val ownedIdentityIds = persistenceHandler.identityIdsForWallet(walletId)
-                    .map { it.toBase58String() }
-                val keysByPubkeyHex = LinkedHashMap<String, ByteArray>()
-                for (identityId in ownedIdentityIds) {
-                    for (dbKey in database.publicKeyDao().getByIdentityId(identityId)) {
-                        keysByPubkeyHex.putIfAbsent(
-                            dbKey.publicKeyData.toHex(),
-                            dbKey.publicKeyData,
-                        )
-                    }
-                }
-                // Union the aliases the deriver wrote during a still-open
-                // changeset round: their rows are only buffered (invisible
-                // to the Room enumeration above) and the cascade below
-                // discards that buffer, so without this they would survive
-                // as stranded ciphertext.
-                for (pendingHex in persistenceHandler.pendingAliasesFor(walletId)) {
-                    keysByPubkeyHex.putIfAbsent(pendingHex, pendingHex.hexToByteArray())
-                }
-                // Union the DURABLE owner index: app-prestored keys whose
-                // registration hasn't broadcast (no public_keys row exists
-                // anywhere yet) and deriver writes orphaned by process
-                // death (the in-memory fence above doesn't survive it) are
-                // discoverable only here.
-                for (ownedHex in walletStorage.ownedPrivateKeyAliases(walletId)) {
-                    keysByPubkeyHex.putIfAbsent(ownedHex, ownedHex.hexToByteArray())
-                }
-                val aliasesToDelete = buildList {
-                    for ((pubkeyHex, publicKeyData) in keysByPubkeyHex) {
-                        val referencedElsewhere = database.publicKeyDao()
-                            .countReferencesOutsideIdentities(publicKeyData, ownedIdentityIds) > 0
-                        // A sibling wallet (same mnemonic, non-mainnet DIP-9
-                        // path shared across Testnet/Devnet/Regtest) can
-                        // already own this alias through ITS durable owner
-                        // index while its own registration/add-key row is
-                        // still uncommitted — a committed-`public_keys`-row
-                        // check alone would miss that and delete the
-                        // sibling's key out from under it.
-                        val ownedElsewhere = isOwnedByAnotherWallet(pubkeyHex, walletId)
-                        if (!referencedElsewhere && !ownedElsewhere) add(pubkeyHex)
-                    }
-                }
-                // ONE atomic DataStore commit; propagates on failure with
-                // nothing deleted and the cascade below not run. The same
-                // commit drops the deleted hexes from every owner index;
-                // this wallet's index entry is then removed outright (any
-                // alias it retained as shared stays discoverable through
-                // the surviving wallet's own index / Room rows).
-                deletePrivateKeys(aliasesToDelete)
-                deleteOwnerIndex(walletId)
-                // Reject any store that was already in flight (e.g. an
-                // app-level identity-key preview/derive started before this
-                // deletion) and would otherwise complete AFTER this atomic
-                // commit, resurrecting this wallet's owner-index entry with
-                // fresh ciphertext. Cleared on the next createWallet for the
-                // same (deterministic, seed-derived) id — see there.
-                tombstoneWallet(walletId)
-
-                // Room cascade (explicit, matching Swift — the native
-                // remove fires no wallet-level persistence callback).
-                persistenceHandler.deleteWalletDataLocked(walletId)
-            }
+            // 2. Drop the wrapper + banner state.
+            val key = walletId.toHex()
+            _wallets.value[key]?.let { runCatching { it.close() } }
+            _wallets.update { it - key }
+            _dashPayUnlockStatus.update { it - key }
+            // A TXO-store reconcile in flight for any wallet stops at its next
+            // page or store step (each re-checks under the callback gate, so
+            // none writes after the cascade). Coarse on purpose — the
+            // cadence re-runs the others. The native removal above already
+            // forgot the wallet's reconcile cadence and place.
+            txoReconcileEpoch.incrementAndGet()
         }
-
-        // 4. Keystore mnemonic last (retry can still re-derive until now).
-        //    Propagates on failure — the orphan-mnemonic recovery flow can
-        //    still surface the leftover phrase, but the caller must not be
-        //    told the wallet was fully wiped when the seed is still stored.
-        walletStorage.deleteMnemonic(walletId)
     }
 
     /**
@@ -1806,6 +1811,23 @@ class PlatformWalletManager(
      */
     suspend fun accountBalances(walletId: ByteArray): String? = withContext(Dispatchers.IO) {
         mapNativeErrors { DashpayNative.walletManagerAccountBalances(managerHandle, walletId) }
+    }
+
+    /**
+     * The DashPay profile [identityId] (32 bytes) publishes on Platform now,
+     * fetched with proof: any identity, not only one a wallet holds, so it
+     * needs no wallet and no key. Returns a JSON object string in the shape
+     * of `Dashpay.getProfile` (the same fields, published payment addresses
+     * included, sanitized the same way by `platform-wallet`), or null when
+     * the identity has no profile, which is also the answer for an identity
+     * the network does not hold. A network or proof failure throws. Nothing
+     * is read from or written to the wallets' profile caches. Blocking
+     * network call; runs on IO. Port of Swift
+     * `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
+     */
+    suspend fun fetchDashPayProfile(identityId: ByteArray): String? = teardownGate.op {
+        require(identityId.size == 32) { "identityId must be exactly 32 bytes, got ${identityId.size}" }
+        mapNativeErrors { DashpayNative.walletManagerFetchDashPayProfile(managerHandle, identityId) }
     }
 
     /**

@@ -20,6 +20,27 @@ Tenderdash can operate in different modes depending on the node's role in the ne
 |--------|-------------|---------|---------|
 | `platform.drive.tenderdash.docker.image` | Docker image for Tenderdash | `dashpay/tenderdash:2.0` | `dashpay/tenderdash:latest` |
 
+## Witness storage
+
+Tenderdash 3 uses these settings when segregated witnesses are active.
+
+| Option | Description | Default | Example |
+|--------|-------------|---------|---------|
+| `platform.drive.tenderdash.storage.sidecarPruning` | Allow Tenderdash to delete witness sidecars older than its retention window | `false` | `true` |
+| `platform.drive.tenderdash.storage.sidecarRetention` | Number of latest blocks to keep witness sidecars for when pruning is enabled. Tenderdash keeps the larger of this range and the consensus retention window set by `witness_retention`. | `0` | `1200` |
+
+### Witness trust anchor
+
+`platform.drive.tenderdash.witnessTrustAnchor` defaults to `null`. An operator can
+configure a trusted block so Tenderdash can sync that block and its proven
+ancestors without downloading their witnesses.
+
+Pass one complete JSON object to `dashmate config set platform.drive.tenderdash.witnessTrustAnchor`.
+Setting a leaf such as `witnessTrustAnchor.height` on the default `null` anchor fails
+validation because the remaining fields are required. The object contains positive
+integers `height` and `partsTotal`, and 64-character hexadecimal strings `hash`,
+`partsHash` and `stateId`. Set the whole option to `null` to disable it.
+
 ## P2P
 
 These settings control the peer-to-peer network for Tenderdash nodes:
@@ -30,7 +51,8 @@ These settings control the peer-to-peer network for Tenderdash nodes:
 | `platform.drive.tenderdash.p2p.host` | Host binding for P2P | `0.0.0.0` | `127.0.0.1` |
 | `platform.drive.tenderdash.p2p.persistentPeers` | Array of peers to maintain persistent connections with | `[]` | See example below |
 | `platform.drive.tenderdash.p2p.seeds` | Array of seed nodes for peer discovery | `[]` | See example below |
-| `platform.drive.tenderdash.p2p.allowlistOnly` | Only allow peers from `persistentPeers` and `seeds` | `false` | `true` |
+| `platform.drive.tenderdash.p2p.witnessArchivePeers` | Array of Tenderdash 3 peers that serve historical witness sidecars, using the same `id`, `host` and `port` format as `persistentPeers` | `[]` | See peer format below |
+| `platform.drive.tenderdash.p2p.allowlistOnly` | Only allow peers from `persistentPeers`, `seeds` and, on Tenderdash 3, `witnessArchivePeers` | `false` | `true` |
 | `platform.drive.tenderdash.p2p.flushThrottleTimeout` | Throttle timeout for P2P data | `100ms` | `200ms` |
 | `platform.drive.tenderdash.p2p.maxPacketMsgPayloadSize` | Maximum P2P message size | `10240` | `20480` |
 | `platform.drive.tenderdash.p2p.sendRate` | P2P send rate limit | `5120000` | `10240000` |
@@ -240,5 +262,15 @@ The genesis configuration defines the initial state of the blockchain:
 | `platform.drive.tenderdash.genesis.genesis_time` | Block chain start time | ISO date string | `"2023-01-01T00:00:00Z"` |
 | `platform.drive.tenderdash.genesis.chain_id` | Unique chain identifier | String | `"dash-platform-testnet"` |
 | `platform.drive.tenderdash.genesis.validators` | Initial validator set | Array | See advanced docs |
+| `platform.drive.tenderdash.genesis.app_state` | Base64-encoded application state from the network's genesis | Generated for local and devnet if absent | See below |
+| `platform.drive.tenderdash.initialProtocolVersion` | Protocol version at genesis for local and devnet | `16` on the local preset | `12` |
 
-Genesis configuration is typically auto-generated based on other settings.
+On local networks and devnets, dashmate preserves a supplied `genesis.app_state` exactly, even
+when `initialProtocolVersion` differs. If the field is absent, dashmate encodes JSON such as
+`{"version":1,"initial_protocol_version":12}` using the first available value below.
+
+1. The configured `initialProtocolVersion`.
+2. A positive safe integer from the legacy `genesis.consensus_params.version.app_version`.
+3. The default for new chains, currently `16`.
+
+Mainnet and testnet always start at protocol version 1.

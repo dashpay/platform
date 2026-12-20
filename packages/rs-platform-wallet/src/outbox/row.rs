@@ -35,7 +35,7 @@ use dpp::util::hash::hash_single;
 use super::kind::OperationKind;
 use super::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, NotAllowed, OperationId, OperationState,
-    OperationSummary, PendingOperation, STATE_ABANDONED, STATE_RECORDED,
+    OperationSummary, PendingOperation, StoredState, STATE_RECORDED,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION};
 use super::view::PendingOperationStoreStatus;
@@ -112,7 +112,7 @@ pub trait OperationRowStore: Send + Sync + 'static {
 
 /// The version byte every body starts with. A later build adds kinds and
 /// states under new tags; the layout around them does not change.
-const BODY_VERSION: u8 = 1;
+const BODY_VERSION: u8 = 2;
 
 /// A record as its body holds it: every field in its stored form, so a
 /// record whose kind or state this build does not know still reads.
@@ -123,8 +123,7 @@ struct RawRecord {
     intent_key: String,
     kind_tag: u16,
     kind_payload: Vec<u8>,
-    state_tag: u8,
-    state_data: Vec<u8>,
+    state: StoredState,
     applied: bool,
     created_at: u64,
     last_attempt_at: Option<u64>,
@@ -211,15 +210,13 @@ fn write_count(out: &mut Vec<u8>, count: usize) {
 
 impl RawRecord {
     fn of(operation: &PendingOperation) -> Self {
-        let (state_tag, state_data) = operation.state.encode();
         Self {
             id: operation.id,
             wallet_id: operation.wallet_id,
             intent_key: operation.intent_key.as_str().to_string(),
             kind_tag: operation.kind.tag(),
             kind_payload: operation.kind.payload(),
-            state_tag,
-            state_data,
+            state: operation.state.encode(),
             applied: operation.applied,
             created_at: operation.created_at,
             last_attempt_at: operation.last_attempt_at,
@@ -250,8 +247,9 @@ impl RawRecord {
         write_bytes(&mut out, self.intent_key.as_bytes());
         out.extend_from_slice(&self.kind_tag.to_le_bytes());
         write_bytes(&mut out, &self.kind_payload);
-        out.push(self.state_tag);
-        write_bytes(&mut out, &self.state_data);
+        out.push(self.state.tag);
+        write_optional_u64(&mut out, self.state.height);
+        write_optional_u64(&mut out, self.state.detail.map(u64::from));
         out.push(u8::from(self.applied));
         out.extend_from_slice(&self.created_at.to_le_bytes());
         write_optional_u64(&mut out, self.last_attempt_at);
@@ -283,8 +281,14 @@ impl RawRecord {
         let intent_key = String::from_utf8(reader.bytes()?).ok()?;
         let kind_tag = reader.u16()?;
         let kind_payload = reader.bytes()?;
-        let state_tag = reader.u8()?;
-        let state_data = reader.bytes()?;
+        let state = StoredState {
+            tag: reader.u8()?,
+            height: reader.optional_u64()?,
+            detail: match reader.optional_u64()? {
+                Some(detail) => Some(u32::try_from(detail).ok()?),
+                None => None,
+            },
+        };
         let applied = match reader.u8()? {
             0 => false,
             1 => true,
@@ -313,8 +317,7 @@ impl RawRecord {
             intent_key,
             kind_tag,
             kind_payload,
-            state_tag,
-            state_data,
+            state,
             applied,
             created_at,
             last_attempt_at,
@@ -354,7 +357,7 @@ impl RawRecord {
                     })
                 })
                 .collect::<Option<_>>()?,
-            state: OperationState::decode(self.state_tag, &self.state_data)?,
+            state: OperationState::decode(self.state)?,
             applied: self.applied,
             created_at: self.created_at,
             last_attempt_at: self.last_attempt_at,
@@ -386,7 +389,7 @@ impl RawRecord {
             wallet_id: self.wallet_id,
             kind_tag: self.kind_tag,
             kind: OperationKind::decode(self.kind_tag, &self.kind_payload),
-            state: OperationState::decode(self.state_tag, &self.state_data),
+            state: OperationState::decode(self.state),
             readable: self.read().is_some(),
             applied: self.applied,
             open: self.is_open(),
@@ -427,6 +430,18 @@ pub(crate) struct HostOutboxStore {
     adapter: Mutex<Adapter>,
 }
 
+/// A store of pending operations that keeps its records as rows in a host's
+/// own storage, for
+/// [`PlatformWalletManager::with_pending_operation_store`](crate::PlatformWalletManager::with_pending_operation_store).
+///
+/// The host stores and returns rows and decides nothing about them
+/// ([`OperationRowStore`] states what it must guarantee). A call the host
+/// fails refuses the operation that needed it, before anything is signed;
+/// nothing is kept in memory in the host's place.
+pub fn host_outbox_store(rows: Arc<dyn OperationRowStore>) -> Arc<dyn OutboxStore> {
+    Arc::new(HostOutboxStore::new(rows))
+}
+
 impl HostOutboxStore {
     /// The store over `rows`.
     pub(crate) fn new(rows: Arc<dyn OperationRowStore>) -> Self {
@@ -450,7 +465,7 @@ impl HostOutboxStore {
                 let Some(record) = RawRecord::decode(&body) else {
                     continue;
                 };
-                if record.state_tag == STATE_RECORDED {
+                if record.state.tag == STATE_RECORDED {
                     self.rows.delete(record.id.0).map_err(host)?;
                 }
             }
@@ -532,7 +547,11 @@ impl OutboxStore for HostOutboxStore {
         PendingOperationStoreStatus::Host
     }
 
-    fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
+    fn insert(&self, mut new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
+        // Each gate once and in one order, also for a caller that is not
+        // the engine: a row never holds a gate twice.
+        new.gates.sort_unstable();
+        new.gates.dedup();
         let mut adapter = self.lock()?;
         let horizon = new.created_at.saturating_sub(CLOSED_RETENTION.as_secs());
         for record in self.records(new.wallet_id, false)? {
@@ -629,10 +648,7 @@ impl OutboxStore for HostOutboxStore {
                 if !record.is_open() {
                     return Err(OutboxStoreError::Unreadable(id));
                 }
-                let (state_tag, state_data) = OperationState::Abandoned { at }.encode();
-                debug_assert_eq!(state_tag, STATE_ABANDONED);
-                record.state_tag = state_tag;
-                record.state_data = state_data;
+                record.state = OperationState::Abandoned.encode();
                 record.closed_at = Some(at);
                 record.gates.clear();
                 self.put(&record)
@@ -731,6 +747,11 @@ impl MemoryRows {
             rows: Mutex::new(self.rows().clone()),
             failing: Mutex::new(None),
         }
+    }
+
+    /// The rows as they are now.
+    pub(crate) fn snapshot_rows(&self) -> Vec<OperationRow> {
+        self.rows().clone()
     }
 
     /// Replace the body of the row `id` with one whose kind no build knows.

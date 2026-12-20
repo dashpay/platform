@@ -6,7 +6,7 @@
 //! The restart is a new manager over the copy.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,16 +30,16 @@ use crate::outbox::kind::Attribution;
 use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, ResolveError};
-use crate::outbox::row::MemoryRows;
-use crate::outbox::sqlite_store::SqliteOutboxStore;
+use crate::outbox::row::{HostOutboxStore, MemoryRows};
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use crate::outbox::store_contract::CREATED_AT;
 use crate::outbox::Outbox;
 use crate::test_support::persisters::RecordingPersister;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 use crate::{
     OperationRowStore, PendingOperationInfo, PendingOperationKind, PendingOperationStatus,
-    PendingOperationStore, PendingOperationStoreStatus, PlatformWalletManager,
+    PendingOperationStoreStatus, PlatformWalletManager,
 };
 
 const POLICY: ResumePolicy = ResumePolicy::DEFAULT;
@@ -139,7 +139,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn over(store: PendingOperationStore) -> Self {
+    async fn over(store: Arc<dyn OutboxStore>) -> Self {
         let persister = Arc::new(RecordingPersister::new());
         let events = Arc::new(ClosedEvents::default());
         let manager = Arc::new(PlatformWalletManager::with_pending_operation_store(
@@ -176,7 +176,7 @@ impl Fixture {
     }
 
     async fn in_memory() -> Self {
-        Self::over(PendingOperationStore::in_memory()).await
+        Self::over(Arc::new(InMemoryOutboxStore::new())).await
     }
 
     fn store(&self) -> &dyn OutboxStore {
@@ -184,7 +184,7 @@ impl Fixture {
     }
 
     /// An operation of the wallet as a send that claimed its dispatch leaves
-    /// it, last handed to the network at `super::CREATED_AT + 1`.
+    /// it, last handed to the network at `CREATED_AT + 1`.
     fn dispatched(&self) -> OperationId {
         dispatched(
             self.store(),
@@ -219,7 +219,7 @@ impl Fixture {
 }
 
 /// When an operation recorded by [`Fixture::dispatched`] was last sent.
-const SENT_AT: u64 = super::CREATED_AT + 1;
+const SENT_AT: u64 = CREATED_AT + 1;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn should_start_the_loop_with_the_first_wallet_and_join_it_at_shutdown() {
@@ -418,7 +418,7 @@ async fn should_give_up_on_a_dispatched_operation_only_when_the_user_acknowledge
 
     // Closed without an outcome, holding nothing, its bytes kept.
     let record = stored(fixture.store(), id);
-    assert!(matches!(record.state, OperationState::Abandoned { .. }));
+    assert!(matches!(record.state, OperationState::Abandoned));
     assert!(!record.is_open() && !record.applied);
     assert_eq!(record.attempts.len(), 1);
     assert!(fixture.gate_is_free());
@@ -513,15 +513,15 @@ async fn should_refuse_to_give_up_on_what_is_being_signed_is_decided_or_is_not_t
 
 fn file() -> (TempDir, PathBuf) {
     let directory = tempfile::tempdir().expect("a directory");
-    let path = directory.path().join("pending.sqlite");
+    let path = directory.path().join("stages");
     (directory, path)
 }
 
 /// A manager over `rows`, as a host's storage.
 async fn over_rows(rows: &Arc<MemoryRows>) -> Fixture {
-    Fixture::over(PendingOperationStore::host(
+    Fixture::over(Arc::new(HostOutboxStore::new(
         Arc::clone(rows) as Arc<dyn OperationRowStore>
-    ))
+    )))
     .await
 }
 
@@ -706,7 +706,7 @@ async fn should_resume_from_the_rows_what_a_kill_at_each_stage_leaves() {
         outbox.reached(Stage::Reserved);
         let (sdk, _port) = sdk_refusing_connections();
         outbox
-            .send_recorded(&sdk, reservation, &transition(), None)
+            .send_recorded(&sdk, &fixture.wallet, reservation, &transition(), None)
             .await
             .expect("sent");
         outbox
@@ -785,26 +785,48 @@ async fn should_resume_from_the_rows_what_a_kill_at_each_stage_leaves() {
 }
 
 /// What the child process of
-/// [`should_abort_at_the_stage_the_environment_names`] runs: a send over
-/// the file the parent named. Does nothing when run on its own.
+/// [`should_abort_at_the_stage_the_environment_names`] runs: a send, writing
+/// to the file the parent named what the store holds as each stage is
+/// reached, before a stage the environment names stops the process. Does
+/// nothing when run on its own.
 #[tokio::test(flavor = "multi_thread")]
 async fn crash_point_child() {
     let Ok(path) = std::env::var("PLATFORM_WALLET_CRASH_TEST_FILE") else {
         return;
     };
-    let store = SqliteOutboxStore::open_path(Path::new(&path), Network::Testnet).expect("open");
-    let outbox = Outbox::new(Arc::new(store));
+    let fixture = Fixture::in_memory().await;
+    let outbox = Arc::clone(fixture.wallet.outbox());
     let reservation = outbox
         .reserve(
-            super::WALLET,
+            fixture.wallet_id,
             probe(Attribution::Unknown),
             IntentKey::new("intent"),
             vec![gate(1)],
         )
         .expect("reserved");
+    {
+        let store = Arc::clone(outbox.store());
+        let wallet_id = fixture.wallet_id;
+        outbox.on_stage(move |stage| {
+            let open = store.open_operations(wallet_id).expect("listed");
+            let held: Vec<String> = open
+                .iter()
+                .map(|record| {
+                    let bytes = record.attempts.first().map(|attempt| &attempt.bytes);
+                    format!(
+                        "{:?} {}",
+                        record.state,
+                        bytes.map(hex::encode).unwrap_or_default()
+                    )
+                })
+                .collect();
+            std::fs::write(&path, format!("{} {}", stage.name(), held.join(";")))
+                .expect("the stage is written");
+        });
+    }
     let (sdk, _port) = sdk_refusing_connections();
     let _ = outbox
-        .send_recorded(&sdk, reservation, &transition(), None)
+        .send_recorded(&sdk, &fixture.wallet, reservation, &transition(), None)
         .await;
     // Reached only when the environment named no stage of a send.
     std::process::exit(0);
@@ -839,17 +861,22 @@ fn should_abort_at_the_stage_the_environment_names() {
         )
     };
 
-    // Killed after the dispatch was claimed: the record is on disk as
+    // Killed after the dispatch was claimed: the record is stored as
     // dispatched, and the one line names the stage.
     let (_directory, path, status, stderr) = child(Some("after_dispatch_claimed"));
     assert_eq!(status.signal(), Some(6), "aborted: {status:?}\n{stderr}");
     let line = format!("{CRASH_LOG_PREFIX} stage=after_dispatch_claimed aborting");
     assert!(stderr.lines().any(|found| found == line), "{stderr}");
-    let store = SqliteOutboxStore::open_path(&path, Network::Testnet).expect("open");
-    let open = store.open_operations(super::WALLET).expect("listed");
-    assert_eq!(open.len(), 1);
-    assert_eq!(open[0].state, OperationState::Dispatched);
-    assert_eq!(open[0].attempts[0].bytes, attempt().bytes);
+    // What the store held as the process was stopped: the one record,
+    // dispatched, with its bytes.
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("the stage was written"),
+        format!(
+            "after_dispatch_claimed {:?} {}",
+            OperationState::Dispatched,
+            hex::encode(attempt().bytes)
+        )
+    );
 
     // A stage of another name, and no variable at all: the send runs on.
     for stage in [Some("after_everything"), None] {

@@ -4,121 +4,21 @@ mod manager;
 mod resolve;
 mod resume;
 mod send;
-mod sqlite;
 mod store_contract;
 
 use std::sync::{Arc, Mutex};
 
-use dpp::address_funds::PlatformAddress;
-use dpp::serialization::PlatformSerializable;
-use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
-use dpp::state_transition::StateTransition;
-use dpp::util::hash::hash_single;
-
-use super::kind::{Attribution, OperationKind, Probe};
 use super::record::{
-    Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
-    OperationSummary, PendingOperation,
+    Attempt, DispatchState, Gate, NewOperation, OperationId, OperationState, OperationSummary,
+    PendingOperation,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
+use super::store_contract::{
+    attempt, dispatched, gate, inserted, operation, probe, stored, storing_probe, transition,
+    OTHER_WALLET, WALLET,
+};
 use super::view::PendingOperationStoreStatus;
 use crate::wallet::platform_wallet::WalletId;
-
-/// A wallet id.
-const WALLET: WalletId = [1; 32];
-/// Another wallet id.
-const OTHER_WALLET: WalletId = [2; 32];
-/// When the test operations are recorded.
-const CREATED_AT: u64 = 1_800_000_000;
-
-/// A probe kind whose handler answers `attribution` and stores nothing.
-fn probe(attribution: Attribution) -> OperationKind {
-    OperationKind::Probe(Probe {
-        attribution,
-        stores: false,
-    })
-}
-
-/// A probe kind whose handler answers `attribution` and stores a changeset
-/// when it applies an outcome.
-fn storing_probe(attribution: Attribution) -> OperationKind {
-    OperationKind::Probe(Probe {
-        attribution,
-        stores: true,
-    })
-}
-
-/// The gate on the Platform address numbered `n`.
-fn gate(n: u8) -> Gate {
-    Gate::PlatformAddress(PlatformAddress::P2pkh([n; 20]))
-}
-
-/// An operation of `wallet_id` to record.
-fn operation(wallet_id: WalletId, intent: &str, gates: &[Gate]) -> NewOperation {
-    NewOperation {
-        wallet_id,
-        kind: probe(Attribution::Unknown),
-        intent_key: IntentKey::new(intent),
-        gates: gates.to_vec(),
-        created_at: CREATED_AT,
-    }
-}
-
-/// Record `new`, which nothing refuses.
-fn inserted(store: &dyn OutboxStore, new: NewOperation) -> OperationId {
-    match store.insert(new).expect("insert") {
-        InsertOutcome::Inserted(id) => id,
-        refused => panic!("expected the insert to be taken, got {refused:?}"),
-    }
-}
-
-/// A transition that is broadcast in every build and spends from no Platform
-/// address.
-fn transition() -> StateTransition {
-    IdentityCreditWithdrawalTransitionV1 {
-        amount: 1_000_000,
-        nonce: 1,
-        ..Default::default()
-    }
-    .into()
-}
-
-/// The attempt [`transition`] is recorded as.
-fn attempt() -> Attempt {
-    let bytes = transition().serialize_to_bytes().expect("serialize");
-    Attempt {
-        hash: hash_single(&bytes),
-        bytes,
-        protocol_version: 12,
-        dispatch: DispatchState::NotYet,
-    }
-}
-
-/// Record an operation of `wallet_id` with `kind` and bring it to
-/// [`OperationState::Dispatched`], as a send that claimed its dispatch
-/// leaves it.
-fn dispatched(store: &dyn OutboxStore, wallet_id: WalletId, kind: OperationKind) -> OperationId {
-    let id = inserted(
-        store,
-        NewOperation {
-            kind,
-            ..operation(wallet_id, "intent", &[gate(1)])
-        },
-    );
-    store.record_attempt(id, attempt()).expect("record attempt");
-    store
-        .claim_dispatch(id, CREATED_AT + 1)
-        .expect("claim dispatch");
-    id
-}
-
-/// The operation `id`, which the store holds.
-fn stored(store: &dyn OutboxStore, id: OperationId) -> PendingOperation {
-    store
-        .get(id)
-        .expect("get")
-        .expect("the operation is stored")
-}
 
 /// A store that records which calls it took, and fails the one it is told
 /// to.

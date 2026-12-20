@@ -17,9 +17,9 @@ use dpp::consensus::signature::{
 };
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
-use dpp::identity::{PartialIdentity, Purpose};
+use dpp::identity::{IdentityPublicKey, PartialIdentity, Purpose};
 use dpp::state_transition::StateTransition;
-use dpp::validation::ConsensusValidationResult;
+use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive::drive::identity::key::fetch::IdentityKeysRequest;
@@ -227,44 +227,16 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
             ));
         }
 
-        // A limited signing key's limits are recorded for fee validation, which judges the
-        // expiry and whether the rest of the budget covers the fee; a spent budget is refused
-        // here.
-        if public_key.has_limits() {
-            let remaining_budget = if public_key.total_budget().is_some() {
-                // Priced like the retrieval of one more key of the identity.
-                execution_context.add_operation(ValidationOperation::RetrieveIdentity(
-                    RetrieveIdentityInfo::one_key(),
-                ));
-                let remaining_budget = drive
-                    .fetch_identity_key_remaining_budget(
-                        partial_identity.id.to_buffer(),
-                        public_key.id(),
-                        transaction,
-                        platform_version,
-                    )?
-                    .ok_or_else(|| {
-                        Error::Execution(ExecutionError::CorruptedDriveResponse(format!(
-                            "key {} of identity {} is budgeted but has no remaining budget in state",
-                            public_key.id(),
-                            partial_identity.id
-                        )))
-                    })?;
-                if remaining_budget == 0 {
-                    return Ok(ConsensusValidationResult::new_with_error(
-                        PublicKeyBudgetExhaustedError::new(public_key.id()).into(),
-                    ));
-                }
-                Some(remaining_budget)
-            } else {
-                None
-            };
-
-            execution_context.set_signing_key_limits(SigningKeyLimits {
-                key_id: public_key.id(),
-                expires_at: public_key.expires_at(),
-                remaining_budget,
-            });
+        let limits = record_key_limits(
+            drive,
+            &partial_identity,
+            public_key,
+            transaction,
+            execution_context,
+            platform_version,
+        )?;
+        if !limits.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(limits.errors));
         }
 
         // A data contract commits its owner beyond the transition that sets it up or changes
@@ -283,4 +255,94 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
 
         Ok(ConsensusValidationResult::new_with_data(partial_identity))
     }
+}
+
+/// Admission re-reads the budget, even for a legacy key whose signature and
+/// disabled status are left to block execution. Meter the same operations as
+/// first admission so every recheck holds the same reserve.
+pub(in crate::execution) fn recheck_batch_key(
+    st: &StateTransition,
+    drive: &Drive,
+    context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<PartialIdentity>, Error> {
+    let id = st
+        .signature_public_key_id()
+        .ok_or(ExecutionError::CorruptedCodeExecution(
+            "missing batch signing key id",
+        ))?;
+    let owner = st.owner_id().ok_or(ExecutionError::CorruptedCodeExecution(
+        "missing batch owner",
+    ))?;
+    let request = IdentityKeysRequest::new_specific_key_query(owner.as_bytes(), id);
+    context.add_operation(ValidationOperation::RetrieveIdentity(
+        RetrieveIdentityInfo::one_key_and_balance(),
+    ));
+    let Some(identity) = drive.fetch_identity_balance_with_keys(request, None, platform_version)?
+    else {
+        return Ok(ConsensusValidationResult::new_with_error(
+            SignatureError::IdentityNotFoundError(IdentityNotFoundError::new(owner)).into(),
+        ));
+    };
+    if let Some(key) = identity.loaded_public_keys.get(&id) {
+        context.add_operation(ValidationOperation::SignatureVerification(
+            SignatureVerificationOperation::new(key.key_type()),
+        ));
+        let limits = record_key_limits(drive, &identity, key, None, context, platform_version)?;
+        if !limits.is_valid() {
+            return Ok(ConsensusValidationResult::new_with_errors(limits.errors));
+        }
+    }
+    Ok(ConsensusValidationResult::new_with_data(identity))
+}
+
+fn record_key_limits(
+    drive: &Drive,
+    partial_identity: &PartialIdentity,
+    public_key: &IdentityPublicKey,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    // A limited signing key's limits are recorded for fee validation, which judges the
+    // expiry and whether the rest of the budget covers the fee; a spent budget is refused
+    // here.
+    if public_key.has_limits() {
+        let remaining_budget = if public_key.total_budget().is_some() {
+            // Priced like the retrieval of one more key of the identity.
+            execution_context.add_operation(ValidationOperation::RetrieveIdentity(
+                RetrieveIdentityInfo::one_key(),
+            ));
+            let remaining_budget = drive
+                .fetch_identity_key_remaining_budget(
+                    partial_identity.id.to_buffer(),
+                    public_key.id(),
+                    transaction,
+                    platform_version,
+                )?
+                .ok_or_else(|| {
+                    Error::Execution(ExecutionError::CorruptedDriveResponse(format!(
+                        "key {} of identity {} is budgeted but has no remaining budget in state",
+                        public_key.id(),
+                        partial_identity.id
+                    )))
+                })?;
+            if remaining_budget == 0 {
+                return Ok(ConsensusValidationResult::new_with_error(
+                    PublicKeyBudgetExhaustedError::new(public_key.id()).into(),
+                ));
+            }
+            Some(remaining_budget)
+        } else {
+            None
+        };
+
+        execution_context.set_signing_key_limits(SigningKeyLimits {
+            key_id: public_key.id(),
+            expires_at: public_key.expires_at(),
+            remaining_budget,
+        });
+    }
+
+    Ok(SimpleConsensusValidationResult::new())
 }

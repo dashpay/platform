@@ -29,8 +29,8 @@ use crate::outbox::store::OutboxStoreError;
 enum Settled {
     /// Its outcome is known and durably in the wallet's state.
     Closed(OperationState),
-    /// It is still open: it may still execute, or its outcome is not in the
-    /// wallet's state yet.
+    /// It is still open: it may still execute, it is not known yet whether it
+    /// executed, or its outcome is not in the wallet's state yet.
     Open,
     /// The store no longer holds it.
     Gone,
@@ -59,7 +59,7 @@ impl PlatformWallet {
         intent: Option<&IntentKey>,
         gates: &[Gate],
     ) -> Result<(), PlatformWalletError> {
-        self.settle_earlier_operations_from(self.sdk.as_ref(), intent, gates)
+        self.settle_earlier_operations_from(self.sdk(), intent, gates)
             .await
     }
 
@@ -117,7 +117,7 @@ impl PlatformWallet {
         schedule: &ResumeSchedule,
         now: u64,
     ) -> Vec<OperationId> {
-        self.settle_due_operations_from(self.sdk.as_ref(), policy, schedule, now)
+        self.settle_due_operations_from(self.sdk(), policy, schedule, now)
             .await
     }
 
@@ -202,21 +202,35 @@ impl PlatformWallet {
                 if !resend {
                     return Ok(Settled::Open);
                 }
-                match self
-                    .outbox()
-                    .rebroadcast_once(self.sdk.as_ref(), self, id)
-                    .await
-                {
+                match self.outbox().rebroadcast_once(self.sdk(), self, id).await {
+                    // Whatever the node answered decides nothing.
                     Ok(_) => Ok(Settled::Open),
+                    // Removed, or purged with its wallet, since it was resolved.
                     Err(ResolveError::WalletRemoved(_)) => Err(
                         PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id())),
                     ),
-                    Err(error) => {
+                    Err(ResolveError::NotFound(_)) => Ok(Settled::Gone),
+                    Err(
+                        error @ (ResolveError::OtherWallet(_)
+                        | ResolveError::NotDispatched(_)
+                        | ResolveError::NotReplayable(_)
+                        | ResolveError::Source(_)
+                        | ResolveError::Handler(_)
+                        | ResolveError::Store(_)),
+                    ) => {
                         tracing::warn!(operation = %id, %error,
                             "a pending operation could not be sent again");
                         Ok(Settled::Open)
                     }
                 }
+            }
+            // Its nonces are used up, so sending its bytes again does nothing, and nothing
+            // shows yet whether it was the top-up that used them. It may have executed: the
+            // record keeps its hold, and a later settle asks again.
+            Ok(Resolution::NotYetAttributed { consumed_by_height }) => {
+                tracing::debug!(operation = %id, consumed_by_height,
+                    "a pending operation's inputs are consumed and its outcome is not known yet");
+                Ok(Settled::Open)
             }
             Ok(Resolution::NotApplied {
                 error: ApplyError::WalletRemoved,
@@ -231,16 +245,15 @@ impl PlatformWallet {
             }
             // Closed or purged since it was listed.
             Err(ResolveError::NotFound(_)) => Ok(Settled::Gone),
+            Err(ResolveError::WalletRemoved(_)) => Err(
+                PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id())),
+            ),
             // Another call recorded it and is signing or sending it now.
             Err(ResolveError::NotDispatched(_)) => Ok(Settled::Open),
             Err(error @ (ResolveError::OtherWallet(_) | ResolveError::NotReplayable(_))) => {
                 tracing::error!(operation = %id, %error, "a pending operation cannot be resolved");
                 Ok(Settled::Open)
             }
-            // `resolve` sends nothing, so it does not answer this.
-            Err(ResolveError::WalletRemoved(_)) => Err(
-                PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id())),
-            ),
             // The read did not answer (no node reachable, a node that
             // failed): nothing is known of the operation, so it is still
             // open. A request that meets it is told so, with its id, not
@@ -271,11 +284,11 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> (Credits, Result<DurablyApplied, ApplyError>) {
         let (kept, balance_stored) = self
-            .identity
+            .identity()
             .record_top_up_balance(identity_id, new_balance, metadata, lifecycle)
             .await;
         let addresses_stored = self
-            .platform
+            .platform()
             .reconcile_address_infos_durably(address_infos, proof_height, "identity top-up")
             .await;
         let applied = if balance_stored && addresses_stored {
@@ -341,7 +354,11 @@ impl PlatformWallet {
                     Ok(_) => Attribution::Landed {
                         height: metadata.height,
                     },
-                    Err(_) => Attribution::Unknown,
+                    Err(error) => {
+                        tracing::debug!(identity = %top_up.identity_id, %error,
+                            "a result proof does not show the address top-up it was waited for");
+                        Attribution::Unknown
+                    }
                 })
             }
             // The signed nonces are used up, by this transition or by
@@ -351,21 +368,17 @@ impl PlatformWallet {
             // taken to have executed. A balance that did not rise decides
             // nothing: the identity may have spent since.
             Evidence::GatesConsumed { consumed_by_height } => {
-                let (balance, metadata) = IdentityBalance::fetch_with_metadata(
-                    self.sdk.as_ref(),
-                    top_up.identity_id,
-                    None,
-                )
-                .await?;
-                // A node behind the block that used the nonces up shows a
-                // balance from before it. Asked again later.
+                let (balance, metadata) =
+                    IdentityBalance::fetch_with_metadata(self.sdk(), top_up.identity_id, None)
+                        .await?;
+                // A node behind the block that used the nonces up shows a balance from before
+                // it, which tells nothing. Not an error: the engine asks again later, and stops
+                // asking when its wait for an attribution is over.
                 if metadata.height < consumed_by_height {
-                    return Err(dash_sdk::Error::StaleNode(StaleNodeError::Height {
-                        expected_height: consumed_by_height,
-                        received_height: metadata.height,
-                        tolerance_blocks: 0,
-                    })
-                    .into());
+                    tracing::debug!(identity = %top_up.identity_id, consumed_by_height,
+                        proved_at = metadata.height,
+                        "the identity's balance was proved before the block that used the nonces");
+                    return Ok(Attribution::Unknown);
                 }
                 Ok(match balance {
                     Some(balance) if balance > top_up.balance_before => Attribution::Landed {
@@ -393,28 +406,42 @@ impl PlatformWallet {
         lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
         match outcome {
-            OperationState::Landed { .. } => {
+            OperationState::Landed { height, .. } => {
                 let handler = |error: dash_sdk::Error| {
                     ApplyError::Handler(Box::new(PlatformWalletError::from(error)))
                 };
-                let (balance, balance_metadata) = IdentityBalance::fetch_with_metadata(
-                    self.sdk.as_ref(),
-                    top_up.identity_id,
-                    None,
-                )
-                .await
-                .map_err(handler)?;
+                // A node behind the block the top-up landed in proves the state from before
+                // it, and writing that would close the record over stale rows. Asked again
+                // later.
+                let at_or_past_landing = |metadata: &ResponseMetadata| {
+                    if metadata.height < *height {
+                        return Err(handler(dash_sdk::Error::StaleNode(
+                            StaleNodeError::Height {
+                                expected_height: *height,
+                                received_height: metadata.height,
+                                tolerance_blocks: 0,
+                            },
+                        )));
+                    }
+                    Ok(())
+                };
+                let (balance, balance_metadata) =
+                    IdentityBalance::fetch_with_metadata(self.sdk(), top_up.identity_id, None)
+                        .await
+                        .map_err(handler)?;
                 let balance = balance.ok_or_else(|| {
                     ApplyError::Handler(Box::new(PlatformWalletError::IdentityBalanceUnavailable(
                         top_up.identity_id,
                     )))
                 })?;
+                at_or_past_landing(&balance_metadata)?;
                 let addresses: BTreeSet<PlatformAddress> =
                     top_up.submitted.keys().copied().collect();
                 let (address_infos, addresses_metadata): (AddressInfos, ResponseMetadata) =
-                    AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), addresses, None)
+                    AddressInfo::fetch_many_with_metadata(self.sdk(), addresses, None)
                         .await
                         .map_err(handler)?;
+                at_or_past_landing(&addresses_metadata)?;
                 self.apply_confirmed_top_up(
                     &top_up.identity_id,
                     &address_infos,
@@ -429,7 +456,7 @@ impl PlatformWallet {
             OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
             | OperationState::Unattributed { .. }
-            | OperationState::Abandoned { .. } => Ok(DurablyApplied::nothing_to_store()),
+            | OperationState::Abandoned => Ok(DurablyApplied::nothing_to_store()),
             // Not outcomes: nothing to write, and nothing to close.
             OperationState::Recorded | OperationState::Dispatched => Err(ApplyError::NotStored),
         }

@@ -185,6 +185,27 @@ struct PendingOperationsView: View {
         }
     }
 
+    /// What the user is told once `operation` is settled, wherever they
+    /// are in the app, or `nil` for one that is not settled or that they
+    /// gave up on themselves. It says what Rust found and whether the
+    /// request can be made again.
+    static func resolvedNotice(_ operation: PendingOperation) -> String? {
+        let what = kindLabel(operation.kind)
+        switch operation.status {
+        case .landed(let height):
+            return "\(what) executed by block \(height). It went through: do not send it again."
+        case .failedPaid(let height, let code):
+            return "\(what) failed at block \(height) (code \(code)). Its fee was paid and nothing else changed."
+        case .cannotLand:
+            return "\(what) did not execute and never will. It can be sent again."
+        case .unattributed(let height):
+            return "\(what): its inputs were used by block \(height), and the wallet could not tell "
+                + "whether this operation used them. Check the balance before sending it again."
+        case .recorded, .dispatched, .abandoned, .unreadable:
+            return nil
+        }
+    }
+
     static func statusLabel(_ operation: PendingOperation) -> String {
         switch operation.status {
         case .recorded: return "Signing"

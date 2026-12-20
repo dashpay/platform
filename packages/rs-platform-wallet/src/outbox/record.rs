@@ -3,18 +3,23 @@
 //!
 //! The state changes are defined once here, on [`PendingOperation`], and
 //! every store applies them, so a store decides where a record is kept and
-//! never what it may become.
+//! never what it may become. A store keeps a record in the stored form these
+//! types give ([`OperationKind::tag`] and [`OperationKind::payload`],
+//! [`Gate::kind_tag`] and [`Gate::resource`], [`OperationState::encode`],
+//! [`DispatchState::tag`]) and reads it back with their `decode`
+//! counterparts, which answer `None` for what this build does not know.
 
 use std::fmt;
 
 use dpp::address_funds::PlatformAddress;
+use dpp::util::hash::hash_single;
 
 use super::kind::OperationKind;
 use crate::wallet::platform_wallet::WalletId;
 
 /// The id of a pending operation, minted by the store that keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct OperationId(pub(crate) [u8; 16]);
+pub struct OperationId(pub [u8; 16]);
 
 impl fmt::Display for OperationId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -31,16 +36,16 @@ impl fmt::Debug for OperationId {
 /// What the user asked for, as far as a second request for it must be
 /// refused: at most one open operation of a wallet holds a given key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct IntentKey(String);
+pub struct IntentKey(String);
 
 impl IntentKey {
     /// The key `key` names.
-    pub(crate) fn new(key: impl Into<String>) -> Self {
+    pub fn new(key: impl Into<String>) -> Self {
         Self(key.into())
     }
 
     /// The key as it is stored.
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -52,7 +57,7 @@ impl IntentKey {
 /// second spend from the same resource would either sign the same nonce or
 /// could not execute before the first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Gate {
+pub enum Gate {
     /// A Platform address: its nonce is strict, so one spend from it is in
     /// flight at a time.
     PlatformAddress(PlatformAddress),
@@ -63,14 +68,14 @@ const GATE_PLATFORM_ADDRESS: u8 = 1;
 
 impl Gate {
     /// The stored tag of the gate's kind.
-    pub(crate) fn kind_tag(&self) -> u8 {
+    pub fn kind_tag(&self) -> u8 {
         match self {
             Gate::PlatformAddress(_) => GATE_PLATFORM_ADDRESS,
         }
     }
 
     /// The stored bytes naming the resource within its kind.
-    pub(crate) fn resource(&self) -> Vec<u8> {
+    pub fn resource(&self) -> Vec<u8> {
         match self {
             Gate::PlatformAddress(address) => address.to_bytes(),
         }
@@ -78,7 +83,7 @@ impl Gate {
 
     /// The gate stored as `kind_tag` and `resource`, or `None` when this
     /// build does not know the kind or cannot read the resource.
-    pub(crate) fn decode(kind_tag: u8, resource: &[u8]) -> Option<Self> {
+    pub fn decode(kind_tag: u8, resource: &[u8]) -> Option<Self> {
         match kind_tag {
             GATE_PLATFORM_ADDRESS => PlatformAddress::from_bytes_exact(resource)
                 .ok()
@@ -90,7 +95,7 @@ impl Gate {
 
 /// What is known of one attempt's delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DispatchState {
+pub enum DispatchState {
     /// Its bytes are recorded and were handed to no node.
     NotYet,
     /// A dispatch was claimed: the bytes may have reached a node.
@@ -101,7 +106,7 @@ pub(crate) enum DispatchState {
 
 impl DispatchState {
     /// The stored tag.
-    pub(crate) fn tag(self) -> u8 {
+    pub fn tag(self) -> u8 {
         match self {
             DispatchState::NotYet => 0,
             DispatchState::MaybeSent => 1,
@@ -110,7 +115,7 @@ impl DispatchState {
     }
 
     /// The state stored as `tag`.
-    pub(crate) fn from_tag(tag: u8) -> Option<Self> {
+    pub fn from_tag(tag: u8) -> Option<Self> {
         match tag {
             0 => Some(DispatchState::NotYet),
             1 => Some(DispatchState::MaybeSent),
@@ -122,20 +127,20 @@ impl DispatchState {
 
 /// One signed transition of an operation, exactly as it is broadcast.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Attempt {
+pub struct Attempt {
     /// The bytes of the broadcast request, byte for byte.
-    pub(crate) bytes: Vec<u8>,
+    pub bytes: Vec<u8>,
     /// The hash of `bytes`, the id the network knows the transition by.
-    pub(crate) hash: [u8; 32],
+    pub hash: [u8; 32],
     /// The protocol version the transition was built at.
-    pub(crate) protocol_version: u32,
+    pub protocol_version: u32,
     /// What is known of its delivery.
-    pub(crate) dispatch: DispatchState,
+    pub dispatch: DispatchState,
 }
 
 /// What showed that an operation landed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LandedBy {
+pub enum LandedBy {
     /// A proved block holds the transition, with result code 0.
     Hash,
     /// The operation's own handler recognised its effect in proved state.
@@ -144,7 +149,7 @@ pub(crate) enum LandedBy {
 
 /// Why an operation can never land.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CannotLandReason {
+pub enum CannotLandReason {
     /// A shielded spend's anchor is gone from its pool.
     AnchorExpired,
     /// Another transition took one of its inputs while another was free.
@@ -156,7 +161,7 @@ pub(crate) enum CannotLandReason {
 
 /// Where an operation stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OperationState {
+pub enum OperationState {
     /// Recorded, and nothing was handed to a node: it can be withdrawn.
     Recorded,
     /// A dispatch was claimed: it may execute, and must be resolved.
@@ -180,149 +185,157 @@ pub(crate) enum OperationState {
         /// Why.
         reason: CannotLandReason,
     },
-    /// Its inputs are consumed, so it can no longer execute, and its handler
-    /// could not tell whether it was the one that consumed them.
+    /// Its inputs are consumed, so it can no longer execute, and for as long
+    /// as the wallet kept asking nothing showed whether it was the one that
+    /// consumed them.
     Unattributed {
         /// The height by which its inputs were consumed.
         consumed_by_height: u64,
     },
     /// The user gave up on a dispatched operation whose outcome was not
     /// known, accepting that it may have executed or may still execute. The
-    /// wallet no longer sends or resolves it, and it holds nothing.
-    Abandoned {
-        /// When, in seconds since the Unix epoch.
-        at: u64,
-    },
+    /// wallet no longer sends or resolves it, and it holds nothing. When is
+    /// the record's `closed_at`.
+    Abandoned,
 }
 
 impl OperationState {
     /// Whether the wallet is done finding the operation's outcome: every
     /// state but [`Self::Recorded`] and [`Self::Dispatched`]. Of these, only
     /// [`Self::Abandoned`] may still execute on the network.
-    pub(crate) fn is_final(&self) -> bool {
+    pub fn is_final(&self) -> bool {
         !matches!(self, OperationState::Recorded | OperationState::Dispatched)
     }
 
-    /// The stored tag and data.
-    pub(crate) fn encode(&self) -> (u8, Vec<u8>) {
-        match *self {
-            OperationState::Recorded => (STATE_RECORDED, Vec::new()),
-            OperationState::Dispatched => (STATE_DISPATCHED, Vec::new()),
-            OperationState::Landed { height, by } => {
-                let mut data = height.to_le_bytes().to_vec();
-                data.push(match by {
+    /// The stored form.
+    pub fn encode(&self) -> StoredState {
+        let (tag, height, detail) = match *self {
+            OperationState::Recorded => (STATE_RECORDED, None, None),
+            OperationState::Dispatched => (STATE_DISPATCHED, None, None),
+            OperationState::Landed { height, by } => (
+                STATE_LANDED,
+                Some(height),
+                Some(match by {
                     LandedBy::Hash => 0,
                     LandedBy::Handler => 1,
-                });
-                (STATE_LANDED, data)
-            }
+                }),
+            ),
             OperationState::FailedPaid { height, code } => {
-                let mut data = height.to_le_bytes().to_vec();
-                data.extend_from_slice(&code.to_le_bytes());
-                (STATE_FAILED_PAID, data)
+                (STATE_FAILED_PAID, Some(height), Some(code))
             }
             OperationState::CannotLand { reason } => (
                 STATE_CANNOT_LAND,
-                vec![match reason {
+                None,
+                Some(match reason {
                     CannotLandReason::AnchorExpired => 0,
                     CannotLandReason::InputUsed => 1,
                     CannotLandReason::EffectAbsent => 2,
-                }],
+                }),
             ),
-            OperationState::Unattributed { consumed_by_height } => (
-                STATE_UNATTRIBUTED,
-                consumed_by_height.to_le_bytes().to_vec(),
-            ),
-            OperationState::Abandoned { at } => (STATE_ABANDONED, at.to_le_bytes().to_vec()),
+            OperationState::Unattributed { consumed_by_height } => {
+                (STATE_UNATTRIBUTED, Some(consumed_by_height), None)
+            }
+            OperationState::Abandoned => (STATE_ABANDONED, None, None),
+        };
+        StoredState {
+            tag,
+            height,
+            detail,
         }
     }
 
-    /// The state stored as `tag` and `data`, or `None` when it does not read.
-    pub(crate) fn decode(tag: u8, data: &[u8]) -> Option<Self> {
-        let height = || {
-            data.get(..8)
-                .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
-                .map(u64::from_le_bytes)
-        };
-        match tag {
-            STATE_RECORDED if data.is_empty() => Some(OperationState::Recorded),
-            STATE_DISPATCHED if data.is_empty() => Some(OperationState::Dispatched),
-            STATE_LANDED if data.len() == 9 => Some(OperationState::Landed {
-                height: height()?,
-                by: match data[8] {
+    /// The state stored as `stored`, or `None` when this build does not know
+    /// its tag, or its fields are not the ones the tag has.
+    pub fn decode(stored: StoredState) -> Option<Self> {
+        match (stored.tag, stored.height, stored.detail) {
+            (STATE_RECORDED, None, None) => Some(OperationState::Recorded),
+            (STATE_DISPATCHED, None, None) => Some(OperationState::Dispatched),
+            (STATE_LANDED, Some(height), Some(by)) => Some(OperationState::Landed {
+                height,
+                by: match by {
                     0 => LandedBy::Hash,
                     1 => LandedBy::Handler,
                     _ => return None,
                 },
             }),
-            STATE_FAILED_PAID if data.len() == 12 => Some(OperationState::FailedPaid {
-                height: height()?,
-                code: u32::from_le_bytes(<[u8; 4]>::try_from(&data[8..12]).ok()?),
-            }),
-            STATE_CANNOT_LAND if data.len() == 1 => Some(OperationState::CannotLand {
-                reason: match data[0] {
+            (STATE_FAILED_PAID, Some(height), Some(code)) => {
+                Some(OperationState::FailedPaid { height, code })
+            }
+            (STATE_CANNOT_LAND, None, Some(reason)) => Some(OperationState::CannotLand {
+                reason: match reason {
                     0 => CannotLandReason::AnchorExpired,
                     1 => CannotLandReason::InputUsed,
                     2 => CannotLandReason::EffectAbsent,
                     _ => return None,
                 },
             }),
-            STATE_UNATTRIBUTED if data.len() == 8 => Some(OperationState::Unattributed {
-                consumed_by_height: height()?,
-            }),
-            STATE_ABANDONED if data.len() == 8 => Some(OperationState::Abandoned { at: height()? }),
+            (STATE_UNATTRIBUTED, Some(consumed_by_height), None) => {
+                Some(OperationState::Unattributed { consumed_by_height })
+            }
+            (STATE_ABANDONED, None, None) => Some(OperationState::Abandoned),
             _ => None,
         }
     }
 }
 
+/// The stored form of an [`OperationState`]: plain values, each for a column
+/// of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredState {
+    /// Which state it is.
+    pub tag: u8,
+    /// The height of a state that has one.
+    pub height: Option<u64>,
+    /// What else the state holds: what showed that the operation landed, the
+    /// code of the error it paid for, or why it cannot land.
+    pub detail: Option<u32>,
+}
+
 /// The stored tag of [`OperationState::Recorded`], which a store reads to
 /// drop, at open, what never left the wallet.
-pub(crate) const STATE_RECORDED: u8 = 0;
+pub const STATE_RECORDED: u8 = 0;
 const STATE_DISPATCHED: u8 = 1;
 const STATE_LANDED: u8 = 2;
 const STATE_FAILED_PAID: u8 = 3;
 const STATE_CANNOT_LAND: u8 = 4;
 const STATE_UNATTRIBUTED: u8 = 5;
-/// The stored tag of [`OperationState::Abandoned`], which a store writes to
-/// a row it cannot otherwise read.
-pub(crate) const STATE_ABANDONED: u8 = 6;
+const STATE_ABANDONED: u8 = 6;
 
 /// One operation as a store lists it: its plain columns, with its kind and
-/// its state read as far as this build can read them. A row this build
+/// its state read as far as this build can read them. A record this build
 /// cannot load as a [`PendingOperation`] is still listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct OperationSummary {
+pub struct OperationSummary {
     /// Its id.
-    pub(crate) id: OperationId,
+    pub id: OperationId,
     /// The wallet it belongs to.
-    pub(crate) wallet_id: WalletId,
+    pub wallet_id: WalletId,
     /// The stored tag of its kind.
-    pub(crate) kind_tag: u16,
+    pub kind_tag: u16,
     /// Its kind, when this build reads it.
-    pub(crate) kind: Option<OperationKind>,
+    pub kind: Option<OperationKind>,
     /// Where it stands, when this build reads it.
-    pub(crate) state: Option<OperationState>,
+    pub state: Option<OperationState>,
     /// Whether this build loads the whole record: its kind, its state, its
     /// gates and its attempts.
-    pub(crate) readable: bool,
+    pub readable: bool,
     /// Whether its outcome is durably written to the wallet's state.
-    pub(crate) applied: bool,
+    pub applied: bool,
     /// Whether it still holds its intent key and its gates.
-    pub(crate) open: bool,
+    pub open: bool,
     /// When it was recorded, in seconds since the Unix epoch.
-    pub(crate) created_at: u64,
+    pub created_at: u64,
     /// When its bytes were last handed to the network.
-    pub(crate) last_attempt_at: Option<u64>,
+    pub last_attempt_at: Option<u64>,
     /// How many times its bytes were sent again after the first send.
-    pub(crate) rebroadcasts: u32,
+    pub rebroadcasts: u32,
     /// When it was closed.
-    pub(crate) closed_at: Option<u64>,
+    pub closed_at: Option<u64>,
 }
 
 impl OperationSummary {
     /// The summary of a record this build reads.
-    pub(crate) fn of(operation: &PendingOperation) -> Self {
+    pub fn of(operation: &PendingOperation) -> Self {
         Self {
             id: operation.id,
             wallet_id: operation.wallet_id,
@@ -342,60 +355,60 @@ impl OperationSummary {
 
 /// A change a record's state does not allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NotAllowed {
+pub struct NotAllowed {
     /// What was asked.
-    pub(crate) action: &'static str,
+    pub action: &'static str,
     /// The state that refuses it.
-    pub(crate) state: OperationState,
+    pub state: OperationState,
 }
 
 /// An operation to record: what [`PendingOperation`] starts from.
 #[derive(Debug, Clone)]
-pub(crate) struct NewOperation {
+pub struct NewOperation {
     /// The wallet it belongs to.
-    pub(crate) wallet_id: WalletId,
+    pub wallet_id: WalletId,
     /// Its kind, with what its handler needs to recognise its outcome.
-    pub(crate) kind: OperationKind,
+    pub kind: OperationKind,
     /// The intent it holds.
-    pub(crate) intent_key: IntentKey,
+    pub intent_key: IntentKey,
     /// The resources it holds.
-    pub(crate) gates: Vec<Gate>,
+    pub gates: Vec<Gate>,
     /// When it was recorded, in seconds since the Unix epoch.
-    pub(crate) created_at: u64,
+    pub created_at: u64,
 }
 
 /// One operation the wallet recorded before sending it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PendingOperation {
+pub struct PendingOperation {
     /// Its id.
-    pub(crate) id: OperationId,
+    pub id: OperationId,
     /// The wallet it belongs to.
-    pub(crate) wallet_id: WalletId,
+    pub wallet_id: WalletId,
     /// Its kind, with what its handler needs to recognise its outcome.
-    pub(crate) kind: OperationKind,
+    pub kind: OperationKind,
     /// The intent it holds while open.
-    pub(crate) intent_key: IntentKey,
+    pub intent_key: IntentKey,
     /// The resources it holds while open; empty once closed.
-    pub(crate) gates: Vec<Gate>,
+    pub gates: Vec<Gate>,
     /// Every transition signed for it, oldest first.
-    pub(crate) attempts: Vec<Attempt>,
+    pub attempts: Vec<Attempt>,
     /// Where it stands.
-    pub(crate) state: OperationState,
+    pub state: OperationState,
     /// Whether its outcome is durably written to the wallet's state.
-    pub(crate) applied: bool,
+    pub applied: bool,
     /// When it was recorded, in seconds since the Unix epoch.
-    pub(crate) created_at: u64,
+    pub created_at: u64,
     /// When its bytes were last handed to the network.
-    pub(crate) last_attempt_at: Option<u64>,
+    pub last_attempt_at: Option<u64>,
     /// How many times its bytes were sent again after the first send.
-    pub(crate) rebroadcasts: u32,
+    pub rebroadcasts: u32,
     /// When it was closed; `None` while it is open.
-    pub(crate) closed_at: Option<u64>,
+    pub closed_at: Option<u64>,
 }
 
 impl PendingOperation {
     /// The record `new` starts as, under `id`.
-    pub(crate) fn recorded(id: OperationId, new: NewOperation) -> Self {
+    pub fn recorded(id: OperationId, new: NewOperation) -> Self {
         Self {
             id,
             wallet_id: new.wallet_id,
@@ -413,7 +426,7 @@ impl PendingOperation {
     }
 
     /// Whether the operation still holds its intent key and its gates.
-    pub(crate) fn is_open(&self) -> bool {
+    pub fn is_open(&self) -> bool {
         self.closed_at.is_none()
     }
 
@@ -425,9 +438,22 @@ impl PendingOperation {
     }
 
     /// Add a signed transition, before anything is dispatched.
-    pub(crate) fn record_attempt(&mut self, attempt: Attempt) -> Result<(), NotAllowed> {
+    ///
+    /// Its hash must be the hash of its bytes
+    /// ([`hash_single`]): the network knows the transition by it, and a
+    /// record that names another one would be resolved as that one. It is
+    /// marked [`DispatchState::NotYet`]: a store drops, when it is opened,
+    /// what was never claimed, so an attempt that is already out cannot be
+    /// recorded as one that is not.
+    pub fn record_attempt(&mut self, attempt: Attempt) -> Result<(), NotAllowed> {
         if self.state != OperationState::Recorded || !self.is_open() {
             return Err(self.refuse("recording an attempt"));
+        }
+        if hash_single(&attempt.bytes) != attempt.hash {
+            return Err(self.refuse("recording an attempt whose hash is not its bytes'"));
+        }
+        if attempt.dispatch != DispatchState::NotYet {
+            return Err(self.refuse("recording an attempt that is already dispatched"));
         }
         self.attempts.push(attempt);
         Ok(())
@@ -435,7 +461,7 @@ impl PendingOperation {
 
     /// Claim the first dispatch of the latest attempt: from here on its bytes
     /// may be on the network.
-    pub(crate) fn claim_dispatch(&mut self, at: u64) -> Result<(), NotAllowed> {
+    pub fn claim_dispatch(&mut self, at: u64) -> Result<(), NotAllowed> {
         if self.state != OperationState::Recorded || !self.is_open() {
             return Err(self.refuse("claiming a dispatch"));
         }
@@ -447,29 +473,50 @@ impl PendingOperation {
         Ok(())
     }
 
-    /// Note what the dispatches of the latest attempt proved.
-    pub(crate) fn note_delivery(&mut self, dispatch: DispatchState) -> Result<(), NotAllowed> {
+    /// Note what the dispatches of the latest attempt proved. What is known
+    /// only grows: a claimed dispatch is never noted as not sent, and an
+    /// admission is never taken back.
+    pub fn note_delivery(&mut self, dispatch: DispatchState) -> Result<(), NotAllowed> {
         if self.state != OperationState::Dispatched {
             return Err(self.refuse("noting a delivery"));
         }
         let refusal = self.refuse("noting a delivery with no attempt recorded");
-        self.attempts.last_mut().ok_or(refusal)?.dispatch = dispatch;
+        let backwards = self.refuse("noting less of a delivery than is known");
+        let attempt = self.attempts.last_mut().ok_or(refusal)?;
+        match (attempt.dispatch, dispatch) {
+            (_, DispatchState::NotYet) | (DispatchState::Admitted, DispatchState::MaybeSent) => {
+                return Err(backwards)
+            }
+            (DispatchState::NotYet | DispatchState::MaybeSent, DispatchState::MaybeSent)
+            | (_, DispatchState::Admitted) => attempt.dispatch = dispatch,
+        }
         Ok(())
     }
 
-    /// Whether the record may be withdrawn: nothing final is known of it.
-    /// Withdrawing a dispatched record is the caller's claim that no dispatch
-    /// was ever sent.
-    pub(crate) fn check_withdraw(&self) -> Result<(), NotAllowed> {
+    /// Whether the record may be withdrawn: nothing final is known of it,
+    /// no node admitted it, and it was never rebroadcast. Withdrawing a
+    /// dispatched record is the first send's claim that none of its
+    /// dispatches was sent, which says nothing of a rebroadcast's.
+    pub fn check_withdraw(&self) -> Result<(), NotAllowed> {
         if self.state.is_final() {
             return Err(self.refuse("withdrawing"));
+        }
+        if self
+            .attempts
+            .iter()
+            .any(|attempt| attempt.dispatch == DispatchState::Admitted)
+        {
+            return Err(self.refuse("withdrawing after a node admitted it"));
+        }
+        if self.rebroadcasts > 0 {
+            return Err(self.refuse("withdrawing after a rebroadcast"));
         }
         Ok(())
     }
 
     /// Set the outcome of a dispatched operation. Setting the outcome it
     /// already has changes nothing.
-    pub(crate) fn set_outcome(&mut self, outcome: OperationState) -> Result<(), NotAllowed> {
+    pub fn set_outcome(&mut self, outcome: OperationState) -> Result<(), NotAllowed> {
         if !outcome.is_final() {
             return Err(self.refuse("setting an outcome that is not final"));
         }
@@ -485,8 +532,8 @@ impl PendingOperation {
 
     /// Close the operation: its outcome is durably in the wallet's state, so
     /// it gives up its intent key and its gates.
-    pub(crate) fn mark_applied(&mut self, at: u64) -> Result<(), NotAllowed> {
-        if !self.state.is_final() || matches!(self.state, OperationState::Abandoned { .. }) {
+    pub fn mark_applied(&mut self, at: u64) -> Result<(), NotAllowed> {
+        if !self.state.is_final() || self.state == OperationState::Abandoned {
             return Err(self.refuse("marking applied"));
         }
         self.applied = true;
@@ -499,23 +546,50 @@ impl PendingOperation {
 
     /// Give up on a dispatched operation: it is closed, holding nothing,
     /// without an outcome. Its bytes may have executed or may still execute.
-    pub(crate) fn abandon(&mut self, at: u64) -> Result<(), NotAllowed> {
+    pub fn abandon(&mut self, at: u64) -> Result<(), NotAllowed> {
         if self.state != OperationState::Dispatched || !self.is_open() {
             return Err(self.refuse("abandoning"));
         }
-        self.state = OperationState::Abandoned { at };
+        self.state = OperationState::Abandoned;
         self.closed_at = Some(at);
         self.gates.clear();
         Ok(())
     }
 
     /// Count one more send of the same bytes.
-    pub(crate) fn note_rebroadcast(&mut self, at: u64) -> Result<(), NotAllowed> {
+    pub fn note_rebroadcast(&mut self, at: u64) -> Result<(), NotAllowed> {
         if self.state != OperationState::Dispatched {
             return Err(self.refuse("noting a rebroadcast"));
         }
         self.rebroadcasts = self.rebroadcasts.saturating_add(1);
         self.last_attempt_at = Some(at);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_not_decode_a_state_whose_fields_are_not_the_ones_its_tag_has() {
+        let stored = |tag, height, detail| StoredState {
+            tag,
+            height,
+            detail,
+        };
+        for unreadable in [
+            stored(STATE_RECORDED, Some(1), None),
+            stored(STATE_DISPATCHED, None, Some(0)),
+            stored(STATE_LANDED, None, Some(0)),
+            stored(STATE_LANDED, Some(1), Some(2)),
+            stored(STATE_FAILED_PAID, Some(1), None),
+            stored(STATE_CANNOT_LAND, None, Some(3)),
+            stored(STATE_UNATTRIBUTED, None, None),
+            stored(STATE_ABANDONED, Some(1), None),
+            stored(STATE_ABANDONED + 1, None, None),
+        ] {
+            assert_eq!(OperationState::decode(unreadable), None, "{unreadable:?}");
+        }
     }
 }

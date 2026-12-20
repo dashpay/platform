@@ -185,6 +185,10 @@ impl ErrorWithCode for BasicError {
             Self::InvalidPrivateDocumentEntryCountError(_) => 10426,
             Self::InvalidPrivateDocumentEntrySizeError(_) => 10427,
             Self::DuplicatePrivateDocumentEntryError(_) => 10428,
+            Self::NonIncreasingBatchNonceError(_) => 10429,
+            Self::MultipleBatchShieldedBundlesError(_) => 10430,
+            Self::BatchDocumentEraseError(_) => 10431,
+            Self::BatchMintMissingRecipientError(_) => 10432,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,
@@ -494,6 +498,7 @@ impl ErrorWithCode for StateError {
             Self::TokenShieldedPaymentAmountMismatchError(_) => 40724,
             Self::TokenShieldedPaymentNotRequiredError(_) => 40725,
             Self::TokenNotTransferableError(_) => 40726,
+            Self::TokenClaimToPoolAmountMismatchError(_) => 40727,
 
             // Group errors: 40800-40899
             Self::IdentityNotMemberOfGroupError(_) => 40800,

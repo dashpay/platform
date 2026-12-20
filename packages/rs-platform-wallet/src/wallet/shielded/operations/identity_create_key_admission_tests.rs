@@ -1,20 +1,25 @@
 //! The key check of an identity create from the shielded pool: the keys are checked at the
 //! protocol version the network proves now, after the notes are reserved and before anything is
-//! proved, saved or sent, and a refusal gives the notes back.
+//! proved, saved or sent, and a refusal gives the notes back. The fallback address is checked
+//! right after them, at the same version.
 
 use super::*;
-use crate::wallet::shielded::store::InMemoryShieldedStore;
-use crate::PaymentDelivery;
-use dash_sdk::platform::types::epoch::EpochQuery;
-use dash_sdk::platform::LimitQuery;
-use dash_sdk::query_types::ExtendedEpochInfos;
-use dash_sdk::SdkBuilder;
-use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-use dpp::block::extended_epoch_info::ExtendedEpochInfo;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
-use dpp::util::ml_dsa_65;
-use dpp::version::LATEST_VERSION;
+use crate::{
+    test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
+};
+use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
+use dash_sdk::{
+    platform::{types::epoch::EpochQuery, LimitQuery},
+    query_types::ExtendedEpochInfos,
+    SdkBuilder,
+};
+use dpp::shielded::OrchardBundleParams;
+use dpp::{
+    block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
+    consensus::{basic::BasicError, ConsensusError},
+    util::ml_dsa_65,
+    version::LATEST_VERSION,
+};
 use grovedb_commitment_tree::ProvingKey;
 use simple_signer::signer::SimpleSigner;
 
@@ -35,13 +40,11 @@ impl OrchardProver for UnreachableProver {
     }
 }
 
-/// A mock SDK on a network at the latest protocol version, answering the proved current-epoch
-/// queries the key check sends.
 async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
     let mut sdk = SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
-        .expect("a mock SDK");
+        .unwrap();
     let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
         index: 0,
         first_block_time: 0,
@@ -60,7 +63,7 @@ async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
             Some(epoch.clone()),
         )
         .await
-        .expect("epoch probe expectation");
+        .unwrap();
     sdk.mock()
         .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
             LimitQuery {
@@ -71,13 +74,11 @@ async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
             Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
         )
         .await
-        .expect("epoch confirmation expectation");
-    sdk.mock_verified_protocol_version(LATEST_VERSION)
-        .expect("a mock SDK");
+        .unwrap();
+    sdk.mock_verified_protocol_version(LATEST_VERSION).unwrap();
     Arc::new(sdk)
 }
 
-/// The smallest denomination an identity create may take at the latest protocol version.
 fn denomination() -> u64 {
     *PlatformVersion::latest()
         .drive_abci
@@ -86,14 +87,13 @@ fn denomination() -> u64 {
         .shielded_identity_create_denominations
         .iter()
         .min()
-        .expect("a denomination")
+        .unwrap()
 }
 
-/// A store holding one note worth `denomination()` for [`ID`].
 fn store_with_a_note() -> Store {
     let mut store = InMemoryShieldedStore::new();
     let note = super::select_recorded_spends_tests::real_note_worth(0, denomination());
-    store.save_note(ID, &note).expect("a note");
+    store.save_note(ID, &note).unwrap();
     Arc::new(RwLock::new(store))
 }
 
@@ -115,7 +115,7 @@ async fn create(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     key: IdentityPublicKey,
-) -> Result<(Identifier, Identity), PlatformWalletError> {
+) -> WalletResult<(Identifier, Identity)> {
     let in_creation = IdentityPublicKeyInCreation::from(&key);
     create_with_pairs(sdk, store, vec![(key, in_creation)]).await
 }
@@ -124,8 +124,17 @@ async fn create_with_pairs(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
-) -> Result<(Identifier, Identity), PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], dashcore::Network::Testnet, 0).expect("keys");
+) -> WalletResult<(Identifier, Identity)> {
+    create_with_fallback(sdk, store, public_keys, PlatformAddress::P2pqkh([0x11; 32])).await
+}
+
+async fn create_with_fallback(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Store,
+    public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
+    fallback: PlatformAddress,
+) -> WalletResult<(Identifier, Identity)> {
+    let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     identity_create_from_shielded_pool(
         sdk,
         store,
@@ -136,16 +145,27 @@ async fn create_with_pairs(
         0,
         public_keys,
         denomination(),
-        PlatformAddress::P2pkh([0x11; 20]),
+        fallback,
         &SimpleSigner::default(),
         &UnreachableProver,
     )
     .await
 }
 
-/// A create whose master key the network refuses at its version (a classical master key at
-/// the latest one) is refused by the key check before anything is proved or sent, as made
-/// before anything was dispatched, and its note is free to spend again.
+/// The address dpp's credited-address rule (consensus error 10830) refused, when `error` is that
+/// refusal.
+pub(super) fn deprecated_address(error: &PlatformWalletError) -> Option<&PlatformAddress> {
+    let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
+        return None;
+    };
+    match source.consensus_error()? {
+        ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(refusal)) => {
+            Some(refusal.address())
+        }
+        _ => None,
+    }
+}
+
 #[tokio::test]
 async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_is_spent() {
     let sdk = sdk_at_the_latest_protocol_version().await;
@@ -157,28 +177,14 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
         master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]),
     )
     .await
-    .expect_err("the network refuses a classical master key");
+    .unwrap_err();
 
-    assert!(
-        matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
-            if message.contains("protocol version")),
-        "{refused:?}"
-    );
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+            if message.contains("protocol version"));
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1,
-        "the note is released"
-    );
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
-/// A create whose keys the network takes passes the key check and goes on to the spend: here
-/// to the recorded anchors, which the mock SDK does not answer.
 #[tokio::test]
 async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
     let sdk = sdk_at_the_latest_protocol_version().await;
@@ -193,7 +199,7 @@ async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
         ),
     )
     .await
-    .expect_err("the mock SDK answers no anchors");
+    .unwrap_err();
 
     assert!(
         !matches!(
@@ -203,26 +209,48 @@ async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
         "past the key check: {error:?}"
     );
     assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1,
-        "the note is released"
+        deprecated_address(&error),
+        None,
+        "past the fallback address check: {error:?}"
     );
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
-/// A network whose protocol version cannot be proved takes no create: the keys cannot be
-/// checked, and nothing is spent.
+#[tokio::test]
+async fn should_refuse_a_create_with_a_deprecated_fallback_address_before_proving() {
+    let sdk = sdk_at_the_latest_protocol_version().await;
+    let master = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[3; 32]),
+    );
+    for fallback in [
+        PlatformAddress::P2pkh([0x11; 20]),
+        PlatformAddress::P2sh([0x11; 20]),
+    ] {
+        let store = store_with_a_note();
+
+        let refused = create_with_fallback(
+            &sdk,
+            &store,
+            vec![(master.clone(), IdentityPublicKeyInCreation::from(&master))],
+            fallback,
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(deprecated_address(&refused), Some(&fallback), "{refused:?}");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+    }
+}
+
 #[tokio::test]
 async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
     let sdk = Arc::new(
         SdkBuilder::new_mock()
             .with_version(PlatformVersion::latest())
             .build()
-            .expect("a mock SDK"),
+            .unwrap(),
     );
     let store = store_with_a_note();
 
@@ -235,25 +263,12 @@ async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
         ),
     )
     .await
-    .expect_err("no version was proved");
+    .unwrap_err();
 
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1,
-        "the note is released"
-    );
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
-/// The keys of a create are checked as one set at the boundary, before anything is reserved or
-/// the network asked: a key id used twice, which the map the admission check reads would hide,
-/// and a pair whose in-creation half (what the transition carries) is not the key the check
-/// judges, are refused, as made before anything was dispatched.
 #[tokio::test]
 async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is_reserved() {
     let sdk = sdk_at_the_latest_protocol_version().await;
@@ -276,31 +291,89 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
         ],
     )
     .await
-    .expect_err("key id 0 is used twice");
+    .unwrap_err();
     let mismatched = create_with_pairs(
         &sdk,
         &store,
         vec![(master.clone(), IdentityPublicKeyInCreation::from(&other))],
     )
     .await
-    .expect_err("the pair's halves differ");
+    .unwrap_err();
 
     for (refused, what) in [(duplicate, "used twice"), (mismatched, "differ")] {
-        assert!(
-            matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
-                if message.contains(what)),
-            "{refused:?}"
-        );
+        assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+                if message.contains(what));
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn should_cancel_identity_creation_at_archive_activation_when_the_anchor_read_moves_the_version(
+) {
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    sdk.mock()
+        .set_response_protocol_version(PlatformVersion::latest().protocol_version);
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = fixtures::open_store(dir.path().join("shielded.sqlite"));
+    let owned = super::select_recorded_spends_tests::real_note_worth(0, denomination());
+    store.append_commitment(&owned.cmx, true).unwrap();
+    store.checkpoint_tree(1).unwrap();
+    store.save_note(ID, &owned).unwrap();
+    sdk.mock()
+        .expect_fetch(
+            NoParamQuery {},
+            Some(ShieldedAnchors(vec![store.tree_anchor().unwrap()])),
+        )
+        .await
+        .unwrap();
+    let sdk = Arc::new(sdk);
+    let store = Arc::new(RwLock::new(store));
+    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
+    let in_creation = IdentityPublicKeyInCreation::from(&key);
+    let error = identity_create_from_shielded_pool(
+        &sdk,
+        &store,
+        &RecordedAnchorCache::new(),
+        None,
+        WALLET,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        vec![(key, in_creation)],
+        denomination(),
+        PlatformAddress::P2pkh([3; 20]),
+        &SimpleSigner::default(),
+        &UnreachableProver,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1,
-        "nothing was reserved"
+        sdk.protocol_version_number(),
+        PlatformVersion::latest().protocol_version
     );
+    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message) if message.contains("version moved"));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+#[test]
+fn should_record_the_built_identity_fee_and_net_amount() {
+    let build = IdentityCreateFromShieldedPoolBuildResult {
+        public_keys: vec![],
+        identity_id: Identifier::default(),
+        predicted_fee: 123_456,
+        bundle: OrchardBundleParams {
+            actions: vec![],
+            anchor: [0; 32],
+            proof: vec![],
+            binding_signature: [0; 64],
+        },
+    };
+    let entry = identity_create_activity(&build, 1_000_000, &[]);
+    assert_eq!(entry.fee, Some(build.predicted_fee));
+    assert_eq!(entry.amount, 1_000_000 - build.predicted_fee);
 }

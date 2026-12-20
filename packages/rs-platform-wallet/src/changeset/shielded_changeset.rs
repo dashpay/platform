@@ -1,19 +1,4 @@
 //! Delta of shielded-wallet state for the persister callback.
-//!
-//! Buffered into [`PlatformWalletChangeSet::shielded`] from the
-//! `FileBackedShieldedStore` whenever a sync pass discovers a new
-//! note, marks one spent (via scan-based nullifier matching), or
-//! advances a per-subwallet sync watermark. The host persister
-//! flushes these to its durable store (SwiftData on iOS) so cold
-//! starts can rehydrate the in-memory `SubwalletState` without
-//! re-decrypting the chain from genesis.
-//!
-//! Scope:
-//! - **In** this changeset: per-subwallet decrypted notes, spent
-//!   marks, sync watermarks.
-//! - **Out** of this changeset: the commitment tree itself
-//!   (already persisted in `ClientPersistentCommitmentTree`'s
-//!   SQLite file at the host-supplied `db_path`).
 
 use std::collections::BTreeMap;
 
@@ -27,45 +12,30 @@ use crate::wallet::shielded::{
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedChangeSet {
     /// Notes discovered (or re-saved with updated state) per
-    /// subwallet. Keyed by `(wallet_id, account_index)`. Order
-    /// inside the `Vec` is insertion order — the persister can
-    /// upsert by `(SubwalletId, position)`.
+    /// subwallet.
     ///
-    /// A saved row never clears a spent flag: the persister keeps
-    /// `is_spent` once a row has it, whatever a later row says. A sync
-    /// pass can deliver a note unspent after a concurrent send's round
-    /// already marked it, and the store itself never un-spends a note,
-    /// so overwriting the flag would leave the durable row behind the
-    /// store. A confirmed spend's round saves the note itself marked
-    /// spent, so this holds even when it reaches the host before the
-    /// pass's receipt does.
+    /// A saved row never clears a spent flag: the persister keeps `is_spent` once a row has it,
+    /// whatever a later row says. A sync pass can deliver a note unspent after a concurrent send's
+    /// round already marked it, and the store itself never un-spends a note, so overwriting the
+    /// flag would leave the durable row behind the store. A confirmed spend's round saves the note
+    /// itself marked spent, so this holds even when it reaches the host before the pass's receipt
+    /// does.
     pub notes_saved: BTreeMap<SubwalletId, Vec<ShieldedNote>>,
-    /// Nullifiers freshly observed as spent on-chain, keyed by
-    /// the subwallet that owns the corresponding note. The
-    /// persister flips that note's `is_spent` row to true.
+    /// Nullifiers freshly observed as spent on-chain, keyed by the subwallet that owns the
+    /// corresponding note. The persister flips that note's `is_spent` row to true.
     pub nullifiers_spent: BTreeMap<SubwalletId, Vec<[u8; 32]>>,
     /// Outgoing (sent) notes recovered via OVK during the scan, per
-    /// subwallet. Keyed by `(wallet_id, account_index)`; the persister
-    /// upserts by `(SubwalletId, cmx)` (append-only send history, no
-    /// mutation).
+    /// subwallet.
     pub outgoing_notes: BTreeMap<SubwalletId, Vec<ShieldedOutgoingNote>>,
     /// Latest per-subwallet `last_synced_note_index`. Last write
     /// wins on merge (sync only ever advances this monotonically).
     pub synced_indices: BTreeMap<SubwalletId, u64>,
-    /// Derived activity-log entries to persist, per subwallet. Keyed by
-    /// `(wallet_id, account_index)`; the persister upserts by
-    /// `entry.id` (sha256 of the visible output cmxs), so a `Pending`
-    /// entry's later `Confirmed`/`Failed` re-emit, or a scan-derived
-    /// `ShieldedSpend`'s later refinement, overwrites the existing row.
-    /// Defaults empty so every pre-activity flow rides the existing
-    /// changeset path unchanged.
+    /// Derived activity-log entries to persist, per subwallet.
     pub activity_entries: BTreeMap<SubwalletId, Vec<ShieldedActivityEntry>>,
-    /// Per-subwallet Orchard viewing keys to persist, as the raw
-    /// 96-byte FVK encoding (stored as `Vec<u8>` — serde-derive only
-    /// covers arrays ≤ 32). Emitted once per seed-backed
-    /// `bind_shielded` so later launches can rebind viewing-grade
-    /// state without resolving the mnemonic. Last write wins on
-    /// merge (the FVK for a `(wallet, account, network)` never
+    /// Per-subwallet Orchard viewing keys to persist, as the raw 96-byte FVK encoding (stored as
+    /// `Vec<u8>` — serde-derive only covers arrays ≤ 32). Emitted once per seed-backed
+    /// `bind_shielded` so later launches can rebind viewing-grade state without resolving the
+    /// mnemonic. Last write wins on merge (the FVK for a `(wallet, account, network)` never
     /// legitimately changes).
     pub viewing_keys: BTreeMap<SubwalletId, Vec<u8>>,
 }
@@ -97,8 +67,6 @@ impl ShieldedChangeSet {
     }
 
     /// Accumulator helper: record a derived activity entry for `id`.
-    /// The persister upserts by `entry.id`, so re-recording the same id
-    /// with a refined kind / flipped status replaces the prior row.
     pub fn record_activity_entry(&mut self, id: SubwalletId, entry: ShieldedActivityEntry) {
         self.activity_entries.entry(id).or_default().push(entry);
     }
@@ -135,15 +103,12 @@ impl ShieldedChangeSet {
         viewing_keys.retain(|id, _| keep(id));
     }
 
-    /// Split a consolidated shielded changeset into one
-    /// `ShieldedChangeSet` per `WalletId`. Used by the
-    /// network-scoped coordinator's sync path: the free
-    /// function `sync_notes_across` builds a single
-    /// `ShieldedChangeSet` spanning every touched subwallet
-    /// (saves, spends, and synced indices); the caller splits it
-    /// here so each per-wallet `WalletPersister.store(...)` only
-    /// sees its own `wallet_id`'s deltas. Empty per-wallet entries
-    /// are skipped so callers don't queue no-op changesets.
+    /// Split a consolidated shielded changeset into one `ShieldedChangeSet` per `WalletId`. Used by
+    /// the network-scoped coordinator's sync path: the free function `sync_notes_across` builds a
+    /// single `ShieldedChangeSet` spanning every touched subwallet (saves, spends, and synced
+    /// indices); the caller splits it here so each per-wallet `WalletPersister.store(...)` only
+    /// sees its own `wallet_id`'s deltas. Empty per-wallet entries are skipped so callers don't
+    /// queue no-op changesets.
     pub fn split_by_wallet_id(
         self,
     ) -> BTreeMap<crate::wallet::platform_wallet::WalletId, ShieldedChangeSet> {
@@ -221,14 +186,9 @@ impl Merge for ShieldedChangeSet {
                 *entry = idx;
             }
         }
-        // Activity entries append; the persister upserts by `entry.id`,
-        // so a later flip/refinement of the same id (appended after the
-        // original) wins at persist time without needing to dedupe here.
         for (id, entries) in other.activity_entries {
             self.activity_entries.entry(id).or_default().extend(entries);
         }
-        // Viewing keys: last write wins (the FVK for a subwallet is
-        // stable on a given network, so any re-emit is identical).
         for (id, fvk) in other.viewing_keys {
             self.viewing_keys.insert(id, fvk);
         }
@@ -268,8 +228,6 @@ mod activity_changeset_tests {
         }
     }
 
-    /// A default `ShieldedChangeSet` (no activity) stays empty — the new
-    /// field must not perturb the old flush short-circuit.
     #[test]
     fn default_changeset_with_no_activity_is_empty() {
         let cs = ShieldedChangeSet::default();
@@ -277,8 +235,6 @@ mod activity_changeset_tests {
         assert!(crate::changeset::merge::Merge::is_empty(&cs));
     }
 
-    /// Recording an activity entry makes the changeset non-empty so it
-    /// rides the existing flush.
     #[test]
     fn recording_activity_makes_changeset_nonempty() {
         let mut cs = ShieldedChangeSet::default();
@@ -287,9 +243,6 @@ mod activity_changeset_tests {
         assert_eq!(cs.activity_entries.get(&sub(0)).map(|v| v.len()), Some(1));
     }
 
-    /// Merge appends activity entries; the persister upserts by id, so a
-    /// later Confirmed re-emit of the same id appears after the Pending
-    /// one and wins at persist time.
     #[test]
     fn merge_appends_activity_entries_in_order() {
         let mut a = ShieldedChangeSet::default();
@@ -298,21 +251,12 @@ mod activity_changeset_tests {
         b.record_activity_entry(sub(0), entry(7, ShieldedActivityStatus::Confirmed));
 
         crate::changeset::merge::Merge::merge(&mut a, b);
-        let entries = a.activity_entries.get(&sub(0)).expect("entries present");
-        assert_eq!(
-            entries.len(),
-            2,
-            "merge appends both (upsert-by-id at flush)"
-        );
+        let entries = a.activity_entries.get(&sub(0)).unwrap();
+        assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].status, ShieldedActivityStatus::Pending);
-        assert_eq!(
-            entries[1].status,
-            ShieldedActivityStatus::Confirmed,
-            "the Confirmed re-emit lands after the Pending one"
-        );
+        assert_eq!(entries[1].status, ShieldedActivityStatus::Confirmed);
     }
 
-    /// `split_by_wallet_id` routes activity entries to the owning wallet.
     #[test]
     fn split_by_wallet_id_routes_activity() {
         let wallet_a = [0x01; 32];
@@ -335,7 +279,6 @@ mod activity_changeset_tests {
         assert!(split[&wallet_b]
             .activity_entries
             .contains_key(&SubwalletId::new(wallet_b, 0)));
-        // No cross-leakage.
         assert!(!split[&wallet_a]
             .activity_entries
             .contains_key(&SubwalletId::new(wallet_b, 0)));

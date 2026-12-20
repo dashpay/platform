@@ -24,6 +24,59 @@ over `rs-sdk-ffi` and `platform-wallet-ffi`. There is no C
 glue and no generated headers on Android — the shim calls the FFI crates as
 ordinary Rust dependencies and exposes JNI symbols directly.
 
+## Atomic batches
+
+Use `org.dashfoundation.dashsdk.batch` to submit document and token items
+together on a network that allows multiple items. The example app opens
+**Batch Transactions** from **Tokens** for a wallet identity.
+
+```kotlin
+val items = BatchBuilder()
+    .add(BatchItem.DocumentCreate(contractId, "note", properties))
+    .add(BatchItem.TokenTransfer(tokenContractId, 0u, amount, recipientId))
+    .build()
+val outcome = manager.executeBatch(walletId, identityId, items)
+```
+
+Identifiers inside items are base58 strings. The wallet chooses one signing
+key for the entire batch.
+
+The signer needs a credit reserve even for sponsored items. Rust checks a
+floor locally and the node may require more at admission. A successful batch
+can leave the reserve untouched when a sponsor covers every item and the
+batch overhead, no item moves signer credits and there is no fee increase.
+An app can fund the reserve once at registration or by transferring credits.
+`BatchError.InsufficientBalance` reports the required and available amounts.
+The SDK never splits the batch.
+
+Read `outcome.items` in signing order and `outcome.batchEntries` as the final
+snapshot at `outcome.metadata.height`. Only the separate receipt proves
+execution (code zero) or a paid refusal (nonzero). A missing receipt leaves
+execution unproved. The refusal's index and explanation are unverified node hints.
+
+**Do not re-sign the batch or any of its items while its outcome is unknown.**
+For a `BatchException`, inspect `error.intent?.state` even after a timeout or
+refusal. A `FailedAfterSigning` error can carry an already included attempt.
+If `underlying.delivery == PaymentDelivery.MAYBE_SENT`, or if any failure
+other than `BatchException` occurs during or after submission, the batch may
+already have been signed and sent. This also applies when the intent is null.
+
+After loading the wallet and attaching its durable store, call
+`manager.listPendingBatches(walletId, identityId)` to inspect unresolved
+records, oldest first. The example app lists them on **Batch Transactions**.
+Once submission has returned, **Resolve** checks the selected record by proof
+without signing or sending anything.
+
+```kotlin
+val updated = manager.resolvePendingBatch(walletId, identityId, selected.intentId)
+```
+
+Pass the hex `intentId` from the list. `Included` carries a verified receipt.
+`FirstNonceConsumed` means no attempt can still land, but does not establish
+which transition consumed the nonce. `Unresolved` keeps the reservation.
+On failure inspect `BatchException.mayStillExecute` and `underlying`. An
+unreadable report or missing recovery record cannot rule out execution.
+
 ## Prerequisites
 
 - JDK 17+

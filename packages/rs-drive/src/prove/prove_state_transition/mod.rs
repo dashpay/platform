@@ -1,5 +1,7 @@
+mod multi_item;
 mod v0;
 mod v1;
+mod v2;
 
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -36,9 +38,10 @@ impl Drive {
         match platform_version.drive.methods.prove.prove_state_transition {
             0 => self.prove_state_transition_v0(state_transition, transaction, platform_version),
             1 => self.prove_state_transition_v1(state_transition, transaction, platform_version),
+            2 => self.prove_state_transition_v2(state_transition, transaction, platform_version),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "prove_state_transition".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -56,13 +59,19 @@ impl Drive {
         platform_version: &PlatformVersion,
     ) -> Result<bool, Error> {
         match platform_version.drive.methods.prove.prove_state_transition {
-            // Version 1 proves these kinds as version 0 does
-            0 | 1 => Ok(Self::state_transition_proof_has_fixed_keys_v0(
+            // Version 1 proves these kinds as version 0 does: every key of the identity for
+            // the kinds that create, update or top up one, which has no bound
+            0 | 1 => Ok(
+                Self::state_transition_proof_has_fixed_keys_v0(state_transition)
+                    && !Self::state_transition_proves_identity_keys(state_transition),
+            ),
+            // Version 2 names the keys of those too
+            2 => Ok(Self::state_transition_proof_has_fixed_keys_v0(
                 state_transition,
             )),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "state_transition_proof_has_fixed_keys".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -77,14 +86,13 @@ mod tests {
     use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
     use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
     use dpp::state_transition::StateTransition;
-    use dpp::version::PLATFORM_VERSIONS;
+    use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 
     #[test]
-    fn should_declare_a_credit_transfer_proof_of_fixed_keys_and_an_identity_update_not() {
+    fn should_declare_an_identity_update_proof_of_fixed_keys_only_once_it_names_its_keys() {
         let transfer: StateTransition =
             IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0::default())
                 .into();
-        // An identity update proves every key of the identity
         let update: StateTransition =
             IdentityUpdateTransition::V0(IdentityUpdateTransitionV0::default()).into();
 
@@ -93,10 +101,19 @@ mod tests {
                 Drive::state_transition_proof_has_fixed_keys(&transfer, platform_version).ok(),
                 Some(true)
             );
+            // Generations 0 and 1 prove every key of the identity, generation 2 the keys the
+            // update names
+            let names_its_keys = platform_version.drive.methods.prove.prove_state_transition >= 2;
             assert_eq!(
                 Drive::state_transition_proof_has_fixed_keys(&update, platform_version).ok(),
-                Some(false)
+                Some(names_its_keys),
+                "protocol version {}",
+                platform_version.protocol_version
             );
         }
+        assert!(
+            Drive::state_transition_proof_has_fixed_keys(&update, PlatformVersion::latest())
+                .unwrap()
+        );
     }
 }

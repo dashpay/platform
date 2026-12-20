@@ -6,6 +6,7 @@ use super::address_funds::{
     VerifiedAddressInfosWasm, VerifiedIdentityFullWithAddressInfosWasm,
     VerifiedIdentityWithAddressInfosWasm,
 };
+use super::batch::{VerifiedBatchFinalStateWasm, VerifiedStateEntriesWasm};
 use super::data_contract::{
     VerifiedContractDocumentRemovalWasm, VerifiedContractFeeClaimWasm,
     VerifiedContractModerationListStatusesWasm, VerifiedContractTeamActionSignatureWasm,
@@ -20,8 +21,8 @@ use super::identity::{
 };
 use super::shielded::{
     VerifiedAssetLockConsumedWasm, VerifiedAssetLockConsumedWithAddressInfosWasm,
-    VerifiedIdentityWithShieldedNullifiersWasm, VerifiedShieldedNullifiersWasm,
-    VerifiedShieldedNullifiersWithAddressInfosWasm,
+    VerifiedIdentityWithShieldedNullifiersWasm, VerifiedPartialIdentityWithShieldedNullifiersWasm,
+    VerifiedShieldedNullifiersWasm, VerifiedShieldedNullifiersWithAddressInfosWasm,
     VerifiedShieldedNullifiersWithWithdrawalDocumentWasm,
     VerifiedTokenGroupActionWithShieldedNullifiersWasm,
 };
@@ -61,6 +62,7 @@ export type StateTransitionProofResultType =
   | VerifiedTokenIdentitiesBalances
   | VerifiedPartialIdentity
   | VerifiedBalanceTransfer
+  | VerifiedBatchFinalState
   | VerifiedDocuments
   | VerifiedTokenActionWithDocument
   | VerifiedTokenGroupActionWithDocument
@@ -84,12 +86,15 @@ export type StateTransitionProofResultType =
   | VerifiedContractDocumentRemoval
   | VerifiedTokenGroupActionWithShieldedPoolBalance
   | VerifiedTokenGroupActionWithShieldedNullifiers
-  | VerifiedContractTeamActionSignature;
+  | VerifiedContractTeamActionSignature
+  | VerifiedStateEntries
+  | VerifiedPartialIdentityWithShieldedNullifiers;
 "#;
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(typescript_type = "StateTransitionProofResultType")]
+    #[derive(Clone)]
     pub type StateTransitionProofResultTypeJs;
 }
 
@@ -468,6 +473,20 @@ pub fn convert_proof_result(
             action_id: action_id.into(),
             status,
         }
+        .into(),
+        StateTransitionProofResult::VerifiedBatchFinalState(state) => {
+            VerifiedBatchFinalStateWasm::from(state).into()
+        }
+        StateTransitionProofResult::VerifiedStateEntries(entries) => {
+            VerifiedStateEntriesWasm::from(entries).into()
+        }
+        StateTransitionProofResult::VerifiedPartialIdentityWithShieldedNullifiers(
+            partial_identity,
+            nullifiers,
+        ) => VerifiedPartialIdentityWithShieldedNullifiersWasm::new(
+            partial_identity.into(),
+            build_nullifier_map(nullifiers),
+        )
         .into(),
     };
 
