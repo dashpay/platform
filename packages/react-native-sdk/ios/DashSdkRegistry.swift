@@ -203,7 +203,9 @@ final class DashSdkRegistry {
     // MARK: - Managers
 
     /// Creates the SDK and its manager for `network` and returns the new
-    /// manager's id.
+    /// manager's id. `storesPostQuantumAddresses` given picks
+    /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)`; omitted,
+    /// `configure(sdk:modelContainer:)`.
     ///
     /// An open of a network that already has an open manager, in this or
     /// another module instance, is refused before anything is created: the
@@ -213,7 +215,8 @@ final class DashSdkRegistry {
     func open(
         network: Network,
         contextProvider: SDK.ContextProviderKind?,
-        storePath: String?
+        storePath: String?,
+        storesPostQuantumAddresses: Bool?
     ) async throws -> String {
         let process = DashSdkProcess.shared
         try refuseIfInvalidated()
@@ -233,7 +236,12 @@ final class DashSdkRegistry {
             sdk = try SDK(network: network)
         }
         let manager = PlatformWalletManager()
-        try manager.configure(sdk: sdk, modelContainer: container)
+        if let storesPostQuantumAddresses {
+            try manager.configure(
+                sdk: sdk, modelContainer: container, storesP2pqkhAddresses: storesPostQuantumAddresses)
+        } else {
+            try manager.configure(sdk: sdk, modelContainer: container)
+        }
 
         let id = UUID().uuidString
         let entry = DashSdkManagerEntry(

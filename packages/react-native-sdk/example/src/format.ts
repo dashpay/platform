@@ -19,6 +19,8 @@ export interface DashSdkErrorJson {
   consensusCode: unknown;
   consensusKind: unknown;
   delivery: unknown;
+  /** Only when the error names a held asset lock (`delivery` `lockHeld`). */
+  heldAssetLock?: unknown;
   retryable: unknown;
   /** Only when the error carries a batch record. */
   batchIntent?: unknown;
@@ -53,6 +55,9 @@ export function errorToJson(error: unknown): DashSdkErrorJson | OtherErrorJson {
       consensusCode: error.consensusCode,
       consensusKind: error.consensusKind,
       delivery: error.delivery,
+      ...(error.heldAssetLock === null
+        ? {}
+        : { heldAssetLock: error.heldAssetLock }),
       retryable: error.retryable,
       ...(error.batchIntent === null ? {} : { batchIntent: error.batchIntent }),
       ...(error.batchMayStillExecute === null
