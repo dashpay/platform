@@ -724,6 +724,10 @@ async fn should_submit_once_in_the_legacy_form_after_witnesses_forbidden() {
     assert_eq!(relay.0.load(Ordering::SeqCst), 1);
     let record = batch.record().clone();
     assert_eq!(record.intent_id, split_attempt.id());
+    assert_eq!(
+        record.protocol_version,
+        Some(batch_version().protocol_version)
+    );
     assert_eq!(record.attempts.len(), 2);
     assert_eq!(record.attempts[0].raw(), split_attempt);
     assert_eq!(record.attempts[1].raw(), legacy);
@@ -2020,20 +2024,27 @@ async fn expect_network_version(sdk: &mut Sdk, network_at: u32) {
         .expect("expects the epoch refresh");
 }
 
+async fn stored_split_batch(store: &InMemoryPendingBatchStore) -> PendingBatch {
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let relay = Forbidden(AtomicUsize::new(0));
+    wallet
+        .identity()
+        .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), store)
+        .await
+        .unwrap()
+        .into_record()
+}
+
 #[tokio::test]
 async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
     let store = InMemoryPendingBatchStore::default();
-    let (intent_id, raw) = {
-        let sdk = batch_sdk(0).await;
-        let wallet = wallet_on(&sdk).await;
-        let identity = wallet.identity();
-        let relay = Forbidden(AtomicUsize::new(0));
-        let batch = identity
-            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
-            .await
-            .unwrap();
-        (batch.record().intent_id, batch.record().attempts[0].raw())
-    };
+    let mut saved = stored_split_batch(&store).await;
+    // Simulate a store that predates construction version tracking.
+    saved.protocol_version = None;
+    store.store_pending_batch(&saved).await.unwrap();
+    let intent_id = saved.intent_id;
+    let raw = saved.attempts[0].raw();
     let mut sdk = SdkBuilder::new_mock()
         .with_initial_version(PlatformVersion::latest())
         .build()
@@ -2253,17 +2264,9 @@ async fn should_block_batch_retry_during_teardown_and_refuse_the_old_generation(
 #[tokio::test]
 async fn should_replay_with_the_validated_codec_when_sdk_advances_during_admission() {
     let store = InMemoryPendingBatchStore::default();
-    let record = {
-        let sdk = batch_sdk(0).await;
-        let wallet = wallet_on(&sdk).await;
-        let relay = Forbidden(AtomicUsize::new(0));
-        wallet
-            .identity()
-            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
-            .await
-            .unwrap()
-            .into_record()
-    };
+    let mut record = stored_split_batch(&store).await;
+    record.protocol_version = None;
+    store.store_pending_batch(&record).await.unwrap();
     let mut sdk = SdkBuilder::new_mock()
         .with_initial_version(batch_version())
         .build()
@@ -2289,5 +2292,49 @@ async fn should_replay_with_the_validated_codec_when_sdk_advances_during_admissi
     assert!(raw.decode(None, sdk.version()).is_err());
     drop(guard);
     retry.await.unwrap();
+    assert_eq!(sdk.mock().request_count(&request).await, 1);
+}
+
+#[tokio::test]
+async fn should_replay_a_persisted_batch_under_its_signing_version() {
+    let store = InMemoryPendingBatchStore::default();
+    let mut record = stored_split_batch(&store).await;
+    let upgraded = PlatformVersion::get(batch_version().protocol_version + 1).unwrap();
+    let mut sdk = SdkBuilder::new_mock()
+        .with_version(upgraded)
+        .build()
+        .unwrap();
+    let wallet = wallet_on(&sdk).await;
+    let raw = record.attempts[0].raw();
+    assert!(raw.decode(None, upgraded).is_err());
+    let request = BroadcastStateTransitionRequest {
+        state_transition: raw.transaction,
+        witness: raw.witness.unwrap(),
+    };
+    let answers = Answers::new();
+    answers.save(&request, &Ok(response(BroadcastStateTransitionResponse {})));
+    answers.load(&sdk);
+    let restored = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap();
+    assert_eq!(
+        restored.protocol_version,
+        Some(batch_version().protocol_version)
+    );
+    assert_eq!(restored, record);
+
+    record.protocol_version = Some(u32::MAX);
+    store.store_pending_batch(&record).await.unwrap();
+    let error = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, PlatformWalletError::PendingBatchResolution(inner)
+        if matches!(*inner, PlatformWalletError::InvalidParameter(_)))
+    );
     assert_eq!(sdk.mock().request_count(&request).await, 1);
 }

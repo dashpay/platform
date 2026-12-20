@@ -3,6 +3,7 @@ use super::intent::{BatchAttempt, BatchIntent};
 use super::item::{assign_nonce, Requirements};
 use super::{BatchBundleSigner, BatchError, BatchItem};
 use crate::internal_cache::IdentityContractPair;
+use crate::platform::transition::broadcast::WaitPolicy;
 use crate::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
@@ -66,7 +67,16 @@ impl<'a> BatchBuilder<'a> {
         signer: &S,
         bundle: Option<&dyn BatchBundleSigner>,
     ) -> Result<BatchIntent<'s>, BatchError> {
-        self.build_at(sdk, key, signer, bundle, sdk.version()).await
+        let mut intent = self
+            .build_at(sdk, key, signer, bundle, sdk.version())
+            .await?;
+        // A proved nonce read can reveal receipt support while building a cold SDK's
+        // first batch. Freeze the wait policy separately from the signing tables.
+        let observed = sdk.version();
+        if observed.protocol_version > intent.protocol_version() {
+            intent.wait_policy = WaitPolicy::for_intent(observed);
+        }
+        Ok(intent)
     }
 
     pub(super) async fn build_at<'s, S: Signer<IdentityPublicKey>>(

@@ -21,6 +21,7 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 use tracing::warn;
 
 use super::super::key_selection::{batch_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
@@ -357,8 +358,9 @@ impl IdentityWallet {
         Ok(batches)
     }
 
-    /// Resend the latest durable attempt after restart without a signer. A
-    /// committed hint triggers proof reconciliation and never settles a record
+    /// Resend the latest durable attempt after restart without a signer.
+    /// Only records without a construction version need SDK version discovery.
+    /// A committed hint triggers proof reconciliation and never settles a record
     /// by itself. Other acknowledgements leave it pending for resolution.
     ///
     /// This path has no signer. If the only stored attempt is split and the
@@ -401,7 +403,14 @@ impl IdentityWallet {
             .ok_or_else(|| PlatformWalletError::InvalidParameter("missing batch attempt".into()))?;
         let raw = attempt.raw();
         let sdk = &self.core.sdk;
-        let version = sdk.retained_submission_version(&raw, None).await?;
+        let version = match batch.protocol_version {
+            Some(number) => PlatformVersion::get(number).map_err(|_| {
+                PlatformWalletError::InvalidParameter(format!(
+                    "unknown stored batch protocol version {number}"
+                ))
+            })?,
+            None => sdk.retained_submission_version(&raw, None).await?,
+        };
         let transition = decode_submission(&raw, version)?;
         if raw.id() != attempt.id
             || batch.attempts.first().map(|first| first.id) != Some(intent_id)

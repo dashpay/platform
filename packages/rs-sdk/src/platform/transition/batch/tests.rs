@@ -2844,3 +2844,36 @@ async fn should_replay_with_the_signing_limits_on_an_explicit_sdk_relay() {
         .unwrap();
     assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 1);
 }
+
+#[tokio::test]
+async fn should_wait_for_a_receipt_after_nonce_discovery_without_changing_the_signed_attempt() {
+    let initial = PlatformVersion::get(15).unwrap();
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(initial)
+        .build()
+        .unwrap();
+    sdk.set_context_provider(TestQuorum::new()).unwrap();
+    sdk.mock()
+        .set_response_protocol_version(PlatformVersion::latest().protocol_version);
+    sdk.mock()
+        .expect_fetch((OWNER, CONTRACT), Some(IdentityContractNonceFetcher(0)))
+        .await
+        .unwrap();
+    let (key, signer) = signer();
+    let mut intent = BatchBuilder::new(OWNER, u64::MAX)
+        .with_item(mint(0, Some(OWNER)))
+        .build(&sdk, &key, &signer, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        sdk.protocol_version_number(),
+        PlatformVersion::latest().protocol_version
+    );
+    assert_eq!(intent.protocol_version(), initial.protocol_version);
+    let attempt = &intent.attempts()[0];
+    let signed = attempt.raw().clone();
+    answer(&sdk, attempt, refusal(attempt, true)).await;
+    assert!(matches!(intent.wait().await, Err(BatchError::Refused(_))));
+    assert_eq!(intent.resolution().unwrap().0, signed.id());
+    assert_eq!(intent.attempts()[0].raw(), &signed);
+}

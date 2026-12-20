@@ -55,6 +55,7 @@ const CONTRACT: Identifier = Identifier::new([3; 32]);
 
 fn record(state: PendingBatchState) -> PendingBatch {
     PendingBatch {
+        protocol_version: None,
         intent_id: [1; 32],
         wallet_id: [0; 32],
         identity_id: Identifier::new(OWNER),

@@ -147,6 +147,7 @@ enum Resolution {
 pub struct BatchIntent<'a> {
     sdk: &'a Sdk,
     plan: SigningPlan<'a>,
+    pub(super) wait_policy: WaitPolicy,
     attempts: Vec<BatchAttempt>,
     ranges: BTreeMap<Identifier, NonceRange>,
     first_contract: Identifier,
@@ -167,6 +168,7 @@ impl<'a> BatchIntent<'a> {
     ) -> Self {
         Self {
             sdk,
+            wait_policy: WaitPolicy::for_intent(plan.platform_version),
             plan,
             attempts: vec![attempt],
             ranges,
@@ -176,6 +178,11 @@ impl<'a> BatchIntent<'a> {
             possibly_admitted: false,
             resolution: None,
         }
+    }
+
+    /// Construction version shared by the original attempt and any legacy fallback.
+    pub fn protocol_version(&self) -> u32 {
+        self.plan.platform_version.protocol_version
     }
 
     pub fn attempts(&self) -> &[BatchAttempt] {
@@ -293,11 +300,7 @@ impl<'a> BatchIntent<'a> {
             attempt.raw.broadcast_request_for_state_transition()?,
         );
         let wait = submission
-            .wait_verified(
-                self.sdk,
-                Some(self.settings),
-                WaitPolicy::for_intent(self.plan.platform_version),
-            )
+            .wait_verified(self.sdk, Some(self.settings), self.wait_policy)
             .await;
         let receipt = match &wait {
             Ok(wait) => wait.receipt,
