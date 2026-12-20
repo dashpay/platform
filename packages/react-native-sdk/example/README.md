@@ -46,11 +46,18 @@ of screens. The screens so far, by tab:
   `getRecentAddressBalanceChanges`, `getCompactedAddressBalanceChanges`) and
   Address branch state (`addressBranchQueryDepth`, `getAddressBranchState`).
 
-The app has no logic of its own. Every button makes exactly one call of the
-package with what the form holds and shows what came back, unchanged. It
-validates nothing, adds no defaults, retries nothing and caches nothing, so a
-wrong or missing value reaches the module, and the module's error is what the
-screen shows.
+Each call's `Action` button makes exactly one call of the package with what
+the form holds and shows what came back, unchanged. It validates nothing,
+adds no defaults, retries nothing and caches nothing, so a wrong or missing
+value reaches the module, and the module's error is what the screen shows.
+
+Where a reference app guards a flow (register a name only after a check
+found it available, hold further trades after a payment that may have been
+sent, a seed backup quiz), the screen carries that app logic in TypeScript,
+kept small and in its area's folder. Such a guard runs on its own button, or
+refuses inside a call's `run` only after an earlier result set it, so each
+call's own button still reaches the module once on a freshly opened screen,
+as `Coverage.test.tsx` checks.
 
 ## Layout
 
