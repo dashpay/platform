@@ -158,9 +158,9 @@ describe('Platform', () => {
       expect(wait.result).to.be.instanceOf(evo.VerifiedBatchFinalState);
       expect(wait.result.items.map((item) => item.itemIndex)).to.deep.equal([0, 1]);
       const provedTags = wait.result.items.map((item) => {
-        const cell = item.cells.find(({ key }) => key.type === 'document');
-        expect(cell.state.type).to.equal('present');
-        return cell.state.value.document.properties.tag;
+        const entry = item.entries.find(({ key }) => key.type === 'document');
+        expect(entry.state.type).to.equal('present');
+        return entry.state.value.document.properties.tag;
       });
       expect(provedTags).to.deep.equal(tags);
 
