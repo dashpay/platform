@@ -565,9 +565,12 @@ export interface DashSdkErrorInfo {
   /**
    * The tracked asset lock the failed payment holds, as the SDK error names
    * it, when `delivery` is `lockHeld`; `null` otherwise. Resume the funding
-   * from this lock instead of paying again.
+   * from this lock instead of paying again. Both native modules always set
+   * it; it is optional here only so that an error object built without it
+   * (code written before the field existed) still type-checks: read a
+   * missing value as `null`. `DashSdkError.heldAssetLock` is never missing.
    */
-  heldAssetLock: HeldAssetLock | null;
+  heldAssetLock?: HeldAssetLock | null;
   /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */
   retryable: boolean;
   message: string;

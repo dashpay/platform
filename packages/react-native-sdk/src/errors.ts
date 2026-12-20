@@ -53,7 +53,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.consensusCode = info.consensusCode;
     this.consensusKind = info.consensusKind;
     this.delivery = info.delivery;
-    this.heldAssetLock = info.heldAssetLock;
+    this.heldAssetLock = info.heldAssetLock ?? null;
     this.retryable = info.retryable;
     this.cause = cause;
   }

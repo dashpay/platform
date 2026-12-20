@@ -6,6 +6,20 @@ beforeEach(() => {
 });
 
 describe('errors', () => {
+  it('should read a heldAssetLock missing from an error object as null', () => {
+    const error = new api.DashSdkError({
+      domain: 'wallet',
+      code: 7,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: 'notSent',
+      retryable: false,
+      message: 'built without heldAssetLock',
+    });
+
+    expect(error.heldAssetLock).toBeNull();
+  });
+
   it('should keep a null code and delivery as native sent them', async () => {
     nativeModule.closeManager.mockRejectedValueOnce({
       code: api.NATIVE_ERROR_CODE,
