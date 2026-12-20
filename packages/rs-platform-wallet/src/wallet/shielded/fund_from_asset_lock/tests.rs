@@ -371,7 +371,7 @@ async fn consumption_report_context() -> ConsumptionReportContext {
 async fn consumption_report_context_for(
     funding_type: AssetLockFundingType,
 ) -> ConsumptionReportContext {
-    let (wallet_manager, wallet_id, _generation, signer) =
+    let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let persistence = Arc::new(RecordingPersistence::default());
     let sdk = Arc::new(
@@ -387,6 +387,7 @@ async fn consumption_report_context_for(
         Arc::new(Notify::new()),
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(wallet_id, Arc::<RecordingPersistence>::clone(&persistence)),
+        generation,
     );
     let (transaction, _path) = manager
         .build_asset_lock_transaction(
@@ -413,6 +414,8 @@ async fn consumption_report_context_for(
             TrackedAssetLock {
                 operation_id: None,
                 shielded_recipient: None,
+                identity_recipient: None,
+                minimum_recipient_credits: None,
                 out_point,
                 transaction,
                 account_index: 0,
