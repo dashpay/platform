@@ -171,7 +171,10 @@ test('every call of the package has a button on exactly one screen, and addListe
   }
 
   await press('tab-sync');
-  expect(shownTestIds().has('home-sync')).toBe(true);
+  // The Sync tab's own screens opened above are still on its stack.
+  while (!shownTestIds().has('home-sync')) {
+    await press('back-button');
+  }
   pressable('events-subscribe-button');
   expect(nativeCalls()).toStrictEqual({});
 });
