@@ -27,16 +27,16 @@ import type {
   ShieldedTipSource,
   ShieldedTransferArgs,
 } from '@dashevo/react-native-sdk';
-import { Action } from '../components/Action';
-import { ChoiceField, Section, TextField } from '../components/fields';
+import { Action } from '../../components/Action';
+import { ChoiceField, Section, TextField } from '../../components/fields';
 import {
   jsonArg,
   numberListArg,
   optionalText,
   requiredNumberArg,
   withoutOmitted,
-} from '../inputs';
-import { useSession } from '../session';
+} from '../../inputs';
+import { useSession } from '../../session';
 
 const SOURCE_KINDS = ['account', 'identity'] as const;
 

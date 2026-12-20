@@ -1,16 +1,19 @@
 /**
- * Setup and wallets: the manager's life cycle, the shielded store, wallets,
- * their identities and the native event stream.
+ * Setup and wallets: the manager's life cycle, the shielded store,
+ * mnemonics, wallets and their identities. The native event stream is on the
+ * Sync tab's home.
  */
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   closeManager,
   configureShielded,
   createWallet,
   deleteWallet,
   discoverIdentities,
+  generateMnemonic,
   loadWallets,
   openManager,
+  validateMnemonic,
   walletIdentityIds,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -19,11 +22,15 @@ import type {
   Network,
   OpenManagerOptions,
 } from '@dashevo/react-native-sdk';
-import { Action } from '../components/Action';
-import { EventLog } from '../components/EventLog';
-import { ChoiceField, TextField } from '../components/fields';
-import { numberArg, optionalText, withoutOmitted } from '../inputs';
-import { useSession } from '../session';
+import { Action } from '../../components/Action';
+import { ChoiceField, TextField } from '../../components/fields';
+import {
+  numberArg,
+  optionalText,
+  requiredNumberArg,
+  withoutOmitted,
+} from '../../inputs';
+import { useSession } from '../../session';
 
 const NETWORKS = ['testnet', 'mainnet'] as const;
 const KEY_POLICIES = ['omitted', 'deviceBound', 'authGated'] as const;
@@ -52,6 +59,9 @@ export function WalletScreen() {
     setManagerId,
     setWalletId,
     setIdentityId,
+    managerNetworks,
+    recordManagerNetwork,
+    forgetManagerNetwork,
     filesDirectory,
   } = session;
 
@@ -62,10 +72,25 @@ export function WalletScreen() {
     useState<(typeof CONTEXT_PROVIDERS)[number]>('omitted');
   const [iosStorePath, setIosStorePath] = useState('');
 
-  // Follows the network chosen for openManager until edited.
+  // Follows the network the session's manager was opened for (the session
+  // keeps it across visits), else the network chosen for openManager, until
+  // edited.
   const [editedDbPath, setEditedDbPath] = useState<string | null>(null);
-  const dbPath = editedDbPath ?? suggestedShieldedPath(filesDirectory, network);
+  const dbPath =
+    editedDbPath ??
+    suggestedShieldedPath(
+      filesDirectory,
+      managerNetworks[managerId] ?? network,
+    );
+  // Bumped when createWallet succeeds: generateMnemonic's output drops the
+  // phrase, as the mnemonic field does.
+  const [generatedClears, setGeneratedClears] = useState(0);
+  // Bumped in createWallet's success callback itself, before any render, so
+  // a generateMnemonic settling in between is dropped.
+  const generatedEpoch = useRef(0);
 
+  const [wordCount, setWordCount] = useState('');
+  const [phrase, setPhrase] = useState('');
   const [mnemonic, setMnemonic] = useState('');
   const [walletName, setWalletName] = useState('');
   const [birthHeight, setBirthHeight] = useState('');
@@ -78,8 +103,10 @@ export function WalletScreen() {
       <Action
         call="openManager"
         note="Fills managerId."
-        run={() =>
-          openManager(
+        run={() => {
+          // Each press records its own network for the id it gets back.
+          const requested = network;
+          return openManager(
             withoutOmitted<OpenManagerOptions>({
               network,
               androidKeySecurityPolicy:
@@ -87,8 +114,11 @@ export function WalletScreen() {
               contextProvider: chosen<ContextProvider>(contextProvider),
               iosStorePath: optionalText(iosStorePath),
             }),
-          )
-        }
+          ).then(id => {
+            recordManagerNetwork(id, requested);
+            return id;
+          });
+        }}
         onSuccess={setManagerId}
       >
         <ChoiceField
@@ -124,7 +154,14 @@ export function WalletScreen() {
       <Action
         call="closeManager"
         note="Uses managerId."
-        run={() => closeManager(managerId)}
+        run={() => {
+          const closing = managerId;
+          // The result is shown as native returned it.
+          return closeManager(closing).then(result => {
+            forgetManagerNetwork(closing);
+            return result;
+          });
+        }}
       />
 
       <Action
@@ -152,6 +189,37 @@ export function WalletScreen() {
       />
 
       <Action
+        call="generateMnemonic"
+        note="Fills createWallet's mnemonic. The phrase is a secret: its output is masked until revealed."
+        secret
+        clearKey={generatedClears}
+        clearEpoch={generatedEpoch}
+        run={() => generateMnemonic(requiredNumberArg(wordCount))}
+        onSuccess={setMnemonic}
+      >
+        <TextField
+          testID="generateMnemonic-wordCount-input"
+          label="wordCount (12, 15, 18, 21 or 24; empty: passed as undefined)"
+          value={wordCount}
+          onChangeText={setWordCount}
+        />
+      </Action>
+
+      <Action
+        call="validateMnemonic"
+        note="iOS only: Android rejects it, as the Kotlin SDK has no mnemonic validation."
+        run={() => validateMnemonic(phrase)}
+      >
+        <TextField
+          testID="validateMnemonic-phrase-input"
+          label="phrase (masked)"
+          value={phrase}
+          onChangeText={setPhrase}
+          secret
+        />
+      </Action>
+
+      <Action
         call="createWallet"
         note="Uses managerId. Fills walletId. Use a disposable test mnemonic only, never one that holds real funds: this is a development app."
         run={() =>
@@ -169,7 +237,9 @@ export function WalletScreen() {
           // The SDK keeps its own encrypted copy; the phrase leaves the
           // screen as soon as the wallet exists. A failed call keeps it, to
           // try again.
+          generatedEpoch.current += 1;
           setMnemonic('');
+          setGeneratedClears(count => count + 1);
         }}
       >
         <TextField
@@ -242,8 +312,6 @@ export function WalletScreen() {
           onChangeText={setGapLimit}
         />
       </Action>
-
-      <EventLog />
     </>
   );
 }

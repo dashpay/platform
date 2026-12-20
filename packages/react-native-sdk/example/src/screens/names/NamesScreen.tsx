@@ -1,10 +1,10 @@
 /** DPNS names: resolve one, search by prefix. */
 import React, { useState } from 'react';
 import { resolveName, searchNames } from '@dashevo/react-native-sdk';
-import { Action } from '../components/Action';
-import { TextField } from '../components/fields';
-import { requiredNumberArg } from '../inputs';
-import { useSession } from '../session';
+import { Action } from '../../components/Action';
+import { TextField } from '../../components/fields';
+import { requiredNumberArg } from '../../inputs';
+import { useSession } from '../../session';
 
 export function NamesScreen() {
   const { managerId, walletId } = useSession();

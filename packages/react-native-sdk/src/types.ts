@@ -417,8 +417,8 @@ export interface PrivateContactSyncReport {
 }
 
 /**
- * An event from native, delivered to {@link addListener}. Every event names the
- * manager it came from.
+ * An event of the native module `DashSdk`, delivered to {@link addListener}.
+ * Every event names the manager it came from.
  *
  * - `shieldedBalance`: the latest balance state of a wallet. A revision can be
  *   skipped: when Rust emits two in quick succession, Android delivers the
@@ -435,12 +435,37 @@ export interface PrivateContactSyncReport {
  *   {@link loadWallets} when it restores at least one stored wallet: before
  *   either, a {@link dashPaySyncNow} pass sends no event.
  */
-export type DashSdkEvent =
+export type DashSdkCoreEvent =
   | ({ type: 'shieldedBalance'; managerId: ManagerId } & ShieldedBalanceUpdate)
   | { type: 'shieldedSyncProgress'; managerId: ManagerId; scanned: UInt64String; blockHeight: UInt64String }
   | { type: 'shieldedTreeProgress'; managerId: ManagerId; committed: UInt64String; total: UInt64String }
   | { type: 'shieldedSyncCompleted'; managerId: ManagerId; syncUnixSeconds: UInt64String; walletCount: number }
   | { type: 'dashPaySyncing'; managerId: ManagerId; syncing: boolean };
+
+/**
+ * The events of the area modules, by area. Empty here: an area whose native
+ * module sends events adds its event type from its own file, so no shared
+ * line changes:
+ *
+ * ```ts
+ * declare module './types' {
+ *   interface DashSdkAreaEvents {
+ *     sync: SyncEvent;
+ *   }
+ * }
+ * ```
+ *
+ * Each `type` must be unique across every module's events.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface DashSdkAreaEvents {}
+
+/**
+ * An event from native, delivered to {@link addListener}: an event of
+ * `DashSdk` ({@link DashSdkCoreEvent}) or of an area module
+ * ({@link DashSdkAreaEvents}). Branch on `type`.
+ */
+export type DashSdkEvent = DashSdkCoreEvent | DashSdkAreaEvents[keyof DashSdkAreaEvents];
 
 /**
  * Where an error came from.
@@ -516,4 +541,131 @@ export interface DashSdkErrorInfo {
   /** Whether the SDK says the same call may be retried. Always `false` for `keystore` and `bridge` errors. */
   retryable: boolean;
   message: string;
+  /**
+   * The signed batch a failed batch call names (`executeBatch`,
+   * `resolvePendingBatch` of `tokens.ts`), as the SDK error carries it: iOS
+   * `BatchError.intent`, Android `BatchException.error.intent`. `null` for
+   * every other error, and for a batch error that carries no intent. A
+   * `null` here never shows that nothing was signed: read
+   * `batchMayStillExecute`. Both native modules always set it; it is
+   * optional here only so that an error object built without it (code
+   * written before the field existed) still type-checks: read a missing
+   * value as `null`. `DashSdkError.batchIntent` is never missing.
+   */
+  batchIntent?: BatchIntent | null;
+  /**
+   * For a batch error, whether the batch may still execute, as the SDK
+   * error says: iOS `BatchError.mayStillExecute`, Android
+   * `BatchException.mayStillExecute`. While it is `true`, the batch must
+   * never be signed again, its items neither together nor one by one, until
+   * `resolvePendingBatch` proves what became of it. `null` for an error that
+   * is not a batch error; after a batch call such an error does not show
+   * that nothing was sent either (see `executeBatch`). Optional in this
+   * type for the same reason as `batchIntent`; `DashSdkError` always has it.
+   */
+  batchMayStillExecute?: boolean | null;
+}
+
+/** The result of a block that holds a transaction, as its proof shows it (`VerifiedTransactionReceipt`). */
+export interface BatchReceipt {
+  blockHeight: UInt64String;
+  /** 0: the batch executed, every item of it. Any other code: a refusal the signer paid for. */
+  code: number;
+  /** The fee, a signed 64-bit integer in decimal. */
+  gasUsed: string;
+}
+
+/**
+ * A value of a result enum that this version of the SDK, or of this package,
+ * has no typed case for: Rust's own `other` (tag 255) or a type a newer
+ * Rust added. `json` is the whole value as it came, its own `type` and `tag`
+ * included, as JSON text (64-bit numbers inside keep every digit).
+ */
+export interface BatchOtherValue {
+  type: 'other';
+  tag: number;
+  json: string;
+}
+
+/**
+ * What proofs established about a signed batch (`BatchIntent.State`).
+ *
+ * - `unresolved`: nothing proves what became of it: it may still execute.
+ * - `included`: a block holds the attempt `attemptId`, with the receipt that
+ *   proves its result code.
+ * - `firstNonceConsumed`: no attempt can be included any more; whether this
+ *   batch or another transition of the signer consumed the nonce is not
+ *   proved.
+ */
+export type BatchIntentState =
+  | { type: 'unresolved' }
+  | { type: 'included'; attemptId: Hex; receipt: BatchReceipt }
+  | { type: 'firstNonceConsumed' }
+  | BatchOtherValue;
+
+/** One signed attempt of a batch. */
+export interface BatchAttempt {
+  /** The transition id: the SHA-256 of the transaction bytes. */
+  id: Hex;
+  /** `split`, `legacy`, or the name of a form this SDK version does not know. */
+  form: string;
+}
+
+/** The consecutive nonces `first` to `last` of one contract. */
+export interface BatchNonceRange {
+  contractId: Hex;
+  first: UInt64String;
+  last: UInt64String;
+}
+
+/** A nonce proved consumed. */
+export interface BatchConsumedNonce {
+  contractId: Hex;
+  nonce: UInt64String;
+}
+
+/** The wallet's own record beside a signed batch (Swift `BatchIntent.WalletRecord`). */
+export interface BatchWalletRecord {
+  /** The identity that signed the batch. */
+  identityId: IdentityId;
+  /** The contract of the batch's first item; any inclusion consumes its first reserved nonce. */
+  firstContract: Hex;
+  /** Every nonce range the batch reserved. */
+  nonces: BatchNonceRange[];
+  /** The ranges the wallet still holds for it. */
+  heldNonces: BatchNonceRange[];
+  consumedNonces: BatchConsumedNonce[];
+  /** Notes of the batch's bundle proved spent by another transaction. */
+  notesSpentElsewhere: Hex[];
+}
+
+/**
+ * A batch that was signed: its attempts and what proofs established about
+ * it (iOS `BatchIntent`, Android `org.dashfoundation.dashsdk.batch.BatchIntent`).
+ *
+ * While `mayStillExecute` is `true` the batch may still execute, after a
+ * timeout or a lost connection as much as after a refusal: its nonces stay
+ * reserved, and its items must never be signed again, together or one by
+ * one, until a proof resolves it (`resolvePendingBatch`).
+ */
+export interface BatchIntent {
+  /** The id of the first attempt, which names the intent. */
+  intentId: Hex;
+  /** Every attempt signed for this intent, in signing order. */
+  attempts: BatchAttempt[];
+  state: BatchIntentState;
+  /**
+   * The SDK's `BatchIntent.mayStillExecute`: the state is `unresolved` or one
+   * this SDK version does not know (and, on iOS, the batch is not
+   * `neverSent`).
+   */
+  mayStillExecute: boolean;
+  /**
+   * iOS: `BatchIntent.neverSent`, whether Rust established that no attempt
+   * ever left the wallet, so that the batch cannot execute. Android: `null`,
+   * as the Kotlin SDK's record has no such field.
+   */
+  neverSent: boolean | null;
+  /** The wallet's record; `null` when the SDK read none. */
+  wallet: BatchWalletRecord | null;
 }

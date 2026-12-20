@@ -318,10 +318,15 @@ elsewhere than the network it was given.
   manager is creating a wallet, `deleteWallet` rejects on iOS and waits on
   Android.
 - A **contact request** is the pair of identity ids it is between.
-- The mnemonic crosses the bridge once, from JavaScript to native, in
-  `createWallet`. It never comes back: no call returns it. Both SDKs keep an
-  encrypted copy (Keychain on iOS, Keystore-wrapped storage on Android) and
-  read it for signing, and `deleteWallet` removes it. Signers stay native.
+- A wallet's mnemonic crosses the bridge from JavaScript to native in
+  `createWallet`. Both SDKs keep an encrypted copy (Keychain on iOS,
+  Keystore-wrapped storage on Android) and read it for signing, and
+  `deleteWallet` removes it. Signers stay native.
+- `generateMnemonic` returns a new recovery phrase to JavaScript in plain
+  text, and `validateMnemonic` takes one from JavaScript. That copy is the
+  host's to protect: never log it, show it only behind the host's own gate,
+  and drop every reference to it once the wallet is created or the user
+  leaves the flow.
 - When `createWallet` rejects, the wallet is normally gone again. If its
   removal was refused too, the rejection's `message` says so and a wallet
   without a stored mnemonic may remain: `loadWallets` lists it and
@@ -339,7 +344,9 @@ elsewhere than the network it was given.
 `addListener(listener)` receives one stream for every open manager; each event
 names its manager. The events are `shieldedBalance`, `shieldedSyncProgress`,
 `shieldedTreeProgress`, `shieldedSyncCompleted` and `dashPaySyncing` (see
-`DashSdkEvent` in `src/types.ts`). Events emitted while no listener is attached
+`DashSdkEvent` in `src/types.ts`). The stream fans in from every native module
+that sends events (see [Package layout](#package-layout)): an area module's
+events arrive on the same listener, and `remove()` ends them all. Events emitted while no listener is attached
 are not kept: after attaching, read the current state with `shieldedBalance`.
 `remove()` on the returned subscription stops delivery.
 
@@ -381,6 +388,8 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
+| `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |
+| `batchMayStillExecute` | For a failed batch call: whether the batch may still execute, as the SDK error says (iOS `BatchError.mayStillExecute`, Android `BatchException.mayStillExecute`); `null` for every other error |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
 again. The codes are the SDKs' own; this package does not map them.
@@ -420,6 +429,34 @@ recipient:
 `reviewShieldedTip`'s `unresolved` is not part of that rule. `true` means a
 saved payment to the recipient may still execute. `false` does not mean an
 earlier payment failed, and it does not cover a tip that is still being sent.
+
+A batch (`executeBatch`) whose `batchMayStillExecute` is `true` must never
+be signed again, its items neither together nor one by one, until
+`resolvePendingBatch` proves what became of it. A `null` `batchIntent` does
+not show that nothing was signed (the SDK may not have been able to read the
+outcome), and after a batch call started, a rejection that is not a batch
+error (`batchMayStillExecute` `null`) does not show that nothing was sent
+either: read `listPendingBatches` before signing anything again. On iOS a
+batch error other than a failed resolution has no Rust `code` and no
+`delivery`, as the Swift SDK's `BatchError` keeps neither; on Android the
+other fields are those of the SDK error the batch error wraps.
+
+No batch executes today. No protocol version released so far accepts a
+documents batch of more than one transition, and neither does the one in
+development (`max_transitions_in_documents_batch` is 1 in every protocol
+version), while both SDKs take at least two items. So the SDK refuses every
+`executeBatch` before signing anything, until a protocol version raises that
+limit: the caller receives `batchMayStillExecute` `false`, `batchIntent`
+`null`, and, in the order Rust checks: for no item or more than 64 the
+parser's refusal, for one item the two-item minimum, for two or more without
+a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
+(`MaxDocumentsTransitionsExceededError`). The package passes the list on and
+checks neither count. The three batch calls also need the wallet's durable
+pending-batch store, which a wallet takes from its shielded binding: call
+`configureShielded` and `bindShielded` for the wallet first, in every
+process; without it they reject with wallet code 110
+(`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
+`null` code). The doc comment of `executeBatch` lists every refusal.
 
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection
@@ -526,6 +563,90 @@ For development, `npm run prepare:ios -- --local` takes the xcframework from a
 local build at `../swift-sdk/DashSDKFFI.xcframework` instead. Nothing checks a
 local build against the sources, so `prepack` never uses one.
 
+## Package layout
+
+The calls are split by area, one native Turbo Module per area, so each
+area's calls live in files of their own. `src/index.ts` only re-exports;
+the public API is the same whichever file a call lives in.
+
+| Area | TypeScript | Native module |
+|---|---|---|
+| First calls: managers, wallets, names, profiles, shielded pool, DashPay sync, contacts, `addListener` | `src/core.ts` | `DashSdk` |
+| Wallets: mnemonics, wallets, accounts, balances, transactions, Core payments | `src/wallet.ts` | `DashSdkWallet` |
+| Sync: Core SPV and Platform sync | `src/sync.ts` | `DashSdkSync` |
+| Platform addresses | `src/addresses.ts` | `DashSdkAddresses` |
+| Identities | `src/identities.ts` | `DashSdkIdentities` |
+| Names (DPNS) | `src/names.ts` | `DashSdkNames` |
+| Voting: contests, masternode voting keys, emergency switches, proposals | `src/voting.ts` (added, with its `index.ts` line, by the area's first call) | `DashSdkVoting` |
+| DashPay | `src/dashpay.ts` | `DashSdkDashPay` |
+| Shielded pool | `src/shielded.ts` | `DashSdkShielded` |
+| Contracts, documents, moderation | `src/contracts.ts` | `DashSdkContracts` |
+| Tokens | `src/tokens.ts` | `DashSdkTokens` |
+| Platform queries, blocks, state transitions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
+
+An area's module is added with its first call; until then its
+`src/<area>.ts` is an empty stub, except voting's, which that first call
+adds. A module `DashSdk<Area>` has:
+
+- `src/NativeDashSdk<Area>.ts`, its codegen spec, and `src/<area>.ts`, its
+  calls and public types;
+- iOS: `ios/DashSdk<Area>.h` and `.mm` (the Objective-C++ Turbo Module,
+  forwarding each argument unread) and `ios/DashSdk<Area>Impl.swift` (the
+  Swift calls);
+- Android: `DashSdk<Area>Module.kt`, extending the generated
+  `NativeDashSdk<Area>Spec`;
+- tests: `tests/cases/<area>.ts` (forwarding cases) and, for checks of its
+  own, `tests/<area>.test.ts`.
+
+Shared plumbing, which areas use and do not edit:
+
+- TypeScript: `call()` (`src/internal/call.ts`) turns rejections into
+  `DashSdkError`; `registerEmitter` (`src/internal/events.ts`) adds a
+  module's `onEvent` to what `addListener` fans in from; an area adds its
+  event types to `DashSdkEvent` by augmenting `DashSdkAreaEvents` from its
+  own file (see `types.ts`).
+- iOS: `DashSdkCalls` (read every argument first, then run one SDK call on
+  the main actor; find a manager by id in any module, process-wide, and a
+  loaded wallet); `DashSdkArguments`, `DashSdkMarshal` and `DashSdkErrors`;
+  a manager entry's `onClose` hooks; `DashSdkEmitGate` for a module that
+  emits events.
+- Android: `ModuleCalls` (the coroutine scope, settling promises, the
+  manager and wallet lookups, an `EventGate` for a module's own emitter);
+  `Args`, `Marshal`, `Results` and `ErrorInfo`; `ManagerEntry.onClose`.
+
+An area's own converters go in its own files (a Swift extension, a Kotlin
+object), not in the shared ones.
+
+### Adding a call
+
+1. **Spec**: declare the method in the area's `src/NativeDashSdk<Area>.ts`,
+   following the rules in `NativeDashSdk.ts`'s header (object arguments are
+   `UnsafeObject`, required numbers nullable, results plain shapes). A method
+   name is unique across every spec.
+2. **API**: export a function of the same name from `src/<area>.ts` that
+   forwards through `call()`, with its public types. Its doc comment names
+   the Swift call, then the Kotlin call.
+3. **iOS**: an Objective-C++ method that forwards to the Swift class, and a
+   Swift method that reads every argument with `DashSdkCalls.read`, then
+   makes exactly one Swift SDK call in `DashSdkCalls.run`.
+4. **Android**: the override in `DashSdk<Area>Module.kt`, inside
+   `calls.run(promise) { ... }`, reading every argument there.
+5. **Only one SDK has it**: the other platform rejects with a `bridge`
+   error, "<call> is not available on Android: the Kotlin SDK has no
+   <method>" (`Unavailable.onAndroid`), or on iOS
+   (`DashSdkCalls.unavailableOnIOS`); the doc comment says so.
+6. **Tests**: a forwarding case in `tests/cases/<area>.ts`; the public type
+   against its native shape with `shape<P, N>(true)` (`tests/helpers/shapes.ts`);
+   Kotlin JVM tests of new conversions in `android/src/test`.
+7. **Example**: a button for the call on a screen of the example app (see
+   its README, "Adding a screen").
+
+A new module also gets one line in `package.json`'s
+`codegenConfig.ios.modulesProvider` and one in `DashSdkPackage`'s table.
+`npm test` and `npm run codegen:check` fail when a spec method has no
+exported function of the same name, or a module is not registered on both
+platforms.
+
 ## Development
 
 This folder is not a Yarn workspace: React Native and its tooling expect
@@ -541,10 +662,11 @@ npm test                # jest with react-native mocked, and the script tests
 npm run codegen:check   # React Native codegen for iOS and Android, no host app
 ```
 
-`npm run codegen:check` generates the native interfaces into `.codegen/`; the
-iOS module implements `NativeDashSdkSpec` from `DashSdkSpec/DashSdkSpec.h`, and
-the Android module extends
-`org.dashfoundation.dashsdk.reactnative.NativeDashSdkSpec`, registered by
+`npm run codegen:check` generates the native interfaces of every spec into
+`.codegen/` and checks each declares every method and emitter; each iOS
+module implements its `Native<Module>Spec` from `DashSdkSpec/DashSdkSpec.h`,
+and each Android module extends
+`org.dashfoundation.dashsdk.reactnative.Native<Module>Spec`, registered by
 `DashSdkPackage` (named in `react-native.config.js`).
 
 The Android module's conversions (hex, decimal strings, errors, results,

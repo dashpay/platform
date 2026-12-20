@@ -1,0 +1,154 @@
+import * as api from '../src/index';
+import { nativeModule, nativeModuleOf, resetNativeModule } from './react-native-mock';
+
+beforeEach(() => {
+  resetNativeModule();
+});
+
+describe('errors', () => {
+  it('should read batch fields missing from an error object as null', () => {
+    const error = new api.DashSdkError({
+      domain: 'wallet',
+      code: 7,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: 'notSent',
+      retryable: false,
+      message: 'built without the batch fields',
+    });
+
+    expect(error.batchIntent).toBeNull();
+    expect(error.batchMayStillExecute).toBeNull();
+  });
+
+  it('should keep a null code and delivery as native sent them', async () => {
+    nativeModule.closeManager.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'unknown manager id',
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        message: 'unknown manager id',
+      },
+    });
+
+    await expect(api.closeManager('missing')).rejects.toMatchObject({
+      domain: 'bridge',
+      code: null,
+      consensusCode: null,
+      consensusKind: null,
+      delivery: null,
+      retryable: false,
+      message: 'unknown manager id',
+    });
+  });
+
+  it('should turn a rejection of an area module into a DashSdkError too', async () => {
+    nativeModuleOf('DashSdkWallet').validateMnemonic.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'not available on Android: the Kotlin SDK has no Mnemonic.validate',
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        message: 'not available on Android: the Kotlin SDK has no Mnemonic.validate',
+      },
+    });
+
+    const error = await api.validateMnemonic('words').catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({ domain: 'bridge', code: null, retryable: false });
+  });
+
+  it('should copy the signed batch of a batch rejection and whether it may still execute', async () => {
+    const batchIntent = {
+      intentId: 'ab'.repeat(32),
+      attempts: [{ id: 'ab'.repeat(32), form: 'split' }],
+      state: { type: 'unresolved' },
+      mayStillExecute: true,
+      neverSent: false,
+      wallet: null,
+    };
+    nativeModuleOf('DashSdkTokens').executeBatch.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'The batch was signed, then the call failed: timeout',
+      userInfo: {
+        domain: 'wallet',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        batchIntent,
+        batchMayStillExecute: true,
+        message: 'The batch was signed, then the call failed: timeout',
+      },
+    });
+
+    const error = await api
+      .executeBatch('manager-1', 'aa'.repeat(32), {
+        identityId: 'bb'.repeat(32),
+        items: [
+          { kind: 'tokenBurn', contractId: 'cc'.repeat(32), tokenPosition: 0, amount: '1' },
+          { kind: 'tokenBurn', contractId: 'cc'.repeat(32), tokenPosition: 0, amount: '2' },
+        ],
+      })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({ batchIntent, batchMayStillExecute: true });
+  });
+
+  it('should keep a null batch intent and verdict as native sent them', async () => {
+    nativeModuleOf('DashSdkTokens').resolvePendingBatch.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'intentId must be 32 bytes of hex',
+      userInfo: {
+        domain: 'bridge',
+        code: null,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: null,
+        retryable: false,
+        batchIntent: null,
+        batchMayStillExecute: null,
+        message: 'intentId must be 32 bytes of hex',
+      },
+    });
+
+    await expect(api.resolvePendingBatch('manager-1', 'aa'.repeat(32), 'bb'.repeat(32), 'ab')).rejects.toMatchObject({
+      domain: 'bridge',
+      batchIntent: null,
+      batchMayStillExecute: null,
+    });
+  });
+
+  it('should rethrow a rejection without the module error code unchanged', async () => {
+    const other = Object.assign(new Error('something else'), { code: 'E_OTHER', userInfo: { domain: 'wallet' } });
+    nativeModule.loadWallets.mockRejectedValueOnce(other);
+
+    await expect(api.loadWallets('manager-1')).rejects.toBe(other);
+  });
+
+  it('should rethrow an error thrown synchronously by native unchanged', async () => {
+    const thrown = new TypeError('Expected argument 0 to be a String');
+    nativeModule.loadWallets.mockImplementationOnce(() => { throw thrown; });
+
+    await expect(api.loadWallets('manager-1')).rejects.toBe(thrown);
+  });
+
+  it('should read nothing from values that are not module rejections', () => {
+    expect(api.DashSdkError.fromNative(undefined)).toBeNull();
+    expect(api.DashSdkError.fromNative('DASH_SDK_ERROR')).toBeNull();
+    expect(api.DashSdkError.fromNative({ code: api.NATIVE_ERROR_CODE })).toBeNull();
+    expect(api.isDashSdkError(new Error('plain'))).toBe(false);
+  });
+});

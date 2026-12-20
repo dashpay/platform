@@ -1,24 +1,24 @@
 /**
  * Renders the app for a test and drives it by testID, the way a device run
- * does: press a button, type into an input, read a text. One app at a time:
- * {@link renderApp} in `beforeEach`, {@link unmountApp} in `afterEach`.
+ * does: open a screen, press a button, type into an input, read a text. One
+ * app at a time: {@link renderApp} in `beforeEach`, {@link unmountApp} in
+ * `afterEach`.
  *
- * Each test file mocks the package's native module itself, before this file
- * imports the app:
+ * As on a device, only what is shown can be pressed or typed into: the top
+ * screen of the shown tab, the session bar, the header and the tab bar.
+ * {@link open} shows a screen. Texts can be read anywhere, hidden or not.
  *
- * ```ts
- * jest.mock('../../src/NativeDashSdk', () => ({
- *   __esModule: true,
- *   default: require('../jest/nativeDashSdkMock').nativeModule,
- * }));
- * ```
+ * `jest/setup.js` mocks every native module of the package; use
+ * `jest/nativeDashSdkMock.ts` to stub and inspect calls.
  */
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import ReactTestRenderer, {
   ReactTestInstance,
   ReactTestRenderer as Renderer,
 } from 'react-test-renderer';
 import App from '../src/App';
+import { navigationRef } from '../src/navigation/Navigator';
 
 export const FILES = '/data/user/0/org.dashfoundation.dashsdk.example/files';
 
@@ -47,6 +47,33 @@ export async function unmountApp(): Promise<void> {
   }
 }
 
+/** Shows the screen `key` on the tab that lists it, as the navigation's `open` does. */
+export async function open(
+  key: string,
+  params?: Record<string, string>,
+): Promise<void> {
+  await ReactTestRenderer.act(async () => {
+    if (navigationRef.current === null) {
+      throw new Error('no navigator mounted');
+    }
+    navigationRef.current.open(key, params);
+  });
+}
+
+/** Whether `node` is shown: neither it nor an element above it is `display: 'none'`. */
+export function isShown(node: ReactTestInstance): boolean {
+  for (
+    let current: ReactTestInstance | null = node;
+    current !== null;
+    current = current.parent
+  ) {
+    if (StyleSheet.flatten(current.props.style)?.display === 'none') {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Every element carrying `testID` under `within`; a composite and its host element both do. */
 export function allByTestId(
   testID: string,
@@ -55,7 +82,7 @@ export function allByTestId(
   return within.findAll(node => node.props.testID === testID);
 }
 
-/** Every testID the rendered app carries, on every tab: the screens stay mounted. */
+/** Every testID the rendered app carries, shown or hidden. */
 export function renderedTestIds(): Set<string> {
   return new Set(
     root()
@@ -64,24 +91,39 @@ export function renderedTestIds(): Set<string> {
   );
 }
 
-/** The element of `testID` that handles presses. */
+/** Every testID of an element that is shown. */
+export function shownTestIds(): Set<string> {
+  return new Set(
+    root()
+      .findAll(node => typeof node.props.testID === 'string' && isShown(node))
+      .map(node => node.props.testID as string),
+  );
+}
+
+/** The shown element of `testID` that handles presses. */
 export function pressable(
   testID: string,
   within: ReactTestInstance = root(),
 ): ReactTestInstance {
-  const node = allByTestId(testID, within).find(
+  const candidates = allByTestId(testID, within).filter(
     candidate => typeof candidate.props.onPress === 'function',
   );
+  const node = candidates.find(isShown);
   if (node === undefined) {
-    throw new Error(`no pressable ${testID}`);
+    throw new Error(
+      candidates.length === 0
+        ? `no pressable ${testID}`
+        : `${testID} is not shown: open its screen first`,
+    );
   }
   return node;
 }
 
 function input(testID: string): ReactTestInstance {
-  const node = allByTestId(testID).find(
+  const candidates = allByTestId(testID).filter(
     candidate => typeof candidate.props.onChangeText === 'function',
   );
+  const node = candidates.find(isShown) ?? candidates[0];
   if (node === undefined) {
     throw new Error(`no input ${testID}`);
   }
@@ -89,13 +131,17 @@ function input(testID: string): ReactTestInstance {
 }
 
 export async function press(testID: string): Promise<void> {
+  const node = pressable(testID);
   await ReactTestRenderer.act(async () => {
-    pressable(testID).props.onPress();
+    node.props.onPress();
   });
 }
 
 export async function type(testID: string, value: string): Promise<void> {
   const node = input(testID);
+  if (!isShown(node)) {
+    throw new Error(`${testID} is not shown: open its screen first`);
+  }
   await ReactTestRenderer.act(async () => {
     node.props.onChangeText(value);
   });
@@ -105,11 +151,12 @@ export function inputValue(testID: string): string {
   return input(testID).props.value;
 }
 
-/** The text a host element of `testID` shows. */
+/** The text a host element of `testID` shows (the shown one when several are mounted). */
 export function text(testID: string): string {
-  const node = allByTestId(testID).find(
+  const hosts = allByTestId(testID).filter(
     candidate => typeof candidate.type === 'string',
   );
+  const node = hosts.find(isShown) ?? hosts[0];
   if (node === undefined) {
     throw new Error(`no host element ${testID}`);
   }
@@ -126,7 +173,7 @@ export function output(call: string): unknown {
 export function screen(key: string): ReactTestInstance {
   const node = allByTestId(`screen-${key}`)[0];
   if (node === undefined) {
-    throw new Error(`no screen ${key}`);
+    throw new Error(`no screen ${key}: open it first`);
   }
   return node;
 }
