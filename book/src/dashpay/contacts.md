@@ -130,9 +130,10 @@ the documents, and `sdk.privateDocuments` seals and scans private requests. Publ
 private request is a transition paid from the shielded pool, which needs the Orchard prover
 the JavaScript SDK does not have, so the JavaScript seal is not enough to send one. A
 JavaScript wallet that sends private requests does it through a native module on the Swift
-or Kotlin SDK, whose `sendPrivateContactRequest` signs, seals and publishes the request in
-one call. A JavaScript wallet that wants contacts keeps the contact list, the address
-indexes and the gap itself.
+or Kotlin SDK (in React Native, [`@dashevo/react-native-sdk`](react-native.md#contacts)),
+whose `sendPrivateContactRequest` signs, seals and publishes the request in one call. A
+JavaScript wallet that wants contacts keeps the contact list, the address indexes and the
+gap itself.
 
 `wallet.deriveDashpayContactKey` derives one payment key below that path (its
 `addressIndex` is the last segment). Its `xpub` is one level too deep for a request: a
