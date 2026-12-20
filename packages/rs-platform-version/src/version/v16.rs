@@ -999,8 +999,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// 35. **Batch signer floor and fee settlement**. Batch `identity_minimum_balance_pre_check`
 ///     2 retains the single-item sponsorship rules. For multiple items the signer must cover
-///     the unsponsored floor, including bundle and witness processing, plus the flat rewind
-///     and any archive charge. The batch settlement in `execute_event` 3 stays inactive
+///     the unsponsored floor, including bundle verification, the flat rewind and the archive
+///     charge for transaction and declared witness bytes. On success a sole sponsor covering
+///     every item can also pay shared processing and archive charges together. The signer
+///     pays any bid. The batch settlement in `execute_event` 3 stays inactive
 ///     with `max_transitions_in_documents_batch: 1` and `process_batch: None`.
 ///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
 ///

@@ -42,10 +42,10 @@ struct VerifiedIdentityProof {
 #[derive(Debug, Clone, Copy)]
 enum SplitDeadline {
     Reservation(Instant),
-    Cooldown(Instant),
+    Cooldown { until: Instant, has_legacy: bool },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct NonceAttempt {
     /// The exact transaction whose proof last verified; reused without proof work.
     verified: Option<VerifiedIdentityProof>,
@@ -314,6 +314,7 @@ impl CheckTxProofVerifier {
                         verifier: self,
                         weight,
                         identity: None,
+                        previous: None,
                         split_verified: None,
                     })
                 }
@@ -469,11 +470,13 @@ impl CheckTxProofVerifier {
                         return Ok(IdentityProofVerification::Cached);
                     }
                     Some(SplitDeadline::Reservation(_)) => return Err(IdentityNonceRefusal::Busy),
-                    Some(SplitDeadline::Cooldown(until)) => {
+                    Some(SplitDeadline::Cooldown { until, has_legacy }) => {
                         if now < until {
                             return Err(IdentityNonceRefusal::Busy);
                         }
-                        if entry.verified.is_none() {
+                        if has_legacy {
+                            entry.split_deadline = None;
+                        } else {
                             attempts.attempted_nonces.remove(&nonce);
                         }
                     }
@@ -537,6 +540,7 @@ impl CheckTxProofVerifier {
             .attempted_nonces
             .entry(nonce)
             .and_modify(|entry| {
+                permit.previous = Some(*entry);
                 entry.split_deadline = None;
                 entry.started = entry.started.saturating_add(1);
                 entry.last_started = now;
@@ -568,6 +572,7 @@ pub(crate) struct CheckTxProofVerifierPermit<'a> {
     verifier: &'a CheckTxProofVerifier,
     weight: usize,
     identity: Option<([u8; 32], u64, VerifiedIdentityProof, u64)>,
+    previous: Option<NonceAttempt>,
     split_verified: Option<Cell<bool>>,
 }
 
@@ -613,30 +618,38 @@ impl Drop for CheckTxProofVerifierPermit<'_> {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let now = cache.now();
-            let removed =
-                cache.identities.get_mut(&identity_id).and_then(|attempts| {
-                    match attempts.active.get(&nonce) {
-                        Some(&active_id) if active_id == attempt_id => {
-                            if let (Some(verified), Some(entry)) = (
-                                &self.split_verified,
-                                attempts.attempted_nonces.get_mut(&nonce),
-                            ) {
-                                if entry.last_attempt == attempt_id {
-                                    entry.split_deadline = if verified.get() {
-                                        entry.verified = Some(proof);
-                                        now.checked_add(SPLIT_RESERVATION_LIFETIME)
-                                            .map(SplitDeadline::Reservation)
-                                    } else {
-                                        now.checked_add(SPLIT_PROOF_COOLDOWN)
-                                            .map(SplitDeadline::Cooldown)
-                                    };
-                                }
+            let removed = cache.identities.get_mut(&identity_id).and_then(|attempts| {
+                match attempts.active.get(&nonce) {
+                    Some(&active_id) if active_id == attempt_id => {
+                        if let (Some(verified), Some(entry)) = (
+                            &self.split_verified,
+                            attempts.attempted_nonces.get_mut(&nonce),
+                        ) {
+                            if entry.last_attempt == attempt_id {
+                                entry.split_deadline = if verified.get() {
+                                    entry.verified = Some(proof);
+                                    now.checked_add(SPLIT_RESERVATION_LIFETIME)
+                                        .map(SplitDeadline::Reservation)
+                                } else {
+                                    // A failed split attempt temporarily blocks retries, but
+                                    // neither resets nor advances the legacy backoff.
+                                    if let Some(previous) = self.previous {
+                                        *entry = previous;
+                                    }
+                                    now.checked_add(SPLIT_PROOF_COOLDOWN).map(|until| {
+                                        SplitDeadline::Cooldown {
+                                            until,
+                                            has_legacy: self.previous.is_some(),
+                                        }
+                                    })
+                                };
                             }
-                            attempts.active.remove(&nonce)
                         }
-                        _ => None,
+                        attempts.active.remove(&nonce)
                     }
-                });
+                    _ => None,
+                }
+            });
             debug_assert!(
                 removed.is_some(),
                 "proof verifier active identity nonce missing on permit drop"
@@ -769,6 +782,26 @@ mod tests {
                 assert!(acquire(2, now + SPLIT_PROOF_COOLDOWN).is_ok());
             }
         }
+    }
+
+    #[test]
+    fn should_keep_legacy_backoff_after_an_unverified_split_attempt() {
+        let verifier = CheckTxProofVerifier::new(1);
+        let acquire = |id| verifier.try_acquire_identity_nonce([7; 32], None, 1, [id; 32], 1, 1);
+        drop(acquire(1).unwrap());
+        verifier.age_identity_nonce_attempts(IDENTITY_NONCE_BASE_COOLDOWN);
+        let IdentityProofVerification::Required(mut split) = acquire(2).unwrap() else {
+            panic!("fresh split attempt")
+        };
+        split.bound_split_lifetime();
+        drop(split);
+        assert!(matches!(acquire(3), Err(IdentityNonceRefusal::Busy)));
+        verifier.age_identity_nonce_attempts(SPLIT_PROOF_COOLDOWN);
+        drop(acquire(3).unwrap());
+        assert!(matches!(
+            acquire(4),
+            Err(IdentityNonceRefusal::Cooldown { started: 2, .. })
+        ));
     }
 
     #[test]
