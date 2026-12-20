@@ -1,12 +1,14 @@
 /**
  * Give up one of an identity's names, as the reference apps' Give Up Name
  * screens do: read how the network allows it (delete, tombstone, both or
- * neither), then delete or tombstone it. Neither can be undone.
+ * neither), then delete or tombstone it. Neither can be undone. Once the
+ * choices are read, only the methods they allow are offered, and a give-up
+ * they rule out is refused without calling the SDK.
  *
  * After a confirmed give-up the identity's main-name pick is cleared when it
  * names this name: on Android by the Kotlin SDK's rule
- * (`dpnsGiveUpClearsMainName`, pressed before giving up, as KotlinExampleApp
- * asks it for its notice), on iOS by SwiftExampleApp's own comparison
+ * (`dpnsGiveUpClearsMainName`, before or after giving up, as KotlinExampleApp
+ * asks it for its notice), on iOS by the same comparison in TypeScript
  * (`state.ts`), as the Swift SDK has no such rule.
  */
 import React, { useState } from 'react';
@@ -25,6 +27,14 @@ import { usePalette } from '../../theme';
 import { isMainName, setMainName, useMainName } from './state';
 
 const METHODS: readonly DpnsNameGiveUpMethod[] = ['delete', 'tombstone'];
+
+/** The methods `choices` allow; both until the choices are read. */
+function allowedMethods(choices: DpnsNameGiveUpChoices | undefined): readonly DpnsNameGiveUpMethod[] {
+  if (choices === undefined) {
+    return METHODS;
+  }
+  return METHODS.filter(method => (method === 'delete' ? choices.canDelete : choices.canTombstone));
+}
 
 function choicesText(choices: DpnsNameGiveUpChoices): string {
   if (choices.canDelete && choices.canTombstone) {
@@ -50,7 +60,8 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
   const [sdkClearsMain, setSdkClearsMain] = useState<boolean>();
   const [givenUp, setGivenUp] = useState(false);
   const mainName = useMainName(ownerIdentityId);
-  // Android asks the Kotlin SDK; iOS compares as SwiftExampleApp does.
+  const methods = allowedMethods(choices);
+  // Android asks the Kotlin SDK; iOS compares in TypeScript as Rust does (`state.ts`).
   const clearsMain = Platform.OS === 'android' ? sdkClearsMain === true : isMainName(name, mainName);
 
   return (
@@ -60,7 +71,12 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
           testID="giveUpName-ownerIdentityId-input"
           label="ownerIdentityId"
           value={ownerIdentityId}
-          onChangeText={setOwnerIdentityId}
+          onChangeText={text => {
+            setOwnerIdentityId(text);
+            setChoices(undefined);
+            setSdkClearsMain(undefined);
+            setGivenUp(false);
+          }}
         />
         <TextField
           testID="giveUpName-name-input"
@@ -104,13 +120,28 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
         call="dpnsGiveUpClearsMainName"
         note="Uses managerId and the main name picked for the owner. Android only: iOS rejects, and compares the names itself."
         run={() => dpnsGiveUpClearsMainName(managerId, mainName ?? null, name)}
-        onSuccess={clears => setSdkClearsMain(clears === true)}
+        onSuccess={clears => {
+          setSdkClearsMain(clears === true);
+          // Asked after the give-up: the pick names a name already given up.
+          if (clears === true && givenUp) {
+            setMainName(ownerIdentityId, undefined);
+          }
+        }}
       />
 
       <Action
         call="giveUpDpnsName"
-        note="Uses managerId and walletId; signs with the owner's key. Cannot be undone. A rejection with delivery maybeSent may still take effect: do not send it again; a marketplace sync later finds names that left."
-        run={() => giveUpDpnsName(managerId, walletId, { ownerIdentityId, name, expectedDocumentId, method })}
+        note="Uses managerId and walletId; signs with the owner's key. Cannot be undone. Once the choices are read, a method they do not allow is refused here. A rejection with delivery maybeSent may still take effect: do not send it again; a marketplace sync later finds names that left."
+        run={() => {
+          if (!methods.includes(method)) {
+            throw new Error(
+              methods.length === 0
+                ? 'the network accepts no way to give up this name'
+                : `the network does not accept ${method} for this name`,
+            );
+          }
+          return giveUpDpnsName(managerId, walletId, { ownerIdentityId, name, expectedDocumentId, method });
+        }}
         onSuccess={() => {
           setGivenUp(true);
           if (clearsMain) {
@@ -124,18 +155,26 @@ export function GiveUpNameScreen({ params }: ScreenProps) {
           value={expectedDocumentId}
           onChangeText={setExpectedDocumentId}
         />
-        <ChoiceField
-          testID="giveUpDpnsName-method"
-          label="method"
-          options={METHODS}
-          value={method}
-          onChange={setMethod}
-        />
-        <Text style={{ color: palette.muted }}>
-          {method === 'delete'
-            ? `${name}.dash becomes free and anybody can register it, including someone else.`
-            : `Permanent: nobody can ever register ${name}.dash again, you included.`}
-        </Text>
+        {methods.length === 0 ? (
+          <Text testID="giveUpDpnsName-no-method" style={{ color: palette.muted }}>
+            The network accepts no way to give up this name.
+          </Text>
+        ) : (
+          <>
+            <ChoiceField
+              testID="giveUpDpnsName-method"
+              label="method"
+              options={methods}
+              value={method}
+              onChange={setMethod}
+            />
+            <Text style={{ color: palette.muted }}>
+              {method === 'delete'
+                ? `${name}.dash becomes free and anybody can register it, including someone else.`
+                : `Permanent: nobody can ever register ${name}.dash again, you included.`}
+            </Text>
+          </>
+        )}
         {givenUp ? (
           <Text testID="giveUpName-done" style={{ color: palette.ok }}>
             Given up. The name leaves the identity's stored names when the SDK next refreshes them.

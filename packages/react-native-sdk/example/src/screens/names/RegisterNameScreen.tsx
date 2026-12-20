@@ -4,11 +4,16 @@
  * name pays to join its contest (iOS only: the Kotlin SDK has no such read),
  * then register it, paying at most that fund.
  *
- * The reference apps check while the user types; here each check is a press,
- * so every press is one SDK call.
+ * Register is guarded as in the reference apps (`registration.ts`): it
+ * refuses, without calling the SDK, until the last check of the name now
+ * entered found it available and, on iOS, its fund to join is read. The
+ * reference apps check while the user types; here each check is a press, so
+ * every press is one SDK call. The unguarded `registerDpnsName` call, which
+ * submits whatever is typed, is on Settings > State transitions > DPNS
+ * transitions.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
+import { Platform, Text } from 'react-native';
 import {
   dpnsCheckAvailability,
   dpnsContestFundToJoin,
@@ -17,11 +22,13 @@ import {
 import type { DpnsAvailability } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Section, TextField } from '../../components/fields';
-import { optionalText } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
+import { Flow } from './Flow';
 import { creditsAsDash } from './Rows';
+import { registerCap, registerRefusal } from './registration';
+import type { ReadFor } from './registration';
 
 /** What the last check said about the name, in the reference apps' words. */
 function availabilityText(result: DpnsAvailability): string {
@@ -39,14 +46,17 @@ export function RegisterNameScreen({ params }: ScreenProps) {
   const { managerId, walletId, identityId: sessionIdentityId } = useSession();
   const [identityId, setIdentityId] = useState(params.identityId ?? sessionIdentityId);
   const [name, setName] = useState(params.name ?? '');
-  const [maxContestFund, setMaxContestFund] = useState('');
-  const [availability, setAvailability] = useState<DpnsAvailability>();
-  const [fund, setFund] = useState<string | null>();
+  const [checked, setChecked] = useState<ReadFor<DpnsAvailability>>();
+  const [fund, setFund] = useState<ReadFor<string | null>>();
   const [registered, setRegistered] = useState<string>();
 
+  // Results read for another name than the one entered say nothing about it.
+  const availability = checked?.name === name ? checked.value : undefined;
+  const fundNow = fund?.name === name ? fund.value : undefined;
   // A name joins a contest when the check says so (Android) or when it has a
   // fund to join (iOS); until either has answered, nothing is shown.
-  const contested = availability?.isContested ?? (fund === undefined ? undefined : fund !== null);
+  const contested = availability?.isContested ?? (fundNow === undefined ? undefined : fundNow !== null);
+  const refusal = registerRefusal(name, checked, fund, Platform.OS === 'ios');
 
   return (
     <>
@@ -63,8 +73,6 @@ export function RegisterNameScreen({ params }: ScreenProps) {
           value={name}
           onChangeText={text => {
             setName(text);
-            setAvailability(undefined);
-            setFund(undefined);
             setRegistered(undefined);
           }}
         />
@@ -86,38 +94,52 @@ export function RegisterNameScreen({ params }: ScreenProps) {
       <Action
         call="dpnsCheckAvailability"
         note="Uses managerId. iOS returns the available flag only."
-        run={() => dpnsCheckAvailability(managerId, name)}
-        onSuccess={result => setAvailability(result ?? undefined)}
+        run={() => {
+          const checking = name;
+          return dpnsCheckAvailability(managerId, checking).then(result => {
+            if (result?.available !== undefined) {
+              setChecked({ name: checking, value: result });
+            }
+            return result;
+          });
+        }}
       />
 
       <Action
         call="dpnsContestFundToJoin"
-        note="Uses managerId. Fills maxContestFund below. iOS only: Android rejects."
-        run={() => dpnsContestFundToJoin(managerId, name)}
-        onSuccess={credits => {
-          setFund(credits ?? null);
-          setMaxContestFund(credits ?? '');
+        note="Uses managerId. The most Register pays into the contest. iOS only: Android rejects."
+        run={() => {
+          const reading = name;
+          return dpnsContestFundToJoin(managerId, reading).then(credits => {
+            setFund({ name: reading, value: credits ?? null });
+            return credits;
+          });
         }}
       >
-        {fund === undefined ? null : (
+        {fundNow === undefined ? null : (
           <Text testID="registerName-fund" style={{ color: palette.text }}>
-            Fund to join: {fund === null ? 'none (no contest)' : `${fund} credits (${creditsAsDash(fund)})`}
+            Fund to join: {fundNow === null ? 'none (no contest)' : `${fundNow} credits (${creditsAsDash(fundNow)})`}
           </Text>
         )}
       </Action>
 
-      <Action
-        call="registerDpnsName"
-        note="Uses managerId and walletId; signs with the identity's key."
-        run={() => registerDpnsName(managerId, walletId, identityId, name, optionalText(maxContestFund))}
+      <Flow
+        name="registerName-register"
+        title="Register"
+        note="Uses managerId and walletId; signs with the identity's key. Refused until the last check of this name found it available and, on iOS, its fund to join is read; a contested name then pays at most that fund."
+        run={() => {
+          if (refusal !== undefined) {
+            return Promise.reject(new Error(refusal));
+          }
+          return registerDpnsName(managerId, walletId, identityId, name, registerCap(name, fund));
+        }}
         onSuccess={fullName => setRegistered(typeof fullName === 'string' ? fullName : undefined)}
       >
-        <TextField
-          testID="registerDpnsName-maxContestFund-input"
-          label="maxContestFund (credits; empty: the SDK states the current fund)"
-          value={maxContestFund}
-          onChangeText={setMaxContestFund}
-        />
+        {refusal === undefined ? null : (
+          <Text testID="registerName-refusal" style={{ color: palette.muted }}>
+            {`Not yet: ${refusal}.`}
+          </Text>
+        )}
         {registered === undefined ? null : (
           <Text testID="registerName-success" style={{ color: palette.ok }}>
             {contested
@@ -125,7 +147,7 @@ export function RegisterNameScreen({ params }: ScreenProps) {
               : `Registered ${registered}`}
           </Text>
         )}
-      </Action>
+      </Flow>
     </>
   );
 }

@@ -6,10 +6,12 @@
  *   in their own stores (SwiftData `PersistentIdentity.mainDpnsName`, Room
  *   `IdentityEntity.mainDpnsName`); neither SDK keeps it for a host.
  * - the marketplace trade hold: after a trade rejects with
- *   `delivery: 'maybeSent'` it may still execute, so the screens show a hold
- *   until the user releases it, as the reference apps hold further trades.
+ *   `delivery: 'maybeSent'` it may still execute, so the marketplace screens
+ *   refuse every further trade until the user releases the hold, as the
+ *   reference apps do. Like SwiftExampleApp's, the hold lives with the
+ *   marketplace screens: closing the last of them drops it.
  */
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { isDashSdkError } from '@dashevo/react-native-sdk';
 
 type Listener = () => void;
@@ -57,9 +59,9 @@ export function setMainName(identityId: string, name: string | undefined) {
 }
 
 /**
- * DPNS's homograph-safe form of a label, as SwiftExampleApp compares a main
- * name with a name given up (`PersistentDPNSName.normalize`): `o` is `0`,
- * `i` and `l` are `1`, everything else lowercase.
+ * DPNS's homograph-safe form of a label (`PersistentDPNSName.normalize` in
+ * the Swift SDK): `o` is `0`, `i` and `l` are `1`, everything else
+ * lowercase.
  */
 export function normalizeLabel(label: string): string {
   return label
@@ -69,15 +71,27 @@ export function normalizeLabel(label: string): string {
 }
 
 /**
- * Whether giving up `givenUpName` clears the main name `mainName`, by
- * SwiftExampleApp's rule (`GiveUpNameUI.isMainName`). On Android the
- * screens ask the Kotlin SDK instead (`dpnsGiveUpClearsMainName`).
+ * The label of a name given as a label (`Alice`) or as a full name
+ * (`Alice.dash`, any case): a `.dash` after the last dot is dropped.
+ */
+function labelOf(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 && name.slice(dot).toLowerCase() === '.dash' ? name.slice(0, dot) : name;
+}
+
+/**
+ * Whether giving up `givenUpName` clears the main name `mainName`, on iOS,
+ * where the Swift SDK has no such rule (on Android the screens ask the
+ * Kotlin SDK, `dpnsGiveUpClearsMainName`). It compares as that Kotlin SDK
+ * call does through Rust (`give_up_clears_main_dpns_name`): the labels, each
+ * without a `.dash` suffix, in their homograph-safe form, so `Alice` and
+ * `a11ce.dash` are one name and an empty label names nothing.
+ * SwiftExampleApp's own check (`GiveUpNameUI.isMainName`) does not drop the
+ * suffix; this one does, so both platforms clear the same picks.
  */
 export function isMainName(givenUpName: string, mainName: string | undefined): boolean {
-  if (mainName === undefined || mainName === '') {
-    return false;
-  }
-  return normalizeLabel(mainName) === normalizeLabel(givenUpName);
+  const main = normalizeLabel(labelOf(mainName ?? ''));
+  return main !== '' && main === normalizeLabel(labelOf(givenUpName));
 }
 
 // ---------------------------------------------------------------------------
@@ -92,17 +106,55 @@ export interface TradeHold {
 
 const hold = store<TradeHold | undefined>(undefined);
 
+/** How many marketplace screens are open; the hold lives while one is. */
+let openMarketplaceScreens = 0;
+
+/**
+ * The trade hold, for a marketplace screen: the screen counts as open while
+ * it is mounted, and when the last one closes the hold is dropped, as
+ * SwiftExampleApp's hold is with its marketplace view.
+ */
 export function useTradeHold(): TradeHold | undefined {
+  useEffect(() => {
+    openMarketplaceScreens += 1;
+    return () => {
+      openMarketplaceScreens -= 1;
+      if (openMarketplaceScreens === 0) {
+        hold.set(undefined);
+      }
+    };
+  }, []);
   return useSyncExternalStore(hold.subscribe, hold.get);
+}
+
+/**
+ * Makes one trade, unless the hold is set: then it rejects without calling
+ * the SDK, as the reference apps start no trade while a held one may still
+ * execute. A rejection with `delivery: 'maybeSent'` sets the hold.
+ */
+export function trade<T>(
+  current: TradeHold | undefined,
+  label: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (current !== undefined) {
+    return Promise.reject(
+      new Error(`trades are on hold: ${current.trade} may still execute; release the hold first`),
+    );
+  }
+  return run().catch((error: unknown) => {
+    holdIfMaybeSent(label, error);
+    throw error;
+  });
 }
 
 /**
  * Holds trades when a trade rejected with `delivery: 'maybeSent'`: it may
  * still execute. Any other outcome leaves the hold as it is.
  */
-export function holdIfMaybeSent(trade: string, error: unknown) {
+function holdIfMaybeSent(label: string, error: unknown) {
   if (isDashSdkError(error) && error.delivery === 'maybeSent') {
-    hold.set({ trade, message: error.message });
+    hold.set({ trade: label, message: error.message });
   }
 }
 

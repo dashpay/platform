@@ -1,6 +1,7 @@
 /**
- * Names: DPNS names (the package's `names.ts`, and `resolveName` and
- * `searchNames` of `core.ts`). Contests and votes are the voting area's.
+ * Names: DPNS names only (the package's `names.ts`, and `resolveName` and
+ * `searchNames` of `core.ts`). Contest detail and masternode voting are the
+ * voting area's screens.
  *
  * This area's screens, in the order its rows appear. See "Adding a screen"
  * in the README.
@@ -8,6 +9,7 @@
 import type { ScreenEntry } from '../../navigation/types';
 import { DpnsQueriesScreen } from './DpnsQueriesScreen';
 import { DpnsSyncScreen } from './DpnsSyncScreen';
+import { DpnsTransitionsScreen } from './DpnsTransitionsScreen';
 import { GiveUpNameScreen } from './GiveUpNameScreen';
 import { IdentityNamesScreen } from './IdentityNamesScreen';
 import { MarketplaceNameScreen } from './MarketplaceNameScreen';
@@ -79,5 +81,13 @@ export const screens: readonly ScreenEntry[] = [
     key: 'dpns-queries',
     title: 'DPNS queries',
     Component: DpnsQueriesScreen,
+  },
+  // The raw registration call; Register name above is the guarded flow.
+  {
+    tab: 'settings',
+    section: 'State transitions',
+    key: 'dpns-transitions',
+    title: 'DPNS transitions',
+    Component: DpnsTransitionsScreen,
   },
 ];

@@ -2,8 +2,9 @@
  * One name of the marketplace, opened from a tracked name or a search
  * result: its state and history on Platform, and the trades the reference
  * apps offer on it (list or re-price, delist, transfer, purchase). A trade
- * that rejects with `delivery: 'maybeSent'` may still execute: the screens
- * then show a hold (`state.ts`) until it is released.
+ * that rejects with `delivery: 'maybeSent'` may still execute: the
+ * marketplace screens then hold trades (`state.ts`), and each trade button
+ * refuses without calling the SDK until the hold is released.
  */
 import React, { useState } from 'react';
 import { Text } from 'react-native';
@@ -23,7 +24,7 @@ import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { Rows, creditsAsDash, shortId } from './Rows';
 import { TradeHoldNotice } from './TradeHoldNotice';
-import { holdIfMaybeSent } from './state';
+import { trade, useTradeHold } from './state';
 
 function historyTitle(event: DpnsNameHistoryEvent): string {
   switch (event.kind) {
@@ -44,14 +45,6 @@ function historyDetail(event: DpnsNameHistoryEvent): string {
   return `${at}${event.blockHeight === null ? '' : `, block ${event.blockHeight}`}${parties}`;
 }
 
-/** Runs a trade; a rejection that may still execute holds further trades. */
-function trade<T>(label: string, run: () => Promise<T>): Promise<T> {
-  return run().catch((error: unknown) => {
-    holdIfMaybeSent(label, error);
-    throw error;
-  });
-}
-
 export function MarketplaceNameScreen({ params }: ScreenProps) {
   const palette = usePalette();
   const { managerId, walletId, identityId: sessionIdentityId } = useSession();
@@ -63,6 +56,7 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
   const [expectedPriceCredits, setExpectedPriceCredits] = useState(params.priceCredits ?? '');
   const [state, setState] = useState<DpnsMarketplaceName | null>();
   const [history, setHistory] = useState<DpnsNameHistoryEvent[]>();
+  const hold = useTradeHold();
 
   const showState = (result: DpnsMarketplaceName | null | undefined) => {
     if (result === null || result?.documentId !== undefined) {
@@ -75,7 +69,7 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
 
   return (
     <>
-      <TradeHoldNotice />
+      <TradeHoldNotice hold={hold} />
 
       <Section title="Name">
         <TextField testID="marketplaceName-name-input" label="name" value={name} onChangeText={setName} />
@@ -119,9 +113,9 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
 
       <Action
         call="setDpnsNamePrice"
-        note="Uses managerId and walletId; signs with the owner's key. Lists the name, or changes its price."
+        note="Uses managerId and walletId; signs with the owner's key. Lists the name, or changes its price. Refused while trades are on hold."
         run={() =>
-          trade(`setDpnsNamePrice ${name}`, () =>
+          trade(hold, `setDpnsNamePrice ${name}`, () =>
             setDpnsNamePrice(managerId, walletId, ownerIdentityId, name, priceCredits),
           )
         }
@@ -137,16 +131,18 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
 
       <Action
         call="delistDpnsName"
-        note="Uses managerId and walletId; signs with the owner's key. Removes the price and keeps the name."
-        run={() => trade(`delistDpnsName ${name}`, () => delistDpnsName(managerId, walletId, ownerIdentityId, name))}
+        note="Uses managerId and walletId; signs with the owner's key. Removes the price and keeps the name. Refused while trades are on hold."
+        run={() =>
+          trade(hold, `delistDpnsName ${name}`, () => delistDpnsName(managerId, walletId, ownerIdentityId, name))
+        }
         onSuccess={showState}
       />
 
       <Action
         call="transferDpnsName"
-        note="Uses managerId and walletId; signs with the owner's key. Gives the name away, with no payment; cannot be undone."
+        note="Uses managerId and walletId; signs with the owner's key. Gives the name away, with no payment; cannot be undone. Refused while trades are on hold."
         run={() =>
-          trade(`transferDpnsName ${name}`, () =>
+          trade(hold, `transferDpnsName ${name}`, () =>
             transferDpnsName(managerId, walletId, ownerIdentityId, name, recipientIdentityId),
           )
         }
@@ -162,9 +158,9 @@ export function MarketplaceNameScreen({ params }: ScreenProps) {
 
       <Action
         call="purchaseDpnsName"
-        note="Uses managerId and walletId; signs with the purchaser's key. If the seller changed the price, the purchase fails without executing."
+        note="Uses managerId and walletId; signs with the purchaser's key. If the seller changed the price, the purchase fails without executing. Refused while trades are on hold."
         run={() =>
-          trade(`purchaseDpnsName ${name}`, () =>
+          trade(hold, `purchaseDpnsName ${name}`, () =>
             purchaseDpnsName(managerId, walletId, purchaserIdentityId, name, expectedPriceCredits),
           )
         }

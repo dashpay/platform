@@ -3,7 +3,8 @@
  * screens show it: the wallet's tracked names (a tap opens one, to set its
  * price, delist it, transfer it or read its history), a search of names on
  * Platform (a tap opens one, to buy it), and the wallet's marketplace sync.
- * The manager-wide background sync is on the Sync tab.
+ * The manager-wide background sync is the DPNS sync screen, next to this
+ * one. While trades are on hold (`state.ts`) this screen shows the hold.
  */
 import React, { useState } from 'react';
 import { Text } from 'react-native';
@@ -26,6 +27,7 @@ import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { Rows, creditsAsDash, shortId } from './Rows';
 import { TradeHoldNotice } from './TradeHoldNotice';
+import { useTradeHold } from './state';
 
 function syncText(summary: DpnsMarketplaceSyncSummary): string {
   const at = /^\d+$/.test(summary.syncUnixMs) ? new Date(Number(summary.syncUnixMs)).toISOString() : '?';
@@ -46,10 +48,11 @@ export function MarketplaceScreen({ params }: ScreenProps) {
   const [tracked, setTracked] = useState<DpnsNameState[]>();
   const [results, setResults] = useState<DpnsMarketplaceName[]>();
   const [summary, setSummary] = useState<DpnsMarketplaceSyncSummary>();
+  const hold = useTradeHold();
 
   return (
     <>
-      <TradeHoldNotice />
+      <TradeHoldNotice hold={hold} />
 
       <Section
         title="Identity"
