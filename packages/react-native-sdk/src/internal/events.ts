@@ -30,10 +30,18 @@ export function registerEmitter(emitter: NativeEmitter): void {
 
 /**
  * Subscribes `handler` to every registered emitter. The returned
- * subscription's `remove()` removes it from all of them.
+ * subscription's `remove()` removes it from all of them. If one emitter
+ * throws, the subscriptions already made are removed before the error is
+ * rethrown, so a failed call leaves nothing attached.
  */
 export function subscribeAll(handler: (event: unknown) => void): EmitterSubscription {
-  const subscriptions = emitters.map((emitter) => emitter(handler));
+  const subscriptions: EmitterSubscription[] = [];
+  try {
+    emitters.forEach((emitter) => subscriptions.push(emitter(handler)));
+  } catch (error) {
+    subscriptions.forEach((subscription) => subscription.remove());
+    throw error;
+  }
   return {
     remove: () => subscriptions.forEach((subscription) => subscription.remove()),
   };
