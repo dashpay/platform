@@ -97,12 +97,14 @@ async function findWiring(): Promise<Record<string, string[]>> {
   return found;
 }
 
+// Opens every screen of every area once: with all areas' screens this takes
+// longer than Jest's 5 s default.
 beforeAll(async () => {
   resetNativeModule();
   await renderApp();
   wiring = await findWiring();
   await unmountApp();
-});
+}, 120_000);
 
 beforeEach(async () => {
   resetNativeModule();
@@ -157,7 +159,7 @@ test('every screen has a unique key, and every listed screen opens from its row 
     expect(allByTestId(`screen-${entry.key}`)).toHaveLength(0);
   }
   expect(nativeCalls()).toStrictEqual({});
-});
+}, 120_000);
 
 test('every call of the package has a button on exactly one screen, and addListener the event log on the Sync home', async () => {
   const unwired = CALLS.filter(call => wiring[call] === undefined);
@@ -179,7 +181,7 @@ test('every call of the package has a button on exactly one screen, and addListe
   }
   pressable('events-subscribe-button');
   expect(nativeCalls()).toStrictEqual({});
-});
+}, 120_000);
 
 test.each(CALLS)(
   '%s: one press is one native call of the same name, its result shown as it came',
