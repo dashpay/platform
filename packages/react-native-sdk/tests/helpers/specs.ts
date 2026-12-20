@@ -33,8 +33,8 @@ export function readSpec(file: string): SpecFile {
   return {
     file,
     module,
-    methods: [...body.matchAll(/^ {2}([a-zA-Z]+)\(/gm)].map((match) => match[1]),
-    emitters: [...body.matchAll(/^ {2}readonly ([a-zA-Z]+): CodegenTypes\.EventEmitter</gm)].map((match) => match[1]),
+    methods: [...body.matchAll(/^ {2}([a-zA-Z][a-zA-Z0-9]*)\(/gm)].map((match) => match[1]),
+    emitters: [...body.matchAll(/^ {2}readonly ([a-zA-Z][a-zA-Z0-9]*): CodegenTypes\.EventEmitter</gm)].map((match) => match[1]),
   };
 }
 

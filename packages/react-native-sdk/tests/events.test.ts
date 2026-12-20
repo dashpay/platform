@@ -98,6 +98,43 @@ describe('events', () => {
     });
   });
 
+  it('should keep removing, and rethrow the subscription error, when a rollback removal throws', () => {
+    jest.isolateModules(() => {
+      const events = require('../src/internal/events') as typeof import('../src/internal/events');
+      const removed: string[] = [];
+      events.registerEmitter(() => ({
+        remove: () => {
+          throw new Error('remove failed');
+        },
+      }));
+      events.registerEmitter(() => ({ remove: () => removed.push('second') }));
+      events.registerEmitter(() => {
+        throw new Error('emitter failed');
+      });
+
+      expect(() => events.subscribeAll(() => undefined)).toThrow('emitter failed');
+      expect(removed).toStrictEqual(['second']);
+    });
+  });
+
+  it('should remove every subscription when one removal throws, then throw that error', () => {
+    jest.isolateModules(() => {
+      const events = require('../src/internal/events') as typeof import('../src/internal/events');
+      const removed: string[] = [];
+      events.registerEmitter(() => ({
+        remove: () => {
+          throw new Error('remove failed');
+        },
+      }));
+      events.registerEmitter(() => ({ remove: () => removed.push('second') }));
+
+      const subscription = events.subscribeAll(() => undefined);
+
+      expect(() => subscription.remove()).toThrow('remove failed');
+      expect(removed).toStrictEqual(['second']);
+    });
+  });
+
   it('should type an area event an area file adds as a DashSdkEvent the listener can narrow', () => {
     const heights: string[] = [];
     const subscription = api.addListener((event) => {
