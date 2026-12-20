@@ -234,7 +234,35 @@ impl Error {
             }
             Self::NoAvailableAddressesToRetry(error)
             | Self::StateTransitionResultUnconfirmed(error) => return error.tenderdash_code(),
-            _ => return None,
+            Self::DapiClientError(..)
+            | Self::Config(..)
+            | Self::InvalidRequest(..)
+            | Self::Drive(..)
+            | Self::DriveProofError(..)
+            | Self::Protocol(..)
+            | Self::Proof(..)
+            | Self::InvalidProvedResponse(..)
+            | Self::ExecutionNotProved(..)
+            | Self::DapiMocksError(..)
+            | Self::CoreError(..)
+            | Self::MerkleBlockError(..)
+            | Self::CoreClientError(..)
+            | Self::MissingDependency(..)
+            | Self::TotalCreditsNotFound
+            | Self::EpochNotFound
+            | Self::TimeoutReached(..)
+            | Self::AlreadyExists(..)
+            | Self::InvalidCreditTransfer(..)
+            | Self::NonceOverflow(..)
+            | Self::IdentityNonceNotFound(..)
+            | Self::DriveInternalError(..)
+            | Self::Generic(..)
+            | Self::ContextProviderError(..)
+            | Self::Cancelled(..)
+            | Self::StaleNode(..)
+            | Self::StateTransitionBroadcastError(..)
+            | Self::EncryptedFor(..)
+            | Self::ProtocolVersionNotActive { .. } => return None,
         };
         let TransportError::Grpc(status) = transport;
         if status

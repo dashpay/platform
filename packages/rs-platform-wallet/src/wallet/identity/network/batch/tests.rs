@@ -6,7 +6,7 @@ use crate::wallet::platform_wallet::PlatformWallet;
 use async_trait::async_trait;
 use dash_sdk::dapi_client::mock::MockResult;
 use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
-use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionResponse};
+use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError, ExecutionResponse};
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
     Version as WaitRequestVersion, WaitForStateTransitionResultRequestV1,
 };
@@ -2020,4 +2020,62 @@ async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
         .await
         .is_err());
     assert_eq!(sdk.clone().mock().request_count(&request).await, 1);
+}
+
+#[tokio::test]
+async fn should_resolve_a_committed_hint_on_batch_retry_only_from_a_proved_block() {
+    let store = InMemoryPendingBatchStore::default();
+    let record = {
+        let sdk = batch_sdk(0).await;
+        let wallet = wallet_on(&sdk).await;
+        let relay = Forbidden(AtomicUsize::new(0));
+        wallet
+            .identity()
+            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
+            .await
+            .unwrap()
+            .into_record()
+    };
+    let attempt = &record.attempts[0];
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let request = BroadcastStateTransitionRequest {
+        state_transition: attempt.transaction.clone(),
+        witness: attempt.witness.clone().unwrap(),
+    };
+    let mut status = Status::already_exists("committed");
+    status
+        .metadata_mut()
+        .insert("code", "-32006".parse().unwrap());
+    status
+        .metadata_mut()
+        .insert("dash-committed-height", "9999".parse().unwrap());
+    let answers = Answers::new();
+    answers.save(
+        &request,
+        &Err(ExecutionError {
+            inner: DapiClientError::Transport(TransportError::Grpc(status)),
+            address: None,
+            retries: 0,
+            possibly_accepted: true,
+        }),
+    );
+    answers.included(attempt, 41, 0).load(&sdk);
+    let resolved = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap();
+    assert!(
+        matches!(resolved.state, PendingBatchState::Included { attempt_id, receipt }
+        if attempt_id == attempt.id && receipt.block_height == 41 && receipt.code == 0),
+        "{:?}",
+        resolved.state
+    );
+    assert_eq!(sdk.clone().mock().request_count(&request).await, 1);
+    assert!(store
+        .pending_batches(record.wallet_id, OWNER)
+        .await
+        .unwrap()
+        .is_empty());
 }

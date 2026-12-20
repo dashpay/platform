@@ -11,9 +11,11 @@ use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity};
 use dpp::state_transition::identity_credit_transfer_transition::methods::IdentityCreditTransferTransitionMethodsV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 
-use super::broadcast_request::{sign_identity_transition, witness_limit};
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
+
+use super::broadcast_request::witness_limit;
+use super::identity_intent::IdentityTransitionIntent;
 use super::waitable::Waitable;
-use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 
 #[async_trait::async_trait]
 pub trait TransferToIdentity: Waitable {
@@ -93,9 +95,9 @@ impl TransferToIdentityWithMetadata for Identity {
         let ((sender, receiver), metadata): ((PartialIdentity, PartialIdentity), _) =
             if witness_limit(None, version) > 0 {
                 let signer = &signer;
-                let (unsigned, key, split) = sdk
+                let mut intent = sdk
                     .sign_with_identity_nonce(self.id(), settings, |nonce| async move {
-                        let (unsigned, key) = IdentityCreditTransferTransitionV0::prepare_transfer(
+                        let (unsigned, key) = IdentityCreditTransferTransition::prepare_transfer(
                             self,
                             to_identity_id,
                             amount,
@@ -103,29 +105,22 @@ impl TransferToIdentityWithMetadata for Identity {
                             signer,
                             signing_transfer_key_to_use,
                             nonce,
+                            version,
                         )?;
-                        let split =
-                            sign_identity_transition(unsigned.clone(), key, signer, None, version)
-                                .await?;
-
-                        Ok((unsigned, key, split))
+                        IdentityTransitionIntent::sign(unsigned, key, signer, None, version).await
                     })
                     .await?;
-                match split
-                    .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
-                    .await
-                {
-                    Err(error) if error.is_witnesses_forbidden() => {
-                        // This is a distinct transaction with the original nonce.
-                        let legacy =
-                            sign_identity_transition(unsigned, key, signer, Some(0), version)
-                                .await?;
-                        legacy
-                            .broadcast_and_wait_for_affected_state_with_metadata(sdk, settings)
-                            .await?
-                    }
-                    result => result?,
-                }
+                intent
+                    .submit_with_before_fallback_send(
+                        sdk,
+                        signer,
+                        StateTransitionProofGuarantee::AffectedState,
+                        settings,
+                        |_| async { Ok(()) },
+                    )
+                    .await?
+                    .into_result_with_metadata()
+                    .map_err(Error::into_unconfirmed)?
             } else {
                 let state_transition = sdk
                     .sign_with_identity_nonce(

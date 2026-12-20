@@ -171,15 +171,10 @@ pub async fn sign_identity_transition<S: Signer<IdentityPublicKey>>(
     platform_version: &PlatformVersion,
 ) -> Result<RawStateTransition, Error> {
     let limit = witness_limit(verified_max_witness_bytes, platform_version);
-    let requirement = None::<GetDataContractSecurityLevelRequirementFn>;
     if limit == 0 {
-        transition.sign_external(key, signer, requirement).await?;
-        ensure_valid_state_transition_structure(&transition, platform_version)?;
-        return Ok(RawStateTransition {
-            transaction: checked_broadcast_request(&transition, platform_version)?.state_transition,
-            witness: None,
-        });
+        return sign_legacy_identity_transition(transition, key, signer, platform_version).await;
     }
+    let requirement = None::<GetDataContractSecurityLevelRequirementFn>;
     transition
         .sign_external_split(
             key,
@@ -202,6 +197,26 @@ pub async fn sign_identity_transition<S: Signer<IdentityPublicKey>>(
     }
     checked_raw_broadcast_request(&raw, platform_version)?;
     Ok(raw)
+}
+
+pub(super) async fn sign_legacy_identity_transition<S: Signer<IdentityPublicKey>>(
+    mut transition: StateTransition,
+    key: &IdentityPublicKey,
+    signer: &S,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, Error> {
+    transition
+        .sign_external(
+            key,
+            signer,
+            None::<GetDataContractSecurityLevelRequirementFn>,
+        )
+        .await?;
+    ensure_valid_state_transition_structure(&transition, platform_version)?;
+    Ok(RawStateTransition {
+        transaction: checked_broadcast_request(&transition, platform_version)?.state_transition,
+        witness: None,
+    })
 }
 
 /// The legacy broadcast request for `transition`, refused with the typed

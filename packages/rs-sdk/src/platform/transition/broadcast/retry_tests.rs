@@ -903,3 +903,17 @@ async fn should_retry_a_cache_hit_with_the_same_witness_and_stop_on_typed_refusa
     assert!(!outcome.as_ref().unwrap_err().is_witnesses_forbidden());
     check_broadcast_for_wait(outcome).unwrap();
 }
+
+#[test]
+fn should_preserve_committed_for_a_non_batch_broadcast() {
+    let mut status = Status::already_exists("no proof");
+    status
+        .metadata_mut()
+        .insert("code", "-32006".parse().unwrap());
+    let error = broadcast_error(DapiClientError::Transport(TransportError::Grpc(status)));
+    assert_eq!(
+        error.tenderdash_code(),
+        Some(TenderdashErrorCode::TxAlreadyCommitted)
+    );
+    check_broadcast_for_wait(Err(error)).unwrap();
+}

@@ -14,7 +14,6 @@ use dash_sdk::platform::transition::broadcast::{
 };
 use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -363,6 +362,13 @@ impl IdentityWallet {
     /// Resend the latest durable attempt after restart without a signer. A
     /// committed hint triggers proof reconciliation and never settles a record
     /// by itself. Other acknowledgements leave it pending for resolution.
+    ///
+    /// This path has no signer. If the only stored attempt is split and the
+    /// node definitely refuses witnesses, the error is returned without
+    /// replacing it. The nonce range stays pinned until a proof establishes
+    /// inclusion or consumption of the first nonce. Retry the same bytes once
+    /// witnesses are accepted. Only a live [`WalletBatch`] with its signer
+    /// can create and persist a legacy fallback.
     pub async fn retry_pending_batch(
         &self,
         identity_id: &Identifier,
@@ -451,29 +457,19 @@ impl IdentityWallet {
             .sdk
             .pin_persisted_batch_nonces(batch.intent_id, batch.identity_id, &ranges);
         let mut lookup_failure = None;
-        for attempt in batch.attempts.clone() {
-            match self
-                .core
-                .sdk
-                .state_transition_status_by_hash(attempt.id, None)
-                .await
-            {
-                Ok(TransitionStatusByHash::InBlock {
-                    block_height,
-                    transaction,
-                    ..
-                }) => {
-                    batch.record_inclusion(
-                        attempt.id,
-                        VerifiedTransactionReceipt {
-                            block_height,
-                            code: transaction.code,
-                            gas_used: transaction.gas_used,
-                        },
-                    );
+        for attempt in &batch.attempts {
+            let raw = attempt.raw();
+            if raw.id() != attempt.id {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "invalid stored batch id".into(),
+                ));
+            }
+            match self.core.sdk.verified_transition_receipt(&raw, None).await {
+                Ok(Some(receipt)) => {
+                    batch.record_inclusion(attempt.id, receipt);
                     break;
                 }
-                Ok(_) => {}
+                Ok(None) => {}
                 Err(error) => {
                     warn!(error = %error, "a batch attempt could not be looked up by its id");
                     lookup_failure.get_or_insert(error);

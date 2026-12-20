@@ -635,3 +635,36 @@ async fn should_stop_endpoint_retries_when_the_fee_schedule_moves() {
     );
     assert_eq!(sent.into_inner().unwrap(), 1);
 }
+
+#[tokio::test]
+async fn should_stop_on_typed_witness_refusals_and_check_committed_by_proof() {
+    for code in [
+        TenderdashErrorCode::TxMalformed,
+        TenderdashErrorCode::WitnessesForbidden,
+        TenderdashErrorCode::TxAlreadyCommitted,
+    ] {
+        let (delivery, count) = tracked(|_| {
+            let mut status = Status::new(code.grpc_code(), "node hint");
+            status
+                .metadata_mut()
+                .insert("code", (code as i32).to_string().parse().unwrap());
+            let error = dash_sdk::Error::DapiClientError(DapiClientError::Transport(
+                TransportError::Grpc(status),
+            ));
+            Err(if code == TenderdashErrorCode::TxAlreadyCommitted {
+                dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(error))
+            } else {
+                error
+            })
+        })
+        .await;
+        assert_eq!(count, 1);
+        if code == TenderdashErrorCode::TxAlreadyCommitted {
+            assert!(matches!(delivery, BroadcastDelivery::Admitted));
+        } else {
+            assert!(
+                matches!(delivery, BroadcastDelivery::MaybeDelivered(error) if error.tenderdash_code() == Some(code))
+            );
+        }
+    }
+}

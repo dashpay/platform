@@ -1,11 +1,15 @@
 use super::*;
 use super::resolve::token_transition;
 use crate::internal_cache::IdentityContractPair;
+use crate::platform::emergency_switches::{
+    EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses, EmergencySwitchStatusesQuery,
+};
 use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
     decode_submission, sign_identity_transition, BroadcastRequestForStateTransition,
     TransitionSubmission,
 };
+use crate::platform::transition::identity_intent::IdentityTransitionIntent;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::transfer::TransferToIdentity;
 use crate::platform::Fetch;
@@ -33,6 +37,7 @@ use dapi_grpc::tonic::{Code, Status};
 use dpp::address_funds::AddressWitness;
 use dpp::consensus::basic::document::BatchDocumentEraseError;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::consensus::state::emergency_switch::state_transition_refused_by_emergency_switch_error::StateTransitionRefusedByEmergencySwitchError;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
@@ -62,8 +67,9 @@ use dpp::state_transition::batch_transition::TokenMintTransition;
 use dpp::state_transition::batch_transition::TokenUnshieldTransition;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
 use dpp::state_transition::proof_result::{
-    StateTransitionProofOutcome, StateTransitionProofResult,
+    StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
 };
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::state_transition::StateTransition;
@@ -81,7 +87,7 @@ use drive_proof_verifier::types::{
 };
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rs_dapi_client::transport::{TransportRequest, TransportError};
-use rs_dapi_client::{DapiClientError, ExecutionResponse, RequestSettings, TenderdashErrorCode};
+use rs_dapi_client::{DapiClientError, ExecutionError, ExecutionResponse, RequestSettings, TenderdashErrorCode};
 use secp256k1::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -2067,29 +2073,10 @@ async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
             .unwrap();
         let (mut key, signer) = signer();
         key.set_purpose(Purpose::TRANSFER);
-        let owner: Identity = IdentityV0 {
-            id: OWNER,
-            public_keys: [(17, key.clone())].into(),
-            balance: u64::MAX / 2,
-            revision: 0,
-        }
-        .into();
-        let raw = sign_identity_transition(
-            IdentityCreditTransferTransitionV0 {
-                identity_id: OWNER,
-                recipient_id: OTHER,
-                nonce: 1,
-                amount: 1_000_000,
-                ..Default::default()
-            }
-            .into(),
-            &key,
-            &signer,
-            None,
-            version,
-        )
-        .await
-        .unwrap();
+        let owner = transfer_owner(&key);
+        let raw = sign_identity_transition(unsigned_transfer(), &key, &signer, None, version)
+            .await
+            .unwrap();
         let request = raw.broadcast_request_for_state_transition().unwrap();
         let wait = raw.wait_for_state_transition_result_request().unwrap();
         {
@@ -2117,4 +2104,310 @@ async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
         assert_eq!(dapi.request_count(&request), 1);
         assert_eq!(dapi.request_count(&wait), 1);
     }
+}
+
+fn refused(status: Status, possibly_accepted: bool) -> ExecutionError<DapiClientError> {
+    ExecutionError {
+        inner: DapiClientError::Transport(TransportError::Grpc(status)),
+        possibly_accepted,
+        address: None,
+        retries: 0,
+    }
+}
+
+fn witness_refusal(possibly_accepted: bool) -> ExecutionError<DapiClientError> {
+    let mut status = Status::failed_precondition("not active");
+    status
+        .metadata_mut()
+        .insert("code", "-32008".parse().unwrap());
+    refused(status, possibly_accepted)
+}
+
+#[tokio::test]
+async fn should_refresh_stopped_keys_after_an_indexed_split_refusal() {
+    let mut sdk = sdk(0).await;
+    let switch = EmergencySwitch::KeyTypeEcdsaSecp256k1;
+    let time = 1_800_000_000_000;
+    let paused = EmergencySwitchStatus::default()
+        .advance(1, 4, time, sdk.version())
+        .unwrap();
+    sdk.mock().set_response_time_ms(time);
+    sdk.mock()
+        .expect_fetch(
+            EmergencySwitchStatusesQuery,
+            Some(EmergencySwitchStatuses([(switch, paused)].into())),
+        )
+        .await
+        .unwrap();
+    let version = version();
+    let (key, signer) = signer();
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(9999)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let request = intent.attempts()[0]
+        .raw()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    let cause = ConsensusError::from(StateTransitionRefusedByEmergencySwitchError::new(
+        switch,
+        Some(time + 3_600_000),
+    ));
+    let mut status = Status::invalid_argument("refused");
+    status
+        .metadata_mut()
+        .insert("dash-batch-item-index", "1".parse().unwrap());
+    status.metadata_mut().insert_bin(
+        "dash-serialized-consensus-error-bin",
+        MetadataValue::from_bytes(
+            &cause
+                .serialize_to_bytes_with_platform_version(sdk.version())
+                .unwrap(),
+        ),
+    );
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Err(refused(status, false)))
+        .unwrap();
+    assert!(sdk.stopped_key_types().is_empty());
+    let error = intent.submit(&signer, None, None).await.unwrap_err();
+    assert!(
+        matches!(error, BatchError::Refused(ref refusal) if refusal.item_index == Some(1)),
+        "{error:?}"
+    );
+    assert!(sdk.stopped_key_types().contains(KeyType::ECDSA_SECP256K1));
+}
+
+#[tokio::test]
+async fn should_keep_retries_and_fall_back_through_the_default_split_relay() {
+    let original = sdk(0).await;
+    let sdk = sdk(0).await;
+    let version = version();
+    let (key, signer) = signer();
+    let legacy = two(u64::MAX)
+        .build_at(&original, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let expected = legacy.attempts()[0]
+        .raw()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    let mut settings = PutSettings::default();
+    settings.request_settings.retries = Some(3);
+    let mut intent = two(u64::MAX)
+        .with_settings(settings)
+        .with_verified_max_witness_bytes(9999)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let first = intent.attempts()[0]
+        .raw()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    {
+        let mut dapi = sdk.mock_dapi().lock().await;
+        dapi.expect(&first, &Err(witness_refusal(false))).unwrap();
+        dapi.expect(
+            &expected,
+            &Ok(response(BroadcastStateTransitionResponse {})),
+        )
+        .unwrap();
+    }
+    intent.submit(&signer, None, None).await.unwrap();
+    let dapi = sdk.mock_dapi().lock().await;
+    assert_eq!(dapi.last_request_settings(&first).unwrap().retries, Some(3));
+    assert_eq!(dapi.request_count(&expected), 1);
+    assert_eq!(intent.attempts().len(), 2);
+    assert_eq!(intent.attempts()[1].raw(), legacy.attempts()[0].raw());
+}
+
+fn transfer_owner(key: &IdentityPublicKey) -> Identity {
+    IdentityV0 {
+        id: OWNER,
+        public_keys: [(17, key.clone())].into(),
+        balance: u64::MAX / 2,
+        revision: 0,
+    }
+    .into()
+}
+
+#[test]
+fn should_reject_unrecognized_transfer_construction_versions() {
+    let (mut key, signer) = signer();
+    key.set_purpose(Purpose::TRANSFER);
+    let mut version = version();
+    version
+        .dpp
+        .state_transition_conversion_versions
+        .identity_to_identity_transfer_transition = 99;
+    assert!(matches!(
+        IdentityCreditTransferTransition::prepare_transfer(
+            &transfer_owner(&key),
+            OTHER,
+            1_000_000,
+            0,
+            &signer,
+            Some(&key),
+            1,
+            &version
+        ),
+        Err(ProtocolError::UnknownVersionMismatch { received: 99, .. })
+    ));
+}
+
+#[derive(Debug)]
+struct CountingSigner<'a>(&'a BatchSigner, &'a AtomicUsize);
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for CountingSigner<'_> {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.sign(key, data).await
+    }
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("unexpected address witness")
+    }
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+fn unsigned_transfer() -> StateTransition {
+    IdentityCreditTransferTransitionV0 {
+        identity_id: OWNER,
+        recipient_id: OTHER,
+        nonce: 1,
+        amount: 1_000_000,
+        ..Default::default()
+    }
+    .into()
+}
+
+#[tokio::test]
+async fn should_only_resign_a_transfer_after_a_definite_witness_refusal() {
+    for uncertain in [false, true] {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(&TEST_PLATFORM_V8)
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(OWNER, Some(IdentityNonceFetcher(0)))
+            .await
+            .unwrap();
+        let (mut key, signer) = signer();
+        key.set_purpose(Purpose::TRANSFER);
+        let split =
+            sign_identity_transition(unsigned_transfer(), &key, &signer, None, sdk.version())
+                .await
+                .unwrap();
+        let legacy =
+            sign_identity_transition(unsigned_transfer(), &key, &signer, Some(0), sdk.version())
+                .await
+                .unwrap();
+        let first = split.broadcast_request_for_state_transition().unwrap();
+        let fallback = legacy.broadcast_request_for_state_transition().unwrap();
+        let wait = if uncertain { &split } else { &legacy }
+            .wait_for_state_transition_result_request()
+            .unwrap();
+        {
+            let mut dapi = sdk.mock_dapi().lock().await;
+            dapi.expect(&first, &Err(witness_refusal(uncertain)))
+                .unwrap();
+            dapi.expect(
+                &fallback,
+                &Ok(response(BroadcastStateTransitionResponse {})),
+            )
+            .unwrap();
+            dapi.expect(
+                &wait,
+                &Ok(response(WaitForStateTransitionResultResponse::default())),
+            )
+            .unwrap();
+        }
+        let count = AtomicUsize::new(0);
+        let result = transfer_owner(&key)
+            .transfer_credits(
+                &sdk,
+                OTHER,
+                1_000_000,
+                Some(&key),
+                CountingSigner(&signer, &count),
+                None,
+            )
+            .await;
+        assert!(result.unwrap_err().is_state_transition_result_unconfirmed());
+        let dapi = sdk.mock_dapi().lock().await;
+        assert_eq!(count.load(Ordering::SeqCst), if uncertain { 1 } else { 2 });
+        assert_eq!(dapi.request_count(&first), 1);
+        assert_eq!(dapi.request_count(&fallback), usize::from(!uncertain));
+        assert_eq!(dapi.request_count(&wait), 1);
+    }
+}
+
+#[tokio::test]
+async fn should_keep_a_single_signature_fallback_until_the_store_accepts_it() {
+    let sdk = SdkBuilder::new_mock()
+        .with_version(&TEST_PLATFORM_V8)
+        .build()
+        .unwrap();
+    let (mut key, signer) = signer();
+    key.set_purpose(Purpose::TRANSFER);
+    let mut intent =
+        IdentityTransitionIntent::sign(unsigned_transfer(), &key, &signer, None, sdk.version())
+            .await
+            .unwrap();
+    let first = intent
+        .current_attempt()
+        .broadcast_request_for_state_transition()
+        .unwrap();
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&first, &Err(witness_refusal(false)))
+        .unwrap();
+    let require = StateTransitionProofGuarantee::AffectedState;
+    for _ in 0..2 {
+        let result = intent
+            .submit_with_before_fallback_send(&sdk, &signer, require, None, |_| async {
+                Err(Error::Generic("store failed".into()))
+            })
+            .await;
+        assert!(matches!(result,Err(Error::Generic(ref message)) if message=="store failed"));
+    }
+    let fallback = intent.current_attempt().clone();
+    assert_ne!(fallback.id(), intent.first_attempt().id());
+    assert_eq!(fallback.form(), StateTransitionForm::Legacy);
+    let request = fallback.broadcast_request_for_state_transition().unwrap();
+    let wait = fallback.wait_for_state_transition_result_request().unwrap();
+    {
+        let mut dapi = sdk.mock_dapi().lock().await;
+        assert_eq!(dapi.request_count(&first), 1);
+        assert_eq!(dapi.request_count(&request), 0);
+        dapi.expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+            .unwrap();
+        dapi.expect(
+            &wait,
+            &Ok(response(WaitForStateTransitionResultResponse::default())),
+        )
+        .unwrap();
+    }
+    let error = intent
+        .submit_with_before_fallback_send(&sdk, &BatchSigner([0; 32]), require, None, |raw| {
+            assert_eq!(raw, &fallback);
+            async { Ok(()) }
+        })
+        .await
+        .unwrap_err();
+    assert!(error.is_state_transition_result_unconfirmed());
+    assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 1);
 }

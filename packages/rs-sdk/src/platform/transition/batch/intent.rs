@@ -3,7 +3,8 @@ use super::bundle::confirming;
 use super::{BatchBundleSigner, BatchError, VerifiedTransactionReceipt};
 use crate::internal_cache::NonceRange;
 use crate::platform::transition::broadcast::{
-    batch_broadcast_error, finish_broadcast, StateTransitionWaitResult, WaitPolicy,
+    batch_broadcast_error, finish_broadcast, handle_broadcast_error, StateTransitionWaitResult,
+    WaitPolicy,
 };
 use crate::platform::transition::broadcast_request::{
     checked_raw_broadcast_request, BroadcastRequestForStateTransition, TransitionSubmission,
@@ -18,7 +19,9 @@ use dpp::prelude::Identifier;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::state_transition::StateTransition;
 use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::{DapiClientError, DapiRequestExecutor, ExecutionError, TenderdashErrorCode};
+use rs_dapi_client::{
+    DapiClientError, DapiRequestExecutor, ExecutionError, RequestSettings, TenderdashErrorCode,
+};
 use std::collections::BTreeMap;
 use std::future::Future;
 
@@ -54,7 +57,41 @@ impl SplitBatchTransport for Sdk {
                 address: error.address,
                 retries: error.retries,
             });
+        if let Err(error) = &result {
+            handle_broadcast_error(None, self, &error.inner).await;
+        }
         finish_broadcast(result)
+    }
+}
+
+impl Sdk {
+    /// Use the node's status only to locate a block. Match the exact retained
+    /// transaction bytes against its proved transactions and results without
+    /// decoding a split envelope as a legacy transition or needing the witness.
+    pub async fn verified_transition_receipt(
+        &self,
+        raw: &RawStateTransition,
+        settings: Option<RequestSettings>,
+    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
+        if !self.prove() {
+            return Err(Error::Config(
+                "a transaction receipt requires proof verification".into(),
+            ));
+        }
+        let view = self
+            .recent_state_transition_status(raw.id(), settings)
+            .await?;
+        let NodeTransitionStatus::Committed { height, .. } = view.status else {
+            return Ok(None);
+        };
+        match self
+            .fetch_block_receipt(height, &raw.transaction, settings.unwrap_or_default())
+            .await
+        {
+            Ok(receipt) => Ok(receipt.map(Into::into)),
+            Err(error) if error.is_not_found() => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -274,29 +311,6 @@ impl<'a> BatchIntent<'a> {
         self.wait_for_attempt(self.attempts.len() - 1).await
     }
 
-    async fn proved_receipt(
-        &self,
-        attempt: &BatchAttempt,
-    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
-        let settings = self.settings.request_settings;
-        let view = self
-            .sdk
-            .recent_state_transition_status(attempt.id(), Some(settings))
-            .await?;
-        let NodeTransitionStatus::Committed { height, .. } = view.status else {
-            return Ok(None);
-        };
-        match self
-            .sdk
-            .fetch_block_receipt(height, &attempt.raw.transaction, settings)
-            .await
-        {
-            Ok(receipt) => Ok(receipt.map(Into::into)),
-            Err(error) if error.is_not_found() => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
     /// Recover after an inconclusive wait. A node's status alone cannot settle an intent.
     pub async fn resolve_by_hash(
         &mut self,
@@ -306,7 +320,11 @@ impl<'a> BatchIntent<'a> {
         }
         let mut failure = None;
         for attempt in &self.attempts {
-            match self.proved_receipt(attempt).await {
+            match self
+                .sdk
+                .verified_transition_receipt(attempt.raw(), Some(self.settings.request_settings))
+                .await
+            {
                 Ok(Some(receipt)) => {
                     self.resolution = Some(Resolution::Included(attempt.id(), receipt));
                     return Ok(Some(receipt));

@@ -130,7 +130,7 @@ impl StateTransitionWaitResult {
         convert_proof_result(self.outcome.into_result())
     }
 
-    fn into_result_with_metadata<T: TryFrom<StateTransitionProofResult>>(
+    pub(super) fn into_result_with_metadata<T: TryFrom<StateTransitionProofResult>>(
         self,
     ) -> Result<(T, ResponseMetadata), Error> {
         Ok((
@@ -513,7 +513,7 @@ impl<'a> TransitionSubmission<'a> {
         let request = match checked_broadcast_request(transition, sdk.version()) {
             Ok(request) => request,
             Err(error) => {
-                handle_broadcast_error(transition, sdk, &error).await;
+                handle_broadcast_error(Some(transition), sdk, &error).await;
                 return Err(error);
             }
         };
@@ -576,7 +576,7 @@ impl<'a> TransitionSubmission<'a> {
         )
         .await;
         if let Err(error) = &result {
-            handle_broadcast_error(self.transition, sdk, &error.inner).await;
+            handle_broadcast_error(Some(self.transition), sdk, &error.inner).await;
         }
         finish_broadcast(result)
     }
@@ -630,15 +630,35 @@ pub(super) fn batch_broadcast_error(error: DapiClientError) -> Error {
     }
 }
 
-async fn handle_broadcast_error(transition: &StateTransition, sdk: &Sdk, error: &Error) {
+/// A batch relay has only the retained bytes and does not own an identity nonce.
+pub(super) async fn handle_broadcast_error(
+    transition: Option<&StateTransition>,
+    sdk: &Sdk,
+    error: &Error,
+) {
     if matches!(
         error.tenderdash_code(),
         Some(TenderdashErrorCode::TxAlreadyCommitted | TenderdashErrorCode::WitnessesForbidden)
     ) {
         return;
     }
-    if let Some(owner) = transition.owner_id() {
+    if let Some(owner) = transition.and_then(StateTransition::owner_id) {
         sdk.refresh_identity_nonce(&owner).await;
+    }
+    // An indexed refusal keeps its gRPC status for the batch. Decode a copy
+    // for the switch check without losing the item index from the returned error.
+    if let Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status))) = error
+    {
+        if status
+            .metadata()
+            .contains_key("dash-serialized-consensus-error-bin")
+        {
+            let cause = Error::from(DapiClientError::Transport(TransportError::Grpc(
+                status.clone(),
+            )));
+            sdk.read_switches_after_refusal(&cause).await;
+            return;
+        }
     }
     sdk.read_switches_after_refusal(error).await;
 }

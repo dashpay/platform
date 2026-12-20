@@ -87,19 +87,36 @@ a supported split codec. Do not seed or pin the SDK above the network protocol v
 The stored version follows verified metadata upwards. A verified target-height limit
 can override the default with `with_verified_max_witness_bytes`. Zero selects legacy.
 
-For a single identity signature use `broadcast_request::sign_identity_transition`.
-For other authorization types use the corresponding DPP split signer. Persist the
-returned `RawStateTransition` and its `id()` before sending. It implements
-`BroadcastRequestForStateTransition` and `BroadcastStateTransition`, including proof waits.
-An already signed legacy `StateTransition` stays legacy, even across activation. Never
-split its signature retroactively or re-sign on timeout. A definite
-`Error::is_witnesses_forbidden()` permits one fresh legacy signature over the original
-intent and nonce. Keep that second pair and ID before sending it. A committed height
-reported by a node is a hint. Only a verified proof establishes the outcome.
+For transitions with one identity signature, use
+`platform::transition::identity_intent::IdentityTransitionIntent`. WASM/JS and
+FFI/Swift/Kotlin bindings should expose the Rust handle and marshal the signer,
+storage callback, settings and proof result. Rust owns form selection, fallback
+and proof waits.
 
-The wallet stores the batch attempts before dispatch. After restart use
-`IdentityWallet::retry_pending_batch` with the original intent ID and store to resend
-the latest signed bytes without a signer. Use `resolve_pending_batch` to settle by proof.
+1. Call `IdentityTransitionIntent::sign` with the unsigned transition, key and signer.
+   Pass the verified witness limit if available. Persist `first_attempt()` and its
+   `id()` before sending.
+2. Call `submit_with_before_fallback_send` to broadcast and wait for a verified
+   outcome. Only a definite witness refusal can trigger one new legacy signature
+   with the original nonce. Save the fallback and its ID alongside the original
+   in the callback. If storage fails, the SDK keeps the fallback unsent and
+   retries the callback on the next call.
+3. Keep the handle across timeouts. `current_attempt()` gives the exact pair used
+   for the next submission. After restart, resend the latest persisted
+   `RawStateTransition` through `BroadcastStateTransition` without signing again.
+   A reported committed height is a hint. Only a verified proof establishes the outcome.
+
+Use `broadcast_request::sign_identity_transition` for signing alone. Other
+authorization types use the corresponding DPP signer. A signed legacy
+`StateTransition` keeps its original form across activation.
+
+The wallet stores batch attempts before dispatch. After restart use
+`IdentityWallet::retry_pending_batch` with the original intent ID and store.
+It has no signer. If a restored split attempt has no legacy fallback and witnesses
+are refused, the error leaves the batch pinned. Retry once witnesses are accepted
+or call `resolve_pending_batch` to prove inclusion or consumption of the first nonce.
+`Sdk::verified_transition_receipt` checks the original transaction bytes against
+the proved block even after its witness has been pruned.
 
 ### Mocking
 
