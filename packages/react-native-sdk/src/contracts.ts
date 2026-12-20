@@ -180,7 +180,9 @@ export interface DataContractUpdateArgs extends CreateDataContractArgs {
 export interface UpdateDataContractArgs extends DataContractUpdateArgs {
   /**
    * The version the contract must have now; the update is refused if it has
-   * moved. Left out, the SDK does not check it.
+   * moved. Left out, the SDK does not check it. `0` is refused on both
+   * platforms: on iOS by the Swift SDK, on Android by the bridge (a `bridge`
+   * error), because the Kotlin SDK takes `0` to mean no check.
    */
   expectedCurrentVersion?: number;
 }
@@ -216,9 +218,17 @@ export interface QueryDocumentsArgs {
   /** The contract id, base58. */
   contractId: string;
   documentType: string;
-  /** A JSON array of `[field, operator, value]` clauses, as JSON text. */
+  /**
+   * The filter, as JSON text: an array of
+   * `{"field": <name>, "operator": <op>, "value": <value>}` objects, with
+   * `op` one of `=` (or `==`), `>`, `>=`, `<`, `<=`, `in`, `startsWith`,
+   * `contains`, `containsAny`.
+   */
   where?: string;
-  /** A JSON array of `[field, "asc" | "desc"]` clauses, as JSON text. */
+  /**
+   * The order, as JSON text: an array of
+   * `{"field": <name>, "ascending": true | false}` objects.
+   */
   orderBy?: string;
   /** The most documents to return; left out, the SDK's default (100). */
   limit?: number;
@@ -266,9 +276,18 @@ export interface DocumentAggregateArgs {
   /** The contract id, base58. */
   contractId: string;
   documentType: string;
-  /** As {@link QueryDocumentsArgs.where}. */
+  /**
+   * As {@link QueryDocumentsArgs.where}; the range operators `between`,
+   * `betweenExcludeBounds`, `betweenExcludeLeft` and `betweenExcludeRight`
+   * (value `[lower, upper]`) are taken here too.
+   */
   where?: string;
-  /** As {@link QueryDocumentsArgs.orderBy}. */
+  /**
+   * The order, as JSON text: an array of
+   * `{"field": <name>, "direction": "asc" | "desc"}` objects. Not the
+   * `ascending` flag {@link QueryDocumentsArgs.orderBy} takes: the aggregate
+   * queries read a direction string.
+   */
   orderBy?: string;
   /** A JSON array of property names to group by, as JSON text. */
   groupBy?: string;
@@ -864,7 +883,9 @@ export function fetchDataContractsByRange(
 
 /**
  * The contract a token belongs to and its position, as the SDK's JSON text,
- * for a base58 token id. `null` when Android finds none.
+ * for a base58 token id: `{"contract_id": "<base58>",
+ * "token_contract_position": <n>}` (snake case, as the SDK writes it).
+ * `null` when Android finds none.
  *
  * iOS: `SDK.getTokenContractInfo(tokenId:)`. Android:
  * `Sdk.tokenQueries.contractInfo(tokenId)`.

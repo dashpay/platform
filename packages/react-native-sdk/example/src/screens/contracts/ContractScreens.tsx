@@ -37,11 +37,18 @@ import { Field, Rows } from './Rows';
 export function LoadContractScreen({ params }: ScreenProps) {
   const { managerId } = useSession();
   const { push } = useNavigation();
-  const [contractId, setContractId] = useState(params.contractId ?? '');
+  const [contractId, setTypedContractId] = useState(params.contractId ?? '');
+  const [serialization, setSerialization] = useState(
+    () => loadedContract(params.contractId)?.serialization ?? '',
+  );
+  // Choosing a contract shows the serialization a fetch kept for it, if any.
+  const setContractId = (id: string) => {
+    setTypedContractId(id);
+    setSerialization(loadedContract(id)?.serialization ?? '');
+  };
   const [tokenId, setTokenId] = useState('');
   const [keyword, setKeyword] = useState('');
   const [found, setFound] = useState<{ id: string; keywords: string[] }[]>([]);
-  const stored = loadedContract(contractId);
 
   return (
     <>
@@ -88,31 +95,37 @@ export function LoadContractScreen({ params }: ScreenProps) {
               result.json,
               result.serialization,
             );
+            setSerialization(result.serialization ?? '');
           }
         }}
       />
 
       <Action
         call="loadKnownContracts"
-        note="Puts the contract above in the SDK's context, with the serialization a fetch with serialization kept."
+        note="Puts the contract above in the SDK's context with the serialization below, which a fetch with serialization fills (Android only). The Kotlin SDK skips an entry with empty bytes, so an empty field loads nothing."
         run={() =>
           loadKnownContracts(managerId, [
-            {
-              contractId: idAsBase58(contractId),
-              serialization: stored?.serialization ?? '',
-            },
+            { contractId: idAsBase58(contractId), serialization },
           ])
         }
-      />
+      >
+        <TextField
+          testID="loadKnownContracts-serialization-input"
+          label="serialization (hex)"
+          value={serialization}
+          onChangeText={setSerialization}
+        />
+      </Action>
 
       <Action
         call="getTokenContractInfo"
         note="Load a contract by token id: the result names the contract, which fills the contract id above."
         run={() => getTokenContractInfo(managerId, idAsBase58(tokenId))}
         onSuccess={json => {
-          const info = parseJson(json) as { contractId?: unknown } | undefined;
-          if (typeof info?.contractId === 'string') {
-            setContractId(info.contractId);
+          // The SDK's JSON: {"contract_id": base58, "token_contract_position": n}.
+          const info = parseJson(json) as { contract_id?: unknown } | undefined;
+          if (typeof info?.contract_id === 'string') {
+            setContractId(info.contract_id);
           }
         }}
       >

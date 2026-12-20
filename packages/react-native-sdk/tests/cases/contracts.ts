@@ -80,7 +80,7 @@ export const cases: ForwardCase[] = [
     [M, { limit: 2, startAfter: B58, idsOnly: true }],
     null,
   ),
-  forward('getTokenContractInfo', [M, B58], 'getTokenContractInfo', [M, B58], '{"contractId":"x","position":0}'),
+  forward('getTokenContractInfo', [M, B58], 'getTokenContractInfo', [M, B58], '{"contract_id":"x","token_contract_position":0}'),
   forward('documentPropertyConstraints', [M, '00ff', 'note'], 'documentPropertyConstraints', [M, '00ff', 'note'], [
     {
       name: 'positive',

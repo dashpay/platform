@@ -58,7 +58,7 @@ export function DocumentsScreen({ params }: ScreenProps) {
     <>
       <Action
         call="queryDocuments"
-        note="Uses managerId. where and orderBy are JSON arrays of clauses; left empty, they are left out."
+        note="Uses managerId. where and orderBy are JSON arrays of clause objects; left empty, they are left out."
         run={() =>
           queryDocuments(
             managerId,
@@ -87,13 +87,13 @@ export function DocumentsScreen({ params }: ScreenProps) {
         />
         <TextField
           testID="queryDocuments-where-input"
-          label='where (e.g. [["$ownerId","==","<id>"]])'
+          label='where (e.g. [{"field":"$ownerId","operator":"==","value":"<id>"}])'
           value={where}
           onChangeText={setWhere}
         />
         <TextField
           testID="queryDocuments-orderBy-input"
-          label='order by (e.g. [["$createdAt","desc"]])'
+          label='order by (e.g. [{"field":"$createdAt","ascending":false}])'
           value={orderBy}
           onChangeText={setOrderBy}
         />
@@ -503,13 +503,13 @@ export function AggregateDocumentsScreen({ params }: ScreenProps) {
         />
         <TextField
           testID="contracts-aggregate-where-input"
-          label="where (JSON, optional)"
+          label='where (JSON, optional, e.g. [{"field":"status","operator":"==","value":1}])'
           value={where}
           onChangeText={setWhere}
         />
         <TextField
           testID="contracts-aggregate-orderBy-input"
-          label="order by (JSON, optional)"
+          label='order by (JSON, optional, e.g. [{"field":"status","direction":"asc"}])'
           value={orderBy}
           onChangeText={setOrderBy}
         />

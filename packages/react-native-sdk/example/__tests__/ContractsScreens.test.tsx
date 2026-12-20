@@ -29,8 +29,10 @@ import {
   hexToBase58,
   idAsBase58,
   idAsHex,
+  loadedContract,
   quickTokenSchemas,
   readContract,
+  rememberContract,
 } from '../src/screens/contracts/model';
 
 const DPNS = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
@@ -145,6 +147,24 @@ describe('ids, contract JSON and the quick token template', () => {
   });
 });
 
+describe('the session contract list', () => {
+  beforeEach(forgetAllContracts);
+
+  test('should keep a serialization across a JSON-only fetch of the same version only', () => {
+    rememberContract(DPNS, CONTRACT, '00ff');
+    rememberContract(DPNS, CONTRACT);
+    expect(loadedContract(DPNS)?.serialization).toBe('00ff');
+
+    const updated = JSON.stringify({ ...JSON.parse(CONTRACT), version: 3 });
+    rememberContract(DPNS, updated);
+    expect(loadedContract(DPNS)?.json).toBe(updated);
+    expect(loadedContract(DPNS)?.serialization).toBeNull();
+
+    rememberContract(DPNS, updated, 'aa');
+    expect(loadedContract(DPNS)?.serialization).toBe('aa');
+  });
+});
+
 describe('contract screens', () => {
   beforeEach(async () => {
     resetNativeModule();
@@ -185,6 +205,42 @@ describe('contract screens', () => {
     );
     await press('fetchDataContract-button');
     expect(nativeCalls()).toStrictEqual({ fetchDataContract: [['m', DPNS]] });
+  });
+
+  test('should fill the contract id from the contract_id of a token lookup', async () => {
+    nativeModule.getTokenContractInfo.mockResolvedValue(
+      JSON.stringify({ contract_id: DPNS, token_contract_position: 0 }),
+    );
+    await open('contracts-load');
+    await type('getTokenContractInfo-tokenId-input', DPNS);
+    await press('getTokenContractInfo-button');
+    expect(nativeCalls()).toStrictEqual({
+      getTokenContractInfo: [['m', DPNS]],
+    });
+    expect(inputValue('fetchDataContract-contractId-input')).toBe(DPNS);
+  });
+
+  test('should load a contract with the serialization a fetch with serialization just kept', async () => {
+    nativeModule.fetchDataContractWithSerialization.mockResolvedValue({
+      json: CONTRACT,
+      serialization: '00ff',
+    });
+    await open('contracts-load');
+    await press('contracts-known-row-0');
+    expect(inputValue('loadKnownContracts-serialization-input')).toBe('');
+    await press('fetchDataContractWithSerialization-button');
+    expect(inputValue('loadKnownContracts-serialization-input')).toBe('00ff');
+    await press('loadKnownContracts-button');
+    expect(nativeCalls()).toStrictEqual({
+      fetchDataContractWithSerialization: [['m', DPNS]],
+      loadKnownContracts: [['m', [{ contractId: DPNS, serialization: '00ff' }]]],
+    });
+
+    // Another contract has none kept; coming back shows the kept one again.
+    await press('contracts-known-row-1');
+    expect(inputValue('loadKnownContracts-serialization-input')).toBe('');
+    await press('contracts-known-row-0');
+    expect(inputValue('loadKnownContracts-serialization-input')).toBe('00ff');
   });
 
   test('should search the keyword contract and fill the contract id from a row', async () => {

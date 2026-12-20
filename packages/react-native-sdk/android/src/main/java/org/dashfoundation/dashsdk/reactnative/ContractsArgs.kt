@@ -27,8 +27,21 @@ internal class ContractArgs(private val map: ReadableMap, private val path: Stri
 
     fun optCount(key: String): Int? = args.optCount(key)
 
-    /** A number the Kotlin SDK takes as a `UInt` ([Marshal.uint]). */
+    /** A number the Kotlin SDK takes as a `UInt`, or an unsigned 32-bit id or version it takes as a `Long` ([Marshal.uint]). */
+    fun uint(key: String): UInt = Marshal.uint(args.number(key), name(key))
+
     fun optUInt(key: String): UInt? = args.optNumber(key)?.let { Marshal.uint(it, name(key)) }
+
+    /**
+     * A contract version to check, which the Kotlin SDK takes as a `Long`
+     * whose 0 means "no check". An explicit 0 cannot be passed as a version,
+     * so it is refused (the Swift SDK refuses it too) instead of turning into
+     * no check; leaving the field out is how a caller asks for no check.
+     */
+    fun optCheckedVersion(key: String): Long? = optUInt(key)?.let {
+        if (it == 0u) throw BridgeException("${name(key)} must be greater than zero; leave it out for no version check")
+        it.toLong()
+    }
 
     /** A whole number the Kotlin SDK takes as a signed `Long` (a limit whose `-1` means the server's default). */
     fun optLong(key: String): Long? = args.optNumber(key)?.let { value ->

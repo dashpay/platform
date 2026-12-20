@@ -66,6 +66,30 @@ class ContractsArgsTest {
     }
 
     @Test
+    fun `should read a key id across the whole unsigned 32-bit range, above Int MAX_VALUE included`() {
+        assertEquals(4294967295L, args("recipientKeyId", 4294967295.0).uint("recipientKeyId").toLong())
+        assertEquals(2147483648L, args("recipientKeyId", 2147483648.0).uint("recipientKeyId").toLong())
+        assertEquals(4u, args("recipientKeyId", 4.0).uint("recipientKeyId"))
+        assertEquals("args.recipientKeyId is missing", refusal { args().uint("recipientKeyId") })
+        assertEquals(
+            "args.recipientKeyId must be a whole number from 0 to 4294967295",
+            refusal { args("recipientKeyId", 4294967296.0).uint("recipientKeyId") },
+        )
+    }
+
+    @Test
+    fun `should read a version to check, refuse an explicit 0 and leave an absent one out`() {
+        assertEquals(4294967295L, args("expectedCurrentVersion", 4294967295.0).optCheckedVersion("expectedCurrentVersion"))
+        assertEquals(1L, args("expectedCurrentVersion", 1.0).optCheckedVersion("expectedCurrentVersion"))
+        assertNull(args().optCheckedVersion("expectedCurrentVersion"))
+        assertNull(args("expectedCurrentVersion", null).optCheckedVersion("expectedCurrentVersion"))
+        assertEquals(
+            "args.expectedCurrentVersion must be greater than zero; leave it out for no version check",
+            refusal { args("expectedCurrentVersion", 0.0).optCheckedVersion("expectedCurrentVersion") },
+        )
+    }
+
+    @Test
     fun `should read ids as 32 bytes of hex and bytes of any length`() {
         assertArrayEquals(ByteArray(32) { 0xAB.toByte() }, args("contractId", "ab".repeat(32)).id("contractId"))
         assertArrayEquals(byteArrayOf(0, -1), args("serialization", "00FF").bytes("serialization"))

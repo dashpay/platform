@@ -27,6 +27,12 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
 
     /// The signer of the wallet calls that sign: the identity keys the SDK
     /// keeps in the Keychain for this manager's store and network.
+    ///
+    /// Rust holds an unretained pointer to the signer for the whole SDK
+    /// call, and some SDK wrappers (`createDataContract`) leave keeping it
+    /// alive to the caller. Every call site therefore binds it to a name and
+    /// ends with `defer { withExtendedLifetime(signer) {} }`, which keeps it
+    /// until the awaited call has returned.
     @MainActor
     private static func signer(_ entry: DashSdkManagerEntry) -> KeychainSigner {
         KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
@@ -272,11 +278,13 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let s = input.sections
             let id = try await DashSdkCalls.wallet(entry, input.ids.wallet).createDataContract(
                 ownerIdentityId: s.owner, documentSchemasJSON: s.documents, tokenSchemasJSON: s.tokens,
                 groupsJSON: s.groups, keywordsJSON: s.keywords, description: s.description,
-                contractConfigJSON: s.config, signer: Self.signer(entry))
+                contractConfigJSON: s.config, signer: signer)
             return DashSdkMarshal.hex(id)
         }
     }
@@ -316,12 +324,14 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let s = input.sections
             let id = try await DashSdkCalls.wallet(entry, input.ids.wallet).updateDataContract(
                 ownerIdentityId: s.owner, contractId: input.contract, documentSchemasJSON: s.documents,
                 tokenSchemasJSON: s.tokens, groupsJSON: s.groups, keywordsJSON: s.keywords,
                 description: s.description, contractConfigJSON: s.config,
-                expectedCurrentVersion: input.expected, signer: Self.signer(entry))
+                expectedCurrentVersion: input.expected, signer: signer)
             return DashSdkMarshal.hex(id)
         }
     }
@@ -487,9 +497,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).createDocument(
                 ownerIdentityId: input.owner, contractId: input.contract, documentType: input.type,
-                propertiesJSON: input.properties, signer: Self.signer(entry), maxContestFund: input.maxContestFund)
+                propertiesJSON: input.properties, signer: signer, maxContestFund: input.maxContestFund)
             return json
         }
     }
@@ -509,9 +521,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).replaceDocument(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, propertiesJSON: input.properties, signer: Self.signer(entry))
+                documentId: input.ref.document, propertiesJSON: input.properties, signer: signer)
             return json
         }
     }
@@ -530,9 +544,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let id = try await DashSdkCalls.wallet(entry, input.ids.wallet).deleteDocument(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, signer: Self.signer(entry))
+                documentId: input.ref.document, signer: signer)
             return DashSdkMarshal.hex(id)
         }
     }
@@ -552,9 +568,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let id = try await DashSdkCalls.wallet(entry, input.ids.wallet).deleteDocument(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, propertiesJSON: input.properties, signer: Self.signer(entry))
+                documentId: input.ref.document, propertiesJSON: input.properties, signer: signer)
             return DashSdkMarshal.hex(id)
         }
     }
@@ -573,9 +591,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let outcome = try await DashSdkCalls.wallet(entry, input.ids.wallet).eraseDocumentAndObserve(
                 submittingIdentityId: input.submitter, contractId: input.ref.contract,
-                documentType: input.ref.type, documentId: input.ref.document, signer: Self.signer(entry))
+                documentType: input.ref.type, documentId: input.ref.document, signer: signer)
             return DashSdkContractsMarshal.eraseOutcome(outcome)
         }
     }
@@ -595,9 +615,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).transferDocument(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, recipientId: input.recipient, signer: Self.signer(entry))
+                documentId: input.ref.document, recipientId: input.recipient, signer: signer)
             return json
         }
     }
@@ -617,9 +639,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).setDocumentPrice(
                 ownerIdentityId: input.owner, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, price: input.price, signer: Self.signer(entry))
+                documentId: input.ref.document, price: input.price, signer: signer)
             return json
         }
     }
@@ -639,9 +663,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let (_, json) = try await DashSdkCalls.wallet(entry, input.ids.wallet).purchaseDocument(
                 purchaserId: input.purchaser, contractId: input.ref.contract, documentType: input.ref.type,
-                documentId: input.ref.document, price: input.price, signer: Self.signer(entry))
+                documentId: input.ref.document, price: input.price, signer: signer)
             return json
         }
     }
@@ -835,9 +861,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let claimed = try await DashSdkCalls.wallet(entry, input.ids.wallet).claimContractFees(
                 claimantIdentityId: input.claimant, contractId: input.contract, pot: input.pot,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkContractsMarshal.claimedFees(claimed)
         }
     }
@@ -877,9 +905,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let moderated = try await DashSdkCalls.wallet(entry, input.ids.wallet).moderateContractUser(
                 moderatorIdentityId: input.moderator, contractId: input.contract, targetIdentityId: input.target,
-                action: input.action, suspendUntilMs: input.until, reason: input.reason, signer: Self.signer(entry))
+                action: input.action, suspendUntilMs: input.until, reason: input.reason, signer: signer)
             return DashSdkContractsMarshal.moderatedUser(moderated)
         }
     }
@@ -907,10 +937,12 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let doc = input.doc
             let deletion = try await DashSdkCalls.wallet(entry, input.ids.wallet).deleteContractDocument(
                 moderatorIdentityId: doc.moderator, contractId: doc.contract, documentTypeName: doc.type,
-                documentId: doc.document, reason: doc.reason, signer: Self.signer(entry))
+                documentId: doc.document, reason: doc.reason, signer: signer)
             return DashSdkContractsMarshal.documentDeletion(deletion)
         }
     }
@@ -931,9 +963,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let restored = try await DashSdkCalls.wallet(entry, input.ids.wallet).restoreContractDocument(
                 moderatorIdentityId: input.moderator, contractId: input.contract, documentTypeName: input.type,
-                documentBytes: input.bytes, signer: Self.signer(entry))
+                documentBytes: input.bytes, signer: signer)
             return DashSdkContractsMarshal.documentRestore(restored)
         }
     }
@@ -950,10 +984,12 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let doc = input.doc
             let change = try await DashSdkCalls.wallet(entry, input.ids.wallet).changeContractDocumentFields(
                 moderatorIdentityId: doc.moderator, contractId: doc.contract, documentTypeName: doc.type,
-                documentId: doc.document, fieldsJSON: input.fields, reason: doc.reason, signer: Self.signer(entry))
+                documentId: doc.document, fieldsJSON: input.fields, reason: doc.reason, signer: signer)
             return DashSdkContractsMarshal.fieldsChange(change)
         }
     }
@@ -968,11 +1004,13 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let doc = input.doc
             let signature = try await DashSdkCalls.wallet(entry, input.ids.wallet)
                 .proposeSettledContractDocumentDeletion(
                     moderatorIdentityId: doc.moderator, contractId: doc.contract, documentTypeName: doc.type,
-                    documentId: doc.document, reason: doc.reason, signer: Self.signer(entry))
+                    documentId: doc.document, reason: doc.reason, signer: signer)
             return DashSdkContractsMarshal.teamActionSignature(signature)
         }
     }
@@ -992,9 +1030,11 @@ public final class DashSdkContractsImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let entry = try DashSdkCalls.entry(input.ids.manager)
+            let signer = Self.signer(entry)
+            defer { withExtendedLifetime(signer) {} }
             let signature = try await DashSdkCalls.wallet(entry, input.ids.wallet).approveContractTeamAction(
                 moderatorIdentityId: input.moderator, contractId: input.contract, actionId: input.action,
-                signer: Self.signer(entry))
+                signer: signer)
             return DashSdkContractsMarshal.teamActionSignature(signature)
         }
     }

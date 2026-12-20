@@ -298,16 +298,31 @@ function publish(next: readonly LoadedContract[]): void {
   listeners.forEach(listener => listener());
 }
 
-/** Adds or replaces a contract in the session's list. */
+/**
+ * Adds or replaces a contract in the session's list. A fetch without a
+ * serialization keeps the one an earlier fetch brought only while the
+ * contract's version is the same: a serialization belongs to one version, and
+ * an update keeps the contract's id.
+ */
 export function rememberContract(
   typedId: string,
   json: string,
   serialization: string | null = null,
 ): void {
-  const id = readContract(json).id ?? typedId;
+  const fetched = readContract(json);
+  const id = fetched.id ?? typedId;
   const kept = loaded.find(contract => contract.id === id);
+  const sameVersion =
+    kept !== undefined &&
+    fetched.version !== undefined &&
+    readContract(kept.json).version === fetched.version;
   publish([
-    { id, json, serialization: serialization ?? kept?.serialization ?? null },
+    {
+      id,
+      json,
+      serialization:
+        serialization ?? (sameVersion ? kept.serialization : null),
+    },
     ...loaded.filter(contract => contract.id !== id),
   ]);
 }

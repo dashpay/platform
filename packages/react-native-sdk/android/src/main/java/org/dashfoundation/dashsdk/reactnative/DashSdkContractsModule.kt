@@ -213,7 +213,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
             val given = ContractArgs.of(args, "args")
             val contract = given.id("contractId")
             val s = Sections(given)
-            val expected = given.optCount("expectedCurrentVersion")
+            val expected = given.optCheckedVersion("expectedCurrentVersion")
             val entry = entry(managerId)
             val contracts = entry.wallet(walletBytes).dataContracts
             val id = if (expected == null) {
@@ -226,7 +226,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
                 contracts.update(
                     ownerIdentityId = s.owner, contractId = contract, documentsSchemaJson = s.documents,
                     tokensSchemaJson = s.tokens, groupsSchemaJson = s.groups, keywordsJson = s.keywords,
-                    description = s.description, configJson = s.config, expectedCurrentVersion = expected.toLong(),
+                    description = s.description, configJson = s.config, expectedCurrentVersion = expected,
                     signerHandle = entry.manager.signerHandle,
                 )
             }
@@ -777,7 +777,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
         val type = given.string("documentTypeName")
         val sender = given.id("senderIdentityId")
         val recipient = given.id("recipientIdentityId")
-        val recipientKey = given.count("recipientKeyId").toLong()
+        val recipientKey = given.uint("recipientKeyId").toLong()
         val auth = ContractsArgs.senderAuth(given.string("auth"), "args.auth")
         val properties = given.string("propertiesJson")
         val manager = manager(managerId)
