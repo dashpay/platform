@@ -125,7 +125,9 @@ export function IdentitiesScreen() {
                   outPointTxid: lock.outPointTxid,
                   outPointVout: String(lock.outPointVout),
                   identityIndex: String(lock.registrationIndex),
-                  identityId: lock.identityRecipient ?? undefined,
+                  // A lock that records no recipient starts with none, never
+                  // the session's identity (which may be another wallet's).
+                  identityId: lock.identityRecipient ?? '',
                 })
             : undefined,
         }))}

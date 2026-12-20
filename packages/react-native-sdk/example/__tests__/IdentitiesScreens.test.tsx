@@ -330,6 +330,60 @@ test('a resumable registration lock opens the create screen with its outpoint an
   expect(inputValue('resumeIdentityWithAssetLock-keySetIndex-input')).toBe('6');
 });
 
+test('should open a top-up lock that records no recipient with an empty recipient, under the manager and wallet it was listed under', async () => {
+  const recorded = 'dd'.repeat(32);
+  const topUpLock = (txidByte: string, identityRecipient: string | null) => ({
+    outPointTxid: txidByte.repeat(32),
+    outPointVout: 0,
+    fundingType: 1,
+    status: 2,
+    registrationIndex: 0,
+    instantLockPresent: true,
+    chainLockHeight: 0,
+    identityRecipient,
+    identityRecipientUnassigned: identityRecipient === null,
+  });
+  nativeModule.trackedAssetLocks.mockResolvedValue([
+    topUpLock('e1', null),
+    topUpLock('e2', recorded),
+  ]);
+  await open('identities');
+  await press('trackedAssetLocks-button');
+  // The session moves to another manager, wallet and identity after the read.
+  await type('session-managerId-input', 'n');
+  await type('session-walletId-input', 'ff'.repeat(32));
+  await type('session-identityId-input', 'cc'.repeat(32));
+
+  await press('assetLocks-row-0');
+  expect(shownTestIds().has('screen-identity-top-up')).toBe(true);
+  expect(inputValue('identity-top-up-identityId-input')).toBe('');
+  expect(inputValue('identity-top-up-txid-input')).toBe('e1'.repeat(32));
+  await type('identity-top-up-identityId-input', I);
+  await press('assignTopUpRecipient-button');
+  expect(nativeCalls().assignTopUpRecipient).toStrictEqual([
+    [
+      'm',
+      W,
+      {
+        outPointTxid: 'e1'.repeat(32),
+        outPointVout: 0,
+        identityId: I,
+        acknowledgeUnknownConsumption: false,
+      },
+    ],
+  ]);
+  await press('back-button');
+
+  // A lock that records its recipient starts with that identity.
+  await press('assetLocks-row-1');
+  expect(inputValue('identity-top-up-identityId-input')).toBe(recorded);
+  await press('back-button');
+
+  // A top-up opened without a lock still starts with the session's identity.
+  await open('identity-top-up');
+  expect(inputValue('identity-top-up-identityId-input')).toBe('cc'.repeat(32));
+});
+
 test('should send a resume the prepared keys with the slot that derived them as its one slot', async () => {
   nativeModule.prepareNewIdentityKeys.mockResolvedValue({
     identityIndex: 6,
