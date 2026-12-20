@@ -332,7 +332,7 @@ impl SplitBatchTransport for Forbidden {
     async fn broadcast_pair(&self, raw: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
         assert_eq!(raw.form(), StateTransitionForm::Split);
         self.0.fetch_add(1, Ordering::SeqCst);
-        let mut status = Status::new(Code::InvalidArgument, "WitnessesForbidden");
+        let mut status = Status::new(Code::FailedPrecondition, "WitnessesForbidden");
         status
             .metadata_mut()
             .insert("code", "-32008".parse().unwrap());
@@ -723,6 +723,27 @@ async fn should_submit_once_in_the_legacy_form_after_witnesses_forbidden() {
         vec![record.clone()]
     );
     assert_eq!(next_singleton_nonce(&sdk).await, 3);
+    drop(batch);
+    let restarted = batch_sdk(0).await;
+    Answers::new().accept(&legacy).load(&restarted);
+    let wallet = wallet_on(&restarted).await;
+    let recovered = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, record.intent_id, &store)
+        .await
+        .unwrap();
+    assert_eq!(recovered, record);
+    assert_eq!(
+        restarted
+            .clone()
+            .mock()
+            .request_count(&BroadcastStateTransitionRequest {
+                state_transition: legacy.transaction,
+                witness: Vec::new(),
+            })
+            .await,
+        1
+    );
 }
 
 #[tokio::test]
@@ -1950,4 +1971,53 @@ async fn should_refuse_a_pool_deposit_its_store_cannot_record() {
         .await
         .is_err());
     assert!(store.unresolved_batches().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_resend_the_stored_split_pair_after_restart_without_a_signer() {
+    let store = InMemoryPendingBatchStore::default();
+    let (intent_id, raw) = {
+        let sdk = batch_sdk(0).await;
+        let wallet = wallet_on(&sdk).await;
+        let identity = wallet.identity();
+        let relay = Forbidden(AtomicUsize::new(0));
+        let batch = identity
+            .prepare_batch(&OWNER, two_mints(), &TestSigner, split(&relay), &store)
+            .await
+            .unwrap();
+        (batch.record().intent_id, batch.record().attempts[0].raw())
+    };
+    let sdk = batch_sdk(0).await;
+    let wallet = wallet_on(&sdk).await;
+    let request = BroadcastStateTransitionRequest {
+        state_transition: raw.transaction,
+        witness: raw.witness.unwrap(),
+    };
+    let answers = Answers::new();
+    answers.save(&request, &Ok(response(BroadcastStateTransitionResponse {})));
+    answers.load(&sdk);
+    let mut record = wallet
+        .identity()
+        .retry_pending_batch(&OWNER, intent_id, &store)
+        .await
+        .unwrap();
+    assert_eq!(sdk.clone().mock().request_count(&request).await, 1);
+    assert_eq!(next_singleton_nonce(&sdk).await, 3);
+
+    record.attempts[0].witness.as_mut().unwrap()[0] ^= 1;
+    store.store_pending_batch(&record).await.unwrap();
+    assert!(wallet
+        .identity()
+        .retry_pending_batch(&OWNER, intent_id, &store)
+        .await
+        .is_err());
+    record.attempts[0].witness.as_mut().unwrap()[0] ^= 1;
+    record.attempts[0].id[0] ^= 1;
+    store.store_pending_batch(&record).await.unwrap();
+    assert!(wallet
+        .identity()
+        .retry_pending_batch(&OWNER, intent_id, &store)
+        .await
+        .is_err());
+    assert_eq!(sdk.clone().mock().request_count(&request).await, 1);
 }

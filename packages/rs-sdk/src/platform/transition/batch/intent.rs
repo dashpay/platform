@@ -2,20 +2,23 @@ use super::builder::SigningPlan;
 use super::bundle::confirming;
 use super::{BatchBundleSigner, BatchError, VerifiedTransactionReceipt};
 use crate::internal_cache::NonceRange;
-use crate::platform::transition::broadcast::{StateTransitionWaitResult, WaitPolicy};
-use crate::platform::transition::broadcast_request::TransitionSubmission;
+use crate::platform::transition::broadcast::{
+    batch_broadcast_error, finish_broadcast, StateTransitionWaitResult, WaitPolicy,
+};
+use crate::platform::transition::broadcast_request::{
+    checked_raw_broadcast_request, BroadcastRequestForStateTransition, TransitionSubmission,
+};
 use crate::platform::transition::node_status::NodeTransitionStatus;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use async_trait::async_trait;
-use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
 use dapi_grpc::tonic::Status;
 use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::prelude::Identifier;
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::state_transition::StateTransition;
 use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::DapiClientError;
+use rs_dapi_client::{DapiClientError, DapiRequestExecutor, ExecutionError, TenderdashErrorCode};
 use std::collections::BTreeMap;
 use std::future::Future;
 
@@ -29,6 +32,30 @@ pub trait SplitBatchTransport: Send + Sync {
         raw: &RawStateTransition,
         settings: PutSettings,
     ) -> Result<(), Error>;
+}
+
+#[async_trait]
+impl SplitBatchTransport for Sdk {
+    async fn broadcast_pair(
+        &self,
+        raw: &RawStateTransition,
+        settings: PutSettings,
+    ) -> Result<(), Error> {
+        let request = checked_raw_broadcast_request(raw, self.version())?;
+        let settings = self
+            .dapi_client_settings
+            .override_by(settings.request_settings);
+        let result = self
+            .execute(request, settings)
+            .await
+            .map_err(|error| ExecutionError {
+                inner: batch_broadcast_error(error.inner),
+                possibly_accepted: error.possibly_accepted,
+                address: error.address,
+                retries: error.retries,
+            });
+        finish_broadcast(result)
+    }
 }
 
 #[derive(Debug)]
@@ -46,13 +73,6 @@ impl BatchAttempt {
     }
     pub fn id(&self) -> [u8; 32] {
         self.raw.id()
-    }
-
-    fn request(&self) -> BroadcastStateTransitionRequest {
-        BroadcastStateTransitionRequest {
-            witness: Vec::new(),
-            state_transition: self.raw.transaction.clone(),
-        }
     }
 }
 
@@ -90,13 +110,6 @@ fn grpc_status(error: &Error) -> Option<&Status> {
         | Error::StateTransitionResultUnconfirmed(inner) => grpc_status(inner),
         _ => None,
     }
-}
-
-fn witnesses_forbidden(error: &Error) -> bool {
-    grpc_status(error)
-        .and_then(|status| status.metadata().get("code"))
-        .and_then(|v| v.to_str().ok())
-        == Some("-32008")
 }
 
 impl<'a> BatchIntent<'a> {
@@ -178,16 +191,18 @@ impl<'a> BatchIntent<'a> {
         }
         let attempt = self.current_attempt()?;
         let mut settings = self.settings;
-        settings.request_settings.retries = Some(0);
         if attempt.raw.form() == StateTransitionForm::Split {
-            let relay = relay.ok_or_else(|| {
-                Error::Config("split batch requires a witness-capable relay".into())
-            })?;
+            // A custom relay owns one dispatch. The SDK's DAPI client handles
+            // node failover internally, including ambiguous cache hits.
+            if relay.is_some() {
+                settings.request_settings.retries = Some(0);
+            }
+            let relay = relay.unwrap_or(self.sdk);
             match relay.broadcast_pair(&attempt.raw, settings).await {
                 Ok(()) => return Ok(()),
                 Err(error)
                     if !self.fallback_signed
-                        && witnesses_forbidden(&error)
+                        && error.is_witnesses_forbidden()
                         && !self.plan.batch.transitions.iter().any(confirming) =>
                 {
                     let legacy = self
@@ -198,18 +213,19 @@ impl<'a> BatchIntent<'a> {
                     self.fallback_signed = true;
                     before_fallback_send(self.current_attempt()?).await?;
                 }
-                Err(error) => return Err(broadcast_error(error)),
+                Err(error) => return admission(error),
             }
         }
+        settings.request_settings.retries = Some(0);
         let attempt = self.current_attempt()?;
         let (_, result) = TransitionSubmission::submit_request(
             &attempt.transition,
-            attempt.request(),
+            attempt.raw.broadcast_request_for_state_transition()?,
             self.sdk,
             Some(settings),
         )
         .await?;
-        result.map_err(broadcast_error)
+        result.or_else(admission)
     }
 
     /// Wait on either retained id. A missing receipt leaves both attempts pending.
@@ -222,7 +238,10 @@ impl<'a> BatchIntent<'a> {
             .attempts
             .get(index)
             .ok_or_else(|| Error::InvalidRequest("unknown batch attempt".into()))?;
-        let submission = TransitionSubmission::from_request(&attempt.transition, attempt.request());
+        let submission = TransitionSubmission::from_request(
+            &attempt.transition,
+            attempt.raw.broadcast_request_for_state_transition()?,
+        );
         let wait = submission
             .wait_verified(
                 self.sdk,
@@ -330,6 +349,16 @@ impl<'a> BatchIntent<'a> {
                 .await?;
         }
         Ok(())
+    }
+}
+
+// A committed hint advances submit to the wait phase. Only a receipt
+// verified for this attempt can mark it included.
+fn admission(error: Error) -> Result<(), BatchError> {
+    if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) {
+        Ok(())
+    } else {
+        Err(broadcast_error(error))
     }
 }
 

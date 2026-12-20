@@ -3,7 +3,7 @@ use super::intent::{BatchAttempt, BatchIntent};
 use super::item::{assign_nonce, Requirements};
 use super::{BatchBundleSigner, BatchError, BatchItem};
 use crate::internal_cache::IdentityContractPair;
-use crate::platform::transition::broadcast_request::checked_broadcast_request;
+use crate::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::consensus::state::state_error::StateError;
@@ -29,7 +29,7 @@ pub struct BatchBuilder<'a> {
     owner: Identifier,
     balance: Credits,
     items: Vec<BatchItem<'a>>,
-    witness_limit: u64,
+    witness_limit: Option<u64>,
     settings: PutSettings,
 }
 
@@ -39,7 +39,7 @@ impl<'a> BatchBuilder<'a> {
             owner,
             balance,
             items: vec![],
-            witness_limit: 0,
+            witness_limit: None,
             settings: PutSettings::default(),
         }
     }
@@ -55,7 +55,7 @@ impl<'a> BatchBuilder<'a> {
     }
 
     pub fn with_verified_max_witness_bytes(mut self, bytes: u64) -> Self {
-        self.witness_limit = bytes;
+        self.witness_limit = Some(bytes);
         self
     }
 
@@ -77,13 +77,8 @@ impl<'a> BatchBuilder<'a> {
         bundle: Option<&dyn BatchBundleSigner>,
         platform_version: &'s PlatformVersion,
     ) -> Result<BatchIntent<'s>, BatchError> {
-        let form = if self.witness_limit > 0
-            && platform_version
-                .dpp
-                .state_transition_serialization_versions
-                .split_form
-                .is_some()
-        {
+        let witness_limit = witness_limit(self.witness_limit, platform_version);
+        let form = if witness_limit > 0 {
             StateTransitionForm::Split
         } else {
             StateTransitionForm::Legacy
@@ -141,7 +136,7 @@ impl<'a> BatchBuilder<'a> {
             key: key.clone(),
             balance: self.balance,
             requirements,
-            witness_limit: self.witness_limit,
+            witness_limit,
             platform_version,
         };
         if wrong_nonce {

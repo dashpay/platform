@@ -3,9 +3,11 @@ use super::resolve::token_transition;
 use crate::internal_cache::IdentityContractPair;
 use crate::platform::transition::broadcast::{batch_broadcast_error, BroadcastStateTransition, StateTransitionWaitResult, WaitPolicy};
 use crate::platform::transition::broadcast_request::{
-    BroadcastRequestForStateTransition, TransitionSubmission,
+    decode_submission, sign_identity_transition, BroadcastRequestForStateTransition,
+    TransitionSubmission,
 };
 use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::transition::transfer::TransferToIdentity;
 use crate::platform::Fetch;
 use crate::{Error, Sdk, SdkBuilder};
 use async_trait::async_trait;
@@ -37,8 +39,10 @@ use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Set
 use dpp::document::{Document, DocumentV0};
 use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::group::GroupStateTransitionInfo;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{signer::Signer, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::v0::IdentityV0;
+use dpp::identity::{signer::Signer, Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
@@ -57,6 +61,7 @@ use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::state_transition::batch_transition::TokenMintTransition;
 use dpp::state_transition::batch_transition::TokenUnshieldTransition;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
@@ -71,12 +76,12 @@ use dpp::ProtocolError;
 use drive_proof_verifier::block_proof::fixtures::CHAIN_ID;
 use drive_proof_verifier::block_proof::fixtures::{block_answer, owner_answer, TestQuorum};
 use drive_proof_verifier::types::{
-    IdentityContractNonceFetcher, ShieldedNullifierStatus, ShieldedNullifierStatuses,
+    IdentityContractNonceFetcher, IdentityNonceFetcher, ShieldedNullifierStatus, ShieldedNullifierStatuses,
     TokenShieldedNullifiersQuery,
 };
 use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
-use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::{DapiClientError, ExecutionResponse, RequestSettings};
+use rs_dapi_client::transport::{TransportRequest, TransportError};
+use rs_dapi_client::{DapiClientError, ExecutionResponse, RequestSettings, TenderdashErrorCode};
 use secp256k1::{PublicKey, SecretKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -825,7 +830,7 @@ impl SplitBatchTransport for Forbidden {
         assert!(raw.witness.is_some());
         assert_eq!(settings.request_settings.retries, Some(0));
         self.0.fetch_add(1, Ordering::SeqCst);
-        let mut status = Status::new(Code::InvalidArgument, "WitnessesForbidden");
+        let mut status = Status::new(Code::FailedPrecondition, "WitnessesForbidden");
         status
             .metadata_mut()
             .insert("code", "-32008".parse().unwrap());
@@ -909,10 +914,10 @@ fn receipt(raw: &RawStateTransition, code: u32) -> TransactionReceipt {
 async fn answer(sdk: &Sdk, attempt: &BatchAttempt, wait: WaitForStateTransitionResultResponseV1) {
     let submission = TransitionSubmission::from_request(
         attempt.transition(),
-        BroadcastStateTransitionRequest {
-            witness: Vec::new(),
-            state_transition: attempt.raw().transaction.clone(),
-        },
+        attempt
+            .raw()
+            .broadcast_request_for_state_transition()
+            .unwrap(),
     );
     let wire: WaitForStateTransitionResultResponse = wait.into();
     sdk.mock_dapi()
@@ -1256,10 +1261,10 @@ async fn wait_for_snapshot(
     answer(sdk, attempt, wire).await;
     let submission = TransitionSubmission::from_request(
         attempt.transition(),
-        BroadcastStateTransitionRequest {
-            witness: Vec::new(),
-            state_transition: attempt.raw().transaction.clone(),
-        },
+        attempt
+            .raw()
+            .broadcast_request_for_state_transition()
+            .unwrap(),
     );
     assert_eq!(submission.id(), attempt.id());
     // Stub only the merged snapshot verifier. The mock DAPI, split TxID,
@@ -1861,4 +1866,255 @@ async fn should_refuse_a_batch_above_the_active_limit_before_reading_anything() 
             .await,
         0
     );
+}
+
+#[tokio::test]
+async fn should_send_split_by_default_only_after_activation_and_keep_the_pair() {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let mut version = version();
+    version.consensus = TEST_PLATFORM_V8.consensus.clone();
+    let mut intent = two(u64::MAX)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let raw = intent.attempts()[0].raw().clone();
+    assert_eq!(raw.form(), StateTransitionForm::Split);
+    let request = BroadcastStateTransitionRequest {
+        state_transition: raw.transaction.clone(),
+        witness: raw.witness.clone().unwrap(),
+    };
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+        .unwrap();
+    for _ in 0..2 {
+        intent
+            .submit(&BatchSigner([0; 32]), None, None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(sdk.mock_dapi().lock().await.request_count(&request), 2);
+    assert_eq!(intent.attempts().len(), 1);
+    assert_eq!(
+        intent.attempts()[0].id(),
+        dpp::util::hash::hash_single(&request.state_transition)
+    );
+    answer(
+        &sdk,
+        &intent.attempts()[0],
+        refusal(&intent.attempts()[0], true),
+    )
+    .await;
+    assert!(matches!(intent.wait().await, Err(BatchError::Refused(_))));
+    assert_eq!(intent.resolution().unwrap().0, raw.id());
+}
+
+#[tokio::test]
+async fn should_sign_a_transfer_for_the_selected_form_and_bind_wait_to_transaction_only() {
+    let (mut key, signer) = signer();
+    key.set_purpose(Purpose::TRANSFER);
+    let unsigned: StateTransition = IdentityCreditTransferTransitionV0 {
+        identity_id: OWNER,
+        recipient_id: OTHER,
+        amount: 1_000_000,
+        nonce: 1,
+        ..Default::default()
+    }
+    .into();
+    let mut version = version();
+    let legacy = sign_identity_transition(unsigned.clone(), &key, &signer, None, &version)
+        .await
+        .unwrap();
+    assert_eq!(legacy.form(), StateTransitionForm::Legacy);
+    assert!(legacy.witness.is_none());
+    version.consensus = TEST_PLATFORM_V8.consensus.clone();
+    let split = sign_identity_transition(unsigned.clone(), &key, &signer, None, &version)
+        .await
+        .unwrap();
+    assert_eq!(split.form(), StateTransitionForm::Split);
+    assert_ne!(split.id(), legacy.id());
+    let joined = decode_submission(&split, &version).unwrap();
+    assert_ne!(joined.transaction_id().unwrap(), split.id());
+    let request = split.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(request.witness, split.witness.clone().unwrap());
+    let wait = split.wait_for_state_transition_result_request().unwrap();
+    assert_eq!(
+        wait,
+        TransitionSubmission::from_request(&joined, request).wait_request()
+    );
+    assert_eq!(
+        sign_identity_transition(unsigned.clone(), &key, &signer, Some(0), &version)
+            .await
+            .unwrap(),
+        legacy
+    );
+    version.consensus.max_witness_bytes = 0;
+    assert_eq!(
+        sign_identity_transition(unsigned, &key, &signer, None, &version)
+            .await
+            .unwrap(),
+        legacy
+    );
+    let pruned = RawStateTransition {
+        witness: None,
+        ..split
+    };
+    assert!(pruned.broadcast_request_for_state_transition().is_err());
+    assert_eq!(
+        pruned.wait_for_state_transition_result_request().unwrap(),
+        wait
+    );
+}
+
+struct RefusingNode(TenderdashErrorCode);
+
+#[async_trait]
+impl SplitBatchTransport for RefusingNode {
+    async fn broadcast_pair(&self, raw: &RawStateTransition, _: PutSettings) -> Result<(), Error> {
+        let mut status = Status::new(self.0.grpc_code(), "node hint");
+        status
+            .metadata_mut()
+            .insert("code", (self.0 as i32).to_string().parse().unwrap());
+        status
+            .metadata_mut()
+            .insert("dash-committed-height", "9999".parse().unwrap());
+        let error = TransportError::Grpc(status);
+        let classification = raw
+            .broadcast_request_for_state_transition()?
+            .classify_error(&error);
+        assert_eq!(
+            classification.retry,
+            self.0 == TenderdashErrorCode::TxAlreadyExists
+        );
+        let error = batch_broadcast_error(DapiClientError::Transport(error));
+        assert_eq!(error.tenderdash_code(), Some(self.0));
+        Err(if classification.possibly_accepted {
+            error.into_unconfirmed()
+        } else {
+            error
+        })
+    }
+}
+
+#[tokio::test]
+async fn should_check_committed_hint_by_original_id_and_never_replace_cache_hits_or_malformed_pairs(
+) {
+    let sdk = sdk(0).await;
+    let (key, signer) = signer();
+    let version = version();
+    let mut intent = two(u64::MAX)
+        .with_verified_max_witness_bytes(9999)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    for code in [
+        TenderdashErrorCode::TxAlreadyExists,
+        TenderdashErrorCode::TxMalformed,
+    ] {
+        let error = intent
+            .submit(&signer, None, Some(&RefusingNode(code)))
+            .await
+            .unwrap_err();
+        assert!(matches!(error,BatchError::Sdk(error) if error.tenderdash_code()==Some(code)));
+        assert_eq!(intent.attempts().len(), 1);
+    }
+    intent
+        .submit(
+            &signer,
+            None,
+            Some(&RefusingNode(TenderdashErrorCode::TxAlreadyCommitted)),
+        )
+        .await
+        .unwrap();
+    assert!(!intent.is_resolved());
+    let attempt = &intent.attempts()[0];
+    let id = attempt.id();
+    answer(&sdk, attempt, refusal(attempt, true)).await;
+    assert!(matches!(intent.wait().await, Err(BatchError::Refused(_))));
+    let (proved, receipt) = intent.resolution().unwrap();
+    assert_eq!(proved, id);
+    assert_ne!(receipt.block_height, 9999);
+}
+
+#[test]
+fn should_require_a_definite_matching_witness_refusal() {
+    for code in [Code::InvalidArgument, Code::FailedPrecondition] {
+        let mut status = Status::new(code, "WitnessesForbidden");
+        status
+            .metadata_mut()
+            .insert("code", "-32008".parse().unwrap());
+        let error = batch_broadcast_error(DapiClientError::Transport(TransportError::Grpc(status)));
+        assert_eq!(
+            error.is_witnesses_forbidden(),
+            code == Code::FailedPrecondition
+        );
+        assert!(!error.into_unconfirmed().is_witnesses_forbidden());
+    }
+}
+
+#[tokio::test]
+async fn should_broadcast_the_signed_transfer_and_wait_for_its_exact_id() {
+    for version in [PlatformVersion::latest(), &TEST_PLATFORM_V8] {
+        let mut sdk = SdkBuilder::new_mock()
+            .with_version(version)
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(OWNER, Some(IdentityNonceFetcher(0)))
+            .await
+            .unwrap();
+        let (mut key, signer) = signer();
+        key.set_purpose(Purpose::TRANSFER);
+        let owner: Identity = IdentityV0 {
+            id: OWNER,
+            public_keys: [(17, key.clone())].into(),
+            balance: u64::MAX / 2,
+            revision: 0,
+        }
+        .into();
+        let raw = sign_identity_transition(
+            IdentityCreditTransferTransitionV0 {
+                identity_id: OWNER,
+                recipient_id: OTHER,
+                nonce: 1,
+                amount: 1_000_000,
+                ..Default::default()
+            }
+            .into(),
+            &key,
+            &signer,
+            None,
+            version,
+        )
+        .await
+        .unwrap();
+        let request = raw.broadcast_request_for_state_transition().unwrap();
+        let wait = raw.wait_for_state_transition_result_request().unwrap();
+        {
+            let mut dapi = sdk.mock_dapi().lock().await;
+            dapi.expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+                .unwrap();
+            dapi.expect(
+                &wait,
+                &Ok(response(WaitForStateTransitionResultResponse::default())),
+            )
+            .unwrap();
+        }
+        // An empty result cannot prove the transfer even after admission.
+        let result = owner
+            .transfer_credits(&sdk, OTHER, 1_000_000, Some(&key), signer, None)
+            .await;
+        assert!(
+            result
+                .as_ref()
+                .unwrap_err()
+                .is_state_transition_result_unconfirmed(),
+            "{result:?}"
+        );
+        let dapi = sdk.mock_dapi().lock().await;
+        assert_eq!(dapi.request_count(&request), 1);
+        assert_eq!(dapi.request_count(&wait), 1);
+    }
 }

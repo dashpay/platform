@@ -43,9 +43,8 @@ The active protocol limits the item count. A balance below the local floor or th
 higher admission reserve returns `BatchError::InsufficientBalance` with `required` and
 `found`. The SDK never sends items separately.
 
-Call `build` and keep the returned `BatchIntent` across submission and waits. Supply a verified
-positive witness limit for the target height only when a `SplitBatchTransport` is available.
-The legacy DAPI broadcast accepts only transaction bytes. A wallet with shielded actions
+Call `build` and keep the returned `BatchIntent` across submission and waits. The SDK
+implements `SplitBatchTransport`, so pass `None` for the relay to use DAPI. A wallet with shielded actions
 implements `BatchBundleSigner` to prove and sign them for the selected form.
 Call `submit` again after a timeout or a top-up to resend the current signed bytes and ID
 without reserving new nonces. On `WitnessesForbidden`, the SDK can sign one legacy attempt
@@ -79,6 +78,28 @@ If a proved contract window shows the first nonce is permanently unavailable, ne
 can land again. In that case `is_resolved()` is true even if `resolution()` has no receipt.
 Only proved usable holes at or after the refusal or nonce barrier return to the cache.
 An admission refusal or a spent nullifier alone releases nothing.
+
+### Signed bytes, retries and activation
+
+The batch builder and identity credit transfers select split signing when the active
+`PlatformVersion` enables segregated witnesses with a positive block witness limit and
+a supported split codec. Do not seed or pin the SDK above the network protocol version.
+The stored version follows verified metadata upwards. A verified target-height limit
+can override the default with `with_verified_max_witness_bytes`. Zero selects legacy.
+
+For a single identity signature use `broadcast_request::sign_identity_transition`.
+For other authorization types use the corresponding DPP split signer. Persist the
+returned `RawStateTransition` and its `id()` before sending. It implements
+`BroadcastRequestForStateTransition` and `BroadcastStateTransition`, including proof waits.
+An already signed legacy `StateTransition` stays legacy, even across activation. Never
+split its signature retroactively or re-sign on timeout. A definite
+`Error::is_witnesses_forbidden()` permits one fresh legacy signature over the original
+intent and nonce. Keep that second pair and ID before sending it. A committed height
+reported by a node is a hint. Only a verified proof establishes the outcome.
+
+The wallet stores the batch attempts before dispatch. After restart use
+`IdentityWallet::retry_pending_batch` with the original intent ID and store to resend
+the latest signed bytes without a signer. Use `resolve_pending_batch` to settle by proof.
 
 ### Mocking
 

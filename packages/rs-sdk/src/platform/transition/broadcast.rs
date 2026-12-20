@@ -1,6 +1,9 @@
 use super::batch::VerifiedTransactionReceipt;
 use super::broadcast_request::BroadcastRequestForStateTransition;
-use super::broadcast_request::{checked_broadcast_request, TransitionSubmission};
+use super::broadcast_request::{
+    checked_broadcast_request, checked_raw_broadcast_request, decode_submission,
+    TransitionSubmission,
+};
 use super::put_settings::PutSettings;
 use crate::error::{StateTransitionBroadcastError, WaitRefusal};
 #[cfg(feature = "mocks")]
@@ -28,7 +31,7 @@ use dpp::state_transition::proof_result::StateTransitionProofGuarantee::{
 use dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
 };
-use dpp::state_transition::split_form::ENVELOPE_MARKER;
+use dpp::state_transition::split_form::{RawStateTransition, ENVELOPE_MARKER};
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::SystemDataContract;
 use dpp::version::feature_initial_protocol_versions::{
@@ -42,9 +45,9 @@ use drive_proof_verifier::verify_wait_transaction_receipt;
 use rs_dapi_client::transport::TransportError;
 use rs_dapi_client::AddressList;
 use rs_dapi_client::CanRetry;
-use rs_dapi_client::DapiClientError;
 use rs_dapi_client::ExecutionError;
 use rs_dapi_client::WrapToExecutionResult;
+use rs_dapi_client::{DapiClientError, TenderdashErrorCode};
 use rs_dapi_client::{DapiRequest, DapiRequestExecutor, InnerInto, IntoInner, RequestSettings};
 use rs_dapi_client::{ExecutionResponse, ExecutionResult};
 use std::future::Future;
@@ -253,7 +256,7 @@ pub fn transition_protocol_requirement(
 pub trait BroadcastStateTransition {
     async fn broadcast(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error>;
 
-    /// Wait for a legacy-form submission with the weakest acceptable guarantee.
+    /// Wait for a submission with the weakest acceptable guarantee.
     async fn wait_for_outcome(
         &self,
         sdk: &Sdk,
@@ -269,7 +272,7 @@ pub trait BroadcastStateTransition {
         settings: Option<PutSettings>,
     ) -> Result<StateTransitionWaitResult, Error>;
 
-    /// Waits for the result of a transition sent in the legacy form and verifies its proof STRICTLY:
+    /// Waits for the result of a submitted transition and verifies its proof STRICTLY:
     /// succeeds when the state proof or a verified success receipt establishes
     /// that this specific transition executed. For the transition families whose proofs can
     /// only authenticate the affected state (balance top-ups, credit
@@ -306,7 +309,7 @@ pub trait BroadcastStateTransition {
             .into_result_with_metadata()
     }
 
-    /// Waits for the result of a transition sent in the legacy form, accepting proofs that only
+    /// Waits for the result of a submitted transition, accepting proofs that only
     /// authenticate the state the transition affects (keys derived from the
     /// transition, values as of the proof's block). The result is a
     /// verified, height-pinned snapshot — NOT evidence that this specific
@@ -422,9 +425,61 @@ impl BroadcastStateTransition for StateTransition {
     ) -> Result<StateTransitionWaitResult, Error> {
         let (submission, broadcast) = TransitionSubmission::submit(self, sdk, settings).await?;
         check_broadcast_for_wait(broadcast)?;
-        let policy = WaitPolicy::for_transition(self, require, sdk.version());
-        submission
-            .wait_verified(sdk, settings, policy)
+        submission.wait_after_send(sdk, require, settings).await
+    }
+}
+
+#[async_trait::async_trait]
+impl BroadcastStateTransition for RawStateTransition {
+    async fn broadcast(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error> {
+        let version = sdk.version();
+        let transition = decode_submission(self, version)?;
+        let request = checked_raw_broadcast_request(self, version)?;
+        TransitionSubmission::submit_request(&transition, request, sdk, settings)
+            .await?
+            .1
+    }
+
+    async fn wait_for_outcome(
+        &self,
+        sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+    ) -> Result<StateTransitionWaitResult, Error> {
+        let transition = decode_submission(self, sdk.version())?;
+        TransitionSubmission::from_request(
+            &transition,
+            self.broadcast_request_for_state_transition()?,
+        )
+        .wait_for_outcome(sdk, require, settings)
+        .await
+    }
+
+    async fn broadcast_and_wait_for_outcome(
+        &self,
+        sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+    ) -> Result<StateTransitionWaitResult, Error> {
+        let version = sdk.version();
+        let transition = decode_submission(self, version)?;
+        let request = checked_raw_broadcast_request(self, version)?;
+        let (submission, broadcast) =
+            TransitionSubmission::submit_request(&transition, request, sdk, settings).await?;
+        check_broadcast_for_wait(broadcast)?;
+        submission.wait_after_send(sdk, require, settings).await
+    }
+}
+
+impl TransitionSubmission<'_> {
+    async fn wait_after_send(
+        &self,
+        sdk: &Sdk,
+        require: StateTransitionProofGuarantee,
+        settings: Option<PutSettings>,
+    ) -> Result<StateTransitionWaitResult, Error> {
+        let policy = WaitPolicy::for_transition(self.transition, require, sdk.version());
+        self.wait_verified(sdk, settings, policy)
             .await
             .map_err(|error| {
                 // Only a verified paid refusal settles a failed strict V1 wait.
@@ -463,7 +518,7 @@ impl<'a> TransitionSubmission<'a> {
             }
         };
         let submission = Self::from_request(transition, request);
-        let result = submission.send(sdk, settings, Error::from).await;
+        let result = submission.send(sdk, settings, broadcast_error).await;
         Ok((submission, result))
     }
 
@@ -481,10 +536,12 @@ impl<'a> TransitionSubmission<'a> {
         )
         .await?;
         let submission = Self::from_request(transition, request);
-        let convert = if matches!(transition, StateTransition::Batch(_)) {
+        let convert = if matches!(transition, StateTransition::Batch(_))
+            || !submission.request().witness.is_empty()
+        {
             batch_broadcast_error
         } else {
-            Error::from
+            broadcast_error
         };
         let result = submission.send(sdk, settings, convert).await;
         Ok((submission, result))
@@ -545,12 +602,27 @@ impl<'a> TransitionSubmission<'a> {
     }
 }
 
-/// Keep the CheckTx item hint until the batch reads it alongside the
-/// consensus cause. Other errors retain normal SDK conversion.
+/// Preserve a committed hint until the caller can start proof verification.
+/// The ordinary conversion collapses both duplicate answers to AlreadyExists.
+fn broadcast_error(error: DapiClientError) -> Error {
+    if let DapiClientError::Transport(transport @ TransportError::Grpc(status)) = &error {
+        if transport.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted)
+            && !status
+                .metadata()
+                .contains_key("dash-serialized-consensus-error-bin")
+        {
+            return Error::DapiClientError(error);
+        }
+    }
+    Error::from(error)
+}
+
+/// Keep the item index and typed Tenderdash status until the batch reads them.
 pub(super) fn batch_broadcast_error(error: DapiClientError) -> Error {
     match &error {
-        DapiClientError::Transport(TransportError::Grpc(status))
-            if status.metadata().contains_key("dash-batch-item-index") =>
+        DapiClientError::Transport(transport @ TransportError::Grpc(status))
+            if status.metadata().contains_key("dash-batch-item-index")
+                || transport.tenderdash_code().is_some() =>
         {
             Error::DapiClientError(error)
         }
@@ -559,6 +631,12 @@ pub(super) fn batch_broadcast_error(error: DapiClientError) -> Error {
 }
 
 async fn handle_broadcast_error(transition: &StateTransition, sdk: &Sdk, error: &Error) {
+    if matches!(
+        error.tenderdash_code(),
+        Some(TenderdashErrorCode::TxAlreadyCommitted | TenderdashErrorCode::WitnessesForbidden)
+    ) {
+        return;
+    }
     if let Some(owner) = transition.owner_id() {
         sdk.refresh_identity_nonce(&owner).await;
     }
@@ -566,7 +644,7 @@ async fn handle_broadcast_error(transition: &StateTransition, sdk: &Sdk, error: 
 }
 
 /// Preserve attempt history before projecting the execution envelope.
-fn finish_broadcast(
+pub(super) fn finish_broadcast(
     result: ExecutionResult<BroadcastStateTransitionResponse, Error>,
 ) -> Result<(), Error> {
     result.map(|_| ()).map_err(|error| {
@@ -605,6 +683,9 @@ fn check_broadcast_for_wait(broadcast: Result<(), Error>) -> Result<(), Error> {
 }
 
 fn broadcast_may_have_been_accepted(error: &Error) -> bool {
+    if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) {
+        return true;
+    }
     match error {
         Error::StateTransitionResultUnconfirmed(_)
         | Error::AlreadyExists(_)

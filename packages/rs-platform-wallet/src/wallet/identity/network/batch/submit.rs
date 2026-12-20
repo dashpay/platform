@@ -4,11 +4,15 @@
 //! verifies; the wallet chooses the signing key, keeps every signed attempt until proofs
 //! resolve it ([`PendingBatch`]) and applies the proved signer balance to its own state.
 
+use dash_sdk::dapi_client::TenderdashErrorCode;
 use dash_sdk::platform::transition::batch::{
     BatchBuilder, BatchBundleSigner, BatchError, BatchIntent, BatchItem, DocumentAction,
     PersistedBatchNonceResolution, SplitBatchTransport, VerifiedTransactionReceipt,
 };
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    BroadcastStateTransition, StateTransitionWaitResult,
+};
+use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
 use dash_sdk::platform::Fetch;
@@ -54,7 +58,7 @@ pub struct BatchSubmitOptions<'r> {
     /// The holder of the Orchard signing material, required by a batch with a shielded
     /// bundle.
     pub bundle_signer: Option<&'r dyn BatchBundleSigner>,
-    /// A split-form relay. Without one the batch is sent in the legacy form.
+    /// Optional relay override. By default the SDK uses the active network version and DAPI.
     pub split: Option<SplitBatchRelay<'r>>,
 }
 
@@ -354,6 +358,57 @@ impl IdentityWallet {
             );
         }
         Ok(batches)
+    }
+
+    /// Resend the latest durable attempt after restart without a signer. A
+    /// committed hint triggers proof reconciliation and never settles a record
+    /// by itself. Other acknowledgements leave it pending for resolution.
+    pub async fn retry_pending_batch(
+        &self,
+        identity_id: &Identifier,
+        intent_id: [u8; 32],
+        store: &dyn PendingBatchStore,
+    ) -> Result<PendingBatch, PlatformWalletError> {
+        let batch = self
+            .restore_pending_batch_nonces(identity_id, store)
+            .await?
+            .into_iter()
+            .find(|batch| batch.intent_id == intent_id && !batch.is_resolved())
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidParameter("no unresolved batch for this intent".into())
+            })?;
+        let attempt = batch
+            .attempts
+            .last()
+            .ok_or_else(|| PlatformWalletError::InvalidParameter("missing batch attempt".into()))?;
+        let raw = attempt.raw();
+        let sdk = &self.core.sdk;
+        let transition = decode_submission(&raw, sdk.version())?;
+        if raw.id() != attempt.id
+            || batch.attempts.first().map(|first| first.id) != Some(intent_id)
+            || !matches!(transition, StateTransition::Batch(_))
+            || transition.owner_id() != Some(*identity_id)
+        {
+            return Err(PlatformWalletError::InvalidParameter(
+                "invalid stored batch attempt".into(),
+            ));
+        }
+        let admitted = self
+            .operations
+            .attached_batch_store
+            .admit(store, &batch)
+            .await?;
+        let result = raw.broadcast(sdk, None).await;
+        drop(admitted);
+        match result {
+            Ok(()) => Ok(batch),
+            Err(error)
+                if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) =>
+            {
+                self.resolve_pending_batch(batch, store).await
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Settle `batch`, a record read back from `store`, by proof, and keep what was found.

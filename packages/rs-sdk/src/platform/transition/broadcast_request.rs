@@ -8,15 +8,24 @@ use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, WaitForStateTransitionResultRequest,
 };
 
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::{signer::Signer, IdentityPublicKey};
 use dpp::serialization::PlatformSerializable;
-
-use dpp::state_transition::{validate_state_transition_bytes_size, StateTransition};
+use dpp::state_transition::split_form::{
+    validate_broadcast_size, DecodedStateTransition, RawStateTransition, SplitStateTransition,
+    StateTransitionForm,
+};
+use dpp::state_transition::{
+    validate_state_transition_bytes_size, GetDataContractSecurityLevelRequirementFn,
+    StateTransition, StateTransitionSigningOptions,
+};
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 
+use super::validation::ensure_valid_state_transition_structure;
 use crate::error::Error;
 
-/// Helpers for building requests for the legacy state transition form.
+/// Helpers for building requests for signed legacy transitions and raw transaction/witness pairs.
 ///
 /// ## Example
 ///
@@ -53,7 +62,7 @@ pub trait BroadcastRequestForStateTransition: Send + Debug + Clone {
         &self,
     ) -> Result<BroadcastStateTransitionRequest, Error>;
 
-    /// Builds a proof wait request for the hash of the legacy serialization.
+    /// Builds a proof wait request for the hash of the transaction field alone.
     fn wait_for_state_transition_result_request(
         &self,
     ) -> Result<WaitForStateTransitionResultRequest, Error>;
@@ -74,6 +83,125 @@ impl BroadcastRequestForStateTransition for StateTransition {
     ) -> Result<WaitForStateTransitionResultRequest, Error> {
         Ok(wait_request(self.transaction_id()?))
     }
+}
+
+impl BroadcastRequestForStateTransition for RawStateTransition {
+    fn broadcast_request_for_state_transition(
+        &self,
+    ) -> Result<BroadcastStateTransitionRequest, Error> {
+        let witness = self.witness.clone().unwrap_or_default();
+        if (self.form() == StateTransitionForm::Split) == witness.is_empty() {
+            return Err(Error::InvalidRequest(
+                "a split transaction requires its witness and a legacy transaction forbids one"
+                    .into(),
+            ));
+        }
+        Ok(BroadcastStateTransitionRequest {
+            state_transition: self.transaction.clone(),
+            witness,
+        })
+    }
+
+    fn wait_for_state_transition_result_request(
+        &self,
+    ) -> Result<WaitForStateTransitionResultRequest, Error> {
+        Ok(wait_request(self.id()))
+    }
+}
+
+/// Build the wire request without re-encoding either field. Pruned transactions
+/// can still be looked up by id, but cannot be sent.
+pub fn checked_raw_broadcast_request(
+    raw: &RawStateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<BroadcastStateTransitionRequest, Error> {
+    let request = raw.broadcast_request_for_state_transition()?;
+    validate_broadcast_size(
+        &request.state_transition,
+        &request.witness,
+        platform_version,
+    )?;
+    Ok(request)
+}
+
+/// Decode the signed bytes for state proof verification and local delivery checks.
+/// A missing sidecar cannot be used to reconstruct a pending submission.
+pub fn decode_submission(
+    raw: &RawStateTransition,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, Error> {
+    match raw.decode(None, platform_version)? {
+        DecodedStateTransition::Legacy(transition) => Ok(transition),
+        DecodedStateTransition::Split(SplitStateTransition::V0(split)) if split.witness_present => {
+            Ok(split.transition)
+        }
+        DecodedStateTransition::Split(_) => {
+            Err(Error::InvalidRequest("missing transition witness".into()))
+        }
+    }
+}
+
+pub(super) fn witness_limit(verified: Option<u64>, platform_version: &PlatformVersion) -> u64 {
+    if platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .split_form
+        .is_none()
+    {
+        return 0;
+    }
+    verified.unwrap_or_else(|| {
+        if platform_version.consensus.segregated_witness_active {
+            u64::try_from(platform_version.consensus.max_witness_bytes).unwrap_or_default()
+        } else {
+            0
+        }
+    })
+}
+
+/// Sign a transition with one identity signature and no other authorizations.
+/// For documents and shielded bundles use BatchBuilder with its contract and
+/// bundle signers. Keep the returned bytes for every retry and proof wait.
+/// A verified limit overrides the network default. Zero selects legacy.
+pub async fn sign_identity_transition<S: Signer<IdentityPublicKey>>(
+    mut transition: StateTransition,
+    key: &IdentityPublicKey,
+    signer: &S,
+    verified_max_witness_bytes: Option<u64>,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, Error> {
+    let limit = witness_limit(verified_max_witness_bytes, platform_version);
+    let requirement = None::<GetDataContractSecurityLevelRequirementFn>;
+    if limit == 0 {
+        transition.sign_external(key, signer, requirement).await?;
+        ensure_valid_state_transition_structure(&transition, platform_version)?;
+        return Ok(RawStateTransition {
+            transaction: checked_broadcast_request(&transition, platform_version)?.state_transition,
+            witness: None,
+        });
+    }
+    transition
+        .sign_external_split(
+            key,
+            signer,
+            requirement,
+            StateTransitionSigningOptions::default(),
+            platform_version,
+        )
+        .await?;
+    ensure_valid_state_transition_structure(&transition, platform_version)?;
+    let raw = RawStateTransition::split(&transition, Some(key.key_type()), platform_version)?;
+    if raw
+        .witness
+        .as_ref()
+        .is_some_and(|bytes| bytes.len() as u64 > limit)
+    {
+        return Err(Error::InvalidRequest(
+            "transition exceeds the verified block witness limit".into(),
+        ));
+    }
+    checked_raw_broadcast_request(&raw, platform_version)?;
+    Ok(raw)
 }
 
 /// The legacy broadcast request for `transition`, refused with the typed

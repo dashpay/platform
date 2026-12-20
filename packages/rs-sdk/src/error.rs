@@ -17,7 +17,7 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersionError;
 use dpp::{dashcore_rpc, ProtocolError};
 use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError};
+use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError, TenderdashErrorCode};
 use std::fmt::Debug;
 use std::time::Duration;
 
@@ -225,6 +225,34 @@ fn describe_proven_protocol_version(
 }
 
 impl Error {
+    /// The typed node hint, including a hint inside a retry or uncertainty envelope.
+    pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
+        let transport = match self {
+            Self::DapiClientError(DapiClientError::Transport(error)) => error,
+            Self::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(error)) => {
+                error.as_ref()
+            }
+            Self::NoAvailableAddressesToRetry(error)
+            | Self::StateTransitionResultUnconfirmed(error) => return error.tenderdash_code(),
+            _ => return None,
+        };
+        let TransportError::Grpc(status) = transport;
+        if status
+            .metadata()
+            .contains_key("dash-serialized-consensus-error-bin")
+        {
+            return None;
+        }
+        transport.tenderdash_code()
+    }
+
+    /// Only a definite refusal permits a new signature. A previous dispatch
+    /// may have reached a node even if the last one rejected witnesses.
+    pub fn is_witnesses_forbidden(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && self.tenderdash_code() == Some(TenderdashErrorCode::WitnessesForbidden)
+    }
+
     /// Whether an unresolved submission must be reconciled before replacement.
     pub fn is_state_transition_result_unconfirmed(&self) -> bool {
         match self {

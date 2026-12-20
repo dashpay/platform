@@ -1,6 +1,10 @@
 //! Classifying the outcome of a state-transition broadcast / result wait.
 
+use dash_sdk::dapi_client::TenderdashErrorCode;
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::StateTransition;
 
 pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
     match err {
@@ -121,12 +125,27 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     settings: Option<PutSettings>,
     check: impl FnMut() -> Result<(), E>,
 ) -> Result<BroadcastDelivery, DispatchStopped<E>> {
-    use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
-
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
     track_delivery_checked(state_transition, dispatches, check, || {
         state_transition.broadcast(sdk, Some(single_dispatch))
+    })
+    .await
+}
+
+/// Dispatch a stored pair verbatim. Only the decoded inputs are needed for
+/// the address nonce check, never to reconstruct the outgoing bytes.
+pub(crate) async fn broadcast_stored_checked<E>(
+    sdk: &dash_sdk::Sdk,
+    transition: &StateTransition,
+    raw: &RawStateTransition,
+    settings: Option<PutSettings>,
+    check: impl FnMut() -> Result<(), E>,
+) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+    let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
+    let single_dispatch = single_dispatch_settings(settings);
+    track_delivery_checked(transition, dispatches, check, || {
+        raw.broadcast(sdk, Some(single_dispatch))
     })
     .await
 }
@@ -138,8 +157,6 @@ pub(crate) async fn broadcast_tracking_endpoint<E>(
     state_transition: &dpp::state_transition::StateTransition,
     check: impl FnMut() -> Result<(), E>,
 ) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
-    use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
-
     let single_dispatch = single_dispatch_settings(None);
     track_endpoint(sdk, state_transition, check, |address| async move {
         match address {
@@ -275,7 +292,11 @@ where
                 None => BroadcastDelivery::NeverDelivered(error),
             });
         }
-        if carries_consensus_rejection(&error) && !is_address_nonce_ahead(state_transition, &error)
+        if matches!(
+            error.tenderdash_code(),
+            Some(TenderdashErrorCode::TxMalformed | TenderdashErrorCode::WitnessesForbidden)
+        ) || carries_consensus_rejection(&error)
+            && !is_address_nonce_ahead(state_transition, &error)
         {
             return Ok(BroadcastDelivery::MaybeDelivered(error));
         }
@@ -298,6 +319,9 @@ pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> boo
 }
 
 fn node_holds_transition(error: &dash_sdk::Error) -> bool {
+    if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) {
+        return true;
+    }
     match error {
         dash_sdk::Error::AlreadyExists(_) => true,
         dash_sdk::Error::StateTransitionResultUnconfirmed(inner)

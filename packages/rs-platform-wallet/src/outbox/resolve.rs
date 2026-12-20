@@ -10,19 +10,21 @@
 use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dash_sdk::platform::transition::outcome::{
     CannotExecuteReason, OutcomeEvidence, TransitionOutcome,
 };
 use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
-use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
 use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
 use super::record::{CannotLandReason, LandedBy, OperationId, OperationState, PendingOperation};
 use super::store::OutboxStoreError;
 use super::{now, Outbox};
-use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
+use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery};
 use crate::error::PlatformWalletError;
 use crate::wallet::PlatformWallet;
 
@@ -240,7 +242,7 @@ impl Outbox {
         if record.state != OperationState::Dispatched {
             return Err(ResolveError::NotDispatched(id));
         }
-        let transition = latest_transition(&record)?;
+        let (raw, transition) = latest_transition(&record)?;
         // Noted before the dispatch: from here the first send, should it
         // still be running and end with nothing sent, cannot withdraw the
         // record. A record withdrawn first is not found, and nothing is sent.
@@ -252,7 +254,11 @@ impl Outbox {
                 | OutboxStoreError::Unreadable(_)
                 | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
             })?;
-        Ok(broadcast_tracking_delivery(sdk, &transition, None).await)
+        Ok(broadcast_stored_checked(sdk, &transition, &raw, None, || {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await
+        .unwrap_or_else(|stop| match stop.error {}))
     }
 
     fn load(
@@ -335,7 +341,7 @@ impl Outbox {
             }
         }
 
-        let transition = latest_transition(record)?;
+        let (_, transition) = latest_transition(record)?;
         let outcome = match source.outcome(&transition).await {
             Ok(TransitionOutcome::CannotExecute(reason)) => OperationState::CannotLand {
                 reason: match reason {
@@ -382,10 +388,19 @@ impl Outbox {
 }
 
 /// The transition of the operation's latest attempt, from its stored bytes.
-fn latest_transition(record: &PendingOperation) -> Result<StateTransition, ResolveError> {
-    record
-        .attempts
-        .last()
-        .and_then(|attempt| StateTransition::deserialize_from_bytes_trusted(&attempt.bytes).ok())
-        .ok_or(ResolveError::NotReplayable(record.id))
+fn latest_transition(
+    record: &PendingOperation,
+) -> Result<(RawStateTransition, StateTransition), ResolveError> {
+    let invalid = || ResolveError::NotReplayable(record.id);
+    let attempt = record.attempts.last().ok_or_else(invalid)?;
+    let raw = RawStateTransition {
+        transaction: attempt.bytes.clone(),
+        witness: attempt.witness.clone(),
+    };
+    if raw.id() != attempt.hash {
+        return Err(invalid());
+    }
+    let version = PlatformVersion::get(attempt.protocol_version).map_err(|_| invalid())?;
+    let transition = decode_submission(&raw, version).map_err(|_| invalid())?;
+    Ok((raw, transition))
 }
