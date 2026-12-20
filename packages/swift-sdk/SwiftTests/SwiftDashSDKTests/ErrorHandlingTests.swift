@@ -396,6 +396,7 @@ final class ErrorHandlingTests: XCTestCase {
         // Built in separate statements: one chained `+` expression is too
         // slow for the type checker on CI.
         var known: Set<Int> = [29, 31, 89, 90, 91, 92, 93, 94, 98, 99, 100, 105, 106, 107, 108]
+        known.formUnion(110...113)
         known.formUnion(1...27)
         known.formUnion(34...42)
         known.formUnion(46...61)
@@ -1148,6 +1149,37 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(error.errorDescription, "not stored")
         XCTAssertEqual(error.payment, notSent)
         XCTAssertFalse(error.isRetryable)
+    }
+
+    /// Codes 110 to 113: the wallet's pending-batch store is missing, holds no
+    /// such batch, could not be read, or the resolution failed. Each reads as
+    /// its own case, with Rust's class and message.
+    func testShouldReportPendingBatchRecoveryFailuresByTheirOwnCases() {
+        let cases: [(PlatformWalletFFIResultCode, PlatformWalletResultCode, Int32)] = [
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_STORE_UNAVAILABLE, .errorPendingBatchStoreUnavailable, 110),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_NOT_FOUND, .errorPendingBatchNotFound, 111),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_LOOKUP, .errorPendingBatchLookup, 112),
+            (PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION, .errorPendingBatchResolution, 113),
+        ]
+        let maybeSent = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false)
+        for (ffi, expected, raw) in cases {
+            let code = PlatformWalletResultCode(ffi: ffi)
+            XCTAssertEqual(code, expected)
+            XCTAssertEqual(code.rawValue, raw)
+            let error = PlatformWalletError(code: code, message: "detail \(raw)", payment: maybeSent)
+            switch (raw, error) {
+            case (110, .pendingBatchStoreUnavailable(let detail, _)),
+                 (111, .pendingBatchNotFound(let detail, _)),
+                 (112, .pendingBatchLookup(let detail, _)),
+                 (113, .pendingBatchResolution(let detail, _)):
+                XCTAssertEqual(detail, "detail \(raw)")
+            default:
+                XCTFail("code \(raw) lost its typed case, got \(error)")
+            }
+            XCTAssertEqual(error.errorDescription, "detail \(raw)")
+            XCTAssertEqual(error.payment, maybeSent)
+            XCTAssertFalse(error.isRetryable)
+        }
     }
 
     /// An asset-lock identity registration below its keys' minimum keeps its
