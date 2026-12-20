@@ -1,0 +1,333 @@
+/**
+ * One masternode, as SwiftExampleApp's masternode detail shows it: its
+ * fields, the withdrawal keys the wallet holds for it, the masternodes that
+ * vote with its voting key, and the claim (withdrawal) of its Platform
+ * credits. iOS only: on Android every call here rejects.
+ *
+ * Opened from the masternode list with the masternode as JSON
+ * (`params.masternode`); every field stays editable without it.
+ *
+ * The claim's signing key starts as the one the SDK prefers in the last
+ * `masternodeWithdrawalKeys` result, and its destination starts empty (the
+ * SDK then pays the registered payout address, which the keys only show).
+ * Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint`
+ * drops the loaded keys, the chosen key and the typed destination, and a
+ * keys lookup still in flight for the earlier values is dropped when it
+ * ends: a claim never carries what was loaded or typed for another
+ * masternode.
+ */
+import React, { useRef, useState } from 'react';
+import {
+  isDashSdkError,
+  masternodeProTxHashes,
+  masternodeWithdraw,
+  masternodeWithdrawalKeys,
+} from '@dashevo/react-native-sdk';
+import type {
+  Masternode,
+  MasternodeWithdrawArgs,
+  MasternodeWithdrawalKeys,
+} from '@dashevo/react-native-sdk';
+import { Action } from '../../components/Action';
+import { ChoiceField, Section, TextField } from '../../components/fields';
+import { numberArg } from '../../inputs';
+import type { ScreenProps } from '../../navigation/types';
+import { useSession } from '../../session';
+import { masternodeStatus, masternodeTitle } from './MasternodesScreen';
+import { reversedHex, StatusRow } from './syncShared';
+
+/** `omitted` sends no key, which the native module refuses: load the keys or pick one. */
+const SIGNING_KEYS = ['omitted', 'transfer', 'owner'] as const;
+type SigningKeyChoice = (typeof SIGNING_KEYS)[number];
+
+/** The masternode a row passed, or `null` when there is none or it does not parse. */
+export function masternodeOf(json: string | undefined): Masternode | null {
+  if (json === undefined) {
+    return null;
+  }
+  try {
+    return JSON.parse(json) as Masternode;
+  } catch {
+    return null;
+  }
+}
+
+export function MasternodeDetailScreen({ params }: ScreenProps) {
+  const { managerId, walletId } = useSession();
+  const node = masternodeOf(params.masternode);
+  const [proTxHash, setProTxHash] = useState(node?.proTxHash ?? '');
+  const [hint, setHint] = useState('');
+  const [votingKeyId, setVotingKeyId] = useState(node?.votingKeyHash ?? '');
+  const [keys, setKeys] = useState<MasternodeWithdrawalKeys | null>(null);
+  const [voters, setVoters] = useState<string[] | null>(null);
+  const [amount, setAmount] = useState('');
+  const [signingKey, setSigningKey] = useState<SigningKeyChoice>('omitted');
+  const [destination, setDestination] = useState('');
+  const [unconfirmed, setUnconfirmed] = useState(false);
+
+  // What the keys, the key choice and the destination were loaded or typed
+  // for; `generation` counts the changes and clears the keys lookup.
+  const selection = [managerId, walletId, proTxHash, hint].join('\n');
+  const [selectedFor, setSelectedFor] = useState(selection);
+  const [generation, setGeneration] = useState(0);
+  // The selection as of the last render, read when a withdrawal settles.
+  const currentSelection = useRef(selection);
+  currentSelection.current = selection;
+  if (selectedFor !== selection) {
+    setSelectedFor(selection);
+    // A maybe-sent warning belongs to the masternode it was raised for.
+    setUnconfirmed(false);
+    setGeneration(count => count + 1);
+    setKeys(null);
+    setSigningKey('omitted');
+    setDestination('');
+  }
+
+  const showKeys = (found: MasternodeWithdrawalKeys) => {
+    setKeys(found);
+    setSigningKey(found.preferredSigningKey ?? 'omitted');
+  };
+
+  return (
+    <>
+      <Section
+        title={node === null ? 'Masternode' : masternodeTitle(node)}
+        testID="masternodeDetail-fields"
+      >
+        {node === null ? null : (
+          <>
+            <StatusRow
+              testID="masternodeDetail-status"
+              label="Status"
+              value={`${masternodeStatus(node.status)}${
+                node.revoked ? ', revoked' : ''
+              }`}
+            />
+            <StatusRow
+              testID="masternodeDetail-displayHash"
+              label="proTxHash"
+              value={reversedHex(node.proTxHash)}
+            />
+            <StatusRow
+              testID="masternodeDetail-registration"
+              label="Registered at"
+              value={
+                node.hasRegistration ? String(node.registrationHeight) : '-'
+              }
+            />
+            <StatusRow
+              testID="masternodeDetail-service"
+              label="Service"
+              value={node.serviceAddress ?? '-'}
+            />
+            <StatusRow
+              testID="masternodeDetail-platformPort"
+              label="Platform port"
+              value={
+                node.platformHTTPPort === null
+                  ? '-'
+                  : String(node.platformHTTPPort)
+              }
+            />
+            <StatusRow
+              testID="masternodeDetail-owner"
+              label="Owner address"
+              value={node.ownerAddress ?? '-'}
+            />
+            <StatusRow
+              testID="masternodeDetail-voting"
+              label="Voting address"
+              value={node.votingAddress ?? '-'}
+            />
+            <StatusRow
+              testID="masternodeDetail-payout"
+              label="Payout address"
+              value={node.payoutAddress ?? '-'}
+            />
+            <StatusRow
+              testID="masternodeDetail-operator"
+              label="Operator key"
+              value={
+                node.operatorInWallet
+                  ? `in wallet (type ${node.operatorAccountType}, index ${node.operatorKeyIndex})`
+                  : 'not in wallet'
+              }
+            />
+            <StatusRow
+              testID="masternodeDetail-platformKey"
+              label="Platform node key"
+              value={
+                !node.platformOwnershipChecked
+                  ? 'not checked'
+                  : node.platformInWallet
+                  ? `in wallet (type ${node.platformAccountType}, index ${node.platformKeyIndex})`
+                  : 'not in wallet'
+              }
+            />
+          </>
+        )}
+        <StatusRow
+          testID="masternodeDetail-identityId"
+          label="Identity id"
+          value={proTxHash === '' ? '-' : reversedHex(proTxHash)}
+        />
+      </Section>
+
+      <Section
+        title="Masternode"
+        note="proTxHash in its stored (wire) order, as the list gives it. The masternode's identity id is the reverse; its claimable balance is that identity's balance."
+      >
+        <TextField
+          testID="masternodeDetail-proTxHash-input"
+          label="proTxHash (wire order)"
+          value={proTxHash}
+          onChangeText={setProTxHash}
+        />
+        <TextField
+          testID="masternodeDetail-ownerKeyIndexHint-input"
+          label="ownerKeyIndexHint (optional)"
+          value={hint}
+          onChangeText={setHint}
+        />
+      </Section>
+
+      <Action
+        call="masternodeWithdrawalKeys"
+        note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Local: no network, no seed. Sets the claim's signingKey to the one the SDK prefers."
+        run={() =>
+          masternodeWithdrawalKeys(
+            managerId,
+            walletId,
+            proTxHash,
+            numberArg(hint),
+          )
+        }
+        onSuccess={showKeys}
+        clearKey={generation}
+      />
+      {keys === null ? null : (
+        <Section title="Withdrawal keys" testID="masternodeDetail-keys">
+          <StatusRow
+            testID="masternodeDetail-keys-owner"
+            label="Owner key"
+            value={
+              keys.ownerKeyIndex === null
+                ? 'not in wallet'
+                : `index ${keys.ownerKeyIndex}`
+            }
+          />
+          <StatusRow
+            testID="masternodeDetail-keys-transfer"
+            label="Payout key"
+            value={keys.transferKeyInWallet ? 'in wallet' : 'not in wallet'}
+          />
+          <StatusRow
+            testID="masternodeDetail-keys-payout"
+            label="Payout address"
+            value={keys.payoutAddress ?? '-'}
+          />
+          <StatusRow
+            testID="masternodeDetail-keys-canWithdraw"
+            label="Can claim"
+            value={keys.canWithdraw ? 'yes' : 'no'}
+          />
+          <StatusRow
+            testID="masternodeDetail-keys-destination"
+            label="Destination"
+            value={
+              keys.canChooseDestination ? 'any address' : 'payout address only'
+            }
+          />
+          <StatusRow
+            testID="masternodeDetail-keys-preferred"
+            label="Signs with"
+            value={keys.preferredSigningKey ?? '-'}
+          />
+        </Section>
+      )}
+
+      <Action
+        call="masternodeProTxHashes"
+        note="Uses managerId. The masternodes on the current list that vote with this voting key; empty also while the list is not synced."
+        run={() => masternodeProTxHashes(managerId, votingKeyId)}
+        onSuccess={setVoters}
+      >
+        <TextField
+          testID="masternodeProTxHashes-votingKeyId-input"
+          label="votingKeyId (20 bytes, hex)"
+          value={votingKeyId}
+          onChangeText={setVotingKeyId}
+        />
+      </Action>
+      {voters === null ? null : (
+        <Section title="Voting with this key" testID="masternodeDetail-voters">
+          {voters.map((hash, index) => (
+            <StatusRow
+              key={hash}
+              testID={`masternodeDetail-voter-${index}`}
+              label={`#${index + 1}`}
+              value={reversedHex(hash)}
+            />
+          ))}
+        </Section>
+      )}
+
+      <Action
+        call="masternodeWithdraw"
+        note="Uses managerId, walletId, proTxHash and ownerKeyIndexHint. Pays: the destination is sent only with the transfer key, as SwiftExampleApp does; left empty, the SDK pays the registered payout address."
+        run={() => {
+          const sentFor = selection;
+          return masternodeWithdraw(managerId, walletId, proTxHash, {
+            amount,
+            ...(signingKey === 'omitted' ? {} : { signingKey }),
+            ...(signingKey === 'transfer' && destination !== ''
+              ? { destinationAddress: destination }
+              : {}),
+            ...(hint === '' ? {} : { ownerKeyIndexHint: numberArg(hint) }),
+            // Without a key the native module refuses the call (`bridge`),
+            // which is what this app is meant to show.
+          } as MasternodeWithdrawArgs).catch((error: unknown) => {
+            // Only for the masternode still selected: a warning raised for
+            // another one would describe the wrong withdrawal.
+            if (
+              isDashSdkError(error) &&
+              error.delivery === 'maybeSent' &&
+              currentSelection.current === sentFor
+            ) {
+              setUnconfirmed(true);
+            }
+            throw error;
+          });
+        }}
+        onSuccess={() => setUnconfirmed(false)}
+      >
+        <TextField
+          testID="masternodeWithdraw-amount-input"
+          label="amount (credits, a decimal string)"
+          value={amount}
+          onChangeText={setAmount}
+        />
+        <ChoiceField
+          testID="masternodeWithdraw-signingKey"
+          label="signingKey"
+          options={SIGNING_KEYS}
+          value={signingKey}
+          onChange={setSigningKey}
+        />
+        <TextField
+          testID="masternodeWithdraw-destinationAddress-input"
+          label="destinationAddress (transfer key only; empty: the payout address)"
+          value={destination}
+          onChangeText={setDestination}
+        />
+      </Action>
+      {unconfirmed ? (
+        <Section
+          title="Withdrawal not confirmed"
+          testID="masternodeDetail-unconfirmed"
+          note="The last withdrawal may have reached the network and may have gone through. Read the identity's balance again before withdrawing again."
+        />
+      ) : null}
+    </>
+  );
+}

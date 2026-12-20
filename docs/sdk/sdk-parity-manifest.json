@@ -90,6 +90,8 @@
     "platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
     "platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh": "packages/rs-platform-wallet-ffi/src/platform_addresses/withdrawal.rs",
+    "platform_wallet_batch_list_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
+    "platform_wallet_batch_resolve_pending": "packages/rs-platform-wallet-ffi/src/batch.rs",
     "platform_wallet_claim_invitation": "packages/rs-platform-wallet-ffi/src/invitation.rs",
     "platform_wallet_contract_fee_claim": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
     "platform_wallet_contract_fee_claim_eligibility": "packages/rs-platform-wallet-ffi/src/contract_fee_claim.rs",
@@ -225,7 +227,10 @@
     "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
     "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs",
     "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs",
-    "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs"
+    "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs",
+    "platform_wallet_manager_fetch_dashpay_profile": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
+    "platform_wallet_reserve_dashpay_payment_address": "packages/rs-platform-wallet-ffi/src/dashpay.rs",
+    "platform_wallet_resolve_dpns_name": "packages/rs-platform-wallet-ffi/src/dpns.rs"
   },
   "capabilities": [
     {
@@ -8422,6 +8427,169 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/CurrentEpochFfiTest.kt",
           "id": "shouldRefuseANullSdkHandleWithAnError",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.CurrentEpochFfiTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "dashpay.host_wallet_calls",
+      "title": "Resolve a name and reserve a contact's payment address through the wallet, and read any identity's DashPay profile from the network",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_resolve_dpns_name",
+        "platform_wallet_reserve_dashpay_payment_address",
+        "platform_wallet_manager_fetch_dashpay_profile"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.resolveDpnsName and reserveDashPayPaymentAddress were already bridged (DP-13 drives the resolve). PlatformWalletManager.fetchDashPayProfile(identityId:) (PlatformWalletManagerDashPaySync.swift) is new: it returns the DashPayProfile the cached reads return, or nil when the identity has no profile, and needs no wallet. It has no Swift test and has not been run against a network. The three are SDK calls for host wallets; SwiftExampleApp does not call the profile read. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "Dashpay.resolveDpnsName (the 32-byte id, or null for an unregistered name), Dashpay.reservePaymentAddress (keyed through the manager's mnemonicResolverHandle) and PlatformWalletManager.fetchDashPayProfile (the JSON shape of Dashpay.getProfile, or null) bridge the three exports through DashpayNative, one JNI export each. The SDK compiles with them; FfiSmokeTest.dashPayHostWalletSymbolsBindAndRejectInvalidInput checks the symbols and descriptors but has not been run on a device, and no call has been run against a network. The three are SDK calls for host wallets; KotlinExampleApp does not call them. The reservation is persisted by Rust before it returns and the reads keep nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/tests.rs",
+          "id": "should_fetch_a_profile_without_a_wallet_in_its_cached_form",
+          "command": "cargo test -p platform-wallet --lib should_fetch_a_profile_without_a_wallet_in_its_cached_form",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/profile/tests.rs",
+          "id": "should_fetch_no_profile_for_an_identity_without_one",
+          "command": "cargo test -p platform-wallet --lib should_fetch_no_profile_for_an_identity_without_one",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
+          "id": "should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use",
+          "command": "cargo test -p platform-wallet-ffi --lib should_fetch_a_profile_through_the_manager_in_the_form_the_cached_reads_use",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DP-13",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
+          "id": "dashPayHostWalletSymbolsBindAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "batch.pending_recovery",
+      "title": "List a wallet's unresolved signed batches after a restart and resolve one by proof without signing again",
+      "area": "recovery",
+      "shared_apis": [
+        "platform_wallet_batch_list_pending",
+        "platform_wallet_batch_resolve_pending"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "ManagedPlatformWallet.listPendingBatches(identityId:) and resolvePendingBatch(identityId:intentId:) wrap the two exports. Codes 110 to 113 map to typed PlatformWalletError cases, BatchIntent.WalletRecord reads firstContract, and both ids are checked as 32 bytes before Rust is called. Every failed resolution throws BatchError.resolutionFailed with the wallet's typed error, which keeps Rust's MaybeSent class, and the stored record when Rust returns one; its mayStillExecute follows that class, also over a record whose state looks settled, and an id refused in Swift has no class and reads as possibly sent. BatchTransactionsView lists the chosen identity's records, keeps Sign and Send Batch disabled until the list is read, and resolves one on tap (TEST_PLAN DOC-21). Partial because no simulator or network run has listed a batch signed before a restart: the decoding, the codes and the id checks are unit-tested only."
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.listPendingBatches and resolvePendingBatch bridge the two exports through rs-unified-sdk-jni. Codes 110 to 113 map to DashSdkError.PlatformWallet subtypes, and BatchException.mayStillExecute reads the native MaybeSent class Rust gives every failed resolution. BatchTransactionsScreen lists the records and resolves one on tap. Partial because no emulator or network run has listed a batch signed before a restart: the decoding is unit-tested and the JNI descriptors are covered only by FfiSmokeTest."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/batch/tests.rs",
+          "id": "should_list_only_the_wallet_and_identity_after_restart_and_settle_by_nonce_proof",
+          "command": "cargo test -p platform-wallet-ffi --lib batch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldReadEveryStoredBatchOfTheList",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/BatchMarshallingTests.swift",
+          "id": "testShouldReadAFailedResolutionByRustsClass",
+          "command": "swift test --package-path packages/swift-sdk --filter BatchMarshallingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ErrorHandlingTests.swift",
+          "id": "testShouldReportPendingBatchRecoveryFailuresByTheirOwnCases",
+          "command": "swift test --package-path packages/swift-sdk --filter ErrorHandlingTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DOC-21",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/batch/BatchTest.kt",
+          "id": "should_read_pending_records_and_each_recovery_outcome",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*BatchTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/batch/BatchTest.kt",
+          "id": "should_not_treat_a_missing_record_as_proof_that_a_batch_was_never_sent",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*BatchTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/errors/DashSdkErrorTest.kt",
+          "id": "should_map_pending_batch_recovery_codes",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*DashSdkErrorTest*'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/testDebug/java/org/dashfoundation/example/ui/tokens/BatchFailureTest.kt",
+          "id": "should_show_the_stored_record_and_resolve_only_on_tap",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*BatchFailureTest*'",
           "covers_restart": false
         }
       ]

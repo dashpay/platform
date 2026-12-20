@@ -35,6 +35,12 @@ internal class Args(private val map: ReadableMap, private val path: String) {
         return map.getDouble(key)
     }
 
+    fun optBoolean(key: String): Boolean? {
+        if (!present(key)) return null
+        if (map.getType(key) != ReadableType.Boolean) throw BridgeException("${name(key)} must be a boolean")
+        return map.getBoolean(key)
+    }
+
     /** An account number, index, limit or page count ([Marshal.count]). */
     fun count(key: String): Int = Marshal.count(number(key), name(key))
 

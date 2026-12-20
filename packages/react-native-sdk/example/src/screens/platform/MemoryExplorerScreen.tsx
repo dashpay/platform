@@ -1,0 +1,111 @@
+/**
+ * Settings > Data > Wallet memory explorer (`WalletMemoryExplorerView`,
+ * `WalletMemoryExplorerScreen.kt`): what the Rust wallet manager holds in
+ * memory now, for the manager and for the session's wallet. Most manager
+ * snapshots exist in the Swift SDK only; the identity states in the Kotlin
+ * SDK only.
+ */
+import React from 'react';
+import {
+  coreWalletState,
+  identityManagerOutOfWalletIds,
+  identityManagerWalletIdentities,
+  identitySyncConfigSnapshot,
+  identityWalletState,
+  inMemoryIdentityIds,
+  inMemoryIdentityStates,
+  inMemorySummary,
+  inMemoryWatchedIdentityIds,
+  instantSendLockTxids,
+  listWalletIdsAtomic,
+  platformAddressProviderState,
+  platformAddressSyncConfigSnapshot,
+  trackedAssetLocksInMemory,
+} from '@dashevo/react-native-sdk';
+import { Action } from '../../components/Action';
+import { Section } from '../../components/fields';
+import { useSession } from '../../session';
+
+export function MemoryExplorerScreen() {
+  const { managerId, walletId } = useSession();
+
+  return (
+    <>
+      <Section
+        title="Manager"
+        note="The wallet manager's own state. iOS only."
+      />
+      <Action
+        call="listWalletIdsAtomic"
+        note="Every wallet registered in the Rust manager, read in one step."
+        run={() => listWalletIdsAtomic(managerId)}
+      />
+      <Action
+        call="platformAddressSyncConfigSnapshot"
+        run={() => platformAddressSyncConfigSnapshot(managerId)}
+      />
+      <Action
+        call="identitySyncConfigSnapshot"
+        run={() => identitySyncConfigSnapshot(managerId)}
+      />
+      <Section
+        title="Wallet"
+        note="The session's walletId, loaded in the manager."
+      />
+      <Action
+        call="inMemorySummary"
+        run={() => inMemorySummary(managerId, walletId)}
+      />
+      <Action
+        call="inMemoryIdentityIds"
+        note="Managed (signing) identities."
+        run={() => inMemoryIdentityIds(managerId, walletId)}
+      />
+      <Action
+        call="inMemoryWatchedIdentityIds"
+        note="Watched (read-only) identities."
+        run={() => inMemoryWatchedIdentityIds(managerId, walletId)}
+      />
+      <Action
+        call="inMemoryIdentityStates"
+        note="Every identity with its index and status. Android only."
+        run={() => inMemoryIdentityStates(managerId, walletId)}
+      />
+      <Action
+        call="coreWalletState"
+        note="iOS only."
+        run={() => coreWalletState(managerId, walletId)}
+      />
+      <Action
+        call="identityWalletState"
+        note="iOS only."
+        run={() => identityWalletState(managerId, walletId)}
+      />
+      <Action
+        call="platformAddressProviderState"
+        note="iOS only."
+        run={() => platformAddressProviderState(managerId, walletId)}
+      />
+      <Action
+        call="trackedAssetLocksInMemory"
+        note="The asset locks the wallet holds in memory now. iOS only."
+        run={() => trackedAssetLocksInMemory(managerId, walletId)}
+      />
+      <Action
+        call="instantSendLockTxids"
+        note="iOS only."
+        run={() => instantSendLockTxids(managerId, walletId)}
+      />
+      <Action
+        call="identityManagerOutOfWalletIds"
+        note="iOS only."
+        run={() => identityManagerOutOfWalletIds(managerId, walletId)}
+      />
+      <Action
+        call="identityManagerWalletIdentities"
+        note="iOS only."
+        run={() => identityManagerWalletIdentities(managerId, walletId)}
+      />
+    </>
+  );
+}

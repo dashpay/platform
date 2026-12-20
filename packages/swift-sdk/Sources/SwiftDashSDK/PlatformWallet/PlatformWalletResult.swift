@@ -511,6 +511,17 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was read: nothing was derived or sent. Not retryable: only a manager
     /// configured to store them lifts it.
     case errorP2pqkhAddressStorageUnsupported = 107
+    /// The wallet has no durable pending-batch store attached, so it can
+    /// neither sign a batch nor read the batches it signed before.
+    case errorPendingBatchStoreUnavailable = 110
+    /// No stored batch matches this wallet, identity and intent. Absence does
+    /// not establish that the batch did not execute.
+    case errorPendingBatchNotFound = 111
+    /// The store could not list the identity's pending batches.
+    case errorPendingBatchLookup = 112
+    /// Proof lookup or nonce reconciliation failed, or the result could not
+    /// be persisted. The signed batch stays recorded: do not sign it again.
+    case errorPendingBatchResolution = 113
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -696,6 +707,14 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorIdentityUpdateKeysAlreadyHeld
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_P2PQKH_ADDRESS_STORAGE_UNSUPPORTED:
             self = .errorP2pqkhAddressStorageUnsupported
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_STORE_UNAVAILABLE:
+            self = .errorPendingBatchStoreUnavailable
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_NOT_FOUND:
+            self = .errorPendingBatchNotFound
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_LOOKUP:
+            self = .errorPendingBatchLookup
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_BATCH_RESOLUTION:
+            self = .errorPendingBatchResolution
         default:
             self = .errorUnknown
         }
@@ -952,7 +971,10 @@ final class PlatformWalletResult {
 /// gave it on the result the error was built from (see `payment`), `nil`
 /// when no wallet error classified it or Swift threw the case itself without
 /// a result.
-public enum PlatformWalletError: LocalizedError {
+///
+/// Equatable so that an error carrying one (`BatchError.resolutionFailed`)
+/// stays comparable.
+public enum PlatformWalletError: LocalizedError, Equatable {
     case nullPointer(String, payment: PlatformPaymentClass? = nil)
     case invalidHandle(String, payment: PlatformPaymentClass? = nil)
     case invalidParameter(String, payment: PlatformPaymentClass? = nil)
@@ -1053,6 +1075,20 @@ public enum PlatformWalletError: LocalizedError {
     /// derived or sent. A manager configured with
     /// `configure(sdk:modelContainer:storesP2pqkhAddresses:)` stores them.
     case p2pqkhAddressStorageUnsupported(String, payment: PlatformPaymentClass? = nil)
+    /// The wallet has no durable pending-batch store attached (code 110): it
+    /// signs no batch, and cannot read the batches it signed before. A
+    /// wallet bound to its shielded store keeps them there.
+    case pendingBatchStoreUnavailable(String, payment: PlatformPaymentClass? = nil)
+    /// No stored batch matches this wallet, identity and intent (code 111).
+    /// A missing record does not establish that the batch did not execute.
+    case pendingBatchNotFound(String, payment: PlatformPaymentClass? = nil)
+    /// The store could not list the identity's pending batches (code 112).
+    case pendingBatchLookup(String, payment: PlatformPaymentClass? = nil)
+    /// Resolving a stored batch failed (code 113): a proof could not be
+    /// read, the nonces could not be reconciled, or the result could not be
+    /// persisted. The batch stays recorded and may still execute; Rust
+    /// classes it `.maybeSent`. Do not sign its items again.
+    case pendingBatchResolution(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1585,6 +1621,10 @@ public enum PlatformWalletError: LocalizedError {
              .newIdentityClassicalDashPayKeys(_, _, let payment),
              .identityUpdateKeysAlreadyHeld(_, _, let payment),
              .p2pqkhAddressStorageUnsupported(_, let payment),
+             .pendingBatchStoreUnavailable(_, let payment),
+             .pendingBatchNotFound(_, let payment),
+             .pendingBatchLookup(_, let payment),
+             .pendingBatchResolution(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1665,6 +1705,121 @@ public enum PlatformWalletError: LocalizedError {
         payment?.isRetryable ?? false
     }
 
+    /// The `PlatformWalletResultCode` of this case: the code
+    /// `init(code:message:consensus:payment:)` builds the case from, as Rust
+    /// numbers it (`rawValue`), so a host that passes errors on (a bridge to
+    /// another language, a log) can carry a number instead of the case.
+    ///
+    /// It is the code of the case, not a record of what Rust sent. The two
+    /// differ for:
+    /// - `.unknown`, which reads `.errorUnknown` (99) also when it was built
+    ///   from a code newer than this mirror, from a code whose JSON detail
+    ///   did not decode, or from a success result;
+    /// - a case Swift raised itself before Rust was asked (a guard on an
+    ///   argument or on the manager's state), which reads the code of its
+    ///   case: the enum does not record whether Rust or Swift built it.
+    ///
+    /// `.consensusRejection` reads `.errorUnknown` (99), the only code it is
+    /// built from.
+    public var resultCode: PlatformWalletResultCode {
+        switch self {
+        case .nullPointer: return .errorNullPointer
+        case .invalidHandle: return .errorInvalidHandle
+        case .invalidParameter: return .errorInvalidParameter
+        case .invalidIdentifier: return .errorInvalidIdentifier
+        case .invalidNetwork: return .errorInvalidNetwork
+        case .walletOperation: return .errorWalletOperation
+        case .identityNotFound: return .errorIdentityNotFound
+        case .identityBalanceUnavailable: return .errorIdentityBalanceUnavailable
+        case .contactNotFound: return .errorContactNotFound
+        case .utf8Conversion: return .errorUtf8Conversion
+        case .serialization: return .errorSerialization
+        case .deserialization: return .errorDeserialization
+        case .memoryAllocation: return .errorMemoryAllocation
+        case .arithmeticOverflow: return .errorArithmeticOverflow
+        case .noSelectableInputs: return .errorNoSelectableInputs
+        case .coreInsufficientFunds: return .errorCoreInsufficientFunds
+        case .assetLockNotTracked: return .errorAssetLockNotTracked
+        case .assetLockAlreadyConsumed: return .errorAssetLockAlreadyConsumed
+        case .assetLockFundingMismatch: return .errorAssetLockFundingMismatch
+        case .assetLockInsufficientFunds: return .errorAssetLockInsufficientFunds
+        case .assetLockTooManyInputs: return .errorAssetLockTooManyInputs
+        case .assetLockFeeAboveCeiling: return .errorAssetLockFeeAboveCeiling
+        case .identityFundingBelowMinimum: return .errorIdentityFundingBelowMinimum
+        case .newIdentityClassicalDashPayKeys: return .errorNewIdentityClassicalDashPayKeys
+        case .identityUpdateKeysAlreadyHeld: return .errorIdentityUpdateKeysAlreadyHeld
+        case .p2pqkhAddressStorageUnsupported: return .errorP2pqkhAddressStorageUnsupported
+        case .pendingBatchStoreUnavailable: return .errorPendingBatchStoreUnavailable
+        case .pendingBatchNotFound: return .errorPendingBatchNotFound
+        case .pendingBatchLookup: return .errorPendingBatchLookup
+        case .pendingBatchResolution: return .errorPendingBatchResolution
+        case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
+        case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
+        case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
+        case .assetLockAbandonedBeforeSend: return .errorAssetLockAbandonedBeforeSend
+        case .assetLockNotChainLocked: return .errorAssetLockNotChainLocked
+        case .invitationKeysAlreadyRegistered: return .errorInvitationKeysAlreadyRegistered
+        case .invitationClaimedByThisWallet: return .errorInvitationClaimedByThisWallet
+        case .invitationNotReady: return .errorInvitationNotReady
+        case .privateContactRequestNeedsPrivateReply: return .errorPrivateContactRequestNeedsPrivateReply
+        case .shieldedBuildRequired: return .errorShieldedBuildRequired
+        case .protocolVersionNotActive: return .errorProtocolVersionNotActive
+        case .privateContactRequestPending: return .errorPrivateContactRequestPending
+        case .privateContactPaymentsNotRestored: return .errorPrivateContactPaymentsNotRestored
+        case .privateContactRecoveryUnsupported: return .errorPrivateContactRecoveryUnsupported
+        case .privateContactStoreNotRead: return .errorPrivateContactStoreNotRead
+        case .sdkPinnedBelowProtocolVersion: return .errorSdkPinnedBelowProtocolVersion
+        case .publicContactRequestUnconfirmed: return .errorPublicContactRequestUnconfirmed
+        case .shieldedPlanChanged: return .errorShieldedPlanChanged
+        case .shieldedSpendTooManyNotes: return .errorShieldedSpendTooManyNotes
+        case .shieldedWithdrawalAmountOutOfRange: return .errorShieldedWithdrawalAmountOutOfRange
+        case .networkProtocolVersionUnsupported: return .errorNetworkProtocolVersionUnsupported
+        case .identityLookupFailed: return .errorIdentityLookupFailed
+        case .balanceHistoryInconsistentHeights: return .errorBalanceHistoryInconsistentHeights
+        case .shieldedOperationInProgress: return .errorShieldedOperationInProgress
+        case .shieldedTipPending: return .errorShieldedTipPending
+        case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
+        case .shieldedBalanceBusy: return .errorShieldedBalanceBusy
+        case .walletAlreadyExists: return .errorWalletAlreadyExists
+        case .shieldedBroadcastFailed: return .errorShieldedBroadcastFailed
+        case .shieldedBroadcastUnconfirmed: return .errorShieldedBroadcastUnconfirmed
+        case .shieldedIdentityCreateInputsConsumed: return .errorShieldedIdentityCreateInputsConsumed
+        case .shieldedSpendUnconfirmed: return .errorShieldedSpendUnconfirmed
+        case .shieldedNoRecordedAnchor: return .errorShieldedNoRecordedAnchor
+        case .shieldedMerkleWitnessUnavailable: return .errorShieldedMerkleWitnessUnavailable
+        case .withdrawalAmountOutOfRange: return .errorWithdrawalAmountOutOfRange
+        case .shieldedInsufficientBalance: return .errorShieldedInsufficientBalance
+        case .transactionBroadcastUnconfirmed: return .errorTransactionBroadcastUnconfirmed
+        case .masternodeWithdrawalUnconfirmed: return .errorMasternodeWithdrawalUnconfirmed
+        case .masternodeListUnavailable: return .errorMasternodeListUnavailable
+        case .transactionBroadcastRejected: return .errorTransactionBroadcastRejected
+        case .addressNonceMismatch: return .errorAddressNonceMismatch
+        case .shutdownIncomplete: return .errorShutdownIncomplete
+        case .spvProcessRestartRequired: return .errorSpvProcessRestartRequired
+        case .signingKeyUnavailable: return .errorSigningKeyUnavailable
+        case .staleReservationToken: return .errorStaleReservationToken
+        case .reservationTokenConsumed: return .errorReservationTokenConsumed
+        case .reservationWalletMismatch: return .errorReservationWalletMismatch
+        case .notForSale: return .errorDocumentNotForSale
+        case .priceChanged: return .errorDocumentPriceChanged
+        case .insufficientIdentityCredits: return .errorInsufficientIdentityCredits
+        case .contestedNameNotTradable: return .errorContestedNameNotTradable
+        case .assetLockInputConflict: return .errorAssetLockInputConflict
+        case .assetLockInputContested: return .errorAssetLockInputContested
+        case .persisterLoadTransient: return .errorPersisterLoadTransient
+        case .persisterLoadFatal: return .errorPersisterLoadFatal
+        case .persisterStoreTransient: return .errorPersisterStoreTransient
+        case .persisterStoreFatal: return .errorPersisterStoreFatal
+        case .persisterStoreConstraint: return .errorPersisterStoreConstraint
+        case .persisterRestore: return .errorPersisterRestore
+        case .shieldedIdentityDebitPending: return .errorShieldedIdentityDebitPending
+        case .shieldedRecoveryCorrupted: return .errorShieldedRecoveryCorrupted
+        case .shieldedRecoveryKeysRequired: return .errorShieldedRecoveryKeysRequired
+        case .notFound: return .notFound
+        case .consensusRejection, .unknown: return .errorUnknown
+        }
+    }
+
     /// What to show a person. For most cases this is still the diagnostic
     /// detail Rust attached to the originating `PlatformWalletFFIResult` (or
     /// the context string a Swift-side guard chose when constructing the
@@ -1684,6 +1839,8 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockFundingMismatch(let m, _), .assetLockInsufficientFunds(let m, _),
              .assetLockTooManyInputs(let m, _), .assetLockRecipientMismatch(let m, _),
              .p2pqkhAddressStorageUnsupported(let m, _),
+             .pendingBatchStoreUnavailable(let m, _), .pendingBatchNotFound(let m, _),
+             .pendingBatchLookup(let m, _), .pendingBatchResolution(let m, _),
              .assetLockNotChainLocked(let m, _), .invitationNotReady(let m, _),
              .privateContactRequestNeedsPrivateReply(let m, _),
              .shieldedBuildRequired(let m, _), .protocolVersionNotActive(let m, _),
@@ -1901,6 +2058,14 @@ public enum PlatformWalletError: LocalizedError {
             }
         case .errorP2pqkhAddressStorageUnsupported:
             self = .p2pqkhAddressStorageUnsupported(detail, payment: payment)
+        case .errorPendingBatchStoreUnavailable:
+            self = .pendingBatchStoreUnavailable(detail, payment: payment)
+        case .errorPendingBatchNotFound:
+            self = .pendingBatchNotFound(detail, payment: payment)
+        case .errorPendingBatchLookup:
+            self = .pendingBatchLookup(detail, payment: payment)
+        case .errorPendingBatchResolution:
+            self = .pendingBatchResolution(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:

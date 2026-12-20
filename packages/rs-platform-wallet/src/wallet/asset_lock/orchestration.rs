@@ -487,6 +487,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::WalletRemovedBeforeKeysStored(..)
         | E::P2pqkhAddressStorageUnsupported
         | E::PendingOperationStore(..)
+        | E::PendingOperationInProgress { .. }
+        | E::EarlierOperationExecuted { .. }
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::NewIdentityClassicalDashPayKeys { .. }
         | E::IdentityFundingBelowMinimum { .. }
@@ -609,6 +611,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::ShieldedKeyDerivation(..)
         | E::ShieldedNotBound
         | E::PendingBatchStoreUnavailable
+        | E::PendingBatchResolution(_)
         | E::ShieldedTooManyNotes { .. }
         | E::ShieldedProtocolVersionMismatch { .. }
         | E::TokenShieldedPoolDisabled { .. }

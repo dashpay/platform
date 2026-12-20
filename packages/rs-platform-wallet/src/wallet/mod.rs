@@ -9,6 +9,7 @@ pub mod masternode_vote;
 pub mod masternode_withdrawal;
 pub mod mnemonic;
 pub(crate) mod outpoint_locks;
+mod pending_operations;
 pub mod persister;
 pub mod platform_addresses;
 pub mod platform_wallet;

@@ -15,23 +15,20 @@ import { parseEmergencySwitchReport } from '../emergencySwitches.js';
  */
 export const EMERGENCY_SWITCHES_DEADLINE_MS = 10000;
 
-function parseProtocolVersion(protocolVersion) {
-  // The value is Tenderdash serializing a uint64. Accept only a primitive
-  // that is entirely a plain decimal integer: prefix parsing ('3.5' -> 3) or
-  // array coercion (['3'] -> '3') would mask the node_info fallback with a
-  // bogus active version.
-  if (typeof protocolVersion !== 'string' && typeof protocolVersion !== 'number') {
+function parsePositiveInteger(value) {
+  // Tenderdash serializes 64-bit integers as decimal strings. Accept only
+  // plain integers that JavaScript can represent without losing precision.
+  if (typeof value !== 'string' && typeof value !== 'number') {
     return null;
   }
 
-  if (!/^\d+$/.test(String(protocolVersion).trim())) {
+  if (!/^\d+$/.test(String(value).trim())) {
     return null;
   }
 
-  const parsedProtocolVersion = Number(protocolVersion);
+  const parsed = Number(value);
 
-  return Number.isSafeInteger(parsedProtocolVersion) && parsedProtocolVersion > 0
-    ? parsedProtocolVersion : null;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 /**
@@ -94,6 +91,8 @@ export default function getPlatformScopeFactory(
       catchingUp: null,
       latestBlockHash: null,
       latestBlockHeight: null,
+      witnessBase: null,
+      validatedBase: null,
       latestBlockTime: null,
       latestAppHash: null,
       peers: null,
@@ -182,10 +181,10 @@ export default function getPlatformScopeFactory(
         // Tenderdash GET RPC responses are unwrapped (writeHTTPResponse sends
         // the bare result). node_info.protocol_version.app is snapshotted at
         // process start, so it is a fallback for older nodes and before block one.
-        const activeProtocolVersion = parseProtocolVersion(
+        const activeProtocolVersion = parsePositiveInteger(
           tenderdashStatus.sync_info.latest_app_version,
         );
-        const nodeInfoProtocolVersion = parseProtocolVersion(
+        const nodeInfoProtocolVersion = parsePositiveInteger(
           tenderdashStatus.node_info.protocol_version?.app,
         );
 
@@ -194,6 +193,8 @@ export default function getPlatformScopeFactory(
         info.desiredProtocolVersion = tenderdashAbciInfo.response.app_version;
         info.listening = listening;
         info.latestBlockHeight = latestBlockHeight;
+        info.witnessBase = parsePositiveInteger(tenderdashStatus.sync_info.witness_base);
+        info.validatedBase = parsePositiveInteger(tenderdashStatus.sync_info.validated_base);
         info.latestBlockTime = latestBlockTime;
         info.latestBlockHash = latestBlockHash;
         info.latestAppHash = latestAppHash;
@@ -364,6 +365,8 @@ export default function getPlatformScopeFactory(
         catchingUp: null,
         latestBlockHash: null,
         latestBlockHeight: null,
+        witnessBase: null,
+        validatedBase: null,
         latestBlockTime: null,
         latestAppHash: null,
         peers: null,

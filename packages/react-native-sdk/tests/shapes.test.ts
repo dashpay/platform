@@ -15,7 +15,7 @@ import type {
   ContactLists,
   DashPayProfile,
   DashPaySyncSummary,
-  DashSdkEvent,
+  DashSdkCoreEvent,
   DpnsSearchResult,
   PrivateContactInfo,
   PrivateContactSyncReport,
@@ -24,62 +24,26 @@ import type {
   ShieldedIdentityBalance,
   ShieldedTipReview,
 } from '../src/types';
+import { shape } from './helpers/shapes';
 
-/**
- * `true` when every variant of the public type `P` fits the plain native shape
- * `N`: each field exists there with a compatible type. `index.ts` exposes a
- * native result as `P` by a type assertion alone, so this is what keeps the two
- * files in step. A mismatch fails type-checking (`npm run typecheck`, and
- * ts-jest when this file runs).
- */
-type Fits<P, N> = [P] extends [N] ? true : never;
-
-/** Every key of every variant of `T`. `keyof` alone gives a union only its common keys. */
-type KeysOfEveryVariant<T> = T extends unknown ? keyof T : never;
-
-/**
- * `true` when the public type `P` and the plain native shape `N` name the same
- * fields. `Fits` alone lets a field stay in `P` after it left `N`, since an
- * extra property is still assignable; this fails type-checking for a field
- * either side has and the other lacks.
- */
-type SameKeys<P, N> = [KeysOfEveryVariant<P>] extends [keyof N]
-  ? ([keyof N] extends [KeysOfEveryVariant<P>] ? true : never)
-  : never;
-
-describe('native shapes', () => {
-  it('should keep every public result and event type within its plain native shape', () => {
-    const checks: [
-      Fits<DashSdkEvent, NativeEvent>,
-      Fits<ShieldedBalanceUpdate, NativeShieldedBalanceUpdate>,
-      Fits<ShieldedIdentityBalance, NativeShieldedIdentityBalance>,
-      Fits<ShieldedTipReview, NativeShieldedTipReview>,
-      Fits<DashPayProfile, NativeDashPayProfile>,
-      Fits<DpnsSearchResult, NativeDpnsSearchResult>,
-      Fits<ContactLists, NativeContactLists>,
-      Fits<PrivateContactInfo, NativePrivateContactInfo>,
-      Fits<PrivateContactSyncReport, NativePrivateContactSyncReport>,
-      Fits<ShieldedActivityEntry, NativeShieldedActivityEntry>,
-      Fits<DashPaySyncSummary, NativeDashPaySyncSummary>,
-    ] = [true, true, true, true, true, true, true, true, true, true, true];
-
-    expect(checks.every(Boolean)).toBe(true);
-  });
-
-  it('should name the same fields in every public type and its plain native shape', () => {
-    const checks: [
-      SameKeys<DashSdkEvent, NativeEvent>,
-      SameKeys<ShieldedBalanceUpdate, NativeShieldedBalanceUpdate>,
-      SameKeys<ShieldedIdentityBalance, NativeShieldedIdentityBalance>,
-      SameKeys<ShieldedTipReview, NativeShieldedTipReview>,
-      SameKeys<DashPayProfile, NativeDashPayProfile>,
-      SameKeys<DpnsSearchResult, NativeDpnsSearchResult>,
-      SameKeys<ContactLists, NativeContactLists>,
-      SameKeys<PrivateContactInfo, NativePrivateContactInfo>,
-      SameKeys<PrivateContactSyncReport, NativePrivateContactSyncReport>,
-      SameKeys<ShieldedActivityEntry, NativeShieldedActivityEntry>,
-      SameKeys<DashPaySyncSummary, NativeDashPaySyncSummary>,
-    ] = [true, true, true, true, true, true, true, true, true, true, true];
+// The public types of `core.ts` against the plain shapes of
+// `NativeDashSdk.ts`. An area checks its own types the same way, in its own
+// test file, with `shape` from `./helpers/shapes`.
+describe('native shapes of DashSdk', () => {
+  it('should keep every public result and event type within its plain native shape, field for field', () => {
+    const checks = [
+      shape<DashSdkCoreEvent, NativeEvent>(true),
+      shape<ShieldedBalanceUpdate, NativeShieldedBalanceUpdate>(true),
+      shape<ShieldedIdentityBalance, NativeShieldedIdentityBalance>(true),
+      shape<ShieldedTipReview, NativeShieldedTipReview>(true),
+      shape<DashPayProfile, NativeDashPayProfile>(true),
+      shape<DpnsSearchResult, NativeDpnsSearchResult>(true),
+      shape<ContactLists, NativeContactLists>(true),
+      shape<PrivateContactInfo, NativePrivateContactInfo>(true),
+      shape<PrivateContactSyncReport, NativePrivateContactSyncReport>(true),
+      shape<ShieldedActivityEntry, NativeShieldedActivityEntry>(true),
+      shape<DashPaySyncSummary, NativeDashPaySyncSummary>(true),
+    ];
 
     expect(checks.every(Boolean)).toBe(true);
   });

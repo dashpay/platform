@@ -16,6 +16,7 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 
 use crate::broadcaster::SpvBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::outbox::record::Gate;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::ledger::{Registered, WalletLedger};
 #[cfg(test)]
@@ -159,6 +160,24 @@ impl PlatformAddressWallet {
             return Err(NotRegistered);
         }
         Ok(write(&self.persister))
+    }
+
+    /// Refuse a spend from `addresses` while an operation of this wallet that was sent with an
+    /// unknown outcome holds one of them: its stored bytes may still execute, with the nonce a
+    /// new spend would sign. Called before the spend is signed.
+    pub(crate) fn ensure_no_pending_spend<'a>(
+        &self,
+        addresses: impl IntoIterator<Item = &'a PlatformAddress>,
+    ) -> Result<(), PlatformWalletError> {
+        let gates: Vec<Gate> = addresses
+            .into_iter()
+            .map(|address| Gate::PlatformAddress(*address))
+            .collect();
+        Ok(self
+            .asset_locks
+            .core
+            .outbox
+            .ensure_gates_free(self.wallet_id, &gates)?)
     }
 
     pub(crate) fn p2pqkh_unstored(&self) -> MutexGuard<'_, BTreeSet<P2pqkhAddressHash>> {
@@ -372,6 +391,39 @@ impl PlatformAddressWallet {
         context: &'static str,
         rewrite: &[P2pqkhAddressHash],
     ) -> Result<(crate::PlatformAddressChangeSet, bool), NotRegistered> {
+        self.reconcile_storing(address_infos, as_of_height, context, rewrite, false)
+            .await
+    }
+
+    /// [`Self::reconcile_address_infos_with_persistence`] whose `persisted`
+    /// says more: that the write is on disk
+    /// ([`WalletPersister::store_durably`]), made under the same locks as
+    /// the plain store, so a fresher state is never written before it.
+    ///
+    /// The `P2pkh` rows the proof names are written as memory holds them,
+    /// also when the proof changes nothing in memory: an earlier write of
+    /// them may not have reached the disk.
+    pub(crate) async fn reconcile_address_infos_durably(
+        &self,
+        address_infos: &AddressInfos,
+        as_of_height: u64,
+        context: &'static str,
+    ) -> bool {
+        self.reconcile_storing(address_infos, as_of_height, context, &[], true)
+            .await
+            .is_ok_and(|(_, persisted)| persisted)
+    }
+
+    /// [`Self::try_reconcile_address_infos`], storing durably when
+    /// `durably` is set.
+    async fn reconcile_storing(
+        &self,
+        address_infos: &AddressInfos,
+        as_of_height: u64,
+        context: &'static str,
+        rewrite: &[P2pqkhAddressHash],
+        durably: bool,
+    ) -> Result<(crate::PlatformAddressChangeSet, bool), NotRegistered> {
         if address_infos.is_empty() {
             return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
@@ -503,8 +555,33 @@ impl PlatformAddressWallet {
                  identical to) the committed sync seed"
             );
         }
-        let p2pqkh_entries = self.with_rows_awaiting_storage(p2pqkh.entries);
-        if outcome.entries.is_empty() && p2pqkh_entries.is_empty() {
+        let mut p2pqkh_entries = self.with_rows_awaiting_storage(p2pqkh.entries);
+        let mut entries = outcome.entries;
+        if durably {
+            // The same for the `P2pqkh` rows the proof names, as the book holds them.
+            let carried: BTreeSet<P2pqkhAddressHash> =
+                p2pqkh_entries.iter().map(|entry| entry.hash).collect();
+            let rows = self.p2pqkh_book().entries(self.wallet_id);
+            p2pqkh_entries.extend(rows.into_iter().filter(|row| {
+                row.funds.is_some()
+                    && !carried.contains(&row.hash)
+                    && address_infos.contains_key(&PlatformAddress::P2pqkh(row.hash))
+            }));
+        }
+        if durably {
+            // Memory may be ahead of the disk: an earlier write of these rows, by this proof or
+            // by a sync pass, may not have reached it, and then nothing is changed here. So the
+            // rows the proof names are written as memory holds them now, changed or not.
+            let carried: BTreeSet<PlatformP2PKHAddress> =
+                entries.iter().map(|entry| entry.address).collect();
+            entries.extend(
+                provider
+                    .rows_held(&self.wallet_id, address_infos, as_of_height)
+                    .into_iter()
+                    .filter(|row| !carried.contains(&row.address)),
+            );
+        }
+        if entries.is_empty() && p2pqkh_entries.is_empty() {
             return Ok((crate::PlatformAddressChangeSet::default(), true));
         }
 
@@ -518,13 +595,21 @@ impl PlatformAddressWallet {
         // stores already run under the wallet-manager write lock
         // elsewhere).
         let cs = crate::PlatformAddressChangeSet {
-            addresses: outcome.entries,
+            addresses: entries,
             p2pqkh_addresses: p2pqkh_entries,
             ..Default::default()
         };
-        let Ok(stored) =
-            self.store_registered(&state, |persister| persister.store(cs.clone().into()))
-        else {
+        let Ok(stored) = self.store_registered(&state, |persister| {
+            if durably {
+                persister
+                    .store_durably(cs.clone().into())
+                    .map_err(|not_durable| not_durable.to_string())
+            } else {
+                persister
+                    .store(cs.clone().into())
+                    .map_err(|error| error.to_string())
+            }
+        }) else {
             return Err(not_registered());
         };
         let persisted = match stored {

@@ -64,7 +64,18 @@
     },
     "ios": {
       "modulesProvider": {
-        "DashSdk": "DashSdk"
+        "DashSdk": "DashSdk",
+        "DashSdkAddresses": "DashSdkAddresses",
+        "DashSdkContracts": "DashSdkContracts",
+        "DashSdkDashPay": "DashSdkDashPay",
+        "DashSdkIdentities": "DashSdkIdentities",
+        "DashSdkNames": "DashSdkNames",
+        "DashSdkPlatform": "DashSdkPlatform",
+        "DashSdkShielded": "DashSdkShielded",
+        "DashSdkSync": "DashSdkSync",
+        "DashSdkTokens": "DashSdkTokens",
+        "DashSdkVoting": "DashSdkVoting",
+        "DashSdkWallet": "DashSdkWallet"
       }
     }
   }

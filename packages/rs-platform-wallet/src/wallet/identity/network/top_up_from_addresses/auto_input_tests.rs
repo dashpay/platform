@@ -23,9 +23,13 @@ use dpp::ProtocolError;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{Mnemonic, Network};
 
-use super::{top_up_fee_for_inputs, top_up_fee_for_selection, top_up_size_for_inputs};
+use super::{
+    top_up_fee_for_inputs, top_up_fee_for_selection, top_up_intent_key, top_up_size_for_inputs,
+};
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
+use crate::outbox::kind::{AddressTopUp, OperationKind};
+use crate::outbox::record::Gate;
 use crate::test_support::P2pqkhStoringTestPersister;
 use crate::wallet::persister::NoPlatformPersistence;
 use crate::wallet::platform_addresses::version_charging_archive_fee;
@@ -593,5 +597,46 @@ async fn should_refuse_an_automatic_top_up_with_no_fee_reserve_named() {
 
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(error.to_string().contains("keeps for the fee"), "{error}");
+    assert!(signer.signed_for.lock().unwrap().is_empty());
+}
+
+/// The address the selection picks is held by a pending operation of the wallet, here a
+/// top-up of another identity whose outcome is not known: the automatic top-up is refused
+/// once it is recorded, before the signer is asked, and names the operation in its way.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_an_automatic_top_up_from_an_address_a_pending_operation_holds() {
+    let (wallet, funded, _sdk) = wallet_with(10 * AMOUNT).await;
+    let other_identity = Identifier::from([4; 32]);
+    let pending = wallet.outbox().dispatched_for_test(
+        wallet.wallet_id(),
+        OperationKind::IdentityTopUpFromAddresses(AddressTopUp {
+            identity_id: other_identity,
+            balance_before: 0,
+            submitted: BTreeMap::from([(funded, 1)]),
+        }),
+        top_up_intent_key(&other_identity),
+        vec![Gate::PlatformAddress(funded)],
+        vec![1, 2, 3],
+    );
+    let signer = SignsP2pkh::default();
+
+    let refused = wallet
+        .top_up_identity_from_account_addresses(
+            &Identifier::from(TARGET),
+            0,
+            AMOUNT,
+            Some(RESERVE),
+            &signer,
+            None,
+        )
+        .await
+        .expect_err("the address is held");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == pending.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert!(signer.signed_for.lock().unwrap().is_empty());
 }

@@ -22,6 +22,7 @@ pub use address_list::AddressListError;
 pub use address_list::AddressStatus;
 pub use connection_pool::ConnectionPool;
 pub use dapi_client::{update_address_ban_status, DapiClient, DapiClientError};
+pub use dapi_grpc::platform::TenderdashErrorCode;
 #[cfg(feature = "dump")]
 pub use dump::DumpData;
 pub use executor::{

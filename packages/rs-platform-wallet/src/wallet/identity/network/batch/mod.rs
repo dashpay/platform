@@ -12,8 +12,8 @@ pub(crate) use nonce_source::StoreBatchNonces;
 #[cfg(feature = "shielded")]
 pub(crate) use pending::is_pool_deposit;
 pub use pending::{
-    InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt, PendingBatchState,
-    PendingBatchStore, ReservedNonces, MAX_BATCH_ATTEMPTS,
+    InMemoryPendingBatchStore, PendingBatch, PendingBatchAttempt, PendingBatchRecoveryError,
+    PendingBatchState, PendingBatchStore, ReservedNonces, MAX_BATCH_ATTEMPTS,
 };
 pub use submit::{
     BatchSubmitOptions, SplitBatchRelay, WalletBatch, WalletBatchError, WalletBatchOutcome,

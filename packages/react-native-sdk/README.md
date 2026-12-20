@@ -17,17 +17,35 @@ JavaScript unchanged.
 ## Status
 
 This version holds the TypeScript API, the codegen spec, the packaging and
-the Android module (`android/`). The iOS module comes in a separate pull
-request; until it lands, importing the package on iOS throws.
+the two native modules: iOS (`ios/`) and Android (`android/`).
 
-Each call needs an SDK call on each platform. Where one is missing:
+Every call is wired to its SDK call on both platforms. What has been checked
+so far:
 
-| Call | iOS (Swift SDK) | Android (Kotlin SDK) |
-|---|---|---|
-| `resolveName` | Ready | Rejects with a `bridge` error until the Kotlin SDK has `Dashpay.resolveDpnsName` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
-| `reserveContactPaymentAddress` | Ready | Rejects with a `bridge` error until the Kotlin SDK has `Dashpay.reservePaymentAddress` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
-| `fetchProfile` | Waits on the SDK pull request that adds a typed, proved profile read | Rejects with a `bridge` error until the Kotlin SDK has `PlatformWalletManager.fetchDashPayProfile` ([#7149](https://github.com/dashpay/platform/pull/7149)) |
-| Every other call | Ready | Ready |
+- **Android: run live on Dash testnet** (API 35, `arm64-v8a`, Debug and a
+  Release APK built without R8): all 42 calls, every event, a JavaScript
+  reload, `closeManager` while a sync runs, the error fields, both
+  `androidKeySecurityPolicy` values, and calls on a locked device. A Release
+  build with R8 on needs a keep rule (see
+  [Android: R8 minification](#android-r8-minification), tracked in
+  [#7197](https://github.com/dashpay/platform/issues/7197)).
+- **iOS: built, not run yet.** Debug and Release build for the iOS
+  Simulator, with static libraries and with both `use_frameworks!` linkages;
+  a Debug build with `:static` linkage needs React Native built from source
+  (see [iOS: `use_frameworks!`](#ios-use_frameworks)). No run on a simulator
+  or device has been made yet.
+- **Host-held mnemonics** (`mnemonicStorage: 'hostHeld'`,
+  `unlockWalletWithMnemonic`, `lockWallet`; see
+  [Where the mnemonic lives](#where-the-mnemonic-lives)): run live on Dash
+  testnet on Android (API 35, `arm64-v8a`, Debug), through a manager close
+  and an app restart. On iOS they are covered by the Swift
+  SDK's unit tests only, like the rest of the iOS module.
+- **Packaging:** the release workflow publishes this package to npm with each
+  Platform release
+  ([#7193](https://github.com/dashpay/platform/pull/7193)); no 5.2 prerelease
+  has shipped since, so the package is not on npm yet. The Kotlin SDK's Maven
+  Central publishing waits on
+  [#7159](https://github.com/dashpay/platform/issues/7159).
 
 **The Android library cannot be resolved by a host yet.** It depends on
 `org.dashj:dash-sdk-android`, which no release has published to Maven Central
@@ -85,7 +103,11 @@ try {
 Requirements, all set by the SDKs underneath:
 
 - **iOS 18.0** or later. The simulator slice is **arm64 only**: an Intel Mac
-  cannot build for the simulator.
+  cannot build for the simulator. The pod excludes `x86_64` from simulator
+  builds of itself and of the app target
+  (`EXCLUDED_ARCHS[sdk=iphonesimulator*]`), so a build for a generic iOS
+  Simulator destination works without a Podfile hook. A host whose app
+  target sets `EXCLUDED_ARCHS` itself keeps `$(inherited)` in it.
 - **Android minSdk 29**, and **64-bit ABIs only** (`arm64-v8a`, `x86_64`). The
   Orchard prover needs 64 bits, so an `armeabi-v7a` or `x86` split gets no
   native library.
@@ -112,6 +134,22 @@ If the app has its own rules, add the exclusion of
 `datastore/org.dashfoundation.wallet.secrets.preferences_pb` (domain `file`) to
 them instead. See `packages/kotlin-sdk/sdk/src/main/res/xml/`.
 
+### Android: R8 minification
+
+The Kotlin SDK's library does not ship a keep rule for the DataStore classes
+its secret store uses yet
+([#7197](https://github.com/dashpay/platform/issues/7197)). With R8 on
+(`minifyEnabled = true`), R8 renames their fields, and `createWallet` and
+every mnemonic read fail. Until a release of `org.dashj:dash-sdk-android`
+ships the rule, a host that minifies adds it to its own ProGuard rules
+(`android/app/proguard-rules.pro`):
+
+```proguard
+-keepclassmembers class * extends androidx.datastore.preferences.protobuf.GeneratedMessageLite {
+    <fields>;
+}
+```
+
 ### Android: `androidKeySecurityPolicy`
 
 `openManager` passes this value to the Kotlin SDK's `WalletStorage(context,
@@ -126,8 +164,11 @@ Kotlin SDK's `KeySecurityPolicy` documentation
   an Activity. This module passes the Kotlin SDK no `BiometricGate`, so it
   never prompts. **A host that signs without an Activity on screen, for example
   from a background task or a plugin with no UI of its own, cannot sign under
-  this policy.** On a device with no screen lock the SDK writes new keys under
-  the device-bound key instead and reports that.
+  this policy.** On a device with no screen lock the Kotlin SDK writes new keys
+  under the device-bound key instead, and reports that to a Kotlin caller
+  (`WalletStorage.effectiveKeySecurityPolicy()`). This module has no call
+  that reads it: from JavaScript, a host cannot tell which policy is in effect
+  after that fallback.
 - `deviceBound` (`DEVICE_BOUND`): identity keys are wrapped by a
   non-exportable Android Keystore key with no authentication gate, so signing
   never prompts. The host gates access to signing itself (its own PIN or
@@ -137,6 +178,15 @@ Kotlin SDK's `KeySecurityPolicy` documentation
 **Choose once per install.** The two policies use different Keystore keys:
 identity keys stored under one cannot be decrypted under the other, and have
 to be derived again. Mnemonics are not affected by the choice.
+
+The module enforces the choice only **per process**. Within one process, an
+`openManager` with another policy than the first one's is rejected with a
+`bridge` error ("the policy is fixed per process"). After the process
+restarts nothing compares the new policy with the old one: an `openManager`
+with the other policy succeeds, and the identity keys stored under the
+earlier policy can no longer be decrypted. Keeping the same value across
+launches is the host's job: store it with the app's settings, not per
+screen or per call.
 
 iOS ignores this option. The Swift SDK's Keychain items are readable only
 while the device is unlocked, so calls that sign or read the mnemonic fail
@@ -149,24 +199,27 @@ while it is locked.
   shared by every manager of the process, as the Kotlin SDK's example app
   shares them. They live as long as the process.
 - The `WalletStorage`'s key security policy is the first `openManager`'s.
-  A later `openManager` whose `androidKeySecurityPolicy` differs is rejected
-  with a `bridge` error; an omitted one stands for the Kotlin SDK's default,
-  `authGated`.
+  A later `openManager` of the same process whose `androidKeySecurityPolicy`
+  differs is rejected with a `bridge` error; an omitted one stands for the
+  Kotlin SDK's default, `authGated`. A new process starts with no policy (see
+  above).
 - Per manager, its own Kotlin `Sdk` and `PlatformWalletManager`, closed by
   `closeManager` and when React Native tears the module down (a JavaScript
   reload, for example). An `openManager` for a network whose manager is still
   closing waits for that close to end; for a network whose manager is open,
   it is rejected.
-- `iosStorePath` is not used on Android.
+- `iosStorePath` and `iosStoresPostQuantumAddresses` are not used on
+  Android (the second is checked to be a boolean).
 
 ### Android: building against a local Kotlin SDK
 
 Until `org.dashj:dash-sdk-android` is published (see Status), this is the only
 way to build the Android module. The module needs the Kotlin SDK of this
-branch, not the last release: every wallet, shielded and DashPay call it makes
-has the same signature in the Kotlin SDK at tag `v5.1.1`, but the error fields
-it reads are newer (`DashSdkError.delivery` and Rust's own retry flag, and
-`DashSdkError.nativeResultCode`, added for this module).
+branch, not the last release: the Kotlin SDK at tag `v5.1.1` has neither
+three of the calls it makes (`Dashpay.resolveDpnsName`,
+`Dashpay.reservePaymentAddress` and `PlatformWalletManager.fetchDashPayProfile`)
+nor the error fields it reads (`DashSdkError.delivery` and Rust's own retry
+flag, and `DashSdkError.nativeResultCode`, added for this module).
 
 Build the native library and publish the Kotlin SDK to the local Maven
 repository (`~/.m2`) under a version of your own:
@@ -209,6 +262,29 @@ Then, in the host app:
 Without `dashSdkAndroidVersion`, the module depends on
 `org.dashj:dash-sdk-android` at this package's version, as a release will.
 
+### iOS: `use_frameworks!`
+
+The pod builds with static libraries (React Native's default) and under
+`use_frameworks!`, for the iOS Simulator, as checked with React Native 0.86:
+
+| Podfile | Debug | Release |
+|---|---|---|
+| no `use_frameworks!` | builds | builds |
+| `use_frameworks! :linkage => :dynamic` | builds | builds |
+| `use_frameworks! :linkage => :static` | builds only with `RCT_USE_PREBUILT_RNCORE=0` | builds |
+
+With `:static` linkage, a Debug build against React Native's prebuilt core
+fails to link React Native's own debug symbols (in its codegen output and in
+other libraries' Fabric components, not in this pod). That is a limit of
+React Native's prebuilt core: install the pods with
+`RCT_USE_PREBUILT_RNCORE=0 pod install` to build React Native from source.
+
+Under `use_frameworks!`, `pod install` also writes React Native's framework
+header search paths into the app project's own `HEADER_SEARCH_PATHS`
+(`project.pbxproj`), and does not remove them when the Podfile goes back to
+static libraries. When switching back, restore `project.pbxproj` from version
+control or remove those paths by hand.
+
 ### iOS: three `UserDefaults` keys the Swift SDK reads
 
 The Swift SDK reads `useDockerSetup`, `platformDAPIAddresses` and
@@ -216,6 +292,56 @@ The Swift SDK reads `useDockerSetup`, `platformDAPIAddresses` and
 itself at a local network. In a host app those are the app's own defaults: do
 not use these three keys for anything else, or `openManager` connects
 elsewhere than the network it was given.
+
+## Where the mnemonic lives
+
+`createWallet` takes `mnemonicStorage`, and the host picks one per wallet:
+
+| | `stored` (the default) | `hostHeld` |
+|---|---|---|
+| Where the mnemonic is | An encrypted copy in the SDK's store: the Keychain on iOS, Keystore-wrapped storage on Android | The native module's memory only. Nothing is written |
+| After an app start | Calls that derive or sign from it work with no step | `loadWallets` lists the wallet; calls that derive or sign from the mnemonic reject until `unlockWalletWithMnemonic(manager, walletId, mnemonic)` |
+| The phrase goes away | With `deleteWallet` | With `lockWallet`, `deleteWallet`, `closeManager`, a JavaScript reload, or the end of the process |
+| A locked device | Reads of the mnemonic fail (see [Errors](#errors)) | Reads of the mnemonic work: they do not touch the device's key store |
+
+`hostHeld` is for a host wallet that already keeps the mnemonic in its own
+encrypted store and does not want a second copy on the device:
+
+```typescript
+// First run: nothing is stored.
+const walletId = await createWallet(manager, { mnemonic, mnemonicStorage: 'hostHeld' });
+
+// Every later start, and after every closeManager:
+const [walletId] = await loadWallets(manager);
+await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads it from its own store
+```
+
+- `unlockWalletWithMnemonic` holds the phrase only after Rust has confirmed
+  it reproduces this wallet's keys. Another wallet's mnemonic rejects with a
+  `wallet` error, code 2; text that is no mnemonic with a `wallet` error,
+  code 6. The refused phrase is not held; a mnemonic already held for the
+  wallet stays, and `lockWallet` drops it.
+- Before `unlockWalletWithMnemonic`, a call that needs the mnemonic rejects
+  as for a wallet that has none: on Android a `wallet` error, code 6, "no
+  mnemonic stored for the supplied wallet_id". Calls that need no mnemonic
+  keep working: `loadWallets`, the syncs, the name and profile reads, and
+  `bindShielded` for an account that was bound before.
+- The phrase is not handed over for each operation. Rust asks for it through a
+  synchronous native callback that JavaScript cannot answer, so the native
+  module keeps it in memory between `unlockWalletWithMnemonic` and
+  `lockWallet`.
+- Identity private keys are not covered. The SDKs derive them from the
+  mnemonic and store them in the Keychain and in Keystore-wrapped storage
+  under either value; `deleteWallet` removes them.
+- `unlockWalletWithMnemonic` also works on a `stored` wallet: its calls then
+  read the held phrase until `lockWallet`, and the stored copy stays.
+- `unlockWallet`, without a mnemonic, is a different call: it verifies the
+  mnemonic the wallet already has, stored or held, and resolves `false` for
+  a `hostHeld` wallet whose phrase has not been handed over.
+- The wallet calls that work on the stored mnemonic see a held one this way:
+  `walletMnemonic` returns it (before a stored one), `deleteWalletMnemonic`
+  wipes it too, and `walletIdsWithMnemonic` lists stored mnemonics only, so
+  not a `hostHeld` wallet.
 
 ## Encoding
 
@@ -235,16 +361,48 @@ elsewhere than the network it was given.
   per network per process: a second one would share the first one's stores, so
   `openManager` rejects for a network that already has an open manager, and
   waits while one of that network is still shutting down (after `closeManager`
-  or a JavaScript reload). `closeManager` shuts it down. **On iOS that can take tens of seconds**: it
-  waits for every native operation already admitted, such as a sync pass or a
-  payment in flight, and has no upper bound if one never returns. Do not
-  block the UI on it.
-- A **wallet** is its 32-byte wallet id.
+  or a JavaScript reload). `closeManager` shuts it down. From the moment it is
+  called, the manager id is unknown to every other call, which rejects with a
+  `bridge` error, and the manager's events stop. A second `closeManager` of
+  the same id while the shutdown runs waits for that shutdown and resolves
+  with it on iOS, and rejects with a `bridge` error on Android. **Its promise
+  can take tens of seconds to resolve, on both platforms**: it waits for
+  every native operation already running, such as a sync pass or a payment
+  in flight, and has no upper bound if one never returns. Do not block the
+  UI on it. One exception, on iOS: the Platform address calls of
+  `addresses.ts` (transfers, withdrawals, fundings from an asset lock) run on
+  the wallet's `ManagedPlatformAddressWallet`, which the Swift SDK's
+  `PlatformWalletManager.shutdown()` does not wait for. Let them settle
+  before closing. A funding cut off usually leaves its lock in
+  `walletAssetLocks`, to resume once the manager is open again, but the SDK
+  stores that row on a best-effort basis: a broadcast lock can be missing
+  after a restart. Keep the outpoint a rejection names (`heldAssetLock`)
+  whenever one arrives, and never read a missing row as proof that nothing
+  was sent.
+- A **wallet** is its 32-byte wallet id. The id belongs to one network:
+  `deleteWallet` on a manager of another network rejects and removes nothing,
+  as it does for a stored wallet whose network is not recorded. While any
+  manager is creating a wallet, `deleteWallet` rejects on iOS and waits on
+  Android.
 - A **contact request** is the pair of identity ids it is between.
-- The mnemonic crosses the bridge once, from JavaScript to native, in
-  `createWallet`. It never comes back: no call returns it. Both SDKs keep an
-  encrypted copy (Keychain on iOS, Keystore-wrapped storage on Android) and
-  read it for signing, and `deleteWallet` removes it. Signers stay native.
+- A wallet's mnemonic crosses the bridge from JavaScript to native in
+  `createWallet`, and again in each `unlockWalletWithMnemonic` of a `hostHeld`
+  wallet. By default both SDKs keep an encrypted copy (Keychain on iOS,
+  Keystore-wrapped storage on Android) and read it for signing, and
+  `deleteWallet` removes it; with `hostHeld` they keep none (see
+  [Where the mnemonic lives](#where-the-mnemonic-lives)). Signers stay native.
+- `generateMnemonic` returns a new recovery phrase to JavaScript in plain
+  text, and `validateMnemonic` takes one from JavaScript. That copy is the
+  host's to protect: never log it, show it only behind the host's own gate,
+  and drop every reference to it once the wallet is created or the user
+  leaves the flow.
+- Three wallet calls return secrets the SDKs store, for reveal screens only:
+  `walletMnemonic` (a wallet's stored mnemonic, or the one the native module
+  holds in memory for it), `coreAddressPrivateKey`
+  (one Core address's private key) and, on iOS, `providerKey` with
+  `includePrivate` (a provider key's private half). The same rules apply:
+  call them only after the host has authenticated the device owner, never
+  log the value, and drop it when the screen goes away.
 - When `createWallet` rejects, the wallet is normally gone again. If its
   removal was refused too, the rejection's `message` says so and a wallet
   without a stored mnemonic may remain: `loadWallets` lists it and
@@ -262,13 +420,19 @@ elsewhere than the network it was given.
 `addListener(listener)` receives one stream for every open manager; each event
 names its manager. The events are `shieldedBalance`, `shieldedSyncProgress`,
 `shieldedTreeProgress`, `shieldedSyncCompleted` and `dashPaySyncing` (see
-`DashSdkEvent` in `src/types.ts`). Events emitted while no listener is attached
+`DashSdkEvent` in `src/types.ts`). The stream fans in from every native module
+that sends events (see [Package layout](#package-layout)): an area module's
+events arrive on the same listener, and `remove()` ends them all. Events emitted while no listener is attached
 are not kept: after attaching, read the current state with `shieldedBalance`.
 `remove()` on the returned subscription stops delivery.
 
 A `shieldedBalance` event carries the latest state, and a revision can be
 skipped. `dashPaySyncing` mirrors a flag both SDKs read about once a second,
-so a pass shorter than that can go unreported.
+so a pass shorter than that can go unreported. On Android that
+once-a-second read starts with `startDashPaySync`, or with `loadWallets`
+when it restores at least one stored wallet, and with nothing else:
+`dashPaySyncNow` alone does not start it, so before either its passes send
+no `dashPaySyncing` event. `stopDashPaySync` does not stop the read.
 
 ## Sync loops
 
@@ -276,10 +440,41 @@ Neither SDK starts a sync by itself. `startShieldedSync` starts the shielded
 pool sync, and `startDashPaySync` the DashPay sync, which is what fills and
 refreshes the cached profiles and contact lists: until it runs, or
 `dashPaySyncNow` does, `getOwnProfile` and `getContactProfile` read an empty
-cache and no `dashPaySyncing` event fires.
+cache.
+
+`dashPaySyncing` events depend on a separate read of the syncing flag. On
+iOS the Swift SDK reads it from `openManager` on, so a pass of either call
+sends them. On Android the read starts only with `startDashPaySync`, or with
+`loadWallets` when it restores at least one stored wallet: a
+`dashPaySyncNow` pass before either sends no event (see [Events](#events)).
 
 Neither SDK announces an incoming contact request. Run `syncContactRequests`
 or `dashPaySyncNow` and read `contactLists`.
+
+Core SPV sync (`startSpv`, `stopSpv`) and the Platform address balance sync
+(`startPlatformAddressSync`, `syncPlatformAddressNow`) are started from
+`sync.ts` too, and so are their status reads and those of the shielded and
+DashPay syncs. Their events (`spvProgress`, `spvTip`,
+`platformAddressSyncWalletResult`, `platformAddressSyncCompleted`; see
+`SyncEvent`) come from the native module `DashSdkSync`, which forwards a
+manager's events from the first call of `sync.ts` that names that manager.
+`resetPlatformAddressSyncState` and `clearShielded` reset what the SDK holds
+in memory and leave the SDK's stored rows as they are: both SDKs leave those
+to the host, and this package never writes the SDKs' stores. The masternode
+calls of `sync.ts` are iOS only: the Kotlin SDK has none.
+
+The Platform address balances of `addresses.ts` (`platformAddresses`,
+`platformAddressBalances`, `platformAddressTotalCredits`) are what the last
+Platform address sync stored. Run `syncPlatformAddressNow`, or start
+`startPlatformAddressSync`, first (both in `sync.ts`), or credits received
+elsewhere stay missing. A funding from a new Core asset lock
+(`fundPlatformAddressesFromAssetLock` and its variants, and their resume)
+broadcasts the lock through the manager's SPV client: start it with
+`startSpv` (`sync.ts`) and let it sync first.
+
+The post-quantum (P2PQKH) address calls of `addresses.ts` are iOS only and
+need a manager opened with `iosStoresPostQuantumAddresses: true`; without it
+the Swift SDK stores no such addresses.
 
 ## Errors
 
@@ -291,12 +486,27 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `code` | The Rust code, as Rust numbers it, for `wallet` and `sdk`; `null` otherwise. For an error an SDK raised itself before calling Rust, `null` on Android and the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
-| `delivery` | For a call that pays: `notSent`, `maybeSent` or `lockHeld`; `null` otherwise |
+| `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
+| `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in wire order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
+| `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |
+| `batchMayStillExecute` | For a failed batch call: whether the batch may still execute, as the SDK error says (iOS `BatchError.mayStillExecute`, Android `BatchException.mayStillExecute`); `null` for every other error |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
 again. The codes are the SDKs' own; this package does not map them.
+
+`delivery` is passed on as the SDK error carries it; the module does not clear
+it for calls that do not pay. Rust classifies the wallet errors it raises,
+so a call that moves no money can reject with `notSent` or `maybeSent`.
+Branch on `delivery` only after a call that pays, and ignore it otherwise. It
+is `null` when the error carries no class:
+
+- every `keystore` and `bridge` error;
+- a `wallet` error that nothing classified;
+- `sdk` errors, on both platforms: on iOS every one (the Swift SDK's
+  `SDKError` has no class), on Android those the native layer reported no
+  class for, which is the usual case for an rs-sdk-ffi error.
 
 Wallet code 85 (`shieldedTipPending`) is a refusal with `notSent`: this call
 sent nothing. Rust gives it while another tip from this wallet is being sent,
@@ -322,6 +532,34 @@ recipient:
 saved payment to the recipient may still execute. `false` does not mean an
 earlier payment failed, and it does not cover a tip that is still being sent.
 
+A batch (`executeBatch`) whose `batchMayStillExecute` is `true` must never
+be signed again, its items neither together nor one by one, until
+`resolvePendingBatch` proves what became of it. A `null` `batchIntent` does
+not show that nothing was signed (the SDK may not have been able to read the
+outcome), and after a batch call started, a rejection that is not a batch
+error (`batchMayStillExecute` `null`) does not show that nothing was sent
+either: read `listPendingBatches` before signing anything again. On iOS a
+batch error other than a failed resolution has no Rust `code` and no
+`delivery`, as the Swift SDK's `BatchError` keeps neither; on Android the
+other fields are those of the SDK error the batch error wraps.
+
+No batch executes today. No protocol version released so far accepts a
+documents batch of more than one transition, and neither does the one in
+development (`max_transitions_in_documents_batch` is 1 in every protocol
+version), while both SDKs take at least two items. So the SDK refuses every
+`executeBatch` before signing anything, until a protocol version raises that
+limit: the caller receives `batchMayStillExecute` `false`, `batchIntent`
+`null`, and, in the order Rust checks: for no item or more than 64 the
+parser's refusal, for one item the two-item minimum, for two or more without
+a pending-batch store wallet code 110, and otherwise `consensusCode` 10412
+(`MaxDocumentsTransitionsExceededError`). The package passes the list on and
+checks neither count. The three batch calls also need the wallet's durable
+pending-batch store, which a wallet takes from its shielded binding: call
+`configureShielded` and `bindShielded` for the wallet first, in every
+process; without it they reject with wallet code 110
+(`PendingBatchStoreUnavailable`; on iOS `executeBatch` reports it with a
+`null` code). The doc comment of `executeBatch` lists every refusal.
+
 The native contract: every promise rejects with code `DASH_SDK_ERROR`
 (`NATIVE_ERROR_CODE`) and the fields above in `userInfo`. Any other rejection
 is passed on unchanged.
@@ -338,6 +576,18 @@ Where the two SDKs differ, the difference is passed on, not hidden:
   account number of 2^31 or more are refused by the Kotlin SDK and passed to
   Rust by the Swift SDK.
 
+On a locked device the error does not always name the lock (seen live on
+Android; on iOS the code paths are the same, but they have not been run yet):
+
+- `createWallet` rejects with a `keystore` error on both platforms: the
+  mnemonic cannot be stored while the device is locked.
+- A call whose mnemonic Rust reads through the SDK's resolver, such as
+  `bindShielded` or `discoverIdentities`, rejects with a generic `wallet`
+  error, code 6, with `retryable` `false` and nothing in its fields that says
+  the device was locked
+  ([#7198](https://github.com/dashpay/platform/issues/7198)). The same call
+  succeeds once the device is unlocked.
+
 The module itself rejects, as `bridge` errors: an unknown manager id, a second
 `openManager` for a network that already has an open manager, an argument or
 field that is missing, `null` or of the wrong type, a number that is not a
@@ -345,13 +595,49 @@ whole number in range, a value that is not hex of the length its type has or
 not a decimal number, and `acceptContactRequest` when the wallet holds no
 incoming request from that sender.
 
+On iOS:
+
+- The module also rejects with `bridge` for a wallet id its manager has not
+  loaded (`loadWallets` or `createWallet`), in a call made on the wallet, and
+  for a number that is not an unsigned 32-bit integer. It reads and checks
+  every argument, and every field of an object argument, before any lookup or
+  SDK call, so a bad value always gives the same error, and its message names
+  the argument and field, never the value. Wallet and identity ids are 32
+  bytes, a shielded address 43.
+- `code` is the code of the Swift error's case, which is not always the
+  number Rust sent: an error the Swift SDK raised itself, or a case it chose
+  after a Rust failure, carries the code of its case; a wallet `unknown`
+  carries 99 also for a Rust code newer than the Swift SDK; and an `sdk` error
+  carrying Platform's verdict, or a Rust code the Swift SDK has no case for,
+  carries `null`.
+- `consensusKind` is never `unknown`: the Swift SDK drops a consensus verdict
+  of a family it does not name, code and all, so both fields are `null`.
+- If `createWallet` cannot store the mnemonic and the wallet cannot be
+  removed again either (the Swift SDK refuses the removal while another of
+  the manager's calls is running, or while any manager is creating a
+  wallet), the rejection is the storage error and its
+  `message` says the wallet may remain.
+
 ## Left out of this version
 
-- **Funding the shielded pool from Core funds** (asset locks). Core funds
-  belong to the host wallet; the SDKs' asset-lock calls spend from their own
-  Core wallet.
+- **Funding the shielded pool from a host's own Core wallet.** The shielded
+  area's funding calls (`shieldedFundFromAssetLock`, the wallet drains and
+  `seedShieldedPoolNotes` in `src/shielded.ts`) spend from the Core wallet
+  the SDK holds for the wallet id, not from Core funds the host keeps
+  elsewhere.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
   DAPI configuration at construction yet.
+- **Stored-key masternode votes on Android, from React Native alone.** The
+  Kotlin SDK signs a masternode vote only with a voting key recorded on the
+  loaded identity's stored row (`MasternodeVotingKeyStore.assignToIdentity`
+  takes a row that already exists), and no Kotlin SDK call writes that row
+  for a loaded masternode identity: KotlinExampleApp writes it in its own
+  code. This package never writes the SDKs' stores, so on Android the
+  stored-key votes of `voting.ts` sign only for rows the host app wrote
+  natively, and `storeMasternodeKey` rejects. On iOS a React Native host can
+  load the masternode, store its voting key with `storeMasternodeKey` and
+  vote. A Kotlin SDK call that stores a loaded masternode identity with its
+  voting key would close this.
 - Contacts for identities created at protocol version 16 need the
   post-quantum contact flow, which is not built in the SDKs yet (see
   [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).
@@ -382,9 +668,99 @@ too. The sources that go into the package are then exported from that commit
 by git, not copied from the checkout, so they are exactly what the commit
 holds. The packed package is about 107 MB.
 
+Each Platform release publishes the package to npm under the release's
+version and npm dist-tag: `.github/workflows/release-react-native-sdk.yml`,
+called from `release.yml` once the Swift SDK release has attached the
+xcframework, runs the checks below, packs the package at the release tag and
+publishes it.
+
 For development, `npm run prepare:ios -- --local` takes the xcframework from a
 local build at `../swift-sdk/DashSDKFFI.xcframework` instead. Nothing checks a
 local build against the sources, so `prepack` never uses one.
+
+## Package layout
+
+The calls are split by area, one native Turbo Module per area, so each
+area's calls live in files of their own. `src/index.ts` only re-exports;
+the public API is the same whichever file a call lives in.
+
+| Area | TypeScript | Native module |
+|---|---|---|
+| First calls: managers, wallets, names, profiles, shielded pool, DashPay sync, contacts, `addListener` | `src/core.ts` | `DashSdk` |
+| Wallets: mnemonics, wallets, accounts, balances, transactions, Core payments | `src/wallet.ts` | `DashSdkWallet` |
+| Sync: Core SPV and Platform sync | `src/sync.ts` | `DashSdkSync` |
+| Platform addresses | `src/addresses.ts` | `DashSdkAddresses` |
+| Identities | `src/identities.ts` | `DashSdkIdentities` |
+| Names (DPNS) | `src/names.ts` | `DashSdkNames` |
+| Voting: contests, masternode voting keys, emergency switches, proposals | `src/voting.ts` (added, with its `index.ts` line, by the area's first call) | `DashSdkVoting` |
+| DashPay | `src/dashpay.ts` | `DashSdkDashPay` |
+| Shielded pool | `src/shielded.ts` | `DashSdkShielded` |
+| Contracts, documents, moderation | `src/contracts.ts` | `DashSdkContracts` |
+| Tokens | `src/tokens.ts` | `DashSdkTokens` |
+| Platform queries, blocks, state transitions, diagnostics, settings | `src/platform.ts` | `DashSdkPlatform` |
+
+An area's module is added with its first call; until then its
+`src/<area>.ts` is an empty stub, except voting's, which that first call
+adds. A module `DashSdk<Area>` has:
+
+- `src/NativeDashSdk<Area>.ts`, its codegen spec, and `src/<area>.ts`, its
+  calls and public types;
+- iOS: `ios/DashSdk<Area>.h` and `.mm` (the Objective-C++ Turbo Module,
+  forwarding each argument unread) and `ios/DashSdk<Area>Impl.swift` (the
+  Swift calls);
+- Android: `DashSdk<Area>Module.kt`, extending the generated
+  `NativeDashSdk<Area>Spec`;
+- tests: `tests/cases/<area>.ts` (forwarding cases) and, for checks of its
+  own, `tests/<area>.test.ts`.
+
+Shared plumbing, which areas use and do not edit:
+
+- TypeScript: `call()` (`src/internal/call.ts`) turns rejections into
+  `DashSdkError`; `registerEmitter` (`src/internal/events.ts`) adds a
+  module's `onEvent` to what `addListener` fans in from; an area adds its
+  event types to `DashSdkEvent` by augmenting `DashSdkAreaEvents` from its
+  own file (see `types.ts`).
+- iOS: `DashSdkCalls` (read every argument first, then run one SDK call on
+  the main actor; find a manager by id in any module, process-wide, and a
+  loaded wallet); `DashSdkArguments`, `DashSdkMarshal` and `DashSdkErrors`;
+  a manager entry's `onClose` hooks; `DashSdkEmitGate` for a module that
+  emits events.
+- Android: `ModuleCalls` (the coroutine scope, settling promises, the
+  manager and wallet lookups, an `EventGate` for a module's own emitter);
+  `Args`, `Marshal`, `Results` and `ErrorInfo`; `ManagerEntry.onClose`.
+
+An area's own converters go in its own files (a Swift extension, a Kotlin
+object), not in the shared ones.
+
+### Adding a call
+
+1. **Spec**: declare the method in the area's `src/NativeDashSdk<Area>.ts`,
+   following the rules in `NativeDashSdk.ts`'s header (object arguments are
+   `UnsafeObject`, required numbers nullable, results plain shapes). A method
+   name is unique across every spec.
+2. **API**: export a function of the same name from `src/<area>.ts` that
+   forwards through `call()`, with its public types. Its doc comment names
+   the Swift call, then the Kotlin call.
+3. **iOS**: an Objective-C++ method that forwards to the Swift class, and a
+   Swift method that reads every argument with `DashSdkCalls.read`, then
+   makes exactly one Swift SDK call in `DashSdkCalls.run`.
+4. **Android**: the override in `DashSdk<Area>Module.kt`, inside
+   `calls.run(promise) { ... }`, reading every argument there.
+5. **Only one SDK has it**: the other platform rejects with a `bridge`
+   error, "<call> is not available on Android: the Kotlin SDK has no
+   <method>" (`Unavailable.onAndroid`), or on iOS
+   (`DashSdkCalls.unavailableOnIOS`); the doc comment says so.
+6. **Tests**: a forwarding case in `tests/cases/<area>.ts`; the public type
+   against its native shape with `shape<P, N>(true)` (`tests/helpers/shapes.ts`);
+   Kotlin JVM tests of new conversions in `android/src/test`.
+7. **Example**: a button for the call on a screen of the example app (see
+   its README, "Adding a screen").
+
+A new module also gets one line in `package.json`'s
+`codegenConfig.ios.modulesProvider` and one in `DashSdkPackage`'s table.
+`npm test` and `npm run codegen:check` fail when a spec method has no
+exported function of the same name, or a module is not registered on both
+platforms.
 
 ## Development
 
@@ -401,10 +777,11 @@ npm test                # jest with react-native mocked, and the script tests
 npm run codegen:check   # React Native codegen for iOS and Android, no host app
 ```
 
-`npm run codegen:check` generates the native interfaces into `.codegen/`; the
-iOS module implements `NativeDashSdkSpec` from `DashSdkSpec/DashSdkSpec.h`, and
-the Android module extends
-`org.dashfoundation.dashsdk.reactnative.NativeDashSdkSpec`, registered by
+`npm run codegen:check` generates the native interfaces of every spec into
+`.codegen/` and checks each declares every method and emitter; each iOS
+module implements its `Native<Module>Spec` from `DashSdkSpec/DashSdkSpec.h`,
+and each Android module extends
+`org.dashfoundation.dashsdk.reactnative.Native<Module>Spec`, registered by
 `DashSdkPackage` (named in `react-native.config.js`).
 
 The Android module's conversions (hex, decimal strings, errors, results,

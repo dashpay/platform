@@ -203,6 +203,8 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
             | PlatformWalletError::P2pqkhAddressStorageUnsupported
             | PlatformWalletError::PendingOperationStore(..)
+            | PlatformWalletError::PendingOperationInProgress { .. }
+            | PlatformWalletError::EarlierOperationExecuted { .. }
             | PlatformWalletError::PlatformShieldCapacityExceeded { .. }
             | PlatformWalletError::ShieldedBuildError(..)
             | PlatformWalletError::ShieldedBroadcastFailed(..)
@@ -228,6 +230,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::ShieldedKeyDerivation(..)
             | PlatformWalletError::ShieldedNotBound
             | PlatformWalletError::PendingBatchStoreUnavailable
+            | PlatformWalletError::PendingBatchResolution(_)
             | PlatformWalletError::ShieldedTooManyNotes { .. }
             | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
             | PlatformWalletError::TokenShieldedPoolDisabled { .. }

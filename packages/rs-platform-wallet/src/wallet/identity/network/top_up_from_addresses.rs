@@ -29,9 +29,13 @@ use dpp::version::PlatformVersion;
 
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
-use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
+use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::outbox::kind::{AddressTopUp, OperationKind};
+use crate::outbox::record::{Gate, IntentKey, OperationId};
+use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
 use crate::wallet::platform_addresses::ArchiveReserve;
+use crate::wallet::PlatformWallet;
 use crate::BlockTime;
 use tokio::sync::RwLockReadGuard;
 
@@ -288,25 +292,30 @@ impl IdentityWallet {
         PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
     }
 
+    /// With the balance to report, whether nothing of it is left to store: the cache write of a
+    /// managed identity went through durably, or the manager does not hold the identity.
     pub(crate) async fn record_top_up_balance(
         &self,
         identity_id: &Identifier,
         new_balance: Credits,
         metadata: ResponseMetadata,
         _lifecycle: &RwLockReadGuard<'_, ()>,
-    ) -> Credits {
+    ) -> (Credits, bool) {
         let mut state = self.core.ledger().write().await;
         match state
             .as_mut()
             .ok()
             .and_then(|info| info.identity_manager.managed_identity_mut(identity_id))
         {
-            Some(managed) => managed.persist_confirmed_balance(
-                new_balance,
-                BlockTime::from(metadata),
-                &self.persister,
-            ),
-            None => new_balance,
+            Some(managed) => {
+                let kept = managed.persist_confirmed_balance(
+                    new_balance,
+                    BlockTime::from(metadata),
+                    &self.persister,
+                );
+                (kept, !managed.balance_write_is_pending())
+            }
+            None => (new_balance, true),
         }
     }
 
@@ -330,18 +339,43 @@ impl IdentityWallet {
                 })?;
                 Ok((address, (next, credits)))
             })
-            .collect::<WalletResult<BTreeMap<_, _>>>()?;
-        let submitted = inputs
+            .collect::<Result<BTreeMap<_, _>, PlatformWalletError>>()?;
+        let submitted: BTreeMap<PlatformAddress, AddressNonce> = inputs
             .iter()
             .map(|(address, (nonce, _))| (*address, *nonce))
             .collect();
-        {
-            self.core
-                .ledger()
-                .read()
-                .await
-                .map_err(|_| self.removed())?;
-        }
+        // Recorded before the host is asked to sign: from here until the record is closed, a
+        // second top-up of this identity and any other spend from these addresses are refused,
+        // so no second transition is signed with the nonces this one takes. Dropped unsent (the
+        // signer refused, the caller went away), the reservation withdraws itself.
+        //
+        // The lifecycle gate is held across the liveness check and the insert, and released
+        // before the signer is asked: a removal purges the wallet's records under its teardown
+        // gate, and a record inserted after that purge would hold the identity and the addresses
+        // against a wallet re-created under the same id.
+        let reservation = {
+            let _lifecycle = self.core.generation().payment_guard().await;
+            {
+                self.core
+                    .ledger()
+                    .read()
+                    .await
+                    .map_err(|_| self.removed())?;
+            }
+            self.core.outbox.reserve(
+                self.core.wallet_id,
+                OperationKind::IdentityTopUpFromAddresses(AddressTopUp {
+                    identity_id: identity.id(),
+                    balance_before,
+                    submitted: submitted.clone(),
+                }),
+                top_up_intent_key(&identity.id()),
+                submitted
+                    .keys()
+                    .map(|address| Gate::PlatformAddress(*address))
+                    .collect(),
+            )?
+        };
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)
@@ -366,40 +400,120 @@ impl IdentityWallet {
             submitted,
             state_transition,
             settings,
+            reservation,
         })
     }
 
+    /// Send a signed top-up through the wallet's pending operations
+    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result.
+    ///
+    /// The transition's exact bytes are stored, and its record marked dispatched, before the
+    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for a
+    /// removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
+    /// caller must not hold it. Any outcome short of a confirmed one leaves the record open,
+    /// holding the identity's top-up and the input addresses until the outcome is found
+    /// ([`PlatformWallet::settle_earlier_operations`]).
     pub(crate) async fn send_signed_top_up(
         &self,
+        wallet: &PlatformWallet,
         signed: SignedTopUp,
-    ) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)> {
+    ) -> Result<ConfirmedTopUp, PlatformWalletError> {
         let SignedTopUp {
             identity_id,
             balance_before,
             submitted,
             state_transition,
             settings,
+            reservation,
         } = signed;
-        let delivery =
-            broadcast_tracking_delivery(&self.core.sdk, &state_transition, settings).await;
-        settle_top_up(&submitted, balance_before, delivery, || async {
-            let (result, metadata) = state_transition
-                .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(
-                    &self.core.sdk,
-                    settings,
+        let operation = reservation.id();
+        let sent = self
+            .core
+            .outbox
+            .send_recorded(
+                &self.core.sdk,
+                wallet,
+                reservation,
+                &state_transition,
+                settings,
+            )
+            .await;
+        let delivery = match sent {
+            Ok(Sent {
+                delivery: SentDelivery::Admitted,
+                ..
+            }) => BroadcastDelivery::Admitted,
+            Ok(Sent {
+                delivery: SentDelivery::MaybeDelivered(error),
+                ..
+            }) => BroadcastDelivery::MaybeDelivered(error),
+            Err(SendError::NeverSent(error)) => BroadcastDelivery::NeverDelivered(error),
+            Err(SendError::WalletRemoved) => return Err(self.removed()),
+            Err(
+                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
+            ) => {
+                return Err(
+                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
                 )
-                .await?;
-            proved_top_up(identity_id, &submitted, result)
-                .map(|(infos, balance)| (infos, balance, metadata))
+            }
+            // Nothing was sent, but the record stays and its bytes may be
+            // sent later: not a transition that never left the wallet, and
+            // no result to wait for now.
+            Err(SendError::NotWithdrawn { never_sent, store }) => {
+                tracing::warn!(%operation, error = %store,
+                    "an unsent address top-up could not be withdrawn; it may be sent later");
+                return Err(unconfirmed(format!(
+                    "the top-up was not sent ({never_sent}), but its record could not be \
+                     withdrawn and its bytes may be sent later"
+                )));
+            }
+            Err(SendError::StoreAfterDispatch(error)) => {
+                BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string()))
+            }
+        };
+        let (address_infos, new_balance, metadata) =
+            settle_top_up(&submitted, balance_before, delivery, || async {
+                let (result, metadata) = state_transition
+                    .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(
+                        &self.core.sdk,
+                        settings,
+                    )
+                    .await?;
+                proved_top_up(identity_id, &submitted, &result)
+                    .map(|(infos, balance)| (infos, balance, metadata))
+            })
+            .await?;
+        Ok(ConfirmedTopUp {
+            address_infos,
+            new_balance,
+            metadata,
+            operation,
         })
-        .await
     }
+}
+
+/// The intent key of an address top-up of `identity_id`: one such top-up of an identity is in
+/// flight per wallet at a time.
+pub(crate) fn top_up_intent_key(identity_id: &Identifier) -> IntentKey {
+    IntentKey::new(format!("top-up-from-addresses:{identity_id}"))
+}
+
+/// A top-up whose result proof is bound to its transition ([`bind_to_submitted_nonces`]).
+pub(crate) struct ConfirmedTopUp {
+    /// The input addresses as the proof shows them.
+    pub(crate) address_infos: AddressInfos,
+    /// The identity's proved balance.
+    pub(crate) new_balance: Credits,
+    /// The metadata of the proof.
+    pub(crate) metadata: ResponseMetadata,
+    /// The top-up's pending operation, closed once this result is in the wallet's state.
+    pub(crate) operation: OperationId,
 }
 
 /// An identity top-up from platform addresses, built and signed and not yet sent: the output of
 /// [`IdentityWallet::sign_top_up_from_addresses`], the input of
 /// [`IdentityWallet::send_signed_top_up`]. The split lets the composite sign (the host's signer may
-/// prompt) outside the wallet generation's lifecycle gate and send under it.
+/// prompt) outside the wallet generation's lifecycle gate, which the send takes itself.
 pub(crate) struct SignedTopUp {
     identity_id: Identifier,
     /// Platform's balance of the identity read before signing, the baseline
@@ -408,6 +522,8 @@ pub(crate) struct SignedTopUp {
     submitted: BTreeMap<PlatformAddress, AddressNonce>,
     state_transition: StateTransition,
     settings: Option<PutSettings>,
+    /// The top-up's pending operation, recorded and not yet dispatched.
+    reservation: Reservation,
 }
 
 fn top_up_error(e: dash_sdk::Error) -> PlatformWalletError {
@@ -447,10 +563,10 @@ where
 
 /// The proved identity balance and input addresses of a top-up's result proof: the proof must name
 /// `identity_id`, carry its balance and show exactly the `submitted` input addresses.
-fn proved_top_up(
+pub(crate) fn proved_top_up(
     identity_id: Identifier,
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
-    result: StateTransitionProofResult,
+    result: &StateTransitionProofResult,
 ) -> Result<(AddressInfos, Credits), dash_sdk::Error> {
     let StateTransitionProofResult::VerifiedIdentityWithAddressInfos(identity, addresses) = result
     else {
@@ -474,7 +590,7 @@ fn proved_top_up(
             "identity proof did not include updated balance".to_string(),
         )
     })?;
-    let infos = AddressInfos::from_iter(addresses.into_iter().map(|(address, info)| {
+    let infos = AddressInfos::from_iter(addresses.iter().map(|(&address, info)| {
         (
             address,
             info.map(|(nonce, balance)| AddressInfo {
@@ -507,7 +623,7 @@ pub(crate) fn funding_inputs(
     Ok(inputs)
 }
 
-fn bind_to_submitted_nonces(
+pub(crate) fn bind_to_submitted_nonces(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
     confirmed: (AddressInfos, Credits, ResponseMetadata),

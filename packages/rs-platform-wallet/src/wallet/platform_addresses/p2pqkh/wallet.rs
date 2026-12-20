@@ -791,7 +791,8 @@ impl PlatformAddressWallet {
         {
             return self
                 .plan_withdrawal(account_index, amount, core_fee_per_byte, other, None)
-                .await;
+                .await
+                .and_then(|plan| self.not_held_by_a_pending_operation(plan));
         }
         let signer = HeldP2pqkhAddresses {
             held: self
@@ -804,6 +805,7 @@ impl PlatformAddressWallet {
         };
         self.plan_withdrawal(account_index, amount, core_fee_per_byte, &signer, None)
             .await
+            .and_then(|plan| self.not_held_by_a_pending_operation(plan))
     }
 
     pub(crate) fn hold_p2pqkh_addresses(&self, derived: &P2pqkhAddressBook) {

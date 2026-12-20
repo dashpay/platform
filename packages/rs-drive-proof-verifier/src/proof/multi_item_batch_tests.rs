@@ -37,7 +37,7 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBas
 use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::proof_result::{
-    BatchItemKind, CellState, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    BatchItemKind, EntryState, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
     StateValue,
 };
 use dpp::state_transition::StateTransition;
@@ -468,6 +468,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
     let (_contract, token_id) = token_contract();
     let multi = multi_item_batch(token_id);
     let multi_request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: multi.serialize_to_bytes().expect("serialize multi batch"),
     };
 
@@ -521,6 +522,7 @@ fn should_refuse_a_multi_item_proof_from_an_unknown_producer_version() {
     // versions newer than `LATEST_VERSION` (both V0 and V1 `Proof`).
     let single = single_item_batch(token_id);
     let single_request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single.serialize_to_bytes().expect("serialize single batch"),
     };
     for response in [
@@ -612,31 +614,31 @@ fn should_verify_a_signed_multi_item_batch_proof_round_trip() {
     assert_eq!(final_state.items[0].item_index, 0);
     assert_eq!(final_state.items[0].kind, BatchItemKind::TokenMint);
     assert_eq!(
-        final_state.items[0].cells[0].key,
+        final_state.items[0].entries[0].key,
         StateKey::TokenBalance {
             token_id,
             identity_id: RECIPIENT_A,
         }
     );
     assert_eq!(
-        final_state.items[0].cells[0].state,
-        CellState::Value(StateValue::TokenAmount(RECIPIENT_A_BALANCE))
+        final_state.items[0].entries[0].state,
+        EntryState::Value(StateValue::TokenAmount(RECIPIENT_A_BALANCE))
     );
     assert_eq!(final_state.items[1].item_index, 1);
     assert_eq!(final_state.items[1].kind, BatchItemKind::TokenMint);
     assert_eq!(
-        final_state.items[1].cells[0].key,
+        final_state.items[1].entries[0].key,
         StateKey::TokenBalance {
             token_id,
             identity_id: RECIPIENT_B,
         }
     );
     assert_eq!(
-        final_state.items[1].cells[0].state,
-        CellState::Value(StateValue::TokenAmount(RECIPIENT_B_BALANCE))
+        final_state.items[1].entries[0].state,
+        EntryState::Value(StateValue::TokenAmount(RECIPIENT_B_BALANCE))
     );
     assert_eq!(outcome.owner_balance(), Some(OWNER_BALANCE));
-    assert!(final_state.batch_cells.is_empty());
+    assert!(final_state.batch_entries.is_empty());
 }
 
 fn single_item_proof(token_id: Identifier, version: &PlatformVersion) -> (Vec<u8>, [u8; 32]) {
@@ -697,6 +699,7 @@ fn should_verify_a_receipt_with_state_at_execution_or_a_later_height() {
     let (contract, token_id) = token_contract();
     let provider = TestProvider::new(contract, quorum_public_key(QUORUM_HASH));
     let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single_item_batch(token_id).serialize_to_bytes().unwrap(),
     };
     let (grovedb_proof, root) = single_item_proof(token_id, version);
@@ -770,6 +773,7 @@ fn should_verify_a_signed_single_item_batch_proof_in_v1_proof() {
     let provider = TestProvider::new(contract, pubkey);
 
     let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single.serialize_to_bytes().expect("serialize single batch"),
     };
     let v1_response = WaitForStateTransitionResultResponse {
@@ -910,6 +914,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     // 3. Multi-item batch V1 `Proof` carrying `state_before_block` is rejected
     // both by `FromProof` and by `verify_state_transition_result_around_block`.
     let request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: batch.serialize_to_bytes().expect("serialize batch"),
     };
     let response_with_before = WaitForStateTransitionResultResponse {
@@ -954,6 +959,7 @@ fn should_reject_tampered_root_v0_multi_item_and_state_before_block() {
     // metadata against V1 response metadata (chain ID and adjacent height).
     let single = single_item_batch(token_id);
     let single_request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single.serialize_to_bytes().expect("serialize single"),
     };
     let mut wrong_chain_before = metadata.clone();
@@ -1089,6 +1095,7 @@ fn should_fail_strictly_when_a_node_returns_the_other_layout() {
         })),
     };
     let single_request = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: single.serialize_to_bytes().expect("serialize single"),
     };
     let err = StateTransitionProofOutcome::maybe_from_proof_with_metadata(

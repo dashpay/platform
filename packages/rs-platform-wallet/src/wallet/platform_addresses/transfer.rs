@@ -208,6 +208,7 @@ impl PlatformAddressWallet {
                         "Transfer requires at least one input address".to_string(),
                     ));
                 }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await
@@ -219,6 +220,7 @@ impl PlatformAddressWallet {
                         "Transfer requires at least one input address".to_string(),
                     ));
                 }
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .transfer_address_funds_with_nonce(
                         inputs,
@@ -254,6 +256,7 @@ impl PlatformAddressWallet {
                         platform_version,
                     )
                     .await?;
+                self.ensure_no_pending_spend(inputs.keys())?;
                 self.sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await

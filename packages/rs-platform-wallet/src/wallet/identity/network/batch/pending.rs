@@ -25,7 +25,9 @@ use dpp::state_transition::batch_transition::token_base_transition::v0::v0_metho
 use dpp::state_transition::split_form::{RawStateTransition, StateTransitionForm};
 use dpp::state_transition::StateTransition;
 
-use crate::error::PlatformWalletError;
+use crate::error::{
+    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
+};
 use crate::wallet::platform_wallet::WalletId;
 
 /// The most attempts one intent has: the first signature and one legacy-form fallback.
@@ -147,7 +149,49 @@ pub struct PendingBatch {
     pub state: PendingBatchState,
 }
 
+/// Why the wallet could not settle a previously signed batch.
+#[derive(Debug, thiserror::Error)]
+pub enum PendingBatchRecoveryError {
+    #[error("{}", PlatformWalletError::PendingBatchStoreUnavailable)]
+    StoreUnavailable,
+    #[error("{0}")]
+    Lookup(#[source] PlatformWalletError),
+    #[error("No pending batch for this wallet, identity and intent")]
+    NotFound,
+    #[error("{source}")]
+    Resolution {
+        /// The record as read from the store, before any attempted settlement.
+        record: Box<PendingBatch>,
+        #[source]
+        source: PlatformWalletError,
+    },
+}
+
+impl PendingBatchRecoveryError {
+    pub fn payment_class(&self) -> (PaymentDelivery, bool) {
+        pending_batch_recovery_failure_payment_class()
+    }
+
+    pub fn payment_delivery(&self) -> PaymentDelivery {
+        self.payment_class().0
+    }
+
+    pub fn is_retryable(&self) -> bool {
+        self.payment_class().1
+    }
+}
+
 impl PendingBatch {
+    /// A failed write prevents sending the newest attempt. Only an earlier
+    /// attempt, sent before a fallback was signed, can still execute.
+    pub fn store_failure_payment_class(&self) -> (PaymentDelivery, bool) {
+        if self.attempts.len() > 1 {
+            (PaymentDelivery::MaybeSent, false)
+        } else {
+            (PaymentDelivery::NotSent, true)
+        }
+    }
+
     /// The record of `intent`, which `identity_id` of `wallet_id` signed: its attempts as sent
     /// and the nonces its items carry.
     pub fn of_intent(

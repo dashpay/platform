@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
@@ -31,6 +32,7 @@ import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
+import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPoolNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPurchaseNative
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
@@ -42,9 +44,7 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
-import org.dashfoundation.dashsdk.persistence.hexToByteArray
 import org.dashfoundation.dashsdk.persistence.logReference
-import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
 import org.json.JSONArray
@@ -1233,13 +1233,46 @@ class PlatformWalletManager(
      *   device whose false-locked Keystore defect is already on record
      *   (mnemonic writes target the never-lock-bound alias, which no lock
      *   state can deny).
+     *
+     * @param mnemonicStorage where the mnemonic lives after this call.
+     *   [MnemonicStorage.STORED] (the default) is everything above.
+     *   [MnemonicStorage.HOST_HELD] writes no mnemonic: the phrase is held in
+     *   memory for this process ([WalletStorage.holdsMnemonic]), so the
+     *   Keystore is not asked and a locked device cannot refuse the create.
+     *   After a process restart the wallet loads without a mnemonic until
+     *   [unlockWalletWithMnemonic] hands it over again. When the create
+     *   fails, the held phrase is forgotten, also in the case where the
+     *   wallet's rows survive ([WalletCreateRollbackException]). It needs
+     *   [createDefaultAccounts]: the check `unlockWalletWithMnemonic` runs
+     *   compares the phrase with the wallet's BIP44 account 0, so a wallet
+     *   without one could never be unlocked again.
+     * @throws IllegalArgumentException for [MnemonicStorage.HOST_HELD] without
+     *   [createDefaultAccounts]; nothing is created.
+     *
+     * Holds [walletLifecycleLock] for the whole call, rollback included, so a
+     * [removeWallet] on any manager of the process waits for it and then
+     * sees the rows it wrote.
      */
     suspend fun createWallet(
         mnemonic: String,
         name: String? = null,
         createDefaultAccounts: Boolean = true,
         birthHeight: UInt? = null,
-    ): ManagedPlatformWallet = withContext(Dispatchers.IO) {
+        mnemonicStorage: MnemonicStorage = MnemonicStorage.STORED,
+    ): ManagedPlatformWallet = walletLifecycleLock.withLock { withContext(Dispatchers.IO) {
+        val hostHeld = mnemonicStorage == MnemonicStorage.HOST_HELD
+        require(!hostHeld || createDefaultAccounts) {
+            "a host-held mnemonic needs createDefaultAccounts: it is checked against BIP44 account 0 on unlock"
+        }
+        // Keeps the phrase where [mnemonicStorage] says: in the Keystore-wrapped
+        // store, or in memory for a host that stores it itself.
+        suspend fun keepMnemonic(walletId: ByteArray) {
+            if (hostHeld) {
+                walletStorage.holdMnemonic(walletId, mnemonic)
+            } else {
+                walletStorage.storeMnemonic(walletId, mnemonic)
+            }
+        }
         // Fail-fast pre-check BEFORE the native create: on a locked device
         // whose MASTER_ALIAS key is lock-bound (setUnlockedDeviceRequired)
         // the storeMnemonic step below is guaranteed to be denied, which
@@ -1250,8 +1283,9 @@ class PlatformWalletManager(
         // Failing here instead means no native wallet was created, no Room
         // rows were written, and there is nothing to roll back — the typed
         // KeystoreDeviceLockedException tells the caller to retry after
-        // unlock.
-        walletStorage.ensureMasterKeyNotLockBlocked(operation = "createWallet")
+        // unlock. A host-held mnemonic is never written, so there is nothing
+        // the Keystore could deny.
+        if (!hostHeld) walletStorage.ensureMasterKeyNotLockBlocked(operation = "createWallet")
         // Caller-allocated out-buffers: the JNI side validates both BEFORE
         // the native create so no fallible allocation follows the
         // persistence commit (a post-commit publish failure would strand
@@ -1280,8 +1314,8 @@ class PlatformWalletManager(
         )
         var mnemonicStored = false
         try {
-            // Store the mnemonic keyed by the id the FFI just derived.
-            walletStorage.storeMnemonic(walletId, mnemonic)
+            // Keep the mnemonic keyed by the id the FFI just derived.
+            keepMnemonic(walletId)
             mnemonicStored = true
 
             // Persist the display name onto the Room row the persistence
@@ -1337,14 +1371,14 @@ class PlatformWalletManager(
                 // disposition either way instead of silently abandoning
                 // the rows behind the creation error alone.
                 if (!mnemonicStored) {
-                    mnemonicStored =
-                        runCatching { walletStorage.storeMnemonic(walletId, mnemonic) }.isSuccess
+                    mnemonicStored = runCatching { keepMnemonic(walletId) }.isSuccess
                 }
                 if (!mnemonicStored) {
                     // Neither copy of the phrase is durable. Seedless rows
                     // must not survive if they can possibly be removed —
                     // retry the cascade once before reporting.
                     if (runCatching { persistenceHandler.deleteWalletData(walletId) }.isSuccess) {
+                        if (hostHeld) walletStorage.forgetHeldMnemonic(walletId)
                         managed.close()
                         throw t
                     }
@@ -1361,8 +1395,18 @@ class PlatformWalletManager(
                     // just set, or every identity-key store against this
                     // wallet fails until process restart or a re-import.
                     runCatching { walletStorage.clearTombstone(walletId) }
-                    "the mnemonic is stored, so the wallet stays recoverable — " +
-                        "retry cleanup via removeWallet"
+                    if (hostHeld) {
+                        // The rows survive, but the wallet is not loaded in
+                        // this manager any more, so no phrase stays in memory
+                        // for it: the host has the durable copy.
+                        walletStorage.forgetHeldMnemonic(walletId)
+                        "the host holds the mnemonic: load the wallet again and hand it " +
+                            "over with unlockWalletWithMnemonic, or remove the wallet " +
+                            "via removeWallet"
+                    } else {
+                        "the mnemonic is stored, so the wallet stays recoverable — " +
+                            "retry cleanup via removeWallet"
+                    }
                 } else {
                     "the mnemonic could NOT be stored either — this exception " +
                         "carries the phrase as the last remaining copy; back it " +
@@ -1393,12 +1437,20 @@ class PlatformWalletManager(
             // would erase a healthy wallet's seed. A wallet-less entry is
             // exactly what the orphan-mnemonic recovery flow surfaces on
             // next launch (recover / keep / delete — the user decides).
+            // A host-held phrase is the opposite case: the host has the
+            // durable copy, and this wallet is gone, so the copy in memory
+            // goes with it.
+            if (hostHeld) walletStorage.forgetHeldMnemonic(walletId)
             managed.close()
             throw t
         }
         _wallets.update { it + (walletId.toHex() to managed) }
+        // A close that swept this manager's held mnemonics before the wallet
+        // was published above did not see this one. Checked after publishing:
+        // a close that begins later finds the wallet and forgets its phrase.
+        if (hostHeld && isClosed) walletStorage.forgetHeldMnemonic(walletId)
         managed
-    }
+    } }
 
     // ── Wallet deletion ───────────────────────────────────────────────
 
@@ -1406,6 +1458,15 @@ class PlatformWalletManager(
      * Fully wipe a wallet's Rust, Room, and Keystore footprint — port of
      * Swift `PlatformWalletManager.deleteWallet(walletId:)` (drives the
      * WalletDetailScreen "Delete Wallet" action / test CORE-17).
+     *
+     * A wallet whose stored row names another network, or does not record
+     * its network, is refused with [IllegalArgumentException] before
+     * anything is removed: a wallet id belongs to one network, and every step
+     * below goes by the id alone, so it would delete that network's wallet.
+     * Remove it with the manager of its own network. The check and every
+     * step after it run under [walletLifecycleLock], which [createWallet] on
+     * any manager of the process also holds, so a wallet another manager is
+     * creating is never deleted halfway: this call waits for that create.
      *
      * Ordering is chosen for retry-safety and for serialization against
      * every key-producing path:
@@ -1454,103 +1515,39 @@ class PlatformWalletManager(
      * wipe leaves no identity-key ciphertext behind.
      *
      * Deleting an already-removed wallet succeeds (each step is a no-op).
+     * A wallet with no stored row is not refused, so the retry of an
+     * interrupted removal still succeeds.
+     *
+     * The body is [removeWalletFromDevice]; steps 1 and 2 are its
+     * `unregister`.
      *
      * @param walletId the 32-byte network-scoped wallet id.
+     * @throws IllegalArgumentException when [walletId] is not 32 bytes, or
+     *   names a stored wallet of another network or of no recorded network
+     *   (nothing is removed).
      */
     suspend fun removeWallet(walletId: ByteArray) = withContext(Dispatchers.IO) {
         require(walletId.size == 32) {
             "walletId must be 32 bytes, got ${walletId.size}"
         }
 
-        // 1. Unregister in the Rust manager. Native calls are forbidden
-        //    inside the exclusion section below — see the KDoc.
-        mapNativeErrors { WalletManagerNative.removeWallet(managerHandle, walletId) }
+        removeWalletFromDevice(walletId, network, persistenceHandler, database, walletStorage) {
+            // 1. Unregister in the Rust manager. Native calls are forbidden
+            //    inside the exclusion section — see the KDoc.
+            mapNativeErrors { WalletManagerNative.removeWallet(managerHandle, walletId) }
 
-        // 2. Drop the wrapper + banner state.
-        val key = walletId.toHex()
-        _wallets.value[key]?.let { runCatching { it.close() } }
-        _wallets.update { it - key }
-        _dashPayUnlockStatus.update { it - key }
-        // A TXO-store reconcile in flight for any wallet stops at its next
-        // page or store step (each re-checks under the callback gate, so
-        // none writes after the cascade below). Coarse on purpose — the
-        // cadence re-runs the others. The native removal above already
-        // forgot the wallet's reconcile cadence and place.
-        txoReconcileEpoch.incrementAndGet()
-
-        // 3. Snapshot → atomic secret delete → Room cascade, with both
-        //    persistence callbacks and app-side key writers excluded.
-        persistenceHandler.withCallbackExclusion {
-            walletStorage.withPrivateKeyExclusion {
-                val ownedIdentityIds = persistenceHandler.identityIdsForWallet(walletId)
-                    .map { it.toBase58String() }
-                val keysByPubkeyHex = LinkedHashMap<String, ByteArray>()
-                for (identityId in ownedIdentityIds) {
-                    for (dbKey in database.publicKeyDao().getByIdentityId(identityId)) {
-                        keysByPubkeyHex.putIfAbsent(
-                            dbKey.publicKeyData.toHex(),
-                            dbKey.publicKeyData,
-                        )
-                    }
-                }
-                // Union the aliases the deriver wrote during a still-open
-                // changeset round: their rows are only buffered (invisible
-                // to the Room enumeration above) and the cascade below
-                // discards that buffer, so without this they would survive
-                // as stranded ciphertext.
-                for (pendingHex in persistenceHandler.pendingAliasesFor(walletId)) {
-                    keysByPubkeyHex.putIfAbsent(pendingHex, pendingHex.hexToByteArray())
-                }
-                // Union the DURABLE owner index: app-prestored keys whose
-                // registration hasn't broadcast (no public_keys row exists
-                // anywhere yet) and deriver writes orphaned by process
-                // death (the in-memory fence above doesn't survive it) are
-                // discoverable only here.
-                for (ownedHex in walletStorage.ownedPrivateKeyAliases(walletId)) {
-                    keysByPubkeyHex.putIfAbsent(ownedHex, ownedHex.hexToByteArray())
-                }
-                val aliasesToDelete = buildList {
-                    for ((pubkeyHex, publicKeyData) in keysByPubkeyHex) {
-                        val referencedElsewhere = database.publicKeyDao()
-                            .countReferencesOutsideIdentities(publicKeyData, ownedIdentityIds) > 0
-                        // A sibling wallet (same mnemonic, non-mainnet DIP-9
-                        // path shared across Testnet/Devnet/Regtest) can
-                        // already own this alias through ITS durable owner
-                        // index while its own registration/add-key row is
-                        // still uncommitted — a committed-`public_keys`-row
-                        // check alone would miss that and delete the
-                        // sibling's key out from under it.
-                        val ownedElsewhere = isOwnedByAnotherWallet(pubkeyHex, walletId)
-                        if (!referencedElsewhere && !ownedElsewhere) add(pubkeyHex)
-                    }
-                }
-                // ONE atomic DataStore commit; propagates on failure with
-                // nothing deleted and the cascade below not run. The same
-                // commit drops the deleted hexes from every owner index;
-                // this wallet's index entry is then removed outright (any
-                // alias it retained as shared stays discoverable through
-                // the surviving wallet's own index / Room rows).
-                deletePrivateKeys(aliasesToDelete)
-                deleteOwnerIndex(walletId)
-                // Reject any store that was already in flight (e.g. an
-                // app-level identity-key preview/derive started before this
-                // deletion) and would otherwise complete AFTER this atomic
-                // commit, resurrecting this wallet's owner-index entry with
-                // fresh ciphertext. Cleared on the next createWallet for the
-                // same (deterministic, seed-derived) id — see there.
-                tombstoneWallet(walletId)
-
-                // Room cascade (explicit, matching Swift — the native
-                // remove fires no wallet-level persistence callback).
-                persistenceHandler.deleteWalletDataLocked(walletId)
-            }
+            // 2. Drop the wrapper + banner state.
+            val key = walletId.toHex()
+            _wallets.value[key]?.let { runCatching { it.close() } }
+            _wallets.update { it - key }
+            _dashPayUnlockStatus.update { it - key }
+            // A TXO-store reconcile in flight for any wallet stops at its next
+            // page or store step (each re-checks under the callback gate, so
+            // none writes after the cascade). Coarse on purpose — the
+            // cadence re-runs the others. The native removal above already
+            // forgot the wallet's reconcile cadence and place.
+            txoReconcileEpoch.incrementAndGet()
         }
-
-        // 4. Keystore mnemonic last (retry can still re-derive until now).
-        //    Propagates on failure — the orphan-mnemonic recovery flow can
-        //    still surface the leftover phrase, but the caller must not be
-        //    told the wallet was fully wiped when the seed is still stored.
-        walletStorage.deleteMnemonic(walletId)
     }
 
     /**
@@ -1863,6 +1860,23 @@ class PlatformWalletManager(
      */
     suspend fun accountBalances(walletId: ByteArray): String? = withContext(Dispatchers.IO) {
         mapNativeErrors { DashpayNative.walletManagerAccountBalances(managerHandle, walletId) }
+    }
+
+    /**
+     * The DashPay profile [identityId] (32 bytes) publishes on Platform now,
+     * fetched with proof: any identity, not only one a wallet holds, so it
+     * needs no wallet and no key. Returns a JSON object string in the shape
+     * of `Dashpay.getProfile` (the same fields, published payment addresses
+     * included, sanitized the same way by `platform-wallet`), or null when
+     * the identity has no profile, which is also the answer for an identity
+     * the network does not hold. A network or proof failure throws. Nothing
+     * is read from or written to the wallets' profile caches. Blocking
+     * network call; runs on IO. Port of Swift
+     * `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
+     */
+    suspend fun fetchDashPayProfile(identityId: ByteArray): String? = teardownGate.op {
+        require(identityId.size == 32) { "identityId must be exactly 32 bytes, got ${identityId.size}" }
+        mapNativeErrors { DashpayNative.walletManagerFetchDashPayProfile(managerHandle, identityId) }
     }
 
     /**
@@ -4314,6 +4328,84 @@ class PlatformWalletManager(
         return true
     }
 
+    /**
+     * Hand over the mnemonic of a wallet whose mnemonic the host holds
+     * ([MnemonicStorage.HOST_HELD]), after a process start: the phrase is kept
+     * in memory until [lockWallet], [removeWallet] or this manager's close, and
+     * the wallet is unlocked as
+     * [unlockWalletFromKeystore] unlocks a stored one (the deferred
+     * contact-crypto drain runs in the background).
+     *
+     * The phrase is held only once Rust has confirmed it reproduces this
+     * wallet's key material ([holdMnemonicOnceVerified]). Another wallet's
+     * phrase, or text that is not a mnemonic, throws, and the refused phrase
+     * is not held; a mnemonic already held for the wallet stays ([lockWallet]
+     * drops it).
+     *
+     * The check and the hold are one operation of this manager and of the
+     * wallet's life: they run under [walletLifecycleLock] and are counted
+     * against teardown. So a phrase is never held for a wallet [removeWallet]
+     * has removed, and a close that began first refuses the call, while one
+     * that begins later waits for it and then forgets the phrase.
+     *
+     * Calling it for a wallet with a stored mnemonic is allowed: the held
+     * phrase is then the one read, from memory, until [lockWallet].
+     *
+     * Port of Swift `PlatformWalletManager.unlockWallet(_:mnemonic:)`.
+     *
+     * @throws DashSdkError when the phrase is refused or the check cannot run.
+     * @throws IllegalArgumentException when [managed] is not a wallet this
+     *   manager has loaded (it was removed, or belongs to another manager).
+     * @throws IllegalStateException once this manager is closing, or when a
+     *   [lockWallet], [removeWallet] or close that ran during the call dropped
+     *   the phrase again before the unlock finished.
+     */
+    suspend fun unlockWalletWithMnemonic(managed: ManagedPlatformWallet, mnemonic: String) {
+        walletLifecycleLock.withLock {
+            // One gated operation around the check AND the hold: the wallet
+            // handle belongs to the caller's scope (as for the verify in
+            // [unlockWalletFromKeystore]), and a hold made after the gate was
+            // released could land after close had already swept the held
+            // mnemonics.
+            teardownGate.op {
+                require(_wallets.value[managed.walletIdHex] === managed) {
+                    "the wallet is not loaded in this manager"
+                }
+                holdMnemonicOnceVerified(walletStorage, managed.walletId, mnemonic) { candidate ->
+                    val resolver = MnemonicNative.createResolver(candidate)
+                    try {
+                        mapNativeErrors {
+                            DashpayNative.verifySeedBindsToWallet(managed.handle, resolver)
+                        }
+                    } finally {
+                        MnemonicNative.destroyResolver(resolver)
+                    }
+                }
+            }
+        }
+        // `false` means the wallet has no mnemonic any more: the phrase held
+        // above was dropped by a `lockWallet`, a removal or a close that ran
+        // since. Reporting an unlock then would promise calls that now fail.
+        check(unlockWalletFromKeystore(managed)) {
+            "the mnemonic handed over for the wallet was dropped before the unlock finished"
+        }
+    }
+
+    /**
+     * Wipe and drop the mnemonic the host handed over for [walletId]
+     * ([MnemonicStorage.HOST_HELD], [unlockWalletWithMnemonic]). The wallet
+     * stays loaded; calls that need its mnemonic then fail as for a wallet
+     * that has none, until the next [unlockWalletWithMnemonic]. A stored
+     * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
+     * keeps signing. A call already reading the phrase finishes with it.
+     *
+     * @return whether a mnemonic was held.
+     */
+    fun lockWallet(walletId: ByteArray): Boolean {
+        require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        return walletStorage.forgetHeldMnemonic(walletId)
+    }
+
     private inline fun updateUnlockStatus(
         key: String,
         transform: (DashPayUnlockStatus) -> DashPayUnlockStatus,
@@ -4546,6 +4638,10 @@ class PlatformWalletManager(
 
             // Drop wallet wrappers we handed out; each still self-destructs
             // via its own Cleaner, but clearing avoids stale handles.
+            // A mnemonic the host handed over is held for the wallet's session
+            // with this manager: it ends here, so a host that closes the
+            // manager leaves no phrase in memory. Stored mnemonics stay.
+            _wallets.value.values.forEach { runCatching { walletStorage.forgetHeldMnemonic(it.walletId) } }
             _wallets.value.values.forEach { runCatching { it.close() } }
             _wallets.value = emptyMap()
         }

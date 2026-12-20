@@ -1379,4 +1379,18 @@ class DashSdkErrorTest {
         assertEquals(PaymentDelivery.MAYBE_SENT, maybeSent.delivery)
         assertFalse(maybeSent.isRetryable)
     }
+
+    @Test
+    fun should_map_pending_batch_recovery_codes() {
+        val expected = listOf(
+            DashSdkError.PlatformWallet.PendingBatchStoreUnavailable::class,
+            DashSdkError.PlatformWallet.PendingBatchNotFound::class,
+            DashSdkError.PlatformWallet.PendingBatchLookup::class,
+            DashSdkError.PlatformWallet.PendingBatchResolution::class,
+        )
+        expected.forEachIndexed { index, type ->
+            val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 110 + index, "batch")
+            assertEquals(type, DashSdkError.fromNative(native)::class)
+        }
+    }
 }
