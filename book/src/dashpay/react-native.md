@@ -249,10 +249,11 @@ await stopDashPaySync(manager); // a pass already running ends by itself
 - `dashPaySyncNow` reports the wallets that synced, the wallets that failed and when the pass
   ended. All three are zero when no pass ran because one was already running.
 - The `dashPaySyncing` event mirrors a flag the SDKs read about once a second, so a pass
-  shorter than that can go unreported. On Android only `startDashPaySync` starts that
-  once-a-second poll: until it has been called, a `dashPaySyncNow` pass sends no
-  `dashPaySyncing` event. Show a pull to refresh as running until its promise settles, not
-  from the event.
+  shorter than that can go unreported. On Android that once-a-second poll starts with
+  `startDashPaySync`, and also when `loadWallets` restores at least one stored wallet
+  (`createWallet` does not start it). A `dashPaySyncNow` pass before either has happened
+  sends no `dashPaySyncing` event. Show a pull to refresh as running until its promise
+  settles, not from the event.
 - Neither SDK announces an incoming contact request. Run the sync, or
   `syncContactRequests`, and read `contactLists`.
 
@@ -472,7 +473,7 @@ Every function rejects with a `DashSdkError` for an error the SDK or the module 
 | `domain` | `wallet` (a Rust `PlatformWalletFFIResultCode`), `sdk` (a Rust `DashSDKErrorCode`), `keystore` (the platform's secret store) or `bridge` (the native module itself: an unknown manager id, a value that is not hex, a second manager for a network) |
 | `code` | The Rust code for `wallet` and `sdk`, as Rust numbers it, and `null` for `keystore` and `bridge`. For an error an SDK raised before calling Rust: `null` on Android, the code of the error's kind on iOS |
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering, see [Error Codes](../error-handling/error-codes.md)), and `null` otherwise |
-| `consensusKind` | Its family: `basic`, `signature`, `fee`, `state`, or `unknown` (Android only). `null` when `consensusCode` is |
+| `consensusKind` | Its family: `basic`, `signature`, `fee`, `state`, or `unknown` (Android only). `null` when `consensusCode` is `null` |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`: Rust's classification of whether a payment may have left. `null` when Rust gave none, and always for `keystore` and `bridge` |
 | `retryable` | Whether the SDK says the same call may be made again. Always `false` for `keystore` and `bridge` |
 | `message` | For people. Never branch on it |
@@ -489,7 +490,7 @@ on a call that pays: `sendShieldedTip`, `shieldedTransfer`, `shieldFromPlatformA
 
 - **`maybeSent`**: the payment may have left and may still execute. Show it as pending and
   never send it again. After a sync, its `shieldedActivity` entry moves from pending (0) to
-  confirmed (1) or failed (2).
+  confirmed (1), failed (2) or unknown (3).
 - **`notSent`**: this call sent nothing.
 
 **Wallet code 85 (`shieldedTipPending`)** is a refusal with `notSent`: this call sent
@@ -500,10 +501,11 @@ the refusal nor its going away says how an earlier attempt ended, so the rule is
 wallet's own earlier attempts to pay this recipient:
 
 - An attempt whose call is still running ends with that call's own result.
-- An attempt that rejected with `maybeSent` ends in `shieldedActivity`, as confirmed or
-  failed.
+- An attempt that rejected with `maybeSent` ends in `shieldedActivity`, as confirmed,
+  failed or unknown.
 - Send the tip again only when every earlier attempt is known to have failed. An attempt
-  whose outcome cannot be found is unknown, and the tip is not sent again.
+  whose entry reads unknown, or whose outcome cannot be found, is unknown, and the tip is not
+  sent again.
 - With no earlier attempt of its own, the refusal came from another tip being sent; this one
   can be tried when that one has ended.
 
