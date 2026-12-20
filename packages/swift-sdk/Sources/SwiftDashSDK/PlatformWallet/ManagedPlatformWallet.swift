@@ -2524,7 +2524,7 @@ extension ManagedPlatformWallet {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
         let handle = self.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { [self] () -> Bool in
@@ -2618,7 +2618,7 @@ extension ManagedPlatformWallet {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
         let handle = self.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let resolver = MnemonicResolver(storage: storage)
@@ -2999,7 +2999,7 @@ extension ManagedPlatformWallet {
         // Capture the 32-byte payload by value into a Sendable
         // `[UInt8]` so the detached Task can hand a fresh pointer
         // back to the FFI.
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         // `0` asks the Rust side for the current fund to join.
@@ -3109,7 +3109,7 @@ extension ManagedPlatformWallet {
     @discardableResult
     public func syncDpnsNames(identityId: Identifier) async throws -> UInt32 {
         let handle = self.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> UInt32 in
@@ -3138,7 +3138,7 @@ extension ManagedPlatformWallet {
         label: String
     ) async throws -> ContestVoteState? {
         let handle = self.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -3177,7 +3177,7 @@ extension ManagedPlatformWallet {
     @discardableResult
     public func syncContestedDpnsNames(identityId: Identifier) async throws -> UInt32 {
         let handle = self.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> UInt32 in
@@ -3208,7 +3208,7 @@ extension ManagedPlatformWallet {
     /// this identity.
     public func managedIdentity(identityId: Identifier) throws -> ManagedIdentity {
         var outHandle: Handle = NULL_HANDLE
-        let result = identityId.withFFIBytes { idPtr in
+        let result = try identityId.withFFIBytes { idPtr in
             platform_wallet_get_managed_identity(
                 handle,
                 idPtr,
@@ -3270,10 +3270,10 @@ extension ManagedPlatformWallet {
         // the Keychain mnemonic resolver Rust-side, so no resident seed is
         // needed and watch-only / external-signable wallets work.
         let coreSigner = MnemonicResolver()
-        let senderBytes: [UInt8] = senderIdentityId.withFFIBytes { ptr in
+        let senderBytes: [UInt8] = try senderIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let recipientBytes: [UInt8] = recipientIdentityId.withFFIBytes { ptr in
+        let recipientBytes: [UInt8] = try recipientIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let accountLabel = accountLabel
@@ -3350,7 +3350,7 @@ extension ManagedPlatformWallet {
     ) async throws -> String {
         let handle = self.handle
         let coreSigner = MnemonicResolver()
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> String in
@@ -3389,7 +3389,7 @@ extension ManagedPlatformWallet {
         let handle = self.handle
         let signerHandle = signer.handle
         let coreSigner = MnemonicResolver()
-        let senderBytes: [UInt8] = senderIdentityId.withFFIBytes { ptr in
+        let senderBytes: [UInt8] = try senderIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
 
@@ -3597,9 +3597,7 @@ extension ManagedPlatformWallet {
         // Pre-extract the inviter id bytes (nil ⇒ pure funding voucher). The FFI
         // takes the `*const u8` 32-byte identity-id shape shared with
         // `buildAutoAcceptQR` / `read_identifier`.
-        let inviterBytes: [UInt8]? = inviterIdentityId.map { id in
-            id.withFFIBytes { ptr in Array(UnsafeBufferPointer(start: ptr, count: 32)) }
-        }
+        let inviterBytes: [UInt8]? = try inviterIdentityId.map { try $0.toFFIByteArray() }
         let username = inviterUsername
         return try await Task.detached(priority: .userInitiated) { () -> String in
             var outURI: UnsafeMutablePointer<CChar>?
@@ -3932,10 +3930,10 @@ extension ManagedPlatformWallet {
         contactIdentityId: Identifier
     ) async throws {
         let handle = self.handle
-        let ourBytes: [UInt8] = ourIdentityId.withFFIBytes { ptr in
+        let ourBytes: [UInt8] = try ourIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contactBytes: [UInt8] = contactIdentityId.withFFIBytes { ptr in
+        let contactBytes: [UInt8] = try contactIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         try await Task.detached(priority: .userInitiated) {
@@ -3964,10 +3962,10 @@ extension ManagedPlatformWallet {
         contactIdentityId: Identifier
     ) async throws {
         let handle = self.handle
-        let ourBytes: [UInt8] = ourIdentityId.withFFIBytes { ptr in
+        let ourBytes: [UInt8] = try ourIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contactBytes: [UInt8] = contactIdentityId.withFFIBytes { ptr in
+        let contactBytes: [UInt8] = try contactIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         try await Task.detached(priority: .userInitiated) {
@@ -3990,7 +3988,7 @@ extension ManagedPlatformWallet {
         identityId: Identifier
     ) async throws -> [ContactRequest] {
         let handle = self.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> [ContactRequest] in
@@ -4051,8 +4049,8 @@ extension ManagedPlatformWallet {
         toContactIdentityId: Identifier
     ) async throws -> String {
         let handle = self.handle
-        let fromBytes = fromIdentityId.withFFIBytes { Array(UnsafeBufferPointer(start: $0, count: 32)) }
-        let toBytes = toContactIdentityId.withFFIBytes { Array(UnsafeBufferPointer(start: $0, count: 32)) }
+        let fromBytes = try fromIdentityId.withFFIBytes { Array(UnsafeBufferPointer(start: $0, count: 32)) }
+        let toBytes = try toContactIdentityId.withFFIBytes { Array(UnsafeBufferPointer(start: $0, count: 32)) }
         let resolver = MnemonicResolver()
         return try await Task.detached(priority: .userInitiated) { () -> String in
             var address: UnsafeMutablePointer<CChar>?
@@ -4094,10 +4092,10 @@ extension ManagedPlatformWallet {
         memo: String? = nil
     ) async throws -> (txid: Data, feeDuffs: UInt64) {
         let handle = self.handle
-        let fromBytes: [UInt8] = fromIdentityId.withFFIBytes { ptr in
+        let fromBytes: [UInt8] = try fromIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let toBytes: [UInt8] = toContactIdentityId.withFFIBytes { ptr in
+        let toBytes: [UInt8] = try toContactIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let memoCopy = memo
@@ -4154,10 +4152,10 @@ extension ManagedPlatformWallet {
         memo: String? = nil
     ) async throws -> PreparedDashPayPayment {
         let handle = self.handle
-        let fromBytes: [UInt8] = fromIdentityId.withFFIBytes { ptr in
+        let fromBytes: [UInt8] = try fromIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let toBytes: [UInt8] = toContactIdentityId.withFFIBytes { ptr in
+        let toBytes: [UInt8] = try toContactIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let memoCopy = memo
@@ -4263,7 +4261,7 @@ extension ManagedPlatformWallet {
         var ffiProfile = DashPayProfileFFI()
         var hasProfile: Bool = false
 
-        let result = identityId.withFFIBytes { idPtr in
+        let result = try identityId.withFFIBytes { idPtr in
             platform_wallet_get_dashpay_profile(
                 handle,
                 idPtr,
@@ -4299,8 +4297,8 @@ extension ManagedPlatformWallet {
         var ffiProfile = DashPayProfileFFI()
         var hasProfile: Bool = false
 
-        let result = ownerIdentityId.withFFIBytes { ownerPtr in
-            contactIdentityId.withFFIBytes { contactPtr in
+        let result = try ownerIdentityId.withFFIBytes { ownerPtr in
+            try contactIdentityId.withFFIBytes { contactPtr in
                 platform_wallet_get_contact_profile(
                     handle,
                     ownerPtr,
@@ -4405,7 +4403,7 @@ extension ManagedPlatformWallet {
     ) async throws -> DashPayProfile {
         let handle = self.handle
         let signerHandle = signer.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let displayName = update.displayName
@@ -4491,10 +4489,10 @@ extension ManagedPlatformWallet {
         // is derived through the Keychain mnemonic resolver Rust-side, so no
         // resident seed is needed.
         let coreSigner = MnemonicResolver()
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contactBytes: [UInt8] = contactId.withFFIBytes { ptr in
+        let contactBytes: [UInt8] = try contactId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
 
@@ -4705,10 +4703,10 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let fromBytes: [UInt8] = fromIdentityId.withFFIBytes { ptr in
+        let fromBytes: [UInt8] = try fromIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let toBytes: [UInt8] = toIdentityId.withFFIBytes { ptr in
+        let toBytes: [UInt8] = try toIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         try await Task.detached(priority: .userInitiated) {
@@ -4743,7 +4741,7 @@ extension ManagedPlatformWallet {
         }
         let handle = self.handle
         let signerHandle = signer.handle
-        let fromBytes: [UInt8] = fromIdentityId.withFFIBytes { ptr in
+        let fromBytes: [UInt8] = try fromIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
 
@@ -4820,7 +4818,7 @@ extension ManagedPlatformWallet {
     ) async throws -> UInt64 {
         let handle = self.handle
         let signerHandle = signer.handle
-        let fromBytes: [UInt8] = fromIdentityId.withFFIBytes { ptr in
+        let fromBytes: [UInt8] = try fromIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let rows = destinations
@@ -4866,7 +4864,7 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         try await Task.detached(priority: .userInitiated) {
@@ -4905,7 +4903,7 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let idBytes: [UInt8] = identityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         let addPubkeys = addPublicKeys
@@ -5617,7 +5615,7 @@ extension ManagedPlatformWallet {
     ) async throws -> Identifier {
         let handle = self.handle
         let signerHandle = signer.handle
-        let idBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let idBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -5733,10 +5731,10 @@ extension ManagedPlatformWallet {
             throw PlatformWalletError.invalidParameter("expectedCurrentVersion must be greater than zero")
         }
         let expectedVersion: UInt32 = expectedCurrentVersion ?? 0
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -5832,10 +5830,10 @@ extension ManagedPlatformWallet {
             contractConfigJSON: contractConfigJSON
         )
         let handle = self.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { [self] in
@@ -5892,11 +5890,11 @@ extension ManagedPlatformWallet {
     }
 
     /// Refuse an identifier argument of `updateDataContract` or
-    /// `previewDataContractUpdate` that is not 32 bytes. `Identifier` is
-    /// `Data` of any length, and `withFFIBytes` traps on any other length,
-    /// so the wrong length is a thrown `PlatformWalletError.invalidParameter`
-    /// naming the argument rather than a crash. Checks only that the ids can
-    /// cross the boundary, as `refreshIdentityBalance` does.
+    /// `previewDataContractUpdate` that is not 32 bytes, with a
+    /// `PlatformWalletError.invalidParameter` naming the argument, before
+    /// any other work. `withFFIBytes` would refuse it too, but without the
+    /// name. Checks only that the ids can cross the boundary, as
+    /// `refreshIdentityBalance` does.
     static func requireDataContractUpdateIdentifiers(
         ownerIdentityId: Identifier,
         contractId: Identifier
@@ -6000,10 +5998,10 @@ extension ManagedPlatformWallet {
         let signerHandle = signer.handle
         // `0` asks the Rust side for the current fund to join.
         let contestFund = maxContestFund ?? 0
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -6104,13 +6102,13 @@ extension ManagedPlatformWallet {
     ) async throws -> (Identifier, String) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let documentBytes: [UInt8] = documentId.withFFIBytes { ptr in
+        let documentBytes: [UInt8] = try documentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -6178,13 +6176,13 @@ extension ManagedPlatformWallet {
     ) async throws -> Identifier {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let documentBytes: [UInt8] = documentId.withFFIBytes { ptr in
+        let documentBytes: [UInt8] = try documentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -6244,13 +6242,13 @@ extension ManagedPlatformWallet {
     ) async throws -> Identifier {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let documentBytes: [UInt8] = documentId.withFFIBytes { ptr in
+        let documentBytes: [UInt8] = try documentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { [self] in
@@ -6350,16 +6348,16 @@ extension ManagedPlatformWallet {
     ) async throws -> (Identifier, String) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let documentBytes: [UInt8] = documentId.withFFIBytes { ptr in
+        let documentBytes: [UInt8] = try documentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let recipientBytes: [UInt8] = recipientId.withFFIBytes { ptr in
+        let recipientBytes: [UInt8] = try recipientId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -6431,13 +6429,13 @@ extension ManagedPlatformWallet {
     ) async throws -> (Identifier, String) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let documentBytes: [UInt8] = documentId.withFFIBytes { ptr in
+        let documentBytes: [UInt8] = try documentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {
@@ -6504,13 +6502,13 @@ extension ManagedPlatformWallet {
     ) async throws -> (Identifier, String) {
         let handle = self.handle
         let signerHandle = signer.handle
-        let purchaserBytes: [UInt8] = purchaserId.withFFIBytes { ptr in
+        let purchaserBytes: [UInt8] = try purchaserId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let contractBytes: [UInt8] = contractId.withFFIBytes { ptr in
+        let contractBytes: [UInt8] = try contractId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let documentBytes: [UInt8] = documentId.withFFIBytes { ptr in
+        let documentBytes: [UInt8] = try documentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) {

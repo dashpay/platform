@@ -270,7 +270,7 @@ public final class ManagedIdentity: @unchecked Sendable {
     /// no such request exists.
     public func getSentContactRequest(recipientId: Identifier) throws -> ContactRequest? {
         var requestHandle: Handle = NULL_HANDLE
-        let result = recipientId.withFFIBytes { idPtr in
+        let result = try recipientId.withFFIBytes { idPtr in
             PlatformWalletResult(
                 managed_identity_get_sent_contact_request(handle, idPtr, &requestHandle)
             )
@@ -288,7 +288,7 @@ public final class ManagedIdentity: @unchecked Sendable {
     /// when no such request exists.
     public func getIncomingContactRequest(senderId: Identifier) throws -> ContactRequest? {
         var requestHandle: Handle = NULL_HANDLE
-        let result = senderId.withFFIBytes { idPtr in
+        let result = try senderId.withFFIBytes { idPtr in
             PlatformWalletResult(
                 managed_identity_get_incoming_contact_request(handle, idPtr, &requestHandle)
             )
@@ -306,7 +306,7 @@ public final class ManagedIdentity: @unchecked Sendable {
     /// no such contact exists.
     public func getEstablishedContact(contactId: Identifier) throws -> EstablishedContact? {
         var contactHandle: Handle = NULL_HANDLE
-        let result = contactId.withFFIBytes { idPtr in
+        let result = try contactId.withFFIBytes { idPtr in
             PlatformWalletResult(
                 managed_identity_get_established_contact(handle, idPtr, &contactHandle)
             )
