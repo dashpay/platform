@@ -1,9 +1,1170 @@
 /**
- * Identities: identities: registration, top-ups, transfers, withdrawals,
- * keys and their details.
+ * Identities: registration, top-ups, transfers, withdrawals, keys and their
+ * details, and the identity queries (the Identities tab of the reference
+ * apps, and their identity rows under Settings).
  *
- * This area's calls go here, over the native module `DashSdkIdentities`
- * (`NativeDashSdkIdentities.ts`), with its public types; `index.ts` re-exports this
- * file. See "Package layout" in the README for the checklist of a new call.
+ * The calls go over the native module `DashSdkIdentities`
+ * (`NativeDashSdkIdentities.ts`); `index.ts` re-exports this file. The
+ * identity calls that came first (`walletIdentityIds`, `discoverIdentities`)
+ * stay in `core.ts`.
+ *
+ * Swift names: `ManagedPlatformWallet` (a wallet), `PlatformWalletManager`
+ * (the manager), `SDK` (the manager's SDK object), `KeychainSigner` (built per
+ * call over the manager's SwiftData container) and `KeychainManager.shared`.
+ * Kotlin names: `PlatformWalletManager` and its sub-objects
+ * `identityRegistration`, `identityCredits` and `identityUpdates`, which take
+ * the wallet's handle, the manager's `signerHandle` and
+ * `mnemonicResolverHandle`; `Sdk.identities` for the queries; the process's
+ * `WalletStorage` and Room `DashDatabase`.
+ *
+ * Key enums are DPP's numbers, as both SDKs number them: `keyType`
+ * (0 `ECDSA_SECP256K1`, 1 `BLS12_381`, 2 `ECDSA_HASH160`, 3
+ * `BIP13_SCRIPT_HASH`, 4 `EDDSA_25519_HASH160`, then the post-quantum types),
+ * `purpose` (0 authentication, 1 encryption, 2 decryption, 3 transfer, 4
+ * system, 5 voting, 6 owner) and `securityLevel` (0 master, 1 critical, 2
+ * high, 3 medium). A number the SDK does not know is a `bridge` error.
+ * Stored rows keep the strings the SDKs store.
  */
-export {};
+import NativeDashSdkIdentities from './NativeDashSdkIdentities';
+import { call } from './internal/call';
+import type {
+  Credits,
+  Hex,
+  IdentityId,
+  ManagerId,
+  UInt64String,
+  WalletId,
+} from './types';
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/** Where a key may be used, when it is bound to a contract. `id` is 32 bytes. */
+export type ContractBounds =
+  | { kind: 'singleContract'; id: Hex }
+  | { kind: 'singleContractDocumentType'; id: Hex; documentTypeName: string }
+  | { kind: 'contractGroup'; id: Hex };
+
+/**
+ * One key of an identity, as a registration or an identity update takes it
+ * (Swift `ManagedPlatformWallet.IdentityPubkey`, Kotlin `IdentityPubkey`).
+ */
+export interface IdentityKey {
+  keyId: number;
+  /** DPP key type number. */
+  keyType: number;
+  /** DPP purpose number. */
+  purpose: number;
+  /** DPP security level number. */
+  securityLevel: number;
+  /** The key's data as the identity holds it. */
+  publicKey: Hex;
+  readOnly: boolean;
+  contractBounds: ContractBounds | null;
+  /**
+   * Lifetime credit budget (protocol version 14), `null` for none. Android
+   * refuses 2^63 or more as a `bridge` error (the Kotlin SDK takes a `Long`).
+   */
+  totalBudget: Credits | null;
+  /** Block time in milliseconds after which the key cannot sign, `null` for none; as `totalBudget` on Android. */
+  expiresAt: UInt64String | null;
+}
+
+/** The keys a new identity at `identityIndex` registers, their private keys already stored. */
+export interface NewIdentityKeySet {
+  identityIndex: number;
+  /** The identity's own keys, in key id order, as Rust decided them. Register them unchanged. */
+  keys: IdentityKey[];
+  /**
+   * Whether the classical DashPay pair may follow `keys` (before protocol
+   * version 16). Add it only when `true`.
+   */
+  takesClassicalDashPayKeys: boolean;
+  /**
+   * The credits a lock funding exactly `keys` must hold, by Rust's estimate.
+   * Android only (`NewIdentityKeySet.fundingMinimumCredits`); `null` on iOS,
+   * whose key set carries no figure: ask {@link newIdentityFundingMinimumCredits}.
+   */
+  fundingMinimumCredits: Credits | null;
+}
+
+/** What {@link deriveAndStoreIdentityKey} takes. */
+export interface DeriveIdentityKeyArgs {
+  identityIndex: number;
+  keyId: number;
+  keyType: number;
+  /** Recorded with the stored key on iOS (its Keychain metadata). */
+  purpose: number;
+  /** Recorded with the stored key on iOS (its Keychain metadata). */
+  securityLevel: number;
+  /**
+   * The identity the key is for; omit it for a key of an identity not yet
+   * registered. iOS records it in the Keychain metadata; Android does not use it.
+   */
+  identityId?: IdentityId;
+}
+
+/** A key derived at a slot, its private key stored. */
+export interface DerivedIdentityKey {
+  /** The key's data as an identity holds it (the HASH160 for `ECDSA_HASH160`). */
+  publicKey: Hex;
+  /** iOS: the path Rust formats; Android: `null` (the Kotlin SDK returns none). */
+  derivationPath: string | null;
+}
+
+/** What {@link registerIdentityWithFunding} takes. */
+export interface RegisterIdentityWithFundingArgs {
+  /** Duffs to lock, a decimal string. */
+  amountDuffs: UInt64String;
+  /** The standard account index whose funds the lock pools. */
+  accountIndex: number;
+  identityIndex: number;
+  /** The rows of {@link prepareNewIdentityKeys}, then any DashPay pair. */
+  keys: IdentityKey[];
+}
+
+/** What {@link registerIdentityFromAddresses} takes. */
+export interface RegisterIdentityFromAddressesArgs {
+  /** The Platform-payment account Rust picks the input addresses from. */
+  accountIndex: number;
+  /** The credits the new identity is created holding. */
+  amountCredits: Credits;
+  identityIndex: number;
+  keys: IdentityKey[];
+}
+
+/**
+ * A Core asset lock the wallet tracks. `outPointTxid` is the 32-byte txid in
+ * wire order (the reverse of how explorers show it).
+ */
+export interface TrackedAssetLock {
+  outPointTxid: Hex;
+  outPointVout: number;
+  /** 0 registration, 1 top-up, 2 top-up not bound to an identity; others on iOS (see {@link trackedAssetLocks}). */
+  fundingType: number;
+  /** 0 built, 1 broadcast, 2 InstantSend locked, 3 ChainLocked, 5 recovered from chain; others on iOS. */
+  status: number;
+  registrationIndex: number;
+  instantLockPresent: boolean;
+  chainLockHeight: number;
+  identityRecipient: IdentityId | null;
+  identityRecipientUnassigned: boolean;
+}
+
+/** What {@link resumeIdentityWithAssetLock} takes. */
+export interface ResumeIdentityWithAssetLockArgs {
+  outPointTxid: Hex;
+  outPointVout: number;
+  identityIndex: number;
+  /** The identity's own keys only, without a DashPay pair. */
+  keys: IdentityKey[];
+}
+
+/** A Core asset lock's outpoint, the txid in wire order. */
+export interface OutPoint {
+  txid: Hex;
+  vout: number;
+}
+
+/** An identity row the SDK stored (SwiftData `PersistentIdentity`, Room `IdentityEntity`). */
+export interface StoredIdentity {
+  identityId: IdentityId;
+  walletId: WalletId | null;
+  identityIndex: number;
+  balance: Credits;
+  revision: UInt64String;
+  isLocal: boolean;
+  alias: string | null;
+  dpnsName: string | null;
+  mainDpnsName: string | null;
+  identityType: string;
+  /** Milliseconds since 1970, a decimal string. */
+  createdAt: UInt64String;
+  lastUpdated: UInt64String;
+  lastSyncedAt: UInt64String | null;
+}
+
+/** A public key row the SDK stored (SwiftData `PersistentPublicKey`, Room `PublicKeyEntity`). */
+export interface StoredIdentityKey {
+  keyId: number;
+  /** The DPP number as the SDK stores it, a decimal string (`"0"` authentication). */
+  purpose: string;
+  /** The DPP number as the SDK stores it, a decimal string (`"0"` master). */
+  securityLevel: string;
+  /** The DPP number as the SDK stores it, a decimal string (`"0"` ECDSA_SECP256K1). */
+  keyType: string;
+  readOnly: boolean;
+  /** Block time in milliseconds, a decimal string, `null` for an enabled key. */
+  disabledAt: UInt64String | null;
+  totalBudget: Credits | null;
+  expiresAt: UInt64String | null;
+  publicKey: Hex;
+  /** 0 none, 1 single contract, 2 single contract document type, 3 contract group; `null` on older rows. */
+  contractBoundsKind: number | null;
+  /** The bounds column as the SDK stores it (JSON of the base64 id), hex; `null` for none. */
+  contractBoundsData: Hex | null;
+  contractBoundsDocumentTypeName: string | null;
+  /** Whether the row names a stored private key (its private key identifier is set). */
+  hasPrivateKey: boolean;
+}
+
+/** Options of {@link previewIdentityRegistrationKeys}; an omitted one keeps the SDK's default. */
+export interface PreviewIdentityRegistrationKeysOptions {
+  startIndex?: number;
+  count?: number;
+}
+
+/**
+ * One MASTER key a discovery scan probes. Holds a private key: a secret.
+ */
+export interface RegistrationKeyPreview {
+  identityIndex: number;
+  derivationPath: string;
+  publicKey: Hex;
+  /** The private key. A secret: show it only behind the host's authentication, never log it. */
+  privateKey: Hex;
+  /** iOS: the private key as WIF; Android: `null` (the Kotlin SDK gives no WIF). */
+  privateKeyWif: string | null;
+}
+
+/** What {@link removeIdentityFromDevice} reports. */
+export interface IdentityRemovalResult {
+  /** Whether a running wallet managed the identity and removed it. */
+  wasManaged: boolean;
+  /**
+   * Android: the secrets the secure storage refused to delete (empty when
+   * none). iOS: `null`, as the Swift SDK deletes no Keychain item (see
+   * {@link removeIdentityFromDevice}).
+   */
+  keysLeft: string[] | null;
+}
+
+/** A Platform address and an amount of credits: an input of a top-up or an output of a transfer. */
+export interface AddressCredits {
+  /** 0 P2PKH, 1 P2SH. */
+  addressType: number;
+  /** The 20-byte address hash. */
+  hash: Hex;
+  credits: Credits;
+}
+
+/** What {@link topUpIdentityFromCore} takes. */
+export interface TopUpIdentityFromCoreArgs {
+  amountDuffs: UInt64String;
+  accountIndex: number;
+}
+
+/** What {@link resumeTopUpToRecordedRecipient} returns. */
+export interface IdentityTopUpResult {
+  identityId: IdentityId;
+  newBalance: Credits;
+}
+
+/** What {@link assignTopUpRecipient} takes. */
+export interface AssignTopUpRecipientArgs {
+  outPointTxid: Hex;
+  outPointVout: number;
+  identityId: IdentityId;
+  /** Set only after telling the user that Platform may already have used the lock. */
+  acknowledgeUnknownConsumption: boolean;
+}
+
+/** What {@link transferCredits} takes. */
+export interface TransferCreditsArgs {
+  fromIdentityId: IdentityId;
+  toIdentityId: IdentityId;
+  amount: Credits;
+}
+
+/** What {@link withdrawCredits} takes. */
+export interface WithdrawCreditsArgs {
+  identityId: IdentityId;
+  amount: Credits;
+  /** A Core address, as text. */
+  toAddress: string;
+}
+
+/** A withdrawal of an identity, as Platform records it. */
+export interface IdentityWithdrawal {
+  id: Hex;
+  ownerId: IdentityId;
+  amountCredits: Credits;
+  coreFeePerByte: number;
+  /** 0 queued, 1 pooled, 2 broadcast, 3 complete, 4 expired, 5 failed. */
+  status: number;
+  statusLabel: string;
+  isFinal: boolean;
+  destination: string | null;
+  outputScript: Hex;
+  transactionIndex: UInt64String | null;
+  transactionSignHeight: number | null;
+  createdAtMs: UInt64String;
+  updatedAtMs: UInt64String;
+}
+
+/** What {@link updateIdentity} takes. */
+export interface UpdateIdentityArgs {
+  addPublicKeys: IdentityKey[];
+  disablePublicKeyIds: number[];
+}
+
+/** What {@link previewIdentityKeyLimitsUpdate} takes. */
+export interface PreviewKeyLimitsUpdateArgs {
+  identityId: IdentityId;
+  keyId: number;
+  /** Credits to add to the key's budget; omit for none. */
+  addBudget?: Credits;
+  /** The new expiry, block time in milliseconds; omit for none. */
+  expiresAt?: UInt64String;
+}
+
+/** A key limits update as Rust would make it, for the user to review. */
+export interface KeyLimitsUpdatePreview {
+  identityId: IdentityId;
+  keyId: number;
+  signingKeyId: number;
+  currentTotalBudget: Credits | null;
+  currentExpiresAt: UInt64String | null;
+  newTotalBudget: Credits | null;
+  newExpiresAt: UInt64String | null;
+}
+
+/** What is left of one key's budget; `null` for a key without one, or that the identity lacks. */
+export interface KeyRemainingBudget {
+  keyId: number;
+  remaining: Credits | null;
+}
+
+/** Names one key of an identity, for the private key calls. */
+export interface IdentityKeyRef {
+  identityId: IdentityId;
+  keyId: number;
+  /** The key's data as the identity holds it. */
+  publicKey: Hex;
+}
+
+/** What {@link importIdentityPrivateKey} takes. */
+export interface ImportIdentityPrivateKeyArgs extends IdentityKeyRef {
+  /** DPP key type number of the key. */
+  keyType: number;
+  /** The private key as hex or WIF. A secret: never log it. */
+  privateKey: string;
+}
+
+/** What {@link getIdentitiesContractKeys} takes. Ids are Base58. */
+export interface IdentitiesContractKeysArgs {
+  identityIds: string[];
+  contractId: string;
+  documentType?: string;
+  /** DPP purpose numbers. */
+  purposes: number[];
+}
+
+/** One identity's balance of {@link getIdentitiesBalances}. */
+export interface IdentityBalanceEntry {
+  identityId: IdentityId;
+  /** `null` when the identity was not found (Android only; iOS leaves such an id out). */
+  balance: Credits | null;
+}
+
+/**
+ * A raw query result: the SDK's JSON, parsed as it came. 64-bit numbers in
+ * it lose precision past 2^53 - 1.
+ */
+export type IdentityQueryJson = { [key: string]: unknown };
+
+// ---------------------------------------------------------------------------
+// Registration
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a new identity of the wallet may register the classical DashPay
+ * pair, at the protocol version the network proves now (`false` from
+ * protocol version 16). Ask before offering the pair.
+ *
+ * iOS: `ManagedPlatformWallet.newIdentityTakesClassicalDashPayKeys()`.
+ * Android: `identityRegistration.newIdentityTakesClassicalDashPayKeys(walletHandle)`.
+ */
+export function newIdentityTakesClassicalDashPayKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<boolean> {
+  return call(() => NativeDashSdkIdentities.newIdentityTakesClassicalDashPayKeys(
+      managerId,
+      walletId,
+    ));
+}
+
+/**
+ * The credits an asset lock funding a new identity must hold, by Rust's
+ * estimate; with `includeDashPayKeys`, for the classical DashPay pair too
+ * (adds nothing where the network does not take it). Divide by 1,000,
+ * rounding up, for duffs.
+ *
+ * iOS: `ManagedPlatformWallet.newIdentityFundingMinimumCredits(includeDashPayKeys:)`.
+ * Android: `identityRegistration.newIdentityFundingMinimumCredits(walletHandle, includeDashPayKeys)`.
+ */
+export function newIdentityFundingMinimumCredits(
+  managerId: ManagerId,
+  walletId: WalletId,
+  includeDashPayKeys: boolean,
+): Promise<Credits> {
+  return call(() => NativeDashSdkIdentities.newIdentityFundingMinimumCredits(
+      managerId,
+      walletId,
+      includeDashPayKeys,
+    ));
+}
+
+/**
+ * Derives the keys a new identity at `identityIndex` registers, as Rust
+ * decides them for the network's protocol version, and stores each private
+ * key where the SDK's signer finds it. Call it before a registration; the
+ * private keys never cross the bridge.
+ *
+ * iOS: `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`,
+ * which stores the keys in the Keychain itself. Android:
+ * `identityRegistration.newIdentityKeys(walletHandle, mnemonicResolverHandle, identityIndex)`,
+ * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
+ * for each key, as the Kotlin SDK asks its caller to (the step Swift's
+ * `prePersistIdentityKeysForRegistration` does inside the SDK), then
+ * `NewIdentityKeySet.close()`, which zeroes the private keys. A key stored
+ * before a failure stays stored on both platforms.
+ */
+export function prepareNewIdentityKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityIndex: number,
+): Promise<NewIdentityKeySet> {
+  return call(
+    () => NativeDashSdkIdentities.prepareNewIdentityKeys(
+        managerId,
+        walletId,
+        identityIndex,
+      ) as Promise<NewIdentityKeySet>,
+  );
+}
+
+/**
+ * Derives the identity key of `keyType` at `(identityIndex, keyId)` and stores
+ * its private key where the SDK's signer finds it, for a key the caller then
+ * adds: the classical DashPay pair of a registration, or a key of
+ * {@link updateIdentity}. The private key never crosses the bridge. The
+ * caller picks the slot, as the reference apps do (`max(existing key ids) + 1`
+ * for an existing identity, the key ids after the registration's own keys for
+ * the DashPay pair).
+ *
+ * iOS: `ManagedPlatformWallet.deriveIdentityAuthKeyAtSlot(identityIndex:keyId:keyType:network:)`,
+ * then `KeychainManager.shared.storeIdentityPrivateKey(_:derivationPath:metadata:)`
+ * with the derived key's path, data and hash and the given purpose, security
+ * level and identity (as SwiftExampleApp's `IdentityKeyAddition` does); a
+ * Keychain write that fails is a `bridge` error, as that Swift call reports
+ * no error of its own. Android:
+ * `PlatformWalletManager.deriveIdentityKeyPair(walletId, keyType, identityIndex, keyIndex)`,
+ * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
+ * (as KotlinExampleApp's `IdentityKeyAdditionFlow` does), and the private key
+ * is zeroed.
+ */
+export function deriveAndStoreIdentityKey(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: DeriveIdentityKeyArgs,
+): Promise<DerivedIdentityKey> {
+  return call(() => NativeDashSdkIdentities.deriveAndStoreIdentityKey(
+      managerId,
+      walletId,
+      args,
+    ));
+}
+
+/**
+ * Registers a new identity funded by a new Core asset lock built from the
+ * wallet's balance, and returns its id. Each key's private key must already
+ * be stored ({@link prepareNewIdentityKeys}, {@link deriveAndStoreIdentityKey}).
+ * Rust refuses an amount below its estimate for the keys before anything is
+ * built.
+ *
+ * iOS: `ManagedPlatformWallet.registerIdentityWithFunding(amountDuffs:accountIndex:identityIndex:identityPubkeys:signer:)`.
+ * Android: `identityRegistration.registerWithWalletFunding(walletHandle, amountDuffs,
+ * accountIndex, identityIndex, keys, signerHandle, mnemonicResolverHandle)`.
+ */
+export function registerIdentityWithFunding(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: RegisterIdentityWithFundingArgs,
+): Promise<IdentityId> {
+  return call(() => NativeDashSdkIdentities.registerIdentityWithFunding(
+      managerId,
+      walletId,
+      args,
+    ));
+}
+
+/**
+ * Registers a new identity funded by the wallet's Platform-address balances,
+ * Rust choosing the input addresses of `accountIndex`, and returns its id.
+ *
+ * iOS: `ManagedPlatformWallet.registerIdentityFromAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:signer:)`.
+ * Android: `identityRegistration.registerFromAddressesAuto(walletHandle, identityIndex,
+ * keys, signerHandle, accountIndex, amountCredits)`.
+ */
+export function registerIdentityFromAddresses(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: RegisterIdentityFromAddressesArgs,
+): Promise<IdentityId> {
+  return call(() => NativeDashSdkIdentities.registerIdentityFromAddresses(
+      managerId,
+      walletId,
+      args,
+    ));
+}
+
+/**
+ * The Core asset locks Rust tracks for the wallet, to resume a registration
+ * or a top-up that did not finish.
+ *
+ * iOS: `PlatformWalletManager.trackedAssetLocks(for:)`, every tracked lock,
+ * whatever its funding type and status (consumed ones, invitations and
+ * address or shielded fundings included). Android:
+ * `PlatformWalletManager.trackedIdentityRecoveryAssetLocks(walletId)`, only the
+ * locks a generic identity recovery may use (funding types 0 to 2, statuses 0
+ * to 3 and 5). A host filters the iOS list itself.
+ */
+export function trackedAssetLocks(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<TrackedAssetLock[]> {
+  return call(() => NativeDashSdkIdentities.trackedAssetLocks(managerId, walletId));
+}
+
+/**
+ * Resumes a registration from a tracked asset lock and returns the new
+ * identity's id. `keys` are the identity's own keys of
+ * {@link prepareNewIdentityKeys}, without a DashPay pair: a spent lock funds
+ * only the keys it was built for.
+ *
+ * iOS: `ManagedPlatformWallet.resumeIdentityWithAssetLock(outPointTxid:outPointVout:identityIndex:identityPubkeys:signer:)`.
+ * Android: the lock of that outpoint in `trackedIdentityRecoveryAssetLocks(walletId)`
+ * (a `bridge` error when there is none), then
+ * `identityRegistration.resumeWithExistingAssetLock(walletHandle, lock, identityIndex,
+ * RegistrationKeySet(identityIndex, keys), signerHandle, mnemonicResolverHandle)`.
+ */
+export function resumeIdentityWithAssetLock(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: ResumeIdentityWithAssetLockArgs,
+): Promise<IdentityId> {
+  return call(() => NativeDashSdkIdentities.resumeIdentityWithAssetLock(
+      managerId,
+      walletId,
+      args,
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Identities on the device
+// ---------------------------------------------------------------------------
+
+/**
+ * The identity rows the SDK stored for the wallet, read only.
+ *
+ * iOS: the `PersistentIdentity` rows whose wallet is `walletId`, from the
+ * manager's SwiftData container, in identity index order. Android:
+ * `DashDatabase.identityDao().observeByWallet(walletId)`, its current value,
+ * in identity index order.
+ */
+export function storedIdentities(
+  managerId: ManagerId,
+  walletId: WalletId,
+): Promise<StoredIdentity[]> {
+  return call(() => NativeDashSdkIdentities.storedIdentities(managerId, walletId));
+}
+
+/**
+ * The public key rows the SDK stored for the identity, read only, in key id
+ * order.
+ *
+ * iOS: the `publicKeys` of the identity's `PersistentIdentity` row (empty
+ * when there is no row). Android: `DashDatabase.publicKeyDao().getByIdentityId`
+ * under the identity's Base58 id, and under its hex id when that finds none,
+ * as KotlinExampleApp reads them.
+ */
+export function storedIdentityKeys(
+  managerId: ManagerId,
+  identityId: IdentityId,
+): Promise<StoredIdentityKey[]> {
+  return call(() => NativeDashSdkIdentities.storedIdentityKeys(managerId, identityId));
+}
+
+/**
+ * Reads the identity from Platform, with proof, and stores its balance,
+ * revision and keys in the SDK's rows. For an identity the wallet holds.
+ *
+ * iOS: `ManagedPlatformWallet.refreshIdentity(identityId:)`. Android:
+ * `identityUpdates.refreshIdentity(walletHandle, identityId)`.
+ */
+export function refreshIdentity(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<void> {
+  return call(() => NativeDashSdkIdentities.refreshIdentity(managerId, walletId, identityId));
+}
+
+/**
+ * Reads any identity from Platform as the SDK's JSON; `null` on Android when
+ * there is none (iOS rejects). `identityId` is hex or Base58. Nothing is
+ * stored: neither SDK has a call that stores an identity read this way (both
+ * reference apps write those rows themselves).
+ *
+ * iOS: `SDK.identityGet(identityId:)`. Android: `Sdk.identities.fetch(identityId)`.
+ */
+export function fetchIdentity(
+  managerId: ManagerId,
+  identityId: string,
+): Promise<IdentityQueryJson | null> {
+  return call(
+    () => NativeDashSdkIdentities.fetchIdentity(
+        managerId,
+        identityId,
+      ) as Promise<IdentityQueryJson | null>,
+  );
+}
+
+/**
+ * The MASTER keys a discovery scan probes, from `startIndex`, with their
+ * private keys. **The result holds private keys**: the host shows it only
+ * behind its own authentication, as the reference apps' search screens do,
+ * and never logs it.
+ *
+ * iOS: `ManagedPlatformWallet.previewIdentityRegistrationKeys(startIndex:count:)`.
+ * Android: `identityRegistration.previewRegistrationKeys(walletHandle,
+ * mnemonicResolverHandle, startIndex, count)`, whose private keys are zeroed
+ * once converted. Its `startIndex` has no default: an omitted one is 0 there,
+ * as the Swift SDK's default is.
+ */
+export function previewIdentityRegistrationKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  options: PreviewIdentityRegistrationKeysOptions = {},
+): Promise<RegistrationKeyPreview[]> {
+  return call(() => NativeDashSdkIdentities.previewIdentityRegistrationKeys(
+      managerId,
+      walletId,
+      options,
+    ));
+}
+
+/**
+ * Removes the identity from this device. Nothing is broadcast and the
+ * identity stays on Platform. Rust refuses while its DashPay contact request
+ * channel is held, and nothing is removed.
+ *
+ * iOS: `PlatformWalletManager.removeIdentityFromLiveWallets(identityId:)`; the
+ * persistence handler deletes the rows of an identity a wallet held. The
+ * Swift SDK leaves the identity's Keychain items to the host (SwiftExampleApp
+ * deletes them itself), and this call does not delete them. Android:
+ * `PlatformWalletManager.removeIdentityFromDevice(identityId)`, which also
+ * deletes the rows and the stored keys.
+ */
+export function removeIdentityFromDevice(
+  managerId: ManagerId,
+  identityId: IdentityId,
+): Promise<IdentityRemovalResult> {
+  return call(() => NativeDashSdkIdentities.removeIdentityFromDevice(managerId, identityId));
+}
+
+// ---------------------------------------------------------------------------
+// Credits
+// ---------------------------------------------------------------------------
+
+/**
+ * Tops the identity up from the given Platform addresses of the wallet and
+ * returns its new balance. The caller picks the inputs, as the reference
+ * apps do (largest balances first, up to the amount).
+ *
+ * iOS: `ManagedPlatformWallet.topUpIdentityFromAddresses(identityId:inputs:addressSigner:)`.
+ * Android: `identityCredits.topUpIdentityFromAddresses(walletHandle, identityId, inputs, signerHandle)`.
+ */
+export function topUpIdentityFromAddresses(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  inputs: AddressCredits[],
+): Promise<Credits> {
+  return call(() => NativeDashSdkIdentities.topUpIdentityFromAddresses(
+      managerId,
+      walletId,
+      identityId,
+      inputs,
+    ));
+}
+
+/**
+ * Tops the identity up from a new Core asset lock built from the wallet's
+ * balance and returns its new balance.
+ *
+ * iOS: `ManagedPlatformWallet.topUpIdentityWithFunding(identityId:amountDuffs:accountIndex:)`.
+ * Android: `identityCredits.topUpFromCore(walletHandle, identityId, amountDuffs,
+ * accountIndex, mnemonicResolverHandle)`.
+ */
+export function topUpIdentityFromCore(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  args: TopUpIdentityFromCoreArgs,
+): Promise<Credits> {
+  return call(() => NativeDashSdkIdentities.topUpIdentityFromCore(
+      managerId,
+      walletId,
+      identityId,
+      args,
+    ));
+}
+
+/**
+ * Completes a top-up of `identityId` from a tracked asset lock whose top-up
+ * did not reach Platform, and returns the new balance.
+ *
+ * iOS: `ManagedPlatformWallet.resumeTopUpWithAssetLock(identityId:outPointTxid:outPointVout:)`.
+ * Android: the lock of that outpoint in `trackedIdentityRecoveryAssetLocks(walletId)`
+ * (a `bridge` error when there is none), then
+ * `identityCredits.resumeTopUpWithExistingAssetLock(walletHandle, identityId, lock, mnemonicResolverHandle)`.
+ */
+export function resumeTopUpWithAssetLock(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  outPoint: OutPoint,
+): Promise<Credits> {
+  return call(() => NativeDashSdkIdentities.resumeTopUpWithAssetLock(
+      managerId,
+      walletId,
+      identityId,
+      outPoint,
+    ));
+}
+
+/**
+ * Completes a top-up from a tracked asset lock into the identity the lock
+ * records, and returns that identity and its new balance.
+ *
+ * iOS: `ManagedPlatformWallet.resumeTopUpToRecordedRecipient(outPointTxid:outPointVout:)`.
+ * Android: the lock of that outpoint in `trackedIdentityRecoveryAssetLocks(walletId)`
+ * (a `bridge` error when there is none), then
+ * `identityCredits.resumeTopUpToRecordedRecipient(walletHandle, lock, mnemonicResolverHandle)`.
+ */
+export function resumeTopUpToRecordedRecipient(
+  managerId: ManagerId,
+  walletId: WalletId,
+  outPoint: OutPoint,
+): Promise<IdentityTopUpResult> {
+  return call(() => NativeDashSdkIdentities.resumeTopUpToRecordedRecipient(
+      managerId,
+      walletId,
+      outPoint,
+    ));
+}
+
+/**
+ * Records the identity an unbound top-up lock pays, for a lock that records
+ * none. Platform may already have used such a lock, which the wallet cannot
+ * tell: pass `acknowledgeUnknownConsumption` only after telling the user so.
+ *
+ * iOS: `ManagedPlatformWallet.assignTopUpRecipient(outPointTxid:outPointVout:identityId:acknowledgeUnknownConsumption:)`.
+ * Android: the lock of that outpoint in `trackedIdentityRecoveryAssetLocks(walletId)`
+ * (a `bridge` error when there is none), then
+ * `identityCredits.assignTopUpRecipient(walletHandle, lock, identityId, acknowledgeUnknownConsumption)`.
+ */
+export function assignTopUpRecipient(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: AssignTopUpRecipientArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkIdentities.assignTopUpRecipient(managerId, walletId, args));
+}
+
+/**
+ * Transfers credits from one of the wallet's identities to any identity.
+ *
+ * iOS: `ManagedPlatformWallet.transferCredits(fromIdentityId:toIdentityId:amount:signer:)`.
+ * Android: `identityCredits.transfer(walletHandle, fromIdentityId, toIdentityId, amount, signerHandle)`.
+ */
+export function transferCredits(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: TransferCreditsArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkIdentities.transferCredits(managerId, walletId, args));
+}
+
+/**
+ * Transfers credits from one of the wallet's identities to Platform
+ * addresses and returns the SDK's result (the identity's remaining balance).
+ *
+ * iOS: `ManagedPlatformWallet.transferCreditsToAddresses(fromIdentityId:recipients:signer:)`.
+ * Android: `identityCredits.transferToAddresses(walletHandle, fromIdentityId, outputs, signerHandle)`.
+ */
+export function transferCreditsToAddresses(
+  managerId: ManagerId,
+  walletId: WalletId,
+  fromIdentityId: IdentityId,
+  outputs: AddressCredits[],
+): Promise<Credits> {
+  return call(() => NativeDashSdkIdentities.transferCreditsToAddresses(
+      managerId,
+      walletId,
+      fromIdentityId,
+      outputs,
+    ));
+}
+
+/**
+ * Withdraws credits from one of the wallet's identities to a Core address.
+ *
+ * iOS: `ManagedPlatformWallet.withdrawCredits(identityId:amount:toAddress:signer:)`.
+ * Android: `identityCredits.withdraw(walletHandle, identityId, amount, toAddress, signerHandle)`.
+ */
+export function withdrawCredits(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: WithdrawCreditsArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkIdentities.withdrawCredits(managerId, walletId, args));
+}
+
+/**
+ * The identity's withdrawals, read from Platform with proof.
+ *
+ * iOS: `ManagedPlatformWallet.identityWithdrawals(identityId:)`. Android:
+ * `ManagedPlatformWallet.identityWithdrawals(identityId)`.
+ */
+export function identityWithdrawals(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+): Promise<IdentityWithdrawal[]> {
+  return call(() => NativeDashSdkIdentities.identityWithdrawals(
+      managerId,
+      walletId,
+      identityId,
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Keys
+// ---------------------------------------------------------------------------
+
+/**
+ * Adds keys to the identity and disables keys of it in one identity update,
+ * signed by its MASTER key. Each added key's private key must already be
+ * stored ({@link deriveAndStoreIdentityKey}).
+ *
+ * iOS: `ManagedPlatformWallet.updateIdentity(identityId:addPublicKeys:disablePublicKeyIds:signer:)`.
+ * Android: `identityUpdates.update(walletHandle, identityId, addPublicKeys,
+ * disablePublicKeyIds, signerHandle)`.
+ */
+export function updateIdentity(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  args: UpdateIdentityArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkIdentities.updateIdentity(
+      managerId,
+      walletId,
+      identityId,
+      args,
+    ));
+}
+
+/**
+ * The key limits update Rust would make: the key's budget raised by
+ * `addBudget` and its expiry set to `expiresAt`, and the key that would sign.
+ * Show it, then send it unchanged with {@link updateIdentityKeyLimitsAsReviewed}.
+ *
+ * iOS: `ManagedPlatformWallet.previewIdentityKeyLimitsUpdate(identityId:keyId:addBudget:expiresAt:signer:)`.
+ * Android: `identityUpdates.previewKeyLimitsUpdate(walletHandle, identityId, keyId, addBudget, expiresAt)`.
+ */
+export function previewIdentityKeyLimitsUpdate(
+  managerId: ManagerId,
+  walletId: WalletId,
+  args: PreviewKeyLimitsUpdateArgs,
+): Promise<KeyLimitsUpdatePreview> {
+  return call(() => NativeDashSdkIdentities.previewIdentityKeyLimitsUpdate(
+      managerId,
+      walletId,
+      args,
+    ));
+}
+
+/**
+ * Sends the key limits update the user reviewed, exactly as previewed.
+ *
+ * iOS: `ManagedPlatformWallet.updateIdentityKeyLimits(asReviewed:signer:)`.
+ * Android: `identityUpdates.updateKeyLimitsAsReviewed(walletHandle, reviewed)`.
+ */
+export function updateIdentityKeyLimitsAsReviewed(
+  managerId: ManagerId,
+  walletId: WalletId,
+  preview: KeyLimitsUpdatePreview,
+): Promise<void> {
+  return call(() => NativeDashSdkIdentities.updateIdentityKeyLimitsAsReviewed(
+      managerId,
+      walletId,
+      preview,
+    ));
+}
+
+/**
+ * What is left of the budgets of `keyIds`, read from Platform, one entry per
+ * key the node answered for, in key id order. `identityId` is Base58.
+ *
+ * iOS: `SDK.fetchKeysRemainingBudgets(identityId:keyIds:)`. Android:
+ * `Sdk.identities.fetchKeysRemainingBudgets(identityId, keyIds)`.
+ */
+export function fetchKeysRemainingBudgets(
+  managerId: ManagerId,
+  identityId: string,
+  keyIds: number[],
+): Promise<KeyRemainingBudget[]> {
+  return call(() => NativeDashSdkIdentities.fetchKeysRemainingBudgets(
+      managerId,
+      identityId,
+      keyIds,
+    ));
+}
+
+/**
+ * Whether the device holds the key's private key.
+ *
+ * iOS: `KeychainManager.shared.hasPrivateKey(identityId:keyIndex:)`, the check
+ * SwiftExampleApp's key detail makes (by identity and key id). Android:
+ * `WalletStorage.hasPrivateKey(publicKeyHex)` (by public key).
+ */
+export function hasIdentityPrivateKey(
+  managerId: ManagerId,
+  key: IdentityKeyRef,
+): Promise<boolean> {
+  return call(() => NativeDashSdkIdentities.hasIdentityPrivateKey(managerId, key));
+}
+
+/**
+ * Stores a private key the user typed for one of the identity's keys, once
+ * it is checked to be that key's. iOS only, as in SwiftExampleApp's key
+ * detail. `privateKey` is a secret: never log it.
+ *
+ * iOS: `PrivateKeyParser.parse(_:)` (hex or WIF), then
+ * `KeyValidation.validatePrivateKeyForPublicKey(privateKeyHex:publicKeyHex:keyType:network:)`,
+ * then `KeychainManager.shared.storePrivateKey(_:identityId:keyIndex:)`. A text
+ * that does not parse, or a key that is not the public key's, is a `bridge`
+ * error and nothing is stored; a Keychain write that fails is a `bridge`
+ * error too, as that Swift call reports no error of its own. Android: not
+ * available, as the Kotlin SDK has no private-key parser
+ * or key check: once the arguments have been read, the call rejects with a
+ * `bridge` error.
+ */
+export function importIdentityPrivateKey(
+  managerId: ManagerId,
+  args: ImportIdentityPrivateKeyArgs,
+): Promise<void> {
+  return call(() => NativeDashSdkIdentities.importIdentityPrivateKey(managerId, args));
+}
+
+/**
+ * Deletes the device's private key of one of the identity's keys, and says
+ * whether one was deleted. iOS only, as in SwiftExampleApp's key detail.
+ *
+ * iOS: `KeychainManager.shared.deletePrivateKey(identityId:keyIndex:)`. The
+ * stored key row keeps its private key identifier (SwiftExampleApp clears it
+ * in SwiftData itself; this call writes no row). Android: not available, as
+ * KotlinExampleApp forgets no identity private key: once the arguments have
+ * been read, the call rejects with a `bridge` error.
+ */
+export function forgetIdentityPrivateKey(
+  managerId: ManagerId,
+  key: IdentityKeyRef,
+): Promise<boolean> {
+  return call(() => NativeDashSdkIdentities.forgetIdentityPrivateKey(managerId, key));
+}
+
+/**
+ * The stored private key of the key with this public key data, as hex, or
+ * `null` when none is stored. Android only, as in KotlinExampleApp's key
+ * detail. **The result is a private key**: the host shows it only behind its
+ * own authentication (KotlinExampleApp asks for biometrics first), and never
+ * logs it.
+ *
+ * Android: `WalletStorage.retrievePrivateKey(publicKeyHex)`; under the
+ * `authGated` policy it fails without a recent device authentication. iOS:
+ * not available, as SwiftExampleApp reveals no identity private key: once the
+ * argument has been read, the call rejects with a `bridge` error.
+ */
+export function revealIdentityPrivateKey(
+  managerId: ManagerId,
+  publicKey: Hex,
+): Promise<Hex | null> {
+  return call(() => NativeDashSdkIdentities.revealIdentityPrivateKey(managerId, publicKey));
+}
+
+// ---------------------------------------------------------------------------
+// Identity queries (Base58 ids, the form the SDKs' queries take)
+// ---------------------------------------------------------------------------
+
+/**
+ * The identity's public keys, as the SDK's JSON; `null` on Android when there
+ * is none.
+ *
+ * iOS: `SDK.identityGetKeys(identityId:)`. Android: `Sdk.identities.fetchPublicKeys(identityId)`.
+ */
+export function getIdentityKeys(
+  managerId: ManagerId,
+  identityId: string,
+): Promise<IdentityQueryJson | null> {
+  return call(
+    () => NativeDashSdkIdentities.getIdentityKeys(
+        managerId,
+        identityId,
+      ) as Promise<IdentityQueryJson | null>,
+  );
+}
+
+/**
+ * The keys Platform names for each identity, the contract (or one of its
+ * document types) and each purpose, as the SDK's JSON keyed by identity id.
+ *
+ * iOS: `SDK.identityGetContractKeys(identityIds:contractId:documentType:purposes:)`,
+ * the purposes as decimal strings. Android:
+ * `Sdk.identities.fetchContractKeys(identityIds, contractId, purposes, documentType)`.
+ */
+export function getIdentitiesContractKeys(
+  managerId: ManagerId,
+  args: IdentitiesContractKeysArgs,
+): Promise<IdentityQueryJson> {
+  return call(
+    () => NativeDashSdkIdentities.getIdentitiesContractKeys(
+        managerId,
+        args,
+      ) as Promise<IdentityQueryJson>,
+  );
+}
+
+/**
+ * The identity's nonce. `null` on Android when not found.
+ *
+ * iOS: `SDK.identityGetNonce(identityId:)`. Android: `Sdk.identities.fetchNonce(identityId)`.
+ */
+export function getIdentityNonce(
+  managerId: ManagerId,
+  identityId: string,
+): Promise<UInt64String | null> {
+  return call(() => NativeDashSdkIdentities.getIdentityNonce(managerId, identityId));
+}
+
+/**
+ * The identity's nonce for one contract. `null` on Android when not found.
+ *
+ * iOS: `SDK.identityGetContractNonce(identityId:contractId:)`. Android:
+ * `Sdk.identities.fetchContractNonce(identityId, contractId)`.
+ */
+export function getIdentityContractNonce(
+  managerId: ManagerId,
+  identityId: string,
+  contractId: string,
+): Promise<UInt64String | null> {
+  return call(() => NativeDashSdkIdentities.getIdentityContractNonce(
+      managerId,
+      identityId,
+      contractId,
+    ));
+}
+
+/**
+ * The identity's balance. `null` on Android when not found.
+ *
+ * iOS: `SDK.identityGetBalance(identityId:)`. Android: `Sdk.identities.fetchBalance(identityId)`.
+ */
+export function getIdentityBalance(
+  managerId: ManagerId,
+  identityId: string,
+): Promise<Credits | null> {
+  return call(() => NativeDashSdkIdentities.getIdentityBalance(managerId, identityId));
+}
+
+/**
+ * The balances of several identities, by 32-byte hex id.
+ *
+ * iOS: `SDK.identityGetBalances(identityIds:)` with the hex ids, which reads
+ * each balance and leaves out an identity whose read failed. Android:
+ * `Sdk.identities.fetchBalances(identityIds)`, one entry per identity, with
+ * a `null` balance for one not found.
+ */
+export function getIdentitiesBalances(
+  managerId: ManagerId,
+  identityIds: IdentityId[],
+): Promise<IdentityBalanceEntry[]> {
+  return call(() => NativeDashSdkIdentities.getIdentitiesBalances(managerId, identityIds));
+}
+
+/**
+ * The identity's balance and revision, as the SDK's JSON. `null` on Android
+ * when not found.
+ *
+ * iOS: `SDK.identityGetBalanceAndRevision(identityId:)`. Android:
+ * `Sdk.identities.fetchBalanceAndRevision(identityId)`.
+ */
+export function getIdentityBalanceAndRevision(
+  managerId: ManagerId,
+  identityId: string,
+): Promise<IdentityQueryJson | null> {
+  return call(
+    () => NativeDashSdkIdentities.getIdentityBalanceAndRevision(
+        managerId,
+        identityId,
+      ) as Promise<IdentityQueryJson | null>,
+  );
+}
+
+/**
+ * The identity that holds the unique public key hash (20 bytes, hex), as the
+ * SDK's JSON. `null` on Android when none does.
+ *
+ * iOS: `SDK.identityGetByPublicKeyHash(publicKeyHash:)`. Android:
+ * `Sdk.identities.fetchByPublicKeyHash(hashHex)`.
+ */
+export function getIdentityByPublicKeyHash(
+  managerId: ManagerId,
+  publicKeyHash: Hex,
+): Promise<IdentityQueryJson | null> {
+  return call(
+    () => NativeDashSdkIdentities.getIdentityByPublicKeyHash(
+        managerId,
+        publicKeyHash,
+      ) as Promise<IdentityQueryJson | null>,
+  );
+}
+
+/**
+ * The identities sharing a non-unique public key hash (20 bytes, hex), as the
+ * SDK's JSON, one page after `startAfter` (a Base58 identity id; `null` for
+ * the first page).
+ *
+ * iOS: `SDK.identityGetByNonUniquePublicKeyHash(publicKeyHash:startAfter:)`.
+ * Android: `Sdk.identities.fetchByNonUniquePublicKeyHash(hashHex, startAfter)`,
+ * an empty list when it returns nothing.
+ */
+export function getIdentitiesByNonUniquePublicKeyHash(
+  managerId: ManagerId,
+  publicKeyHash: Hex,
+  startAfter: string | null,
+): Promise<IdentityQueryJson[]> {
+  return call(
+    () => NativeDashSdkIdentities.getIdentitiesByNonUniquePublicKeyHash(
+        managerId,
+        publicKeyHash,
+        startAfter,
+      ) as Promise<IdentityQueryJson[]>,
+  );
+}
