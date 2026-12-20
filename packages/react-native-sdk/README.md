@@ -232,7 +232,8 @@ elsewhere than the network it was given.
   waits for every native operation already admitted, such as a sync pass or a
   payment in flight, and has no upper bound if one never returns. Do not
   block the UI on it.
-- A **wallet** is its 32-byte wallet id.
+- A **wallet** is its 32-byte wallet id. The id belongs to one network:
+  `deleteWallet` on a manager of another network rejects and removes nothing.
 - A **contact request** is the pair of identity ids it is between.
 - The mnemonic crosses the bridge once, from JavaScript to native, in
   `createWallet`. It never comes back: no call returns it. Both SDKs keep an

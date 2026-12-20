@@ -42,9 +42,7 @@ import org.dashfoundation.dashsdk.identity.KeyType
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity
-import org.dashfoundation.dashsdk.persistence.hexToByteArray
 import org.dashfoundation.dashsdk.persistence.logReference
-import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
 import org.json.JSONArray
@@ -1407,6 +1405,12 @@ class PlatformWalletManager(
      * Swift `PlatformWalletManager.deleteWallet(walletId:)` (drives the
      * WalletDetailScreen "Delete Wallet" action / test CORE-17).
      *
+     * A wallet whose stored row names another network is refused with
+     * [IllegalArgumentException] before anything is removed: a wallet id
+     * belongs to one network, and every step below goes by the id alone, so
+     * it would delete that network's wallet. Remove it with the manager of
+     * its own network.
+     *
      * Ordering is chosen for retry-safety and for serialization against
      * every key-producing path:
      *  1. `platform_wallet_manager_remove_wallet` unregisters the wallet
@@ -1454,103 +1458,38 @@ class PlatformWalletManager(
      * wipe leaves no identity-key ciphertext behind.
      *
      * Deleting an already-removed wallet succeeds (each step is a no-op).
+     * A wallet with no stored row is not refused, so the retry of an
+     * interrupted removal still succeeds.
+     *
+     * The body is [removeWalletFromDevice]; steps 1 and 2 are its
+     * `unregister`.
      *
      * @param walletId the 32-byte network-scoped wallet id.
+     * @throws IllegalArgumentException when [walletId] is not 32 bytes, or
+     *   names a wallet stored for another network (nothing is removed).
      */
     suspend fun removeWallet(walletId: ByteArray) = withContext(Dispatchers.IO) {
         require(walletId.size == 32) {
             "walletId must be 32 bytes, got ${walletId.size}"
         }
 
-        // 1. Unregister in the Rust manager. Native calls are forbidden
-        //    inside the exclusion section below — see the KDoc.
-        mapNativeErrors { WalletManagerNative.removeWallet(managerHandle, walletId) }
+        removeWalletFromDevice(walletId, network, persistenceHandler, database, walletStorage) {
+            // 1. Unregister in the Rust manager. Native calls are forbidden
+            //    inside the exclusion section — see the KDoc.
+            mapNativeErrors { WalletManagerNative.removeWallet(managerHandle, walletId) }
 
-        // 2. Drop the wrapper + banner state.
-        val key = walletId.toHex()
-        _wallets.value[key]?.let { runCatching { it.close() } }
-        _wallets.update { it - key }
-        _dashPayUnlockStatus.update { it - key }
-        // A TXO-store reconcile in flight for any wallet stops at its next
-        // page or store step (each re-checks under the callback gate, so
-        // none writes after the cascade below). Coarse on purpose — the
-        // cadence re-runs the others. The native removal above already
-        // forgot the wallet's reconcile cadence and place.
-        txoReconcileEpoch.incrementAndGet()
-
-        // 3. Snapshot → atomic secret delete → Room cascade, with both
-        //    persistence callbacks and app-side key writers excluded.
-        persistenceHandler.withCallbackExclusion {
-            walletStorage.withPrivateKeyExclusion {
-                val ownedIdentityIds = persistenceHandler.identityIdsForWallet(walletId)
-                    .map { it.toBase58String() }
-                val keysByPubkeyHex = LinkedHashMap<String, ByteArray>()
-                for (identityId in ownedIdentityIds) {
-                    for (dbKey in database.publicKeyDao().getByIdentityId(identityId)) {
-                        keysByPubkeyHex.putIfAbsent(
-                            dbKey.publicKeyData.toHex(),
-                            dbKey.publicKeyData,
-                        )
-                    }
-                }
-                // Union the aliases the deriver wrote during a still-open
-                // changeset round: their rows are only buffered (invisible
-                // to the Room enumeration above) and the cascade below
-                // discards that buffer, so without this they would survive
-                // as stranded ciphertext.
-                for (pendingHex in persistenceHandler.pendingAliasesFor(walletId)) {
-                    keysByPubkeyHex.putIfAbsent(pendingHex, pendingHex.hexToByteArray())
-                }
-                // Union the DURABLE owner index: app-prestored keys whose
-                // registration hasn't broadcast (no public_keys row exists
-                // anywhere yet) and deriver writes orphaned by process
-                // death (the in-memory fence above doesn't survive it) are
-                // discoverable only here.
-                for (ownedHex in walletStorage.ownedPrivateKeyAliases(walletId)) {
-                    keysByPubkeyHex.putIfAbsent(ownedHex, ownedHex.hexToByteArray())
-                }
-                val aliasesToDelete = buildList {
-                    for ((pubkeyHex, publicKeyData) in keysByPubkeyHex) {
-                        val referencedElsewhere = database.publicKeyDao()
-                            .countReferencesOutsideIdentities(publicKeyData, ownedIdentityIds) > 0
-                        // A sibling wallet (same mnemonic, non-mainnet DIP-9
-                        // path shared across Testnet/Devnet/Regtest) can
-                        // already own this alias through ITS durable owner
-                        // index while its own registration/add-key row is
-                        // still uncommitted — a committed-`public_keys`-row
-                        // check alone would miss that and delete the
-                        // sibling's key out from under it.
-                        val ownedElsewhere = isOwnedByAnotherWallet(pubkeyHex, walletId)
-                        if (!referencedElsewhere && !ownedElsewhere) add(pubkeyHex)
-                    }
-                }
-                // ONE atomic DataStore commit; propagates on failure with
-                // nothing deleted and the cascade below not run. The same
-                // commit drops the deleted hexes from every owner index;
-                // this wallet's index entry is then removed outright (any
-                // alias it retained as shared stays discoverable through
-                // the surviving wallet's own index / Room rows).
-                deletePrivateKeys(aliasesToDelete)
-                deleteOwnerIndex(walletId)
-                // Reject any store that was already in flight (e.g. an
-                // app-level identity-key preview/derive started before this
-                // deletion) and would otherwise complete AFTER this atomic
-                // commit, resurrecting this wallet's owner-index entry with
-                // fresh ciphertext. Cleared on the next createWallet for the
-                // same (deterministic, seed-derived) id — see there.
-                tombstoneWallet(walletId)
-
-                // Room cascade (explicit, matching Swift — the native
-                // remove fires no wallet-level persistence callback).
-                persistenceHandler.deleteWalletDataLocked(walletId)
-            }
+            // 2. Drop the wrapper + banner state.
+            val key = walletId.toHex()
+            _wallets.value[key]?.let { runCatching { it.close() } }
+            _wallets.update { it - key }
+            _dashPayUnlockStatus.update { it - key }
+            // A TXO-store reconcile in flight for any wallet stops at its next
+            // page or store step (each re-checks under the callback gate, so
+            // none writes after the cascade). Coarse on purpose — the
+            // cadence re-runs the others. The native removal above already
+            // forgot the wallet's reconcile cadence and place.
+            txoReconcileEpoch.incrementAndGet()
         }
-
-        // 4. Keystore mnemonic last (retry can still re-derive until now).
-        //    Propagates on failure — the orphan-mnemonic recovery flow can
-        //    still surface the leftover phrase, but the caller must not be
-        //    told the wallet was fully wiped when the seed is still stored.
-        walletStorage.deleteMnemonic(walletId)
     }
 
     /**

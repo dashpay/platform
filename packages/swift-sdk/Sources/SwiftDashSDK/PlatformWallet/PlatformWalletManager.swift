@@ -891,6 +891,11 @@ public class PlatformWalletManager: ObservableObject {
     /// `KeychainSigner` use; tests give it a Keychain of their own.
     internal var walletDeletionKeychain: KeychainManager = .shared
 
+    /// The storage [`deleteWallet`] deletes the wallet's mnemonic, passphrase
+    /// and metadata from. Production keeps the app's (`WalletStorage()`);
+    /// tests give it a Keychain service of their own.
+    internal var walletDeletionStorage = WalletStorage()
+
     /// Test seam for the native reads behind the progress poller; same
     /// contract as [`nativeTeardownCalls`].
     internal var nativePollCalls = PlatformWalletNativePollCalls.live
@@ -3006,8 +3011,16 @@ public class PlatformWalletManager: ObservableObject {
     /// (`ManagedPlatformWallet.prePersistIdentityKeysForRegistration`) that
     /// already started, and one that starts after it stores nothing.
     ///
+    /// A wallet whose stored row names another network is refused with
+    /// `PlatformWalletError.invalidParameter` before anything is deleted: a
+    /// wallet id belongs to one network, and the Keychain sweep and the
+    /// wallet-keyed rows go by the id alone, so they would delete that
+    /// network's wallet. Delete it with the manager of its own network. A
+    /// manager configured without a network cannot tell, and does not refuse.
+    ///
     /// Deleting an already-removed wallet succeeds unless an
-    /// operation fails.
+    /// operation fails. A wallet with no stored row is not refused, so the
+    /// retry of an interrupted deletion still succeeds.
     public func deleteWallet(walletId: Data) throws {
         // Same synchronous-admission gate as the sync creates and load: a
         // deletion interleaved with an in-flight async restore could remove
@@ -3023,6 +3036,20 @@ public class PlatformWalletManager: ObservableObject {
         guard let persistenceHandler = persistenceHandler else {
             throw PlatformWalletError.invalidHandle(
                 "deleteWallet requires a persistence handler — configure the manager with a ModelContainer"
+            )
+        }
+
+        // Nothing is deleted for a wallet another network stores. Read once,
+        // here: this manager holds only wallets of its own network, so nothing
+        // it runs can store another network's row under this id; a row that
+        // network's manager stores while this deletion runs is not seen.
+        if let managerNetwork = persistenceHandler.network,
+           let storedNetworkRaw = try persistenceHandler.storedWalletNetworkRaw(walletId: walletId),
+           storedNetworkRaw != managerNetwork.rawValue {
+            let stored = Network(rawValue: storedNetworkRaw)?.networkName ?? "network \(storedNetworkRaw)"
+            throw PlatformWalletError.invalidParameter(
+                "walletId names a wallet of \(stored), not of this \(managerNetwork.networkName) manager; "
+                    + "delete it with that network's manager"
             )
         }
 
@@ -3092,7 +3119,7 @@ public class PlatformWalletManager: ObservableObject {
         // this exact id still exists.
         let remaining = try persistenceHandler.walletRowCountAcrossNetworks(walletId: walletId)
         if remaining == 0 {
-            let storage = WalletStorage()
+            let storage = walletDeletionStorage
             // Delete metadata first so the mnemonic remains available for
             // retry. The BIP-39 passphrase goes before the mnemonic: if the
             // mnemonic's delete then fails, what is left is a flagged

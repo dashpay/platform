@@ -150,7 +150,10 @@ export function createWallet(managerId: ManagerId, options: CreateWalletOptions)
 
 /**
  * Removes a wallet and every secret the SDK stored for it from the device.
- * Removing a wallet that is already gone succeeds.
+ * Removing a wallet that is already gone succeeds. A wallet stored for another
+ * network is refused and nothing is removed: delete it with the manager of its
+ * own network. Like any argument an SDK refuses before it calls Rust, the
+ * refusal is a `wallet` error on iOS and a `bridge` error on Android.
  * iOS: `deleteWallet(walletId:)`. Android: `removeWallet(walletId)`.
  */
 export function deleteWallet(managerId: ManagerId, walletId: WalletId): Promise<void> {

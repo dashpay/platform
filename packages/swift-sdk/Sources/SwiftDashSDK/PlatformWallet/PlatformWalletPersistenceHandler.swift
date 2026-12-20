@@ -7690,6 +7690,19 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
+    /// The `networkRaw` of the `PersistentWallet` row for `walletId`, on any
+    /// network (deliberately ignores `self.network`); `nil` when there is no
+    /// row or its network is not recorded yet. `deleteWallet` reads it to
+    /// refuse a wallet another network stores.
+    func storedWalletNetworkRaw(walletId: Data) throws -> UInt32? {
+        try onQueue {
+            let descriptor = FetchDescriptor<PersistentWallet>(
+                predicate: PersistentWallet.predicate(walletId: walletId)
+            )
+            return try backgroundContext.fetch(descriptor).first?.networkRaw
+        }
+    }
+
     public func identityIdsForWallet(walletId: Data) throws -> [Data] {
         try onQueue {
             let descriptor = FetchDescriptor<PersistentWallet>(
