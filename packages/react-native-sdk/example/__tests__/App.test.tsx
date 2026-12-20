@@ -301,6 +301,55 @@ test('createWallet passes the mnemonic as typed, leaves out empty fields, and fi
   expect(inputValue('createWallet-mnemonic-input')).toBe('');
 });
 
+test('createWallet passes mnemonicStorage only when one is chosen', async () => {
+  nativeModule.createWallet.mockResolvedValue(WALLET_ID);
+  await open('wallet');
+
+  await type('session-managerId-input', 'm');
+  await type('createWallet-mnemonic-input', 'some words');
+  await press('createWallet-mnemonicStorage-hostHeld');
+  await press('createWallet-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    createWallet: [
+      ['m', { mnemonic: 'some words', mnemonicStorage: 'hostHeld' }],
+    ],
+  });
+});
+
+test('unlockWalletWithMnemonic passes the mnemonic as typed, masks it, and clears it once it succeeds', async () => {
+  await open('wallet');
+  const field = allByTestId('unlockWalletWithMnemonic-mnemonic-input').find(
+    candidate => candidate.type === TextInput,
+  );
+  expect(field?.props.secureTextEntry).toBe(true);
+
+  await type('session-managerId-input', 'm');
+  await type('session-walletId-input', WALLET_ID);
+  nativeModule.unlockWalletWithMnemonic.mockRejectedValueOnce(
+    new Error('refused'),
+  );
+  await type('unlockWalletWithMnemonic-mnemonic-input', ' some words ');
+  await press('unlockWalletWithMnemonic-button');
+
+  expect(text('unlockWalletWithMnemonic-status')).toBe('error');
+  expect(inputValue('unlockWalletWithMnemonic-mnemonic-input')).toBe(
+    ' some words ',
+  );
+
+  await press('unlockWalletWithMnemonic-button');
+  await press('lockWallet-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    unlockWalletWithMnemonic: [
+      ['m', WALLET_ID, ' some words '],
+      ['m', WALLET_ID, ' some words '],
+    ],
+    lockWallet: [['m', WALLET_ID]],
+  });
+  expect(inputValue('unlockWalletWithMnemonic-mnemonic-input')).toBe('');
+});
+
 test('generateMnemonic passes the word count, masks the phrase until revealed, and fills createWallet', async () => {
   const phrase = 'abandon '.repeat(11).concat('about');
   nativeModule.generateMnemonic.mockResolvedValue(phrase);

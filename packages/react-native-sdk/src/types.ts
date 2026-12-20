@@ -101,10 +101,30 @@ export interface OpenManagerOptions {
   androidKeySecurityPolicy?: AndroidKeySecurityPolicy;
 }
 
+/**
+ * Where a wallet's mnemonic lives once {@link createWallet} has returned.
+ *
+ * - `stored`: the SDK keeps its own encrypted copy (Keychain on iOS,
+ *   Keystore-wrapped storage on Android). Calls that derive or sign from the
+ *   mnemonic work after every app start with no step from the host.
+ * - `hostHeld`: the SDK writes no mnemonic. The native module holds the phrase
+ *   in memory, for this process only. After an app start, {@link loadWallets}
+ *   lists the wallet without a mnemonic, and every call that derives or signs
+ *   from it rejects as for a wallet that has none until
+ *   {@link unlockWalletWithMnemonic} hands the phrase over again. For a host that keeps
+ *   the mnemonic in its own encrypted store and does not want a second copy.
+ *
+ * Identity private keys are not covered: the SDKs store those in the Keychain
+ * and in Keystore-wrapped storage under either value.
+ */
+export type MnemonicStorage = 'stored' | 'hostHeld';
+
 /** Options for {@link createWallet}. */
 export interface CreateWalletOptions {
-  /** The BIP-39 mnemonic, English. The SDK keeps an encrypted copy (Keychain on iOS, Keystore-wrapped storage on Android). */
+  /** The BIP-39 mnemonic. Where it lives afterwards is {@link CreateWalletOptions.mnemonicStorage}. */
   mnemonic: string;
+  /** Omitted: `stored`. */
+  mnemonicStorage?: MnemonicStorage;
   /** A label stored with the wallet. */
   name?: string;
   /**
