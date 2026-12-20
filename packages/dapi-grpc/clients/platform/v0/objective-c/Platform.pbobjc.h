@@ -59,6 +59,9 @@ CF_EXTERN_C_BEGIN
 @class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry;
 @class GetAddressesTrunkStateRequest_GetAddressesTrunkStateRequestV0;
 @class GetAddressesTrunkStateResponse_GetAddressesTrunkStateResponseV0;
+@class GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0;
+@class GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo;
+@class GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0;
 @class GetBlocksRequest_GetBlocksRequestV0;
 @class GetBlocksResponse_GetBlocksResponseV0;
 @class GetBlocksResponse_GetBlocksResponseV0_Block;
@@ -544,6 +547,29 @@ GPBEnumDescriptor *SecurityLevelMap_KeyKindRequestType_EnumDescriptor(void);
  * the time this source was generated.
  **/
 BOOL SecurityLevelMap_KeyKindRequestType_IsValidValue(int32_t value);
+
+#pragma mark - Enum GetAssetLockOutpointInfoResponse_Status
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_Status) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  GetAssetLockOutpointInfoResponse_Status_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  GetAssetLockOutpointInfoResponse_Status_StatusUnspecified = 0,
+  GetAssetLockOutpointInfoResponse_Status_NotPresent = 1,
+  GetAssetLockOutpointInfoResponse_Status_PartiallyConsumed = 2,
+  GetAssetLockOutpointInfoResponse_Status_FullyConsumed = 3,
+};
+
+GPBEnumDescriptor *GetAssetLockOutpointInfoResponse_Status_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL GetAssetLockOutpointInfoResponse_Status_IsValidValue(int32_t value);
 
 #pragma mark - Enum GetContractTeamActionsRequest_ActionStatus
 
@@ -17783,7 +17809,6 @@ typedef GPB_ENUM(SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTran
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_GasUsed = 9,
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_BlockProof = 10,
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_TransactionProof = 11,
-
 };
 
 GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch : GPBMessage
@@ -17844,7 +17869,6 @@ GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0_State
 typedef GPB_ENUM(SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber) {
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber_BlockHeight = 1,
   SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber_BlockProof = 2,
-
 };
 
 GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint : GPBMessage
