@@ -244,6 +244,45 @@ final class IdentifierFFIBytesTests: XCTestCase {
         }
     }
 
+    /// A page of group actions may start at a cursor; one that is not 32
+    /// bytes is a bad argument, named. No cursor, or a 32-byte one, passes
+    /// the check and reaches Rust, which reports the missing wallet.
+    func testShouldRefuseAGroupActionsCursorThatIsNot32Bytes() async {
+        let wallet = walletWithNoRustWallet()
+        for testCase in Self.wrongLengths {
+            do {
+                _ = try await wallet.tokenPendingGroupActions(
+                    contractId: Self.valid,
+                    groupContractPosition: 0,
+                    startAtActionId: testCase.value
+                )
+                XCTFail("\(testCase.name): expected invalidParameter, the read succeeded")
+            } catch PlatformWalletError.invalidParameter(let message, _) {
+                XCTAssertTrue(
+                    message.contains("startAtActionId must be 32 bytes, got \(testCase.value.count)"),
+                    "\(testCase.name): \(message)"
+                )
+            } catch {
+                XCTFail("\(testCase.name): expected invalidParameter, got \(error)")
+            }
+        }
+
+        for cursor in [nil, Self.valid] as [Data?] {
+            do {
+                _ = try await wallet.tokenPendingGroupActions(
+                    contractId: Self.valid,
+                    groupContractPosition: 0,
+                    startAtActionId: cursor
+                )
+                XCTFail("cursor \(String(describing: cursor?.count)): a wallet Rust does not hold was read")
+            } catch PlatformWalletError.invalidParameter(let message, _) {
+                XCTFail("cursor \(String(describing: cursor?.count)): refused as a bad parameter: \(message)")
+            } catch {
+                // Rust's error for the missing wallet: the cursor got through.
+            }
+        }
+    }
+
     /// A 32-byte id passes the check and reaches Rust, which then reports
     /// the missing wallet or identity, not a bad parameter.
     func testShouldPassA32ByteIdentifierThroughToRust() {

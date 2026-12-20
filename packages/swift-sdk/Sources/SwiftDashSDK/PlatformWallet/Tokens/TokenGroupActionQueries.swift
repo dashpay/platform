@@ -351,10 +351,10 @@ extension ManagedPlatformWallet {
     ) async throws -> [TokenGroupAction] {
         let handle = self.handle
         let contractBytes = try contractId.toFFIByteArray()
-        // FFI expects a 32-byte identifier when present; surface
-        // length drift loudly instead of forwarding garbage.
+        // Rust reads 32 bytes of the cursor when one is given; any other
+        // length is a bad argument, refused before Rust is called.
         if let startAtActionId, startAtActionId.count != 32 {
-            throw PlatformWalletError.serialization(
+            throw PlatformWalletError.invalidParameter(
                 "startAtActionId must be 32 bytes, got \(startAtActionId.count)"
             )
         }
