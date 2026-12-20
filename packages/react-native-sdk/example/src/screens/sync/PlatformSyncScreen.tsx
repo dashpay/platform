@@ -85,16 +85,29 @@ export function PlatformSyncScreen() {
   const [passes, setPasses] = useManagerState<Passes>(NO_PASSES);
   // Set by Clear, which stops the recurring sync: a pass that ends after it
   // started before it, so its wallet results and completion describe the
-  // state before the reset and are dropped, with its completion time. Lifted
-  // when a new pass is asked for here (Sync now or Start).
-  const dropRunningPass = useRef(false);
+  // state before the reset and are dropped, with its completion time.
+  // - `untilCompletion`: a pass was known to run at Clear (a Sync now of
+  //   this screen in flight, or results of it already in): dropped up to its
+  //   completion, even when a new pass is asked for before it ends.
+  // - `untilNewPass`: none was known (a recurring pass that sent nothing yet
+  //   may still run): dropped until a new pass is asked for here.
+  // Events carry no pass id, so a recurring pass that had sent nothing at
+  // Clear and ends after an immediate Sync now is not told apart.
+  const dropRunningPass = useRef<'none' | 'untilCompletion' | 'untilNewPass'>(
+    'none',
+  );
   useEffect(() => {
-    dropRunningPass.current = false;
+    dropRunningPass.current = 'none';
   }, [managerId]);
+  const newPassAsked = () => {
+    if (dropRunningPass.current === 'untilNewPass') {
+      dropRunningPass.current = 'none';
+    }
+  };
 
   useManagerEvents(managerId, event => {
     if (event.type === 'platformAddressSyncWalletResult') {
-      if (dropRunningPass.current) {
+      if (dropRunningPass.current !== 'none') {
         return;
       }
       const { walletId } = event;
@@ -116,7 +129,10 @@ export function PlatformSyncScreen() {
         },
       }));
     } else if (event.type === 'platformAddressSyncCompleted') {
-      if (dropRunningPass.current) {
+      if (dropRunningPass.current !== 'none') {
+        if (dropRunningPass.current === 'untilCompletion') {
+          dropRunningPass.current = 'none';
+        }
         setPasses(current => ({ shown: current.shown, pending: {} }));
         return;
       }
@@ -179,7 +195,7 @@ export function PlatformSyncScreen() {
         call="syncPlatformAddressNow"
         note="Uses managerId. One pass over every wallet; resolves when it ends."
         run={() => {
-          dropRunningPass.current = false;
+          newPassAsked();
           setSyncing(true);
           return syncPlatformAddressNow(managerId).finally(() =>
             setSyncing(false),
@@ -192,7 +208,11 @@ export function PlatformSyncScreen() {
         note="Uses managerId. The reference apps' Clear: stops the recurring sync and drops what it holds in memory, so the next pass starts over. Stored balance rows are not changed."
         run={() => resetPlatformAddressSyncState(managerId)}
         onSuccess={() => {
-          dropRunningPass.current = true;
+          dropRunningPass.current =
+            syncing === true || Object.keys(passes.pending).length > 0
+              ? 'untilCompletion'
+              : 'untilNewPass';
+          setSyncing(false);
           setPasses(NO_PASSES);
           setLastSeconds('0');
           setRunning(false);
@@ -203,7 +223,7 @@ export function PlatformSyncScreen() {
         call="startPlatformAddressSync"
         note="Uses managerId. The recurring sync, with the SDK's interval; the reference apps start it at launch."
         run={() => {
-          dropRunningPass.current = false;
+          newPassAsked();
           return startPlatformAddressSync(managerId);
         }}
         onSuccess={() => setRunning(true)}

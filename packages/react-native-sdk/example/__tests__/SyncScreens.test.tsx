@@ -301,10 +301,6 @@ test('should drop the results of a Platform address pass that ends after Clear',
 
   expect(text('syncPlatform-lastSync')).toBe('never');
 
-  // A pass that ended with no result yet before Clear is dropped too.
-  await settle(() => emitNativeEvent(passCompleted('m', 3), SYNC));
-  expect(text('syncPlatform-lastSync')).toBe('never');
-
   // A pass asked for after Clear is shown as usual.
   nativeModule.syncPlatformAddressNow.mockResolvedValue(null);
   await press('syncPlatformAddressNow-button');
@@ -312,6 +308,58 @@ test('should drop the results of a Platform address pass that ends after Clear',
   await settle(() => emitNativeEvent(passCompleted('m', 1), SYNC));
   expect(shownTestIds().has(`syncPlatform-wallet-${after}`)).toBe(true);
   expect(text('syncPlatform-state')).toBe('Synced');
+});
+
+test('should drop a pass that had sent nothing at Clear until a new pass is asked for', async () => {
+  const shown = 'ab'.repeat(32);
+  nativeModule.resetPlatformAddressSyncState.mockResolvedValue(null);
+  await open('syncPlatform');
+
+  // No pass is known to run at Clear; a recurring one that sent nothing yet
+  // ends afterwards.
+  await press('resetPlatformAddressSyncState-button');
+  await settle(() => emitNativeEvent(walletResult('m', shown, 'stale'), SYNC));
+  await settle(() => emitNativeEvent(passCompleted('m', 3), SYNC));
+  expect(shownTestIds().has(`syncPlatform-wallet-${shown}`)).toBe(false);
+  expect(text('syncPlatform-lastSync')).toBe('never');
+
+  nativeModule.syncPlatformAddressNow.mockResolvedValue(null);
+  await press('syncPlatformAddressNow-button');
+  await settle(() => emitNativeEvent(walletResult('m', shown, null), SYNC));
+  await settle(() => emitNativeEvent(passCompleted('m', 1), SYNC));
+  expect(shownTestIds().has(`syncPlatform-wallet-${shown}`)).toBe(true);
+});
+
+test('should leave Syncing when Clear ends a Sync now, and drop that pass even after an immediate Sync now', async () => {
+  const old = 'aa'.repeat(32);
+  const next = 'ab'.repeat(32);
+  let finishOld: (value: null) => void = () => undefined;
+  nativeModule.syncPlatformAddressNow.mockReturnValueOnce(
+    new Promise<null>(resolve => {
+      finishOld = resolve;
+    }),
+  );
+  nativeModule.resetPlatformAddressSyncState.mockResolvedValue(null);
+  await open('syncPlatform');
+
+  await press('syncPlatformAddressNow-button');
+  expect(text('syncPlatform-state')).toBe('Syncing…');
+  await press('resetPlatformAddressSyncState-button');
+  expect(text('syncPlatform-state')).not.toBe('Syncing…');
+
+  // Sync now again before the cleared pass ends: its results and completion
+  // still belong to the cleared pass.
+  nativeModule.syncPlatformAddressNow.mockResolvedValueOnce(null);
+  await press('syncPlatformAddressNow-button');
+  await settle(() => emitNativeEvent(walletResult('m', old, 'stale'), SYNC));
+  await settle(() => emitNativeEvent(passCompleted('m', 5), SYNC));
+  await settle(() => finishOld(null));
+  expect(shownTestIds().has(`syncPlatform-wallet-${old}`)).toBe(false);
+  expect(text('syncPlatform-lastSync')).toBe('never');
+
+  await settle(() => emitNativeEvent(walletResult('m', next, null), SYNC));
+  await settle(() => emitNativeEvent(passCompleted('m', 1), SYNC));
+  expect(shownTestIds().has(`syncPlatform-wallet-${next}`)).toBe(true);
 });
 
 test('should start the Core card over for another manager and drop its late reads', async () => {
