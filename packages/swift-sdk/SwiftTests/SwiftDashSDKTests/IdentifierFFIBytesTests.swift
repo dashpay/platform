@@ -1,10 +1,11 @@
 import XCTest
 @testable import SwiftDashSDK
 
-/// `Identifier` is `Data`, so a host can hand a wallet call an identifier of
-/// any length. Every Rust function that takes one reads 32 bytes, so any
-/// other length is a thrown `PlatformWalletError.invalidParameter` before the
-/// call, never a crash of the host app.
+/// `Identifier` is `Data`, so a host can hand a wallet call an identifier (or
+/// a group action id, or a key's contract-bounds id) of any length. Every
+/// Rust function that takes one reads 32 bytes, so any other length is a
+/// thrown `PlatformWalletError.invalidParameter` before the call, never a
+/// crash of the host app.
 final class IdentifierFFIBytesTests: XCTestCase {
     private static let wrongLengths: [(name: String, value: Data)] = [
         ("empty", Data()),
@@ -102,6 +103,96 @@ final class IdentifierFFIBytesTests: XCTestCase {
 
         XCTAssertNil(try GroupActionMode.none.toFFITuple().actionId)
         XCTAssertNil(try GroupActionMode.propose(position: 2).toFFITuple().actionId)
+    }
+
+    // MARK: - Contract bounds of an identity key
+
+    private static func key(
+        bounds: ManagedPlatformWallet.ContractBounds?
+    ) -> ManagedPlatformWallet.IdentityPubkey {
+        ManagedPlatformWallet.IdentityPubkey(
+            keyId: 1,
+            keyType: .ecdsaSecp256k1,
+            purpose: .authentication,
+            securityLevel: .high,
+            pubkeyBytes: Data(repeating: 2, count: 33),
+            contractBounds: bounds
+        )
+    }
+
+    /// Every bounds case that carries an id, with `id` as that id, and the
+    /// `contract_bounds_kind` Rust reads for it.
+    private static func boundsCases(
+        _ id: Data
+    ) -> [(name: String, kind: UInt8, bounds: ManagedPlatformWallet.ContractBounds)] {
+        [
+            ("singleContract", 1, .singleContract(id: id)),
+            ("singleContractDocumentType", 2, .singleContractDocumentType(id: id, documentTypeName: "note")),
+            ("contractGroup", 3, .contractGroup(id: id)),
+        ]
+    }
+
+    /// The bad key comes second, so the refusal also holds once an earlier
+    /// key is already pinned.
+    func testShouldRefuseAKeyWhoseContractBoundsIdIsNot32Bytes() {
+        for length in Self.wrongLengths {
+            for testCase in Self.boundsCases(length.value) {
+                let keys = [Self.key(bounds: nil), Self.key(bounds: testCase.bounds)]
+                var bodyRan = false
+                assertInvalidParameter(
+                    try ManagedPlatformWallet.withPubkeyFFIArray(
+                        keys,
+                        buffers: keys.map(\.pubkeyBytes)
+                    ) { _, _ in bodyRan = true },
+                    "\(testCase.name), \(length.name)",
+                    mentioning: "ContractBounds.\(testCase.name) id must be exactly 32 bytes (got \(length.value.count))"
+                )
+                XCTAssertFalse(bodyRan, "\(testCase.name), \(length.name): body ran")
+            }
+        }
+    }
+
+    func testShouldHandRustTheKindAndIdOfContractBoundsWithA32ByteId() throws {
+        for testCase in Self.boundsCases(Self.valid) {
+            let keys = [Self.key(bounds: testCase.bounds)]
+            let seen = try ManagedPlatformWallet.withPubkeyFFIArray(
+                keys,
+                buffers: keys.map(\.pubkeyBytes)
+            ) { rows, count -> (kind: UInt8, id: Data?, documentType: String?) in
+                XCTAssertEqual(count, 1, testCase.name)
+                let row = rows![0]
+                return (
+                    row.contract_bounds_kind,
+                    row.contract_bounds_id.map { Data(UnsafeBufferPointer(start: $0, count: 32)) },
+                    row.contract_bounds_document_type.map { String(cString: $0) }
+                )
+            }
+            XCTAssertEqual(seen.kind, testCase.kind, testCase.name)
+            XCTAssertEqual(seen.id, Self.valid, testCase.name)
+            XCTAssertEqual(seen.documentType, testCase.kind == 2 ? "note" : nil, testCase.name)
+        }
+    }
+
+    /// The same refusal through a public call: an identity update adding a
+    /// key with a 31-byte contract or group id throws before Rust is called.
+    func testShouldRefuseAnIdentityUpdateAddingAKeyWithAWrongLengthBoundsId() async throws {
+        let wallet = walletWithNoRustWallet()
+        let signer = KeychainSigner(
+            modelContainer: try DashModelContainer.createInMemory(),
+            network: .testnet
+        )
+        for testCase in Self.boundsCases(Data(repeating: 9, count: 31)) {
+            do {
+                try await wallet.updateIdentity(
+                    identityId: Self.valid,
+                    addPublicKeys: [Self.key(bounds: testCase.bounds)],
+                    signer: signer
+                )
+                XCTFail("\(testCase.name): expected invalidParameter, the update succeeded")
+            } catch PlatformWalletError.invalidParameter(let message, _) {
+                XCTAssertTrue(message.contains("ContractBounds.\(testCase.name) id"), message)
+            }
+        }
     }
 
     // MARK: - Public wallet calls

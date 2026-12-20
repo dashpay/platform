@@ -925,17 +925,17 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             // synchronous FFI call (either entry point, signing, broadcast
             // and wait), and the wallet with them: its `deinit` destroys
             // `handle`.
-            let result = withExtendedLifetime((self, identitySigner, addressSigner)) {
-                ffiInputs.withUnsafeBufferPointer { inputsBuf in
-                    withUnsafePointer(to: &outputFFI) { outputPtr in
-                        pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
+            let result = try withExtendedLifetime((self, identitySigner, addressSigner)) {
+                try ffiInputs.withUnsafeBufferPointer { inputsBuf in
+                    try withUnsafePointer(to: &outputFFI) { outputPtr in
+                        try pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
                             // For each row, withUnsafeBytes pins ONE Data
                             // at a time, so we have to assemble the FFI
                             // row array under nested pinning. We use a
                             // recursive helper-via-fold by building the
                             // array of FFI rows lazily through nested
                             // `withUnsafeBytes` calls.
-                            return Self.withPubkeyFFIArray(
+                            return try Self.withPubkeyFFIArray(
                                 identityPubkeys,
                                 buffers: pubkeyBuffers
                             ) { ffiRowsPtr, ffiRowsCount in
@@ -1278,18 +1278,21 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// pre-extracted `[Data]` of the same `pubkeyBytes` values, kept
     /// separately so the recursive helper doesn't need to see the
     /// full Swift wrapper struct).
+    ///
+    /// Throws `PlatformWalletError.invalidParameter`, before `body` runs,
+    /// for a key whose contract-bounds id is not 32 bytes.
     // `internal` (not `fileprivate`) so the shielded identity-create-from-pool wrapper in
     // `PlatformWalletManagerShieldedSync.swift` can reuse this exact `[IdentityPubkeyFFI]` pinning
     // helper rather than duplicating the recursive lifetime dance.
     static func withPubkeyFFIArray<R>(
         _ pubkeys: [IdentityPubkey],
         buffers: [Data],
-        _ body: (UnsafePointer<IdentityPubkeyFFI>?, Int) -> R
-    ) -> R {
+        _ body: (UnsafePointer<IdentityPubkeyFFI>?, Int) throws -> R
+    ) throws -> R {
         precondition(pubkeys.count == buffers.count, "pubkeys / buffers length mismatch")
         var rows: [IdentityPubkeyFFI] = []
         rows.reserveCapacity(pubkeys.count)
-        return pinNext(0, &rows, pubkeys, buffers, body)
+        return try pinNext(0, &rows, pubkeys, buffers, body)
     }
 
     /// Inner recursion for `withPubkeyFFIArray`. `index` advances
@@ -1309,17 +1312,17 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         _ rows: inout [IdentityPubkeyFFI],
         _ pubkeys: [IdentityPubkey],
         _ buffers: [Data],
-        _ body: (UnsafePointer<IdentityPubkeyFFI>?, Int) -> R
-    ) -> R {
+        _ body: (UnsafePointer<IdentityPubkeyFFI>?, Int) throws -> R
+    ) throws -> R {
         if index == pubkeys.count {
-            return rows.withUnsafeBufferPointer { rowsBuf in
-                body(rowsBuf.baseAddress, rowsBuf.count)
+            return try rows.withUnsafeBufferPointer { rowsBuf in
+                try body(rowsBuf.baseAddress, rowsBuf.count)
             }
         }
         let pk = pubkeys[index]
-        return buffers[index].withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> R in
+        return try buffers[index].withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> R in
             let basePtr = raw.bindMemory(to: UInt8.self).baseAddress
-            return pinContractBounds(pk.contractBounds) { kind, idPtr, docTypePtr in
+            return try pinContractBounds(pk.contractBounds) { kind, idPtr, docTypePtr in
                 rows.append(
                     IdentityPubkeyFFI(
                         key_id: pk.keyId,
@@ -1338,7 +1341,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
                         expires_at: pk.expiresAt ?? 0
                     )
                 )
-                return pinNext(index + 1, &rows, pubkeys, buffers, body)
+                return try pinNext(index + 1, &rows, pubkeys, buffers, body)
             }
         }
     }
@@ -1350,47 +1353,43 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// inside `pinNext`.
     private static func pinContractBounds<R>(
         _ bounds: ContractBounds?,
-        _ body: (UInt8, UnsafePointer<UInt8>?, UnsafePointer<CChar>?) -> R
-    ) -> R {
+        _ body: (UInt8, UnsafePointer<UInt8>?, UnsafePointer<CChar>?) throws -> R
+    ) throws -> R {
         switch bounds {
         case .none:
-            return body(0, nil, nil)
+            return try body(0, nil, nil)
         case .singleContract(let id):
-            // The Rust side reads exactly 32 bytes off
-            // `contract_bounds_id`. A short or empty `Data` would
-            // either dangle the base pointer (empty) or read past
-            // the buffer end (short). Caller-side guard so the
-            // failure surfaces as a clean precondition rather than
-            // an FFI-side OOB read.
-            precondition(
-                id.count == 32,
-                "ContractBounds.singleContract id must be exactly 32 bytes (got \(id.count))"
-            )
-            return id.withUnsafeBytes { raw -> R in
-                let idPtr = raw.bindMemory(to: UInt8.self).baseAddress
-                return body(1, idPtr, nil)
+            return try withContractBoundsId(id, "singleContract") { idPtr in
+                try body(1, idPtr, nil)
             }
         case .singleContractDocumentType(let id, let documentTypeName):
-            precondition(
-                id.count == 32,
-                "ContractBounds.singleContractDocumentType id must be exactly 32 bytes (got \(id.count))"
-            )
-            return id.withUnsafeBytes { raw -> R in
-                let idPtr = raw.bindMemory(to: UInt8.self).baseAddress
-                return documentTypeName.withCString { docTypePtr in
-                    body(2, idPtr, docTypePtr)
+            return try withContractBoundsId(id, "singleContractDocumentType") { idPtr in
+                try documentTypeName.withCString { docTypePtr in
+                    try body(2, idPtr, docTypePtr)
                 }
             }
         case .contractGroup(let id):
-            precondition(
-                id.count == 32,
-                "ContractBounds.contractGroup id must be exactly 32 bytes (got \(id.count))"
-            )
-            return id.withUnsafeBytes { raw -> R in
-                let idPtr = raw.bindMemory(to: UInt8.self).baseAddress
-                return body(3, idPtr, nil)
+            return try withContractBoundsId(id, "contractGroup") { idPtr in
+                try body(3, idPtr, nil)
             }
         }
+    }
+
+    /// Run `body` with a pointer to a contract-bounds id. Rust reads
+    /// exactly 32 bytes off `contract_bounds_id`, so any other length
+    /// throws `PlatformWalletError.invalidParameter` naming the bounds
+    /// case, before `body` runs.
+    private static func withContractBoundsId<R>(
+        _ id: Data,
+        _ kind: String,
+        _ body: (UnsafePointer<UInt8>) throws -> R
+    ) throws -> R {
+        guard id.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "ContractBounds.\(kind) id must be exactly 32 bytes (got \(id.count))"
+            )
+        }
+        return try id.withFFIBytes(body)
     }
 }
 
@@ -3721,10 +3720,10 @@ extension ManagedPlatformWallet {
             )
             var outManagedHandle: Handle = NULL_HANDLE
             let pubkeyBuffers: [Data] = pubkeys.map { $0.pubkeyBytes }
-            let result = withExtendedLifetime(signer) {
+            let result = try withExtendedLifetime(signer) {
                 () -> PlatformWalletFFIResult in
-                uri.withCString { uriPtr in
-                    ManagedPlatformWallet.withPubkeyFFIArray(
+                try uri.withCString { uriPtr in
+                    try ManagedPlatformWallet.withPubkeyFFIArray(
                         pubkeys,
                         buffers: pubkeyBuffers
                     ) { ffiRowsPtr, ffiRowsCount in
@@ -4914,9 +4913,9 @@ extension ManagedPlatformWallet {
             // `withPubkeyFFIArray` so each `pubkey_bytes` pointer the
             // FFI sees stays valid for the call duration.
             let pubkeyBuffers: [Data] = addPubkeys.map { $0.pubkeyBytes }
-            let result = idBytes.withUnsafeBufferPointer {
+            let result = try idBytes.withUnsafeBufferPointer {
                 idBp -> PlatformWalletFFIResult in
-                disableIds.withUnsafeBufferPointer { disableBp in
+                try disableIds.withUnsafeBufferPointer { disableBp in
                     if addPubkeys.isEmpty {
                         return platform_wallet_update_identity_with_signer(
                             handle,
@@ -4928,7 +4927,7 @@ extension ManagedPlatformWallet {
                             signerHandle
                         )
                     }
-                    return ManagedPlatformWallet.withPubkeyFFIArray(
+                    return try ManagedPlatformWallet.withPubkeyFFIArray(
                         addPubkeys,
                         buffers: pubkeyBuffers
                     ) { ffiRowsPtr, ffiRowsCount in
@@ -6642,8 +6641,8 @@ extension ManagedPlatformWallet {
             // the discard in -O builds, releasing the resolver mid-
             // FFI-call → use-after-free in the vtable callback.
             let pubkeyBuffers: [Data] = pubkeys.map { $0.pubkeyBytes }
-            let result = withExtendedLifetime((signer, coreSigner)) {
-                ManagedPlatformWallet.withPubkeyFFIArray(
+            let result = try withExtendedLifetime((signer, coreSigner)) {
+                try ManagedPlatformWallet.withPubkeyFFIArray(
                     pubkeys,
                     buffers: pubkeyBuffers
                 ) { ffiRowsPtr, ffiRowsCount in
@@ -6773,8 +6772,8 @@ extension ManagedPlatformWallet {
             // this to spawn an unawaited Task inside, the resolver
             // could be dropped mid-flight and Rust would see a
             // dangling pointer; keep the FFI call inline.
-            let result = withExtendedLifetime((signer, coreSigner)) {
-                ManagedPlatformWallet.withPubkeyFFIArray(
+            let result = try withExtendedLifetime((signer, coreSigner)) {
+                try ManagedPlatformWallet.withPubkeyFFIArray(
                     pubkeys,
                     buffers: pubkeyBuffers
                 ) { ffiRowsPtr, ffiRowsCount in
