@@ -43,6 +43,9 @@ fn result(call: impl FnOnce() -> Result<Value, FFIError>) -> DashSDKResult {
 }
 
 unsafe fn bytes<'a>(p: *const u8, len: usize) -> Result<&'a [u8], FFIError> {
+    if len == 0 {
+        return Ok(&[]);
+    }
     if p.is_null() || len > isize::MAX as usize {
         return Err(FFIError::InvalidParameter("invalid byte buffer".into()));
     }
@@ -69,8 +72,8 @@ unsafe fn pair(
 /// This does not validate a submission. Free with `dash_sdk_result_free`.
 ///
 /// # Safety
-/// The transaction and any nonempty witness must be readable for their lengths.
-/// A null or empty witness with length zero represents absence.
+/// Nonempty buffers must be readable for their lengths. Either pointer may be
+/// null for length zero. An empty witness represents absence.
 #[no_mangle]
 pub unsafe extern "C" fn dash_sdk_transition_pair(
     transaction: *const u8,

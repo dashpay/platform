@@ -43,6 +43,17 @@ fn should_preserve_opaque_bytes_and_the_dpp_id() {
 }
 
 #[test]
+fn should_accept_a_null_transaction_pointer_for_zero_length() {
+    let empty = [];
+    unsafe {
+        let null = take(dash_sdk_transition_pair(ptr::null(), 0, ptr::null(), 0));
+        let nonnull = take(dash_sdk_transition_pair(empty.as_ptr(), 0, ptr::null(), 0));
+        assert_eq!(null["transaction"], "");
+        assert_eq!(null, nonnull);
+    }
+}
+
+#[test]
 fn should_reject_null_inputs_and_release_errors() {
     let tx = [1];
     unsafe {
@@ -105,7 +116,6 @@ fn should_retain_the_fallback_when_persistence_fails() {
         .with_version(&TEST_PLATFORM_V8)
         .build()
         .unwrap();
-    let sdk = ptr::from_mut(&mut wrapper).cast();
     let mut key = critical_key();
     key.set_purpose(Purpose::TRANSFER);
     let signer = signer_handle_from_single_key(
@@ -123,7 +133,7 @@ fn should_retain_the_fallback_when_persistence_fails() {
     let mut intent = ptr::null_mut();
     let first = unsafe {
         take(dash_sdk_identity_intent_sign(
-            sdk,
+            ptr::from_mut(&mut wrapper).cast(),
             bytes.as_ptr(),
             bytes.len(),
             ptr::from_ref(&key).cast(),
@@ -158,6 +168,7 @@ fn should_retain_the_fallback_when_persistence_fails() {
         .mock()
         .load_expectations_sync(dir.path())
         .unwrap();
+    let sdk = ptr::from_mut(&mut wrapper).cast();
     let mut writes = Vec::<Value>::new();
     unsafe {
         for _ in 0..2 {
