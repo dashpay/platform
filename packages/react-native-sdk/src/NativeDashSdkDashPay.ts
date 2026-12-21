@@ -115,7 +115,8 @@ export type NativeInvitationPreview = {
 /** Plain shape of `StoredInvitation`. */
 export type NativeStoredInvitation = {
   outPointHex: string;
-  rawOutPoint: string;
+  outPointTxid: string;
+  outPointVout: number;
   walletId: string;
   fundingIndex: number;
   amountDuffs: string;

@@ -5,7 +5,8 @@
  *
  * A key is healthy when the SDK finds its stored private key usable
  * (`probeIdentityKeyRecoverability`: on iOS the Keychain copy the signer
- * reads, checked by Rust as the key's; on Android a real decrypt). One that
+ * reads, checked by Rust as the key's; on Android a decrypt, or the stored
+ * key fingerprint while the authentication window is closed). One that
  * is not gets a repair (`repairIdentityKey`: Rust derives the key again from
  * the recovery phrase at the slot its stored row records, and the SDK stores
  * it only when it is that key), as both reference apps offer.
@@ -166,7 +167,7 @@ export function KeyHealthScreen({ params }: ScreenProps) {
 
       <Action
         call="probeIdentityKeyRecoverability"
-        note="Android: whether a key's stored private key opens. iOS rejects."
+        note="Whether a key's stored private key can be recovered: on iOS the Keychain copy, checked by Rust (a locked Keychain rejects); on Android a decrypt, or with the authentication window closed the stored key fingerprint, so true there can still need an authentication to sign."
         run={() =>
           probeIdentityKeyRecoverability(
             managerId,
@@ -191,7 +192,7 @@ export function KeyHealthScreen({ params }: ScreenProps) {
 
       <Action
         call="repairIdentityKey"
-        note="Android: derives the key again and stores its private key. iOS rejects."
+        note="Derives the key again and stores its private key."
         run={() =>
           repairIdentityKey(
             managerId,

@@ -526,6 +526,22 @@ impl PlatformAddressWallet {
         self.spend_needs_p2pqkh_seed(account_index, inputs).await
     }
 
+    /// Whether funding an identity from `account_index`, the wallet choosing the inputs, needs
+    /// the wallet's seed: what [`Self::transfer_needs_p2pqkh_seed`] says of a transfer with
+    /// [`InputSelection::Auto`]. The account has a `P2pqkh` address, and the network and this
+    /// SDK have the address type.
+    ///
+    /// # Errors
+    /// Those [`Self::transfer_needs_p2pqkh_seed`] has for [`InputSelection::Auto`], all of them
+    /// refusals before anything was sent.
+    pub async fn identity_funding_needs_p2pqkh_seed(
+        &self,
+        account_index: u32,
+    ) -> Result<bool, PlatformWalletError> {
+        self.spend_needs_p2pqkh_seed(account_index, &InputSelection::Auto)
+            .await
+    }
+
     async fn spend_needs_p2pqkh_seed(
         &self,
         account_index: u32,

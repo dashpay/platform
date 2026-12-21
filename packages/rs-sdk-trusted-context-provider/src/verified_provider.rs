@@ -10,7 +10,7 @@
 //! requests but cannot make the SDK accept a forged key or ban honest nodes.
 
 use crate::get_quorum_base_url;
-use crate::known_contracts::hold_unless_newer_held;
+use crate::known_contracts::{held_token_configuration, hold_unless_newer_held};
 use crate::proof_fetches::{ProofFetches, Timing, DKG_INTERVAL_BLOCKS};
 use crate::proof_transport::ProofTransport;
 use crate::system_contracts::{
@@ -687,13 +687,17 @@ impl ContextProvider for VerifiedHttpContextProvider {
         hold_unless_newer_held(&mut lock(&self.inner.known_contracts), contract);
     }
 
+    /// The token configuration registered under `token_id`, else the one in the known
+    /// contract that defines the token, if any.
     fn get_token_configuration(
         &self,
         token_id: &Identifier,
     ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
-        Ok(lock(&self.inner.known_token_configurations)
+        let registered = lock(&self.inner.known_token_configurations)
             .get(token_id)
-            .cloned())
+            .cloned();
+        Ok(registered
+            .or_else(|| held_token_configuration(&lock(&self.inner.known_contracts), token_id)))
     }
 
     fn get_quorum_public_key(
@@ -3064,6 +3068,59 @@ mod tests {
         assert_eq!(
             provider.get_platform_activation_height().expect("a height"),
             1_090_319
+        );
+    }
+
+    /// The proof of a token's last claim is read with the token's configuration, and the SDK
+    /// gives the provider the token's contract for it: a held contract answers for its tokens,
+    /// at the version held.
+    #[test]
+    fn should_serve_the_token_configuration_of_a_held_contract() {
+        use dpp::data_contract::accessors::v0::DataContractV0Setters;
+        use dpp::data_contract::accessors::v1::{DataContractV1Getters, DataContractV1Setters};
+        use dpp::data_contract::associated_token::token_configuration::accessors::v0::{
+            TokenConfigurationV0Getters, TokenConfigurationV0Setters,
+        };
+        use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+
+        let provider = with_sources(&["https://127.0.0.1"]).expect("a provider");
+        let mut contract = empty_contract(Identifier::from([9; 32]));
+        let mut configuration =
+            TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
+        configuration.set_base_supply(1_000);
+        contract.add_token(3, configuration.clone());
+        let token_id = contract.token_id(3).expect("the token's id");
+        assert!(provider
+            .get_token_configuration(&token_id)
+            .expect("a lookup")
+            .is_none());
+
+        provider.register_data_contract(Arc::new(contract.clone()));
+        assert_eq!(
+            provider
+                .get_token_configuration(&token_id)
+                .expect("a lookup"),
+            Some(configuration.clone())
+        );
+        assert!(
+            provider
+                .get_token_configuration(&Identifier::from([9; 32]))
+                .expect("a lookup")
+                .is_none(),
+            "only the token's own id answers"
+        );
+
+        configuration.set_base_supply(2_000);
+        contract.add_token(3, configuration.clone());
+        contract.set_version(2);
+        provider.register_data_contract(Arc::new(contract));
+        assert_eq!(
+            provider
+                .get_token_configuration(&token_id)
+                .expect("a lookup")
+                .map(|held| held.base_supply()),
+            Some(2_000),
+            "the newer version held answers"
         );
     }
 

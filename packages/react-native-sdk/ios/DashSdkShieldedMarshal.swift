@@ -65,6 +65,12 @@ struct DashSdkShieldedFields {
         try DashSdkArguments.id(string(key), path(key))
     }
 
+    /// A required txid in display order, as the wire-order bytes the Swift
+    /// SDK takes (`DashSdkArguments.txid`).
+    func txid(_ key: String) throws -> Data {
+        try DashSdkArguments.txid(string(key), path(key))
+    }
+
     /// A required 43-byte shielded address, as hex.
     func shieldedAddress(_ key: String) throws -> Data {
         try DashSdkArguments.shieldedAddress(string(key), path(key))
@@ -319,12 +325,13 @@ enum DashSdkShieldedMarshal {
     }
 
     /// `WalletDrainOutcome`; its error as the `DashSdkErrorInfo` fields a
-    /// rejection carries.
+    /// rejection carries. The outpoint's `txidWire` is written in display
+    /// order (`DashSdkMarshal.displayHex`), as the lock rows' `outPoint`.
     static func drainOutcome(_ outcome: WalletDrainOutcome) -> [String: Any] {
         [
             "state": drainStateName(outcome.state),
             "outpoint": DashSdkMarshal.orNull(outcome.outpoint.map { outpoint -> [String: Any] in
-                ["txid": DashSdkMarshal.hex(outpoint.txidWire), "vout": NSNumber(value: outpoint.vout)]
+                ["txid": DashSdkMarshal.displayHex(outpoint.txidWire), "vout": NSNumber(value: outpoint.vout)]
             }),
             "error": DashSdkMarshal.orNull(outcome.error.map { DashSdkErrors.fields(of: $0) }),
         ]
@@ -380,7 +387,9 @@ enum DashSdkShieldedMarshal {
 
     // MARK: - Events
 
-    /// `shieldedAssetLockBuilt`.
+    /// `shieldedAssetLockBuilt`: the lock a funding built, reported before
+    /// it is stored or sent. Its wire-order txid is written in display order
+    /// (`DashSdkMarshal.displayHex`).
     static func assetLockBuiltEvent(
         managerId: String, walletId: Data, operationId: String?, outPoint: AssetLockBuiltOutPoint
     ) -> NSDictionary {
@@ -389,7 +398,7 @@ enum DashSdkShieldedMarshal {
             "managerId": managerId,
             "walletId": DashSdkMarshal.hex(walletId),
             "operationId": DashSdkMarshal.orNull(operationId),
-            "txid": DashSdkMarshal.hex(outPoint.txid),
+            "txid": DashSdkMarshal.displayHex(outPoint.txid),
             "vout": NSNumber(value: outPoint.vout),
             "outPoint": outPoint.outPointHex,
         ]

@@ -37,7 +37,6 @@ import {
 const WALLET = 'aa'.repeat(32);
 const RECIPIENT = 'ef'.repeat(43);
 const DISPLAY_TXID = `${'00'.repeat(31)}ff`;
-const WIRE_TXID = `ff${'00'.repeat(31)}`;
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -67,12 +66,12 @@ beforeEach(async () => {
 afterEach(unmountApp);
 
 describe('app logic', () => {
-  test('should turn a stored outpoint into the wire txid and output index the resume takes', () => {
+  test('should turn a stored outpoint into the display-order txid and output index the resume takes', () => {
     expect(parseOutPoint(`${DISPLAY_TXID}:3`)).toStrictEqual({
-      txid: WIRE_TXID,
+      txid: DISPLAY_TXID,
       vout: 3,
     });
-    expect(parseOutPoint(`${DISPLAY_TXID.toUpperCase()}:0`)?.txid).toBe(WIRE_TXID);
+    expect(parseOutPoint(`${DISPLAY_TXID.toUpperCase()}:0`)?.txid).toBe(DISPLAY_TXID);
     expect(parseOutPoint('abc:0')).toBeNull();
     expect(parseOutPoint(DISPLAY_TXID)).toBeNull();
   });
@@ -125,7 +124,7 @@ describe('fund from Core', () => {
       type: 'shieldedAssetLockBuilt',
       managerId: 'm',
       walletId: WALLET,
-      txid: WIRE_TXID,
+      txid: DISPLAY_TXID,
       vout: 0,
       outPoint: `${DISPLAY_TXID}:0`,
     };
@@ -255,7 +254,7 @@ describe('pending fundings', () => {
     expect(text('shieldedAssetLocks-count')).toBe('rows: 1');
 
     await press('shieldedAssetLocks-row-0-use-button');
-    expect(inputValue('shieldedResumeFundFromAssetLock-txid-input')).toBe(WIRE_TXID);
+    expect(inputValue('shieldedResumeFundFromAssetLock-txid-input')).toBe(DISPLAY_TXID);
     expect(inputValue('shieldedResumeFundFromAssetLock-vout-input')).toBe('1');
     expect(inputValue('shieldedResumeFundFromAssetLock-recipient-input')).toBe(
       RECIPIENT,
@@ -271,7 +270,7 @@ describe('pending fundings', () => {
     expect(nativeCalls().shieldedResumeFundFromAssetLock).toStrictEqual([
       [
         'm',
-        { walletId: WALLET, txid: WIRE_TXID, vout: 1, recipient: RECIPIENT },
+        { walletId: WALLET, txid: DISPLAY_TXID, vout: 1, recipient: RECIPIENT },
       ],
     ]);
 
@@ -292,7 +291,7 @@ describe('pending fundings', () => {
 
     nativeModule.shieldedWalletDrainStatus.mockResolvedValue({
       state: 'pending',
-      outpoint: { txid: WIRE_TXID, vout: 0 },
+      outpoint: { txid: DISPLAY_TXID, vout: 0 },
       error: null,
     });
     nativeModule.walletDrainKeepsStoredId.mockResolvedValue(true);
@@ -310,14 +309,14 @@ describe('pending fundings', () => {
     expect(drainStore.all()[0]).toMatchObject({
       lastRead: 'pending',
       action: 'resume',
-      outpoint: { txid: WIRE_TXID, vout: 0 },
+      outpoint: { txid: DISPLAY_TXID, vout: 0 },
     });
 
     await press('walletDrains-row-0-use-button');
     expect(inputValue('shieldedWalletDrainStatus-operationId-input')).toBe(
       '6f1c2b0e-8d3a-4b5c-9e7f-0a1b2c3d4e5f',
     );
-    expect(inputValue('shieldedResumeFundFromAssetLock-txid-input')).toBe(WIRE_TXID);
+    expect(inputValue('shieldedResumeFundFromAssetLock-txid-input')).toBe(DISPLAY_TXID);
 
     nativeModule.shieldedWalletDrainStatus.mockRejectedValue(new Error('read failed'));
     nativeModule.walletDrainKeepsStoredId.mockResolvedValue(false);
@@ -345,6 +344,7 @@ describe('lists and fill-ins', () => {
       identityId: null,
       counterparty: null,
       memo: null,
+      memoText: null,
     };
     nativeModule.shieldedActivity.mockResolvedValue([entry]);
     await open('shielded');

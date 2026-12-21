@@ -78,7 +78,7 @@ export function GroupQueriesScreen() {
       />
       <Action
         call="getGroupInfos"
-        note="iOS only, and the Swift SDK answers [] today. Starts at the position above when one is typed."
+        note="Starts at the position above when one is typed. [] when the page holds no group."
         run={() =>
           getGroupInfos(managerId, {
             contractId,

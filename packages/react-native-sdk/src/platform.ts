@@ -29,7 +29,7 @@
  */
 import NativePlatform from './NativeDashSdkPlatform';
 import { call } from './internal/call';
-import type { Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
+import type { Hex, IdentityId, ManagerId, Txid, UInt64String, WalletId } from './types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -58,7 +58,7 @@ export interface EpochsInfoArgs {
    * (not the current epoch: use {@link getCurrentEpoch}).
    */
   startEpoch?: number;
-  /** How many epochs. Omitted: the SDK's default (100 on iOS, the native default on Android). */
+  /** How many epochs. Omitted: the SDK's default page, 100 epochs on both platforms. */
   count?: number;
   /** Oldest first. Required: the Swift SDK takes no default. */
   ascending: boolean;
@@ -357,8 +357,8 @@ export interface PlatformAddressProviderStateSnapshot {
 
 /** An asset lock the wallet tracks (Swift `TrackedAssetLockSnapshot`). The codes are the SDK's. */
 export interface TrackedAssetLockSnapshot {
-  /** The transaction id, 32 bytes as the SDK holds them, hex. */
-  outpointTxid: Hex;
+  /** The lock's txid in display order (see {@link Txid}). */
+  outpointTxid: Txid;
   outpointVout: number;
   lockType: number;
   status: number;
@@ -396,7 +396,8 @@ export function getProtocolVersionUpgradeState(managerId: ManagerId): Promise<st
 /**
  * The protocol version each evonode votes for, a page at a time, as JSON
  * text: an array, one entry per evonode. `startProTxHash` (hex) and `count`
- * may be `null` for the SDK's own start and page size.
+ * may be `null` for the SDK's own start and page size (100 entries on both
+ * platforms).
  *
  * iOS: `SDK.getProtocolVersionUpgradeVoteStatus(startProTxHash:count:)`.
  * Android: `Sdk.system.protocolVersionUpgradeVoteStatus(startProTxHash, count)`,
@@ -918,13 +919,13 @@ export function trackedAssetLocksInMemory(
 }
 
 /**
- * The transaction ids the wallet holds an InstantSend lock for, 32 bytes as
- * the SDK holds them, hex.
+ * The transaction ids the wallet holds an InstantSend lock for, in display
+ * order (see {@link Txid}).
  *
  * iOS: `PlatformWalletManager.instantSendLockTxids(for:)`. Android:
  * `PlatformWalletManager.instantSendLockTxids(walletId)`.
  */
-export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): Promise<Hex[]> {
+export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): Promise<Txid[]> {
   return call(() => NativePlatform.instantSendLockTxids(managerId, walletId));
 }
 
