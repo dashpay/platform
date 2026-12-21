@@ -58,12 +58,13 @@ describe('the app logic of the address screens', () => {
     expect(fibonacciFeeRates(0)).toStrictEqual([]);
   });
 
-  test('should turn a stored outpoint into the wire-order txid and the output index', () => {
+  test('should turn a stored outpoint into its display-order txid and the output index', () => {
     const display = `${'00'.repeat(31)}ff`;
     expect(outPointOf(`${display}:3`)).toStrictEqual({
-      txid: `ff${'00'.repeat(31)}`,
+      txid: display,
       vout: 3,
     });
+    expect(outPointOf(`${display.toUpperCase()}:0`)?.txid).toBe(display);
     expect(outPointOf('ab:0')).toBeNull();
     expect(outPointOf(`${display}`)).toBeNull();
   });
@@ -177,7 +178,7 @@ describe('the address screens', () => {
     expect(text('walletAssetLocks-rows-0-detail')).toContain('Tap to resume');
   });
 
-  test('should open a resumable top-up and resume it with the wire-order txid', async () => {
+  test('should open a resumable top-up and resume it with the display-order txid', async () => {
     nativeModule.walletAssetLocks.mockResolvedValue(RESULTS.walletAssetLocks);
     nativeModule.resumeFundPlatformAddressesFromAssetLock.mockResolvedValue(
       [],

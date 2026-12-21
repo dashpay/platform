@@ -23,9 +23,6 @@ import java.util.Date
  * never its value; result builders copy every field unchanged.
  */
 internal object DashPayMarshal {
-    /** An outpoint's transaction id, in wire order. */
-    const val TXID_LENGTH = 32
-
     // ── Arguments ──────────────────────────────────────────────────────
 
     /**
@@ -101,8 +98,13 @@ internal object DashPayMarshal {
         "privatePaymentsRestoreFailed" to readiness.privatePaymentsRestoreFailed,
     )
 
+    /**
+     * `DashPayPaymentSent`. The Kotlin SDK returns the txid in wire order;
+     * it is written in display order ([Marshal.displayHex]), the order of
+     * the payments list's `txid` and of block explorers.
+     */
     fun paymentSent(result: Dashpay.SendPaymentResult): Map<String, Any?> = mapOf(
-        "txid" to Marshal.hex(result.txid),
+        "txid" to Marshal.displayHex(result.txid),
         "feeDuffs" to Marshal.decimal(result.feeDuffs),
     )
 
@@ -181,16 +183,25 @@ internal object DashPayMarshal {
         "createdAtMs" to milliseconds(row.createdAt),
     )
 
-    fun invitation(row: InvitationEntity): Map<String, Any?> = mapOf(
-        "outPointHex" to row.outPointHex,
-        "rawOutPoint" to Marshal.hex(row.rawOutPoint),
-        "walletId" to Marshal.hex(row.walletId),
-        "fundingIndex" to u32(row.fundingIndexRaw),
-        "amountDuffs" to Marshal.decimal(row.amountDuffs),
-        "expiryUnix" to Integer.toUnsignedString(row.expiryUnix),
-        "createdAtSecs" to Integer.toUnsignedString(row.createdAtSecs),
-        "hasInviter" to row.hasInviter,
-        "status" to row.statusRaw,
-        "reclaimInFlight" to row.reclaimInFlight,
-    )
+    /**
+     * `StoredInvitation`. The row's 36-byte `rawOutPoint` (txid in wire
+     * order, vout little-endian) is written as the two values the reclaim
+     * calls take: the txid in display order and the vout.
+     */
+    fun invitation(row: InvitationEntity): Map<String, Any?> {
+        val (txid, vout) = Marshal.outPoint(row.rawOutPoint, "rawOutPoint")
+        return mapOf(
+            "outPointHex" to row.outPointHex,
+            "outPointTxid" to txid,
+            "outPointVout" to vout.toDouble(),
+            "walletId" to Marshal.hex(row.walletId),
+            "fundingIndex" to u32(row.fundingIndexRaw),
+            "amountDuffs" to Marshal.decimal(row.amountDuffs),
+            "expiryUnix" to Integer.toUnsignedString(row.expiryUnix),
+            "createdAtSecs" to Integer.toUnsignedString(row.createdAtSecs),
+            "hasInviter" to row.hasInviter,
+            "status" to row.statusRaw,
+            "reclaimInFlight" to row.reclaimInFlight,
+        )
+    }
 }

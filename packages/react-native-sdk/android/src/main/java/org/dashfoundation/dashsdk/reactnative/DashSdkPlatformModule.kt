@@ -418,10 +418,10 @@ class DashSdkPlatformModule(reactContext: ReactApplicationContext) : NativeDashS
             array(manager.trackedAssetLocksSnapshot(walletIdBytes(walletId)).map { map(PlatformResults.trackedAssetLock(it)) })
         }
 
-    /** `PlatformWalletManager.instantSendLockTxids(walletId)`. */
+    /** `PlatformWalletManager.instantSendLockTxids(walletId)`, each wire-order txid in display order. */
     override fun instantSendLockTxids(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
         val manager = manager(managerId)
-        array(manager.instantSendLockTxids(walletIdBytes(walletId)).map(Marshal::hex))
+        array(manager.instantSendLockTxids(walletIdBytes(walletId)).map(Marshal::displayHex))
     }
 
     /** `PlatformWalletManager.identityManagerOutOfWalletIds(walletId)`. */

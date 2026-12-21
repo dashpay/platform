@@ -207,8 +207,9 @@ internal object IdentitiesMarshal {
         "expiresAt" to decimalOrNull(key.expiresAt),
     )
 
+    /** `TrackedAssetLock`; the SDK's wire-order txid is written in display order ([Marshal.displayHex]). */
     fun trackedAssetLock(lock: TrackedAssetLock): Map<String, Any?> = mapOf(
-        "outPointTxid" to Marshal.hex(lock.outpointTxid),
+        "outPointTxid" to Marshal.displayHex(lock.outpointTxid),
         "outPointVout" to lock.outpointVout,
         "fundingType" to lock.fundingType.raw,
         "status" to lock.status.raw,

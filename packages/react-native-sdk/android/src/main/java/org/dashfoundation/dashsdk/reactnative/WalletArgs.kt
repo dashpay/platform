@@ -37,15 +37,18 @@ internal object WalletArgs {
         val accountIndex: Int?,
     )
 
-    /** The array argument [name], each element hex of any length. */
-    fun hexList(array: ReadableArray?, name: String): List<ByteArray> {
+    /**
+     * The array argument [name], each element a txid in display order, as
+     * the wire-order bytes the stored rows are keyed by ([Marshal.txid]).
+     */
+    fun txidList(array: ReadableArray?, name: String): List<ByteArray> {
         val elements = Marshal.present(array, name)
         return (0 until elements.size()).map { index ->
             if (elements.getType(index) != ReadableType.String) {
                 throw BridgeException("$name[$index] must be a string")
             }
             val text = elements.getString(index) ?: throw BridgeException("$name[$index] is missing")
-            Marshal.bytes(text, "$name[$index]")
+            Marshal.txid(text, "$name[$index]")
         }
     }
 
