@@ -344,6 +344,7 @@ describe('lists and fill-ins', () => {
       identityId: null,
       counterparty: null,
       memo: null,
+      memoText: null,
     };
     nativeModule.shieldedActivity.mockResolvedValue([entry]);
     await open('shielded');

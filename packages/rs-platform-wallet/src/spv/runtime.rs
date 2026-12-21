@@ -785,6 +785,14 @@ impl SpvRuntime {
     }
 
     /// Clear all persisted SPV storage (headers, filters, state).
+    ///
+    /// The wallets keep their scan heights. The next start anchors a new chain
+    /// at the checkpoint at or below its `start_from_height`, or without one
+    /// at or below the lowest birth height of the wallets raised to the
+    /// network's HD-wallet sync floor (mainnet's HD activation height, 0 on
+    /// the other networks). It syncs headers, filter headers and the
+    /// masternode list again from there; no filter below the wallets' scan
+    /// heights is scanned again.
     pub async fn clear_storage(&self) -> WalletResult<()> {
         self.clear_storage_with(|client| async move { client.stop().await })
             .await

@@ -37,7 +37,8 @@ use platform_wallet::{AssetLockManager, PlatformWalletError};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use platform_wallet::wallet::identity::network::{
-    InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
+    parse_invitation_link_for_claim, InvitationClaimStatus, MAX_INVITATION_DUFFS,
+    MAX_INVITATION_TTL_SECS, MIN_INVITATION_DUFFS,
 };
 
 use crate::core_wallet_types::OutPointFFI;
@@ -441,8 +442,7 @@ pub unsafe extern "C" fn platform_wallet_claim_invitation(
     // (scheme/host, size cap, WIF network+compression) is checked here; the
     // funding tx is fetched and the credit-output binding resolved inside
     // `claim_invitation`.
-    let invitation =
-        unwrap_result_or_return!(parse_invitation_uri(&uri).map_err(PlatformWalletError::from));
+    let invitation = unwrap_result_or_return!(parse_invitation_link_for_claim(&uri));
     let keys_map = match decode_identity_pubkeys(identity_pubkeys, identity_pubkeys_count) {
         Ok(m) => m,
         Err(e) => return e,

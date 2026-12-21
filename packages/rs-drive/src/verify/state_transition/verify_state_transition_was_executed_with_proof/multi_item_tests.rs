@@ -1228,8 +1228,14 @@ fn should_refuse_multi_item_proof_and_verify_when_cap_is_one() {
             .is_err()
         );
     }
-    assert!(!Drive::state_transition_prior_state_is_readable(&st, &f.version).unwrap());
-    assert!(!Drive::state_transition_proof_has_fixed_keys(&st, &f.version).unwrap());
+    // With a cap of one no node proves the batch, before its block or after, so the prover
+    // declares no fixed keys for it. Where the cap admits it, both sides are proved
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&st, version).unwrap());
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&st, &disabled).unwrap());
+    assert!(!Drive::state_transition_proof_has_fixed_keys(&st, shipped).unwrap());
+    assert!(!Drive::state_transition_prior_state_is_readable(&st, shipped).unwrap());
+    assert!(Drive::state_transition_prior_state_is_readable(&st, &f.version).unwrap());
+    assert!(Drive::state_transition_proof_has_fixed_keys(&st, &f.version).unwrap());
 }
 
 #[test]

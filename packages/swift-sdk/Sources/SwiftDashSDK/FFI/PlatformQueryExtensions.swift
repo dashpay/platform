@@ -2320,12 +2320,15 @@ extension SDK {
     }
 
     /// Get protocol version upgrade vote status
+    ///
+    /// A nil `count` asks for the SDK's default page (100 entries); the FFI
+    /// reads a count of 0 as "not given".
     public func getProtocolVersionUpgradeVoteStatus(startProTxHash: String?, count: UInt32?) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
-        let result = dash_sdk_protocol_version_get_upgrade_vote_status(handle, startProTxHash, count ?? 100)
+        let result = dash_sdk_protocol_version_get_upgrade_vote_status(handle, startProTxHash, count ?? 0)
         return try processJSONArrayResult(result)
     }
 
@@ -2339,10 +2342,13 @@ extension SDK {
     // MARK: - Epoch & Block Queries
 
     /// Get epochs info
+    ///
+    /// A nil `count` asks for the SDK's default page (100 entries); the FFI
+    /// reads a count of 0 as "not given".
     public func getEpochsInfo(startEpoch: UInt32?, count: UInt32?, ascending: Bool) async throws -> [[String: Any]] {
         let startEpochString = startEpoch.map { String($0) }
         let json = try await performBlockingQuery { handle in
-            let result = dash_sdk_system_get_epochs_info(handle, startEpochString, count ?? 100, ascending)
+            let result = dash_sdk_system_get_epochs_info(handle, startEpochString, count ?? 0, ascending)
             if result.error == nil && result.data == nil {
                 return "[]"
             }
@@ -2655,20 +2661,15 @@ extension SDK {
 
         let result = dash_sdk_token_get_perpetual_distribution_last_claim(handle, tokenId, identityId)
 
-        // Special handling for this query - null means no claim found
         if let error = result.error {
-            let errorMessage = error.pointee.message != nil ? String(cString: error.pointee.message!) : "Unknown error"
+            let sdkError = SDKError.fromDashSDKError(error.pointee)
             dash_sdk_error_free(error)
-            throw SDKError.internalError(errorMessage)
+            throw sdkError
         }
 
         guard let dataPtr = result.data else {
-            // No claim found - return empty dictionary
-            return [:]
-        }
-
-        // Check if the pointer is null (no claim found)
-        if dataPtr == UnsafeMutableRawPointer(bitPattern: 0) {
+            // Null data and no error means no claim found: Platform proved
+            // the identity has made no claim, returned as an empty dictionary.
             return [:]
         }
 

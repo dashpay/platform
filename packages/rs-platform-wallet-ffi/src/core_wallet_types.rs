@@ -185,6 +185,63 @@ pub(crate) fn build_outpoint_locks_for_callback(
         .collect()
 }
 
+/// This wallet's Core balance in one account, carried by the persistence
+/// extension's `on_persist_wallet_changeset_account_balances_fn` slot for
+/// the host's stored account rows (see
+/// [`CoreChangeSet::account_balances`](platform_wallet::changeset::CoreChangeSet::account_balances)).
+///
+/// Names the account with the same tags [`AccountChangeSetFFI`] carries,
+/// and with its `account_index` as `index`, so a host finds the row the
+/// changeset callback upserts. Each value is the account's whole balance in
+/// duffs, not a delta. Rides the extension rather than
+/// [`AccountChangeSetFFI`] for the layout reason documented on
+/// [`WalletChangeSetFFI`]: both cross by bare pointer, so a field appended
+/// to either cannot be proven present to a consumer built after a producer,
+/// while the extension's `struct_size` is exactly that proof.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AccountBalanceChangeFFI {
+    pub type_tag: crate::wallet_restore_types::AccountTypeTagFFI,
+    pub standard_tag: crate::wallet_restore_types::StandardAccountTypeTagFFI,
+    /// `AccountChangeSetFFI::account_index` of the same account.
+    pub index: u32,
+    pub registration_index: u32,
+    pub key_class: u32,
+    pub user_identity_id: [u8; 32],
+    pub friend_identity_id: [u8; 32],
+    pub confirmed: u64,
+    pub unconfirmed: u64,
+    pub immature: u64,
+    pub locked: u64,
+}
+
+/// Project a changeset's account balances into their C mirrors for the
+/// extension slot, one per account, in account order (the map's own
+/// ordering).
+pub(crate) fn build_account_balances_for_callback(
+    cs: &platform_wallet::changeset::CoreChangeSet,
+) -> Vec<AccountBalanceChangeFFI> {
+    cs.account_balances
+        .iter()
+        .map(|(account_type, balance)| {
+            let tags = account_type_to_tags(account_type);
+            AccountBalanceChangeFFI {
+                type_tag: tags.type_tag,
+                standard_tag: tags.standard_tag,
+                index: account_index_of(account_type),
+                registration_index: tags.registration_index,
+                key_class: tags.key_class,
+                user_identity_id: tags.user_identity_id,
+                friend_identity_id: tags.friend_identity_id,
+                confirmed: balance.confirmed(),
+                unconfirmed: balance.unconfirmed(),
+                immature: balance.immature(),
+                locked: balance.locked(),
+            }
+        })
+        .collect()
+}
+
 /// Project a changeset's credit verdicts into their C mirrors for the
 /// extension slot, in outpoint order (the map's own ordering — stable,
 /// so a host log of a round is reproducible).
@@ -1984,6 +2041,102 @@ mod tests {
         let cs = CoreChangeSet::default();
         let ffi = WalletChangeSetFFI::from_changeset(&cs);
         assert_eq!(ffi.accounts_count, 0);
+        unsafe { free_wallet_changeset_ffi(&ffi) };
+    }
+
+    /// Each balance row names its account with exactly the tuple the same
+    /// account's changeset bucket carries (`account_index` as `index`), so
+    /// a host that matches on it finds the row the changeset callback
+    /// upserts, and carries the account's four balance values.
+    #[test]
+    fn should_name_each_balance_row_by_the_tuple_its_changeset_bucket_carries() {
+        use key_wallet::WalletCoreBalance;
+
+        let accounts = [
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                standard_account_type: StandardAccountType::BIP44Account,
+            },
+            AccountType::Standard {
+                index: ChildIndex::new_const(1),
+                standard_account_type: StandardAccountType::BIP32Account,
+            },
+            AccountType::CoinJoin {
+                index: ChildIndex::new_const(2),
+            },
+            AccountType::IdentityTopUp {
+                registration_index: ChildIndex::new_const(12),
+            },
+            AccountType::DashpayReceivingFunds {
+                index: ChildIndex::new_const(3),
+                user_identity_id: [0xAA; 32],
+                friend_identity_id: [0xBB; 32],
+            },
+            AccountType::PlatformPayment {
+                account: ChildIndex::new_const(4),
+                key_class: ChildIndex::new_const(1),
+            },
+        ];
+        let mut cs = CoreChangeSet::default();
+        for (n, account) in (0u64..).zip(accounts) {
+            cs.account_highest_used.insert(
+                account,
+                HighestUsedIndexes {
+                    external: Some(0),
+                    internal: None,
+                },
+            );
+            cs.account_balances.insert(
+                account,
+                WalletCoreBalance::new(100 + n, 200 + n, 300 + n, 400 + n),
+            );
+        }
+
+        let rows = build_account_balances_for_callback(&cs);
+        let ffi = WalletChangeSetFFI::from_changeset(&cs);
+        let buckets = unsafe { std::slice::from_raw_parts(ffi.accounts, ffi.accounts_count) };
+        assert_eq!(rows.len(), accounts.len(), "one row per account");
+        assert_eq!(buckets.len(), accounts.len());
+
+        for (n, account) in (0u64..).zip(accounts) {
+            let tags = account_type_to_tags(&account);
+            let name = legacy_account_type_name(&account);
+            let bucket = buckets
+                .iter()
+                .find(|b| {
+                    unsafe { CStr::from_ptr(b.account_type_name) }.to_str() == Ok(name.as_str())
+                })
+                .unwrap_or_else(|| panic!("{account:?} has a changeset bucket"));
+            let tuple = (
+                bucket.type_tag,
+                bucket.standard_tag,
+                bucket.account_index,
+                bucket.registration_index,
+                bucket.key_class,
+                bucket.user_identity_id,
+                bucket.friend_identity_id,
+            );
+            let row = rows
+                .iter()
+                .find(|r| {
+                    (
+                        r.type_tag,
+                        r.standard_tag,
+                        r.index,
+                        r.registration_index,
+                        r.key_class,
+                        r.user_identity_id,
+                        r.friend_identity_id,
+                    ) == tuple
+                })
+                .unwrap_or_else(|| panic!("{account:?} has a balance row by its bucket's tuple"));
+            assert_eq!(row.type_tag, tags.type_tag);
+            assert_eq!(
+                (row.confirmed, row.unconfirmed, row.immature, row.locked),
+                (100 + n, 200 + n, 300 + n, 400 + n),
+                "{account:?} carries its own four values"
+            );
+        }
         unsafe { free_wallet_changeset_ffi(&ffi) };
     }
 

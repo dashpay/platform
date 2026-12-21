@@ -1518,17 +1518,20 @@ impl PlatformWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
+        // Every guard below refuses before anything is signed or sent.
         let _lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletNotFound(hex::encode(
-                self.wallet_id(),
-            )));
+            return Err(
+                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
+                    .before_dispatch(),
+            );
         }
         #[cfg(not(feature = "shielded"))]
         if matches!(input.shielded_address, PaymentAddressUpdate::Set(_)) {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "Shielded address publication requires shielded support".to_string(),
-            ));
+            )
+            .before_dispatch());
         }
         #[cfg(feature = "shielded")]
         let prepared_coordinator = match &input.shielded_address {
@@ -1546,7 +1549,8 @@ impl PlatformWallet {
         if let PaymentAddressUpdate::Set(bytes) = &input.shielded_address {
             if let Some(address) = validated_shielded_address(bytes) {
                 self.check_shielded_address_publication(identity_id, &address)
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
             }
             let held = prepared_coordinator.as_ref().map(Arc::as_ptr);
             let recorded = self.prepared_tip_coordinator(identity_id);
@@ -1555,7 +1559,8 @@ impl PlatformWallet {
                     "The identity's shielded account was prepared while this profile write \
                      was starting; write the profile again"
                         .to_string(),
-                ));
+                )
+                .before_dispatch());
             }
         }
         #[cfg(all(test, feature = "shielded"))]
@@ -2235,16 +2240,19 @@ mod profile_write_tests {
     async fn should_refuse_a_profile_write_from_a_removed_or_replaced_wallet() {
         async fn assert_profile_write_refused(wallet: &PlatformWallet) {
             for create in [true, false] {
+                let refused = wallet
+                    .write_dashpay_profile(
+                        &Identifier::default(),
+                        ProfileUpdate::default(),
+                        &SimpleSigner::default(),
+                        create,
+                    )
+                    .await
+                    .unwrap_err();
+                assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
                 std::assert_matches!(
-                    wallet
-                        .write_dashpay_profile(
-                            &Identifier::default(),
-                            ProfileUpdate::default(),
-                            &SimpleSigner::default(),
-                            create,
-                        )
-                        .await,
-                    Err(PlatformWalletError::WalletNotFound(_))
+                    refused.dispatched_source(),
+                    PlatformWalletError::WalletNotFound(_)
                 );
             }
         }

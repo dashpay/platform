@@ -59,11 +59,11 @@ use crate::contact_persistence::{
 };
 use crate::core_address_types::{AddressPoolTypeTagFFI, CoreAddressEntryFFI, KeyTypeTagFFI};
 use crate::core_wallet_types::{
-    build_dashpay_backfill_covered_for_callback, build_outpoint_locks_for_callback,
-    build_sweep_batches_for_callback, build_utxo_credit_verdicts_for_callback,
-    free_wallet_changeset_ffi, CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI,
-    OutPointFFI, OutpointLockFFI, SweepBatchFFI, TransactionAccountingFFI, UtxoCreditVerdictFFI,
-    WalletChangeSetFFI,
+    build_account_balances_for_callback, build_dashpay_backfill_covered_for_callback,
+    build_outpoint_locks_for_callback, build_sweep_batches_for_callback,
+    build_utxo_credit_verdicts_for_callback, free_wallet_changeset_ffi, AccountBalanceChangeFFI,
+    CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI, OutPointFFI, OutpointLockFFI,
+    SweepBatchFFI, TransactionAccountingFFI, UtxoCreditVerdictFFI, WalletChangeSetFFI,
 };
 use crate::dashpay_payment::{build_payment_persist_entries, DashpayPaymentPersistEntryFFI};
 use crate::dpns_name_state_persistence::{
@@ -645,6 +645,27 @@ pub type LoadWalletP2pqkhAddressesFn = unsafe extern "C" fn(
 pub type FreeWalletP2pqkhAddressesFn =
     unsafe extern "C" fn(context: *mut c_void, entries: *const P2pqkhAddressEntryFFI, count: usize);
 
+/// Carries the wallet's Core balance in each account that holds its own
+/// coins (see [`AccountBalanceChangeFFI`]), for the host's stored account
+/// rows: the host sets each named row's stored balance to the values given.
+/// Every value is the account's whole balance, not a delta, and a round
+/// names every such account whether or not its balance moved, so a host
+/// stores what it receives. A row the host does not store is skipped, not
+/// an error. Fired inside the round's begin/end bracket, right after
+/// `on_persist_wallet_changeset_fn`, so an account row that callback
+/// upserts in the same round already exists; only on rounds that carry
+/// balances. A host without the slot keeps its stored account balances at
+/// zero; the live per-account read
+/// (`platform_wallet_manager_get_account_balances`) does not depend on it.
+/// A non-zero return fails the round like any other per-kind callback.
+/// `balances` is valid only until the callback returns.
+pub type PersistWalletChangesetAccountBalancesFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    balances: *const AccountBalanceChangeFFI,
+    balances_count: usize,
+) -> i32;
+
 /// Carries one wallet's accounting rows (see [`TransactionAccountingFFI`]).
 /// The host upserts each keyed by `(txid, wallet_id)`. Always fired inside a
 /// begin/end round: right after `on_persist_wallet_changeset_fn`, so the
@@ -1052,6 +1073,20 @@ pub struct PersistenceCallbacksExtension {
             out_identity_id_32: *mut u8,
         ) -> i32,
     >,
+    /// The round's account balances (see
+    /// [`PersistWalletChangesetAccountBalancesFn`]). Appended under the same
+    /// version for the same reason as the slots above: `struct_size` proves
+    /// whether a host allocated it, and a host that did not simply never has
+    /// it read and keeps its stored account balances at zero. No capability
+    /// gates it: the balances are display data the wallet never reads back.
+    pub on_persist_wallet_changeset_account_balances_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            balances: *const AccountBalanceChangeFFI,
+            balances_count: usize,
+        ) -> i32,
+    >,
     /// Per-wallet transaction accounting (see
     /// [`PersistTransactionAccountingFn`]). Additive like the slots above: a
     /// host without it keeps reading `TransactionRecordFFI`'s own values.
@@ -1123,6 +1158,7 @@ impl Default for PersistenceCallbacksExtension {
             on_load_wallet_p2pqkh_addresses_free_fn: None,
             on_persist_asset_lock_identity_recipient_fn: None,
             on_load_asset_lock_identity_recipient_fn: None,
+            on_persist_wallet_changeset_account_balances_fn: None,
             on_persist_transaction_accounting_fn: None,
             on_load_core_history_for_accounting_fn: None,
             on_load_core_history_for_accounting_free_fn: None,
@@ -1164,6 +1200,7 @@ pub struct PersistenceExtensionCallbacks {
     pub load_wallet_p2pqkh_addresses_free: Option<FreeWalletP2pqkhAddressesFn>,
     pub persist_asset_lock_identity_recipient: Option<PersistAssetLockIdentityRecipientFn>,
     pub load_asset_lock_identity_recipient: Option<LoadAssetLockIdentityRecipientFn>,
+    pub wallet_changeset_account_balances: Option<PersistWalletChangesetAccountBalancesFn>,
     pub persist_transaction_accounting: Option<PersistTransactionAccountingFn>,
     pub load_core_history_for_accounting: Option<LoadCoreHistoryForAccountingFn>,
     pub load_core_history_for_accounting_free: Option<FreeCoreHistoryForAccountingFn>,
@@ -2132,6 +2169,10 @@ pub struct FFIPersister {
     persist_p2pqkh_addresses_callback: Option<PersistP2pqkhAddressesFn>,
     load_wallet_p2pqkh_addresses_callback: Option<LoadWalletP2pqkhAddressesFn>,
     load_wallet_p2pqkh_addresses_free_callback: Option<FreeWalletP2pqkhAddressesFn>,
+    /// `Some` only when the host's extension `struct_size` proved the slot
+    /// was allocated. Carries each account's whole balance for the host's
+    /// stored account rows; a host without it keeps those balances at zero.
+    wallet_changeset_account_balances_callback: Option<PersistWalletChangesetAccountBalancesFn>,
     /// Per-wallet accounting rows, fired after each round's changeset and by
     /// the load-time backfill. `None` keeps a host on `TransactionRecordFFI`'s
     /// values, as before the slot existed.
@@ -2275,6 +2316,8 @@ impl FFIPersister {
             load_wallet_p2pqkh_addresses_callback: extensions.load_wallet_p2pqkh_addresses,
             load_wallet_p2pqkh_addresses_free_callback: extensions
                 .load_wallet_p2pqkh_addresses_free,
+            wallet_changeset_account_balances_callback: extensions
+                .wallet_changeset_account_balances,
             persist_transaction_accounting_callback: extensions.persist_transaction_accounting,
             load_core_history_for_accounting_callback: extensions.load_core_history_for_accounting,
             load_core_history_for_accounting_free_callback: extensions
@@ -3691,6 +3734,35 @@ impl PlatformWalletPersistence for FFIPersister {
                     if result != 0 {
                         eprintln!(
                             "Transaction accounting persistence callback returned error code {}",
+                            result
+                        );
+                        outcome.record(result);
+                    }
+                }
+            }
+
+            // Account balances ride their own size-negotiated extension
+            // slot: the frozen `AccountChangeSetFFI` cannot grow balance
+            // fields (see the layout note on `WalletChangeSetFFI`). Fired
+            // right after the changeset callback, so an account row that
+            // callback upserts in this round already exists when its balance
+            // arrives, and only when the round carries balances. A host
+            // without the slot keeps its stored account balances at zero.
+            if !core_cs.account_balances.is_empty() {
+                if let Some(cb) = self.wallet_changeset_account_balances_callback {
+                    let balances = build_account_balances_for_callback(core_cs);
+                    let result = unsafe {
+                        cb(
+                            self.callbacks.context,
+                            wallet_id.as_ptr(),
+                            balances.as_ptr(),
+                            balances.len(),
+                        )
+                    };
+                    if result != 0 {
+                        eprintln!(
+                            "Wallet changeset account-balance persistence callback returned \
+                             error code {}",
                             result
                         );
                         outcome.record(result);
@@ -14283,6 +14355,16 @@ mod tests {
             ) + std::mem::size_of::<Option<LoadAssetLockIdentityRecipientFn>>(),
             std::mem::offset_of!(
                 PersistenceCallbacksExtension,
+                on_persist_wallet_changeset_account_balances_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_persist_wallet_changeset_account_balances_fn
+            ) + std::mem::size_of::<Option<PersistWalletChangesetAccountBalancesFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
                 on_persist_transaction_accounting_fn
             )
         );
@@ -17524,6 +17606,219 @@ mod outpoint_lock_tests {
             !attests(PersistenceCallbacks::default(), declared, trio()),
             "without the wallet list load no lock is ever restored"
         );
+    }
+}
+
+#[cfg(test)]
+mod account_balance_tests {
+    //! The account-balance slot: a round's per-account balances reach the
+    //! host through their own extension slot, right after the changeset
+    //! callback, and only on rounds that carry them.
+
+    use super::*;
+    use key_wallet::WalletCoreBalance;
+    use platform_wallet::changeset::CoreChangeSet;
+
+    const WALLET: [u8; 32] = [7u8; 32];
+
+    #[derive(Default)]
+    struct Sink {
+        /// The callbacks that ran, in call order.
+        events: std::sync::Mutex<Vec<&'static str>>,
+        rows: std::sync::Mutex<Vec<AccountBalanceChangeFFI>>,
+        wallet_ids: std::sync::Mutex<Vec<[u8; 32]>>,
+        /// What the balance callback returns.
+        balances_rc: i32,
+    }
+
+    unsafe extern "C" fn record_changeset(
+        ctx: *mut c_void,
+        _wallet_id: *const u8,
+        _changeset: *const WalletChangeSetFFI,
+    ) -> i32 {
+        let sink = &*(ctx as *const Sink);
+        sink.events.lock().unwrap().push("changeset");
+        0
+    }
+
+    unsafe extern "C" fn record_balances(
+        ctx: *mut c_void,
+        wallet_id: *const u8,
+        balances: *const AccountBalanceChangeFFI,
+        balances_count: usize,
+    ) -> i32 {
+        let sink = &*(ctx as *const Sink);
+        sink.events.lock().unwrap().push("balances");
+        sink.wallet_ids
+            .lock()
+            .unwrap()
+            .push(*(wallet_id as *const [u8; 32]));
+        sink.rows
+            .lock()
+            .unwrap()
+            .extend_from_slice(slice::from_raw_parts(balances, balances_count));
+        sink.balances_rc
+    }
+
+    fn persister(sink: &Sink) -> FFIPersister {
+        FFIPersister::new_with_persistence_capabilities_and_extensions(
+            PersistenceCallbacks {
+                context: sink as *const Sink as *mut c_void,
+                on_persist_wallet_changeset_fn: Some(record_changeset),
+                ..PersistenceCallbacks::default()
+            },
+            PersistenceCapabilities::NONE,
+            PersistenceExtensionCallbacks {
+                wallet_changeset_account_balances: Some(record_balances),
+                ..Default::default()
+            },
+        )
+    }
+
+    fn round(core: CoreChangeSet) -> PlatformWalletChangeSet {
+        PlatformWalletChangeSet {
+            core: Some(core),
+            ..Default::default()
+        }
+    }
+
+    fn bip44(index: u32) -> AccountType {
+        AccountType::Standard {
+            index: ChildIndex::new_const(index),
+            standard_account_type: StandardAccountType::BIP44Account,
+        }
+    }
+
+    #[test]
+    fn should_hand_a_rounds_account_balances_to_the_host_after_the_changeset_callback() {
+        let sink = Sink::default();
+        let persister = persister(&sink);
+        let bip32 = AccountType::Standard {
+            index: ChildIndex::new_const(1),
+            standard_account_type: StandardAccountType::BIP32Account,
+        };
+        let coinjoin = AccountType::CoinJoin {
+            index: ChildIndex::new_const(2),
+        };
+        let receival = AccountType::DashpayReceivingFunds {
+            index: ChildIndex::new_const(3),
+            user_identity_id: [0xAA; 32],
+            friend_identity_id: [0xBB; 32],
+        };
+        persister
+            .store(
+                WALLET,
+                round(CoreChangeSet {
+                    account_balances: BTreeMap::from([
+                        (bip44(0), WalletCoreBalance::new(100_000, 2_000, 30, 4)),
+                        (bip32, WalletCoreBalance::new(5, 6, 7, 8)),
+                        (coinjoin, WalletCoreBalance::new(9, 10, 11, 12)),
+                        (receival, WalletCoreBalance::new(13, 14, 15, 16)),
+                    ]),
+                    ..Default::default()
+                }),
+            )
+            .expect("a balance round succeeds");
+
+        assert_eq!(
+            sink.events.lock().unwrap().clone(),
+            vec!["changeset", "balances"],
+            "fired once, after the changeset callback"
+        );
+        assert_eq!(sink.wallet_ids.lock().unwrap().clone(), vec![WALLET]);
+
+        let rows = sink.rows.lock().unwrap().clone();
+        assert_eq!(rows.len(), 4, "one row per account");
+        let row =
+            |type_tag: AccountTypeTagFFI, standard_tag: StandardAccountTypeTagFFI, index: u32| {
+                rows.iter()
+                    .find(|r| {
+                        r.type_tag == type_tag && r.standard_tag == standard_tag && r.index == index
+                    })
+                    .copied()
+                    .unwrap_or_else(|| panic!("a row for {type_tag:?} {standard_tag:?} #{index}"))
+            };
+        let values =
+            |r: AccountBalanceChangeFFI| (r.confirmed, r.unconfirmed, r.immature, r.locked);
+
+        let bip44_row = row(
+            AccountTypeTagFFI::Standard,
+            StandardAccountTypeTagFFI::Bip44,
+            0,
+        );
+        assert_eq!(values(bip44_row), (100_000, 2_000, 30, 4));
+        let bip32_row = row(
+            AccountTypeTagFFI::Standard,
+            StandardAccountTypeTagFFI::Bip32,
+            1,
+        );
+        assert_eq!(values(bip32_row), (5, 6, 7, 8));
+        let coinjoin_row = row(
+            AccountTypeTagFFI::CoinJoin,
+            StandardAccountTypeTagFFI::Bip44,
+            2,
+        );
+        assert_eq!(values(coinjoin_row), (9, 10, 11, 12));
+        let receival_row = row(
+            AccountTypeTagFFI::DashpayReceivingFunds,
+            StandardAccountTypeTagFFI::Bip44,
+            3,
+        );
+        assert_eq!(values(receival_row), (13, 14, 15, 16));
+        assert_eq!(receival_row.user_identity_id, [0xAA; 32]);
+        assert_eq!(receival_row.friend_identity_id, [0xBB; 32]);
+        for r in [bip44_row, bip32_row, coinjoin_row] {
+            assert_eq!(r.user_identity_id, [0; 32]);
+            assert_eq!(r.friend_identity_id, [0; 32]);
+        }
+        for r in rows {
+            assert_eq!((r.registration_index, r.key_class), (0, 0));
+        }
+        drop(persister);
+    }
+
+    #[test]
+    fn should_not_fire_the_account_balance_slot_on_a_round_without_balances() {
+        let sink = Sink::default();
+        let persister = persister(&sink);
+        persister
+            .store(
+                WALLET,
+                round(CoreChangeSet {
+                    synced_height: Some(10),
+                    ..Default::default()
+                }),
+            )
+            .expect("a round without balances succeeds");
+        assert_eq!(sink.events.lock().unwrap().clone(), vec!["changeset"]);
+        assert!(sink.rows.lock().unwrap().is_empty());
+        drop(persister);
+    }
+
+    #[test]
+    fn should_fail_the_round_when_the_host_refuses_the_account_balances() {
+        let sink = Sink {
+            balances_rc: 1,
+            ..Sink::default()
+        };
+        let persister = persister(&sink);
+        assert!(persister
+            .store(
+                WALLET,
+                round(CoreChangeSet {
+                    account_balances: BTreeMap::from([(
+                        bip44(0),
+                        WalletCoreBalance::new(1, 0, 0, 0)
+                    )]),
+                    ..Default::default()
+                }),
+            )
+            .is_err());
+        assert_eq!(
+            sink.events.lock().unwrap().clone(),
+            vec!["changeset", "balances"]
+        );
+        drop(persister);
     }
 }
 
