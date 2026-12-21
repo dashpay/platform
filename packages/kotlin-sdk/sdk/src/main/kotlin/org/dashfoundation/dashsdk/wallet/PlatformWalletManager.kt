@@ -3744,9 +3744,12 @@ class PlatformWalletManager(
      * calling again continues the read.
      * [DashSdkError.PlatformWallet.PrivateContactPaymentsNotRestored] and
      * [DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported] refuse
-     * before the read.
+     * before the read. When a public request to the recipient was awaiting
+     * its outcome and Platform now proves it, that request is returned
+     * instead, with nothing signed or paid.
      *
-     * @return the created request; close it (or `use {}`) when done.
+     * @return the created request, or the proved public one; close it (or
+     *   `use {}`) when done.
      */
     suspend fun sendPrivateContactRequest(
         walletId: ByteArray,

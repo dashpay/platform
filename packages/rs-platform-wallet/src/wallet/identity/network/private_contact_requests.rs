@@ -579,6 +579,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// reservation is in memory; a payment that may reach the network is first journaled in the
     /// shielded store, whose restoration after a restart holds its pair again
     /// (`PlatformWallet::restore_private_contact_payments`).
+    ///
+    /// A public request to the recipient whose outcome is unconfirmed
+    /// ([`PlatformWalletError::PublicContactRequestUnconfirmed`]) is first settled by a proved
+    /// read, as a public send settles it: found on Platform, it is recorded and returned, with
+    /// nothing signed or paid; still possible, the send is refused.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request<S, C, F, Fut>(
         &self,
@@ -677,12 +682,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         Box::pin(self.read_private_store_and_keys(sender_identity_id, crypto)).await?;
         self.release_discharged_private_requests().await?;
-        Box::pin(self.settle_unconfirmed_public_request_logged(
+        // A public request to the recipient whose outcome was unconfirmed, and which this read
+        // proves on Platform, is the request this send would make: return it, nothing signed or
+        // paid, as a public send does. Sending on would make the next request a rotation.
+        let settled = Box::pin(self.settle_unconfirmed_public_request_logged(
             sender_identity_id,
             recipient_identity_id,
             false,
         ))
         .await;
+        if let Some(request) = settled {
+            return Ok((!adopt_reply).then_some(request));
+        }
         let held_by_wallet = self
             .persister
             .private_pair_journaled(sender_identity_id, recipient_identity_id);

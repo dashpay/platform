@@ -476,7 +476,9 @@ pub unsafe extern "C" fn platform_wallet_get_private_payments_restore_failure(
 /// the public send takes (`platform_wallet_send_contact_request_with_signer`):
 /// it signs the request with one of the sender's authentication keys, as it
 /// signs a transition. Writes a handle into `CONTACT_REQUEST_STORAGE` to
-/// `out_request_handle` (release with `contact_request_destroy`).
+/// `out_request_handle` (release with `contact_request_destroy`). When a
+/// public request to the recipient was awaiting its outcome and Platform now
+/// proves it, that request is written instead, with nothing signed or paid.
 ///
 /// Errors follow the shielded spend contract: `ErrorShieldedSpendUnconfirmed`
 /// means the payment may already be on chain; do not send again.

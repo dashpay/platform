@@ -299,7 +299,10 @@ extension PlatformWalletManager {
     /// not send again.
     /// `.privateContactStoreNotRead` sent nothing; calling again continues
     /// the read. `.privateContactPaymentsNotRestored` and
-    /// `.privateContactRecoveryUnsupported` refuse before the read.
+    /// `.privateContactRecoveryUnsupported` refuse before the read. When a
+    /// public request to the recipient was awaiting its outcome and Platform
+    /// now proves it, that request is returned instead, with nothing signed
+    /// or paid.
     public func sendPrivateContactRequest(
         walletId: Data,
         resolver: MnemonicResolver,

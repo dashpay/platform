@@ -599,6 +599,8 @@ export function sendContactRequest(
 
 /**
  * Sends a private contact request, paid from the shielded account `account`.
+ * When a public request to the recipient was awaiting its outcome and
+ * Platform now proves it, it resolves with nothing signed or paid.
  * iOS: `sendPrivateContactRequest(walletId:resolver:account:senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
  * Android: `sendPrivateContactRequest(walletId, senderIdentityId, recipientIdentityId, accountLabel, autoAcceptProof, account)`.
  */
