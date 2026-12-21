@@ -47,11 +47,12 @@ pub enum ShieldedTipRecipientChangeFFI {
     /// The name now resolves to another identity, or its profile publishes
     /// another address; `previous_*` hold the recipient last confirmed.
     Changed = 2,
-    /// An earlier tip to the name from this payer may have been paid, and the
-    /// wallet can no longer tell whether it was (its saved transfer is gone
-    /// without its outcome being known); `previous_*` hold the recipient it
-    /// paid. Show that the earlier tip may have gone, and send again only on
-    /// the user's confirmation.
+    /// An earlier tip to the name from this payer may have been paid to the
+    /// recipient the name pays now, and the wallet can no longer tell whether
+    /// it was (its saved transfer is gone without its outcome being known);
+    /// `previous_*` hold that recipient. Show that the earlier tip may have
+    /// gone, and send again only on the user's confirmation. When the name now
+    /// pays another recipient the change is `Changed` from it instead.
     MaybePaid = 3,
 }
 

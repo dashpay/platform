@@ -2423,7 +2423,7 @@ fn should_decide_a_staged_recipient_with_its_record() {
     );
     assert_eq!(confirmed_in(&store, PAYER, "a11ce"), Some(before.clone()));
     store
-        .confirm_tip_of_executed_spend(id, &[1; 32])
+        .clear_redrive(id, &[1; 32])
         .expect("its own transition seen executing");
     assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![]);
     assert_eq!(confirmed_in(&store, PAYER, "a11ce"), Some(paid.clone()));
@@ -2479,6 +2479,47 @@ fn should_decide_a_staged_recipient_with_its_record() {
     store.clear_redrive(id, &record.activity_id).unwrap();
     assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![]);
     assert_eq!(confirmed_in(&store, PAYER, "a11ce"), Some(other));
+}
+
+/// A record's delete and the confirmation of its tip are one write: a
+/// confirmation that fails leaves the record on file and the tip staged.
+#[test]
+fn should_delete_a_record_and_confirm_its_tip_in_one_write() {
+    let (mut store, path) = store_at("tip_confirm_one_write");
+    let id = SubwalletId::new(WALLET, 0);
+    let paid = recipient(2, [5; 43]);
+    let record = transfer_record(1, vec![output_to(keys_of(17, 0).default_address, None)]);
+    arm_tip(&mut store, id, record, &tip_stage(PAYER, "a11ce", &paid));
+    let connection = rusqlite::Connection::open(&path).expect("open the store file");
+    connection
+        .execute(
+            "CREATE TRIGGER refuse_confirm BEFORE INSERT ON shielded_tip_recipients \
+             BEGIN SELECT RAISE(ABORT, 'confirm refused'); END",
+            [],
+        )
+        .expect("fail the confirmation");
+
+    assert!(store.clear_redrive(id, &[1; 32]).is_err());
+    let on_disk = FileBackedShieldedStore::open_file_view(&path, 100).unwrap();
+    assert_eq!(
+        on_disk.pending_redrives(id).unwrap().len(),
+        1,
+        "record kept"
+    );
+    assert_eq!(
+        staged_in(&store, PAYER, "a11ce"),
+        vec![(paid.clone(), true)]
+    );
+    assert_eq!(confirmed_in(&store, PAYER, "a11ce"), None);
+
+    connection
+        .execute("DROP TRIGGER refuse_confirm", [])
+        .expect("confirmations work again");
+    store.clear_redrive(id, &[1; 32]).expect("executed");
+    let on_disk = FileBackedShieldedStore::open_file_view(&path, 100).unwrap();
+    assert_eq!(on_disk.pending_redrives(id).unwrap(), vec![], "record gone");
+    assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![]);
+    assert_eq!(confirmed_in(&store, PAYER, "a11ce"), Some(paid));
 }
 
 /// A staged recipient whose record is gone without being decided (a shielded
@@ -2579,11 +2620,12 @@ fn should_keep_each_paying_identitys_tips_to_a_name_apart() {
     assert_eq!(
         on_file(&store, first),
         (
-            ShieldedTipRecipientChange::MaybePaid {
-                recipient: staged.clone()
+            ShieldedTipRecipientChange::Changed {
+                previous: staged.clone()
             },
             false
-        )
+        ),
+        "the name now pays another recipient than the maybe-paid one"
     );
     assert_eq!(
         on_file(&store, second),
@@ -2591,9 +2633,10 @@ fn should_keep_each_paying_identitys_tips_to_a_name_apart() {
     );
 }
 
-/// A review reports a tip whose record is gone undecided as possibly paid,
-/// whatever the name pays now and whatever was confirmed before, and holds
-/// nothing back: the user decides whether to tip again.
+/// A review reports a tip whose record is gone undecided as possibly paid
+/// when the name still pays its recipient, and as changed from it when the
+/// name now pays another one, whatever was confirmed before; it holds nothing
+/// back: the user decides whether to tip again.
 #[tokio::test]
 async fn should_review_a_staged_recipient_without_a_record_as_possibly_paid() {
     let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_review_maybe_paid").await;
@@ -2629,18 +2672,25 @@ async fn should_review_a_staged_recipient_without_a_record_as_possibly_paid() {
         store.purge_all_subwallets().unwrap();
     }
     for label in ["a11ce", "b0b"] {
-        for current in [paid.clone(), confirmed.clone()] {
+        for (current, change) in [
+            (
+                paid.clone(),
+                ShieldedTipRecipientChange::MaybePaid {
+                    recipient: paid.clone(),
+                },
+            ),
+            (
+                confirmed.clone(),
+                ShieldedTipRecipientChange::Changed {
+                    previous: paid.clone(),
+                },
+            ),
+        ] {
             let review = wallet
                 .review_resolved_shielded_tip(&coordinator, PAYER, label, current)
                 .await
                 .expect("review");
-            assert_eq!(
-                review.change,
-                ShieldedTipRecipientChange::MaybePaid {
-                    recipient: paid.clone()
-                },
-                "{label}"
-            );
+            assert_eq!(review.change, change, "{label}");
             assert!(!review.unresolved, "{label}");
         }
     }

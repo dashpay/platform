@@ -604,8 +604,8 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// [`Self::arm_redrive`] for a shielded transfer paying the tip `tip`, whose recipient is
     /// staged with the record in one write that is durable once this returns. The staged
     /// recipient is confirmed only once the transfer's own transition is proven executed:
-    /// [`Self::clear_redrive`] (in the record's delete) or
-    /// [`Self::confirm_tip_of_executed_spend`] (after it). It is dropped, leaving the confirmed one,
+    /// [`Self::clear_redrive`], in the record's delete, by the send that saw it execute, a scan
+    /// that read its own action, or a chain confirmation. It is dropped, leaving the confirmed one,
     /// once the transfer is proven unable to execute: [`Self::retire_undelivered_spend`],
     /// [`Self::clear_unexecuted_redrive`], and [`Self::clear_pending`] /
     /// [`Self::clear_pending_reserved_by`] while none of its notes is seen spent. A delete that
@@ -721,16 +721,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// transition lands or dies atomically for all of its nullifiers.
     fn clear_redrive(&mut self, id: SubwalletId, activity_id: &[u8; 32])
         -> Result<(), Self::Error>;
-
-    /// Confirm the tip recipient staged with `id`'s spend `activity_id`, whose own transition is
-    /// proven executed (a scan read its own action spending one of its notes), whether or not its
-    /// record is still on file ([`Self::arm_tip_redrive`]). A spend with no staged recipient is no
-    /// tip: nothing changes.
-    fn confirm_tip_of_executed_spend(
-        &mut self,
-        id: SubwalletId,
-        activity_id: &[u8; 32],
-    ) -> Result<(), Self::Error>;
 
     /// Drop the redrive record keyed by `activity_id` of a spend proven unable to execute (another
     /// transition spent one of its notes). A tip recipient staged with it is dropped in the same
@@ -1580,15 +1570,6 @@ impl ShieldedStore for InMemoryShieldedStore {
         activity_id: &[u8; 32],
     ) -> Result<(), Self::Error> {
         self.clear_redrive(id, activity_id)
-    }
-
-    /// Keeps no tip recipients: nothing to confirm.
-    fn confirm_tip_of_executed_spend(
-        &mut self,
-        _id: SubwalletId,
-        _activity_id: &[u8; 32],
-    ) -> Result<(), Self::Error> {
-        Ok(())
     }
 
     fn record_outgoing_note(

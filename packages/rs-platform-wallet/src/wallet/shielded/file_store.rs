@@ -1736,24 +1736,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         Ok(())
     }
 
-    fn confirm_tip_of_executed_spend(
-        &mut self,
-        id: SubwalletId,
-        activity_id: &[u8; 32],
-    ) -> Result<(), Self::Error> {
-        let mut conn = self
-            .pending_conn
-            .lock()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("begin tip confirm: {e}")))?;
-        tip_recipients::settle_spend(&tx, id, activity_id, true)
-            .map_err(|e| FileShieldedStoreError::Storage(format!("confirm tip recipient: {e}")))?;
-        tx.commit()
-            .map_err(|e| FileShieldedStoreError::Storage(format!("commit tip confirm: {e}")))
-    }
-
     fn clear_unexecuted_redrive(
         &mut self,
         id: SubwalletId,
