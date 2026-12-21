@@ -70,7 +70,7 @@ pub struct BlockExecutionContextV0 {
 /// When there is not one result for each of the block's transactions, a position here is not a
 /// position in the block, so none is given: the proving then leaves no transaction out, as
 /// before it knew of paid failures.
-pub fn paid_failures_among(
+pub(crate) fn paid_failures_among(
     tx_results: &[ExecTxResult],
     block_transactions: usize,
 ) -> BTreeSet<usize> {
