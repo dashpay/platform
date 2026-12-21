@@ -15,6 +15,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -335,6 +336,8 @@ fun SyncStatusScreen() {
             LabeledContent("Platform Balance", formatCredits(totalBalance))
             LabeledContent("Active Addresses", activeAddresses.toString())
 
+            StateTransitionWatchRows(manager)
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -465,6 +468,85 @@ fun SyncStatusScreen() {
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
+}
+
+/**
+ * Supporting text of the "Stream platform addresses" toggle: what turning it
+ * on reveals, from the doc comment of
+ * `platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`.
+ */
+internal const val STREAM_PLATFORM_ADDRESSES_NOTE =
+    "Updates balances as soon as a transition touches an address, instead of on the next " +
+        "sync pass. The nodes streamed from learn every address this wallet has derived, " +
+        "used or not, and so which addresses belong together. Sync on its own reads balances " +
+        "in chunks that hide each address among others. A failed transition is not " +
+        "streamed; the next sync pass shows it."
+
+/**
+ * The wallet manager's state transition watch: the "Stream platform
+ * addresses" preference (off by default, saved by `AppState` and applied by
+ * `AppContainer` to every manager it activates) and two read-only rows,
+ * whether the watch runs and whether it streams, polled once a second.
+ */
+@Composable
+private fun StateTransitionWatchRows(
+    manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager?,
+) {
+    val appState = LocalAppState.current
+    val container = LocalAppContainer.current
+    val streamAddresses by appState.streamPlatformAddresses.collectAsStateWithLifecycle()
+    var watchRunning by remember { mutableStateOf<Boolean?>(null) }
+    var watchStreaming by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(manager) {
+        val current = manager
+        if (current == null) {
+            watchRunning = null
+            watchStreaming = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            watchRunning = runCatching { current.isStateTransitionWatchRunning() }.getOrNull()
+            watchStreaming = runCatching { current.isStateTransitionWatchStreaming() }.getOrNull()
+            delay(1_000)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Stream platform addresses", modifier = Modifier.weight(1f))
+        Switch(
+            checked = streamAddresses,
+            onCheckedChange = { container.setStreamPlatformAddresses(it) },
+            modifier = Modifier.testTag("sync.streamPlatformAddresses"),
+        )
+    }
+    Text(
+        STREAM_PLATFORM_ADDRESSES_NOTE,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.testTag("sync.streamPlatformAddressesNote"),
+    )
+    LabeledContent(
+        "Watch running",
+        yesNo(watchRunning),
+        modifier = Modifier.testTag("sync.stateTransitionWatchRunning"),
+    )
+    LabeledContent(
+        "Streaming",
+        yesNo(watchStreaming),
+        modifier = Modifier.testTag("sync.stateTransitionWatchStreaming"),
+    )
+}
+
+private fun yesNo(value: Boolean?): String = when (value) {
+    null -> "Unknown"
+    true -> "Yes"
+    false -> "No"
 }
 
 /**
