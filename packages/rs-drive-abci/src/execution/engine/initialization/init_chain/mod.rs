@@ -45,13 +45,13 @@ where
                 .into());
             }
             if !platform_version.consensus.segregated_witness_active
-                && (version == ConsensusVersion::ConsensusVersion3 as i32
+                && (version >= ConsensusVersion::ConsensusVersion3 as i32
                     || params
                         .block
                         .is_some_and(|b| b.max_witness_bytes > 0 || b.witness_retention > 0))
             {
                 return Err(AbciError::BadRequest(
-                    "consensus version 3 or positive witness parameters before activation".into(),
+                    "genesis before activation requires consensus version below 3 and no positive witness parameters".into(),
                 )
                 .into());
             }

@@ -1,9 +1,21 @@
 use tenderdash_abci::consensus_params::hashed_params_v2_hash;
 use tenderdash_abci::proto::types::ConsensusParams;
 
-/// Both a version-three genesis and a version-raising response must be complete.
+/// Both a full genesis and a version-raising response must be complete.
 /// The commitment alone does not distinguish omitted fields from their zero values.
-pub(crate) fn validate_activation_params(params: &ConsensusParams) -> Result<[u8; 32], String> {
+pub(crate) fn validate_activation_params(
+    params: &ConsensusParams,
+    expected_consensus_version: i32,
+) -> Result<[u8; 32], String> {
+    let version = params
+        .version
+        .ok_or("version must be stated")?
+        .consensus_version;
+    if version != expected_consensus_version {
+        return Err(format!(
+            "consensus version {version}, expected {expected_consensus_version} at activation"
+        ));
+    }
     let block = params.block.ok_or("block must be stated")?;
     for (name, value) in [
         ("max_witness_bytes", block.max_witness_bytes),
@@ -67,7 +79,7 @@ mod tests {
 
     #[track_caller]
     fn assert_invalid(params: &ConsensusParams) {
-        assert!(validate_activation_params(params).is_err());
+        assert!(validate_activation_params(params, 3).is_err());
         assert!(validate_consensus_params_record(params).is_err());
     }
 
@@ -76,7 +88,7 @@ mod tests {
         for threshold in [0, u64::MAX] {
             let params = complete_consensus_params(threshold);
             let hash = hashed_params_v2_hash(&params).unwrap();
-            assert_eq!(validate_activation_params(&params), Ok(hash));
+            assert_eq!(validate_activation_params(&params, 3), Ok(hash));
             assert_eq!(validate_consensus_params_record(&params), Ok(hash));
         }
     }
@@ -106,11 +118,11 @@ mod tests {
         for value in [-1, 0] {
             let mut params = complete_consensus_params(0);
             params.block.as_mut().unwrap().max_witness_bytes = value;
-            assert!(validate_activation_params(&params).is_err());
+            assert!(validate_activation_params(&params, 3).is_err());
 
             let mut params = complete_consensus_params(0);
             params.block.as_mut().unwrap().witness_retention = value;
-            assert!(validate_activation_params(&params).is_err());
+            assert!(validate_activation_params(&params, 3).is_err());
         }
     }
 
@@ -143,6 +155,16 @@ mod tests {
             assert_invalid_when(|p| p.timeout.as_mut().unwrap().vote_delta = duration);
             assert_invalid_when(|p| p.timeout.as_mut().unwrap().proposer_heartbeat = duration);
             assert_invalid_when(|p| p.timeout.as_mut().unwrap().proposer_silence = duration);
+        }
+    }
+
+    #[test]
+    fn should_require_the_exact_consensus_version_before_hashing() {
+        let mut params = complete_consensus_params(0);
+        for (actual, expected) in [(3, 4), (4, 3)] {
+            params.version.as_mut().unwrap().consensus_version = actual;
+            let error = validate_activation_params(&params, expected).unwrap_err();
+            assert!(error.contains(&format!("consensus version {actual}, expected {expected}")));
         }
     }
 
