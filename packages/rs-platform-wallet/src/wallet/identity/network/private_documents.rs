@@ -1,6 +1,7 @@
 //! The entries of any private document type (protocol version 15) a wallet's
 //! identities can open.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -57,7 +58,7 @@ impl PrivateDocumentKeyPaths {
         network: Network,
         identity_index: u32,
         identity: &Identity,
-    ) -> Result<AddedIdentity, PlatformWalletError> {
+    ) -> WalletResult<AddedIdentity> {
         let identity_id = identity.id();
         identity_auth_derivation_path_for_type(
             network,
@@ -297,23 +298,15 @@ impl PageEntry<'_> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// The paths of the keys the wallet's identities read a private document
-    /// type's store with: those of every identity with an HD index, whose keys
-    /// the signer can derive, and a key an entry can be sealed to
-    /// ([`PrivateDocumentKeyPaths::add_identity`]). With them, the identities
-    /// they are of.
-    async fn private_document_key_paths(&self) -> Result<KeyPathsOfWallet, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm
-            .get_wallet_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+    async fn private_document_key_paths(&self) -> WalletResult<KeyPathsOfWallet> {
+        let info = self.core.read_info().await?;
         let mut identities = Vec::new();
         let mut paths = PrivateDocumentKeyPaths::default();
         let mut registered = RegisteredKeys::new();
         let mut keys_without_slot = Vec::new();
         for managed in info
             .identity_manager
-            .wallet_managed_identities(&self.wallet_id)
+            .wallet_managed_identities(&self.core.wallet_id)
         {
             let Some(identity_index) = managed.identity_index else {
                 continue;
@@ -325,7 +318,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     registered.insert((identity_id, *key_id), key.data().to_vec());
                 }
             }
-            let added = paths.add_identity(self.sdk.network, identity_index, identity)?;
+            let added = paths.add_identity(self.core.sdk.network, identity_index, identity)?;
             keys_without_slot.extend(
                 added
                     .keys_without_slot
@@ -348,7 +341,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         crypto: &C,
         paths: PrivateDocumentKeyPaths,
         registered: &RegisteredKeys,
-    ) -> Result<(PrivateDocumentKeyPaths, Vec<(Identifier, KeyID)>), PlatformWalletError>
+    ) -> WalletResult<(PrivateDocumentKeyPaths, Vec<(Identifier, KeyID)>)>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -406,8 +399,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         held: &DataContract,
         data_contract_id: Identifier,
         document_type_name: &str,
-    ) -> Result<Option<Arc<DataContract>>, PlatformWalletError> {
-        let Some(fetched) = DataContract::fetch(&self.sdk, data_contract_id).await? else {
+    ) -> WalletResult<Option<Arc<DataContract>>> {
+        let Some(fetched) = DataContract::fetch(&self.core.sdk, data_contract_id).await? else {
             return Ok(None);
         };
         let declares_type = fetched
@@ -417,10 +410,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             return Ok(None);
         }
         let fetched = Arc::new(fetched);
-        if let Some(provider) = self.sdk.context_provider() {
+        if let Some(provider) = self.core.sdk.context_provider() {
             provider.register_data_contract(Arc::clone(&fetched));
             let retained = provider
-                .get_data_contract(&data_contract_id, self.sdk.version())
+                .get_data_contract(&data_contract_id, self.core.sdk.version())
                 .ok()
                 .flatten()
                 .filter(|retained| {
@@ -452,12 +445,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         document_type_name: &str,
         from: Option<PrivateDocumentCursor>,
         max_pages: usize,
-    ) -> Result<PrivateDocumentRead, PlatformWalletError>
+    ) -> WalletResult<PrivateDocumentRead>
     where
         C: ContactCryptoProvider + Sync,
     {
         let store = private_document_store_fingerprint(
-            self.sdk.network,
+            self.core.sdk.network,
             &data_contract_id,
             document_type_name,
         );
@@ -513,6 +506,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             return Ok(read);
         }
         let mut contract = self
+            .core
             .sdk
             .fetch_private_document_contract(data_contract_id, document_type_name)
             .await?;
@@ -523,9 +517,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             contract = newer;
         }
         ensure_one_private_document_bucket(&contract, data_contract_id, document_type_name)?;
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
 
         let mut batches = std::pin::pin!(self
+            .core
             .sdk
             .private_document_pages(
                 data_contract_id,
@@ -615,7 +610,7 @@ pub(super) fn ensure_one_private_document_bucket(
     contract: &DataContract,
     data_contract_id: Identifier,
     document_type_name: &str,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let buckets = contract
         .document_type_for_name(document_type_name)
         .ok()

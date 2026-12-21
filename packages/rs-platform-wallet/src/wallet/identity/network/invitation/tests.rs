@@ -151,20 +151,20 @@ mod claimant {
     }
 
     async fn record(wallet: &IdentityWallet, identity: &Identity, identity_index: u32) {
-        let mut wm = wallet.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id).unwrap();
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
         info.identity_manager
             .add_identity(
                 identity.clone(),
                 identity_index,
-                wallet.wallet_id,
+                wallet.core.wallet_id,
                 &wallet.persister,
             )
             .unwrap();
         info.identity_manager
             .managed_identity_mut(&identity.id())
             .unwrap()
-            .wallet_id = Some(wallet.wallet_id);
+            .wallet_id = Some(wallet.core.wallet_id);
     }
 
     #[tokio::test]
@@ -232,15 +232,15 @@ mod claimant {
         let wallet = wallet().await;
         let observed = claimed_at(2);
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet.wallet_id).unwrap();
+            let mut wm = wallet.core.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
             info.identity_manager
                 .add_out_of_wallet_identity(observed.clone(), &wallet.persister)
                 .unwrap();
             info.identity_manager
                 .managed_identity_mut(&observed.id())
                 .unwrap()
-                .wallet_id = Some(wallet.wallet_id);
+                .wallet_id = Some(wallet.core.wallet_id);
         }
 
         assert_eq!(
@@ -378,9 +378,9 @@ mod claimant {
     async fn should_not_read_a_replacement_wallets_identities_through_a_stale_handle() {
         let (manager, old) = wallet_in_manager().await;
         let ours = claimed_at(2);
-        manager.remove_wallet(&old.wallet_id).await.unwrap();
+        manager.remove_wallet(&old.core.wallet_id).await.unwrap();
         let replacement = recreate(&manager).await;
-        assert_eq!(replacement.wallet_id, old.wallet_id);
+        assert_eq!(replacement.core.wallet_id, old.core.wallet_id);
         record(&replacement, &ours, 2).await;
 
         std::assert_matches!(
@@ -562,6 +562,7 @@ mod durability_gate {
     /// well fit. The check is advice and fails only when it has no estimate.
     #[test]
     fn should_warn_about_an_existing_voucher_at_the_networks_own_version() {
+        let latest = PlatformVersion::latest().protocol_version;
         let check = |amount, version| {
             invitation_amount_check(Network::Testnet, amount, version).expect("a check")
         };
@@ -572,11 +573,11 @@ mod durability_gate {
             (696_738, true),
             (696_739, false),
         ] {
-            let check = check(amount, 16);
+            let check = check(amount, latest);
             assert_eq!(check.estimated_duffs, 696_739);
             assert_eq!(check.may_be_too_small, too_small, "{amount} duffs");
         }
-        let unknown = PlatformVersion::latest().protocol_version + 1;
+        let unknown = latest + 1;
         assert!(invitation_amount_check(Network::Testnet, 696_739, unknown).is_err());
     }
 

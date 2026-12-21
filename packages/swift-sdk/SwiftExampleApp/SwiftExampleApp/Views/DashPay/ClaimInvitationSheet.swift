@@ -28,7 +28,7 @@ enum InvitationAmount: Equatable {
         let estimate = IdentityRegistrationFunding.dashText(duffs: check.estimatedDuffs)
         return "This invitation may be too small: creating an identity can take up to "
             + "\(estimate) DASH. You can still try to claim it. If Platform refuses "
-            + "because the amount is too small, the invitation is not used up."
+            + "because the amount is too small, this attempt will not consume the invitation."
     }
 
     /// What to show when Platform refused the claim of a voucher holding
@@ -36,7 +36,7 @@ enum InvitationAmount: Equatable {
     static func refusal(amountDuffs: UInt64, requiredDuffs: UInt64) -> String {
         "This invitation holds \(IdentityRegistrationFunding.dashText(duffs: amountDuffs)) DASH, "
             + "but a new identity needs \(IdentityRegistrationFunding.dashText(duffs: requiredDuffs)) "
-            + "DASH. It was not used up. Ask the sender for a larger invitation."
+            + "DASH. This attempt did not consume the invitation. Ask the sender for a larger invitation."
     }
 }
 
@@ -164,7 +164,7 @@ struct ClaimInvitationSheet: View {
         // and (for a chainlock invite) the instant lock are resolved by fetching
         // the tx on-chain. The only pre-claim gate is a structurally valid link.
         // The estimate can be high. A refusal for insufficient funding
-        // leaves the voucher unused. There is no expiry to check.
+        // does not consume any of the voucher. There is no expiry to check.
         return preview.structurallyValid
     }
 

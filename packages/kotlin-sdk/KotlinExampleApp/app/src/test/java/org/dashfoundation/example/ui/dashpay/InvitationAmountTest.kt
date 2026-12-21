@@ -24,7 +24,7 @@ class InvitationAmountTest {
         assertTrue(warning, warning.contains("You can still try"))
         assertTrue(
             warning,
-            warning.contains("If Platform refuses because the amount is too small, the invitation is not used up."),
+            warning.contains("If Platform refuses because the amount is too small, this attempt will not consume the invitation."),
         )
 
         assertNull(invitationAmountWarning(known(3_000_000L, mayBeTooSmall = false)))
@@ -47,7 +47,7 @@ class InvitationAmountTest {
     fun shouldNameBothAmountsOfARefusedClaim() {
         assertEquals(
             "This invitation holds 0.003 DASH, but a new identity needs 0.00465677 DASH. " +
-                "It was not used up. Ask the sender for a larger invitation.",
+                "This attempt did not consume the invitation. Ask the sender for a larger invitation.",
             invitationTooSmallMessage(300_000L, 465_677L),
         )
     }

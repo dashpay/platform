@@ -457,7 +457,7 @@ fn voucher_handoff_failure(
 /// node's) and no ChainLock fallback could be built yet: the claim may have
 /// been sent, so check the invitation's identity before claiming again.
 /// `ErrorInvitationVoucherTooSmall` is Platform's refusal of a voucher that does
-/// not pay for the new identity: it was neither charged nor consumed.
+/// not pay for the new identity: this attempt did not consume it.
 ///
 /// On success writes the new identity id to `*out_identity_id` and a handle into
 /// `MANAGED_IDENTITY_STORAGE` to `*out_identity_handle` (release via
@@ -970,6 +970,9 @@ mod tests {
     use super::*;
     use dashcore::ecdsa::EcdsaSecretKey;
     use dashcore::{Network, PrivateKey};
+    use dpp::version::PlatformVersion;
+    use platform_wallet::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+    use std::sync::Arc;
 
     // Marshalling-boundary coverage. The invitation codec and claim semantics
     // are pinned library-side in `dash_sdk::platform::dashpay`'s invitation
@@ -1478,10 +1481,8 @@ mod tests {
     /// warns: the call succeeds. A network still at version 15 has nothing to warn about.
     #[test]
     fn should_warn_about_a_voucher_that_may_be_too_small() {
-        use platform_wallet::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
-        use std::sync::Arc;
-
-        for (version, amount, expected) in [(15, 300_000, false), (16, 480_000, true)] {
+        let latest = PlatformVersion::latest().protocol_version;
+        for (version, amount, expected) in [(15, 300_000, false), (latest, 480_000, true)] {
             let sdk = dash_sdk::SdkBuilder::new_mock()
                 .with_network(Network::Testnet)
                 .build()

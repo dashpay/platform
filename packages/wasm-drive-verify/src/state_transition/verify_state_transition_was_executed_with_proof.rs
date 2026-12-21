@@ -454,11 +454,11 @@ mod merged_tests {
         assert_eq!(result["type"], "VerifiedBatchFinalState");
         assert_eq!(result["items"][1]["itemIndex"], 1);
         assert_eq!(result["items"][0]["kind"]["type"], "TokenMint");
-        let cell = &result["items"][0]["cells"][0];
-        assert_eq!(cell["state"]["type"], "absent");
-        assert_eq!(cell["key"]["type"], "TokenBalance");
-        assert!(cell["key"]["token_id"].is_string(), "{cell}");
-        assert_eq!(result["batchCells"], serde_json::json!([]));
+        let entry = &result["items"][0]["entries"][0];
+        assert_eq!(entry["state"]["type"], "absent");
+        assert_eq!(entry["key"]["type"], "TokenBalance");
+        assert!(entry["key"]["token_id"].is_string(), "{entry}");
+        assert_eq!(result["batchEntries"], serde_json::json!([]));
     }
 }
 
@@ -466,7 +466,7 @@ mod merged_tests {
 mod wasm_tests {
     use super::*;
     use dpp::state_transition::proof_result::{
-        BatchItemKind, BatchItemResult, CellState, StateCell, StateKey, StateValue,
+        BatchItemKind, BatchItemResult, EntryState, StateEntry, StateKey, StateValue,
         VerifiedBatchFinalState,
     };
     use wasm_bindgen_test::wasm_bindgen_test;
@@ -477,23 +477,23 @@ mod wasm_tests {
             items: vec![BatchItemResult {
                 item_index: 0,
                 kind: BatchItemKind::Other(222),
-                cells: vec![StateCell {
+                entries: vec![StateEntry {
                     key: StateKey::Other {
                         path: vec![vec![7]],
                         key: vec![8],
                     },
-                    state: CellState::Value(StateValue::Other {
+                    state: EntryState::Value(StateValue::Other {
                         tag: 223,
                         bytes: vec![9],
                     }),
                 }],
             }],
-            batch_cells: vec![StateCell {
+            batch_entries: vec![StateEntry {
                 key: StateKey::Other {
                     path: vec![],
                     key: vec![10],
                 },
-                state: CellState::Value(StateValue::Credits(u64::MAX)),
+                state: EntryState::Value(StateValue::Credits(u64::MAX)),
             }],
         });
         let js = convert_proof_result_to_js(&proof).unwrap();
@@ -501,12 +501,12 @@ mod wasm_tests {
         let item = &result["items"][0];
         assert_eq!(item["kind"]["type"], "other");
         assert_eq!(item["kind"]["tag"], 222);
-        let cell = &item["cells"][0];
-        assert_eq!(cell["key"]["type"], "other");
-        assert_eq!(cell["key"]["path"][0][0], 7);
-        assert_eq!(cell["state"]["value"]["tag"], 223);
+        let entry = &item["entries"][0];
+        assert_eq!(entry["key"]["type"], "other");
+        assert_eq!(entry["key"]["path"][0][0], 7);
+        assert_eq!(entry["state"]["value"]["tag"], 223);
         assert_eq!(
-            result["batchCells"][0]["state"]["value"]["value"],
+            result["batchEntries"][0]["state"]["value"]["value"],
             u64::MAX.to_string()
         );
     }

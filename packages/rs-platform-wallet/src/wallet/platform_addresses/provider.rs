@@ -1,5 +1,6 @@
 //! DIP-17 platform payment address provider for HD wallet scanning.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -155,7 +156,7 @@ impl PlatformPaymentAddressProvider {
     pub(crate) async fn from_wallets(
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         wallet_ids: impl IntoIterator<Item = WalletId>,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         let mut per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState> = BTreeMap::new();
         let mut pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = BiBTreeMap::new();
 
@@ -230,7 +231,7 @@ impl PlatformPaymentAddressProvider {
         sync_height: u64,
         sync_timestamp: u64,
         last_known_recent_block: u64,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         let mut new_per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState> = BTreeMap::new();
         let mut pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = BiBTreeMap::new();
 
@@ -306,14 +307,7 @@ impl PlatformPaymentAddressProvider {
         }
     }
 
-    /// Re-populate `pending` for every tracked wallet and account
-    /// from their persisted address map plus any additional live-pool
-    /// addresses, then clear the per-pass `absent` set. `found` is
-    /// intentionally preserved across syncs — it doubles as the
-    /// `current_balances()` seed for the next incremental round.
-    ///
-    /// Call before each sync round.
-    pub(crate) async fn prepare_for_sync(&mut self) -> Result<(), PlatformWalletError> {
+    pub(crate) async fn prepare_for_sync(&mut self) -> WalletResult<()> {
         self.per_wallet_in_sync.clear();
 
         let wallet_ids: Vec<WalletId> = self.per_wallet.keys().copied().collect();
@@ -723,6 +717,44 @@ pub(crate) struct ReconciliationOutcome {
 }
 
 impl PlatformPaymentAddressProvider {
+    /// The rows of the wallet's addresses that `address_infos` names, as the provider holds them
+    /// now. An address it holds nothing for has a row, zeroed at `as_of_height`, only when the
+    /// proof shows it drained too.
+    pub(crate) fn rows_held(
+        &self,
+        wallet_id: &WalletId,
+        address_infos: &AddressInfos,
+        as_of_height: u64,
+    ) -> Vec<PlatformAddressBalanceEntry> {
+        let Some(wallet_state) = self.per_wallet.get(wallet_id) else {
+            return Vec::new();
+        };
+        build_address_balance_entries(
+            *wallet_id,
+            |p2pkh| {
+                wallet_state.iter().find_map(|(&account_index, state)| {
+                    let &address_index = state.addresses.get_by_right(p2pkh)?;
+                    Some((account_index, address_index))
+                })
+            },
+            address_infos,
+            as_of_height,
+        )
+        .into_iter()
+        .filter_map(|mut row| {
+            let held = wallet_state
+                .get(&row.account_index)
+                .and_then(|state| state.found.get(&row.address));
+            match held {
+                Some(funds) => row.funds = *funds,
+                None if row.funds.balance == 0 && row.funds.nonce == 0 => {}
+                None => return None,
+            }
+            Some(row)
+        })
+        .collect()
+    }
+
     pub(crate) fn commit_reconciliation(
         &mut self,
         wallet_id: &WalletId,

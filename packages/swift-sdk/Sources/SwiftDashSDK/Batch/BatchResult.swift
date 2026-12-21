@@ -6,7 +6,7 @@ import Foundation
 /// folded into one:
 ///
 /// - the final state the merged proof shows at `metadata.height`: one
-///   `BatchItemResult` per item in wire order, the batch's own cells, the
+///   `BatchItemResult` per item in wire order, the batch's own entries, the
 ///   proof's `guarantee` and the signer's balance. The proof shows what the
 ///   keys hold at that height, which later blocks may already have moved; by
 ///   itself it does not show that this batch executed;
@@ -20,7 +20,7 @@ public struct BatchResult: Sendable, Equatable {
     public let items: [BatchItemResult]
     /// Keys of the batch as a whole rather than of one item (the signer's
     /// credit balance).
-    public let batchCells: [StateCell]
+    public let batchEntries: [StateEntry]
     /// What the state proof establishes.
     public let guarantee: ProofGuarantee
     /// The signer's credit balance the proof shows.
@@ -32,13 +32,12 @@ public struct BatchResult: Sendable, Equatable {
     /// code. `nil` when the answer carried no receipt, which is never a
     /// refusal.
     public let receipt: VerifiedTransactionReceipt?
-    /// The wallet's record of the batch; `nil` for `SDK.executeBatch`, which
-    /// keeps no record.
+    /// Signed attempts when supplied by the SDK, with wallet fields on wallet calls.
     public let intent: BatchIntent?
 
     public init(
         items: [BatchItemResult],
-        batchCells: [StateCell],
+        batchEntries: [StateEntry],
         guarantee: ProofGuarantee,
         ownerBalance: UInt64?,
         metadata: BatchResponseMetadata,
@@ -46,7 +45,7 @@ public struct BatchResult: Sendable, Equatable {
         intent: BatchIntent? = nil
     ) {
         self.items = items
-        self.batchCells = batchCells
+        self.batchEntries = batchEntries
         self.guarantee = guarantee
         self.ownerBalance = ownerBalance
         self.metadata = metadata
@@ -60,22 +59,22 @@ public struct BatchItemResult: Sendable, Equatable {
     /// The item's position in the batch as signed.
     public let itemIndex: UInt16
     public let kind: BatchItemKind
-    /// One cell per key the item's proof query names.
-    public let cells: [StateCell]
+    /// One entry per key the item's proof query names.
+    public let entries: [StateEntry]
 
-    public init(itemIndex: UInt16, kind: BatchItemKind, cells: [StateCell]) {
+    public init(itemIndex: UInt16, kind: BatchItemKind, entries: [StateEntry]) {
         self.itemIndex = itemIndex
         self.kind = kind
-        self.cells = cells
+        self.entries = entries
     }
 }
 
 /// One key the merged proof names, and what the proof shows there.
-public struct StateCell: Sendable, Equatable {
+public struct StateEntry: Sendable, Equatable {
     public let key: StateKey
-    public let state: CellState
+    public let state: EntryState
 
-    public init(key: StateKey, state: CellState) {
+    public init(key: StateKey, state: EntryState) {
         self.key = key
         self.state = state
     }
@@ -245,7 +244,7 @@ public enum BatchItemKind: Sendable, Equatable {
     }
 }
 
-/// What a cell's key is, in domain terms.
+/// What an entry's key is, in domain terms.
 public enum StateKey: Sendable, Equatable {
     case document(contractId: Identifier, documentType: String, documentId: Identifier, contested: Bool)
     /// An `indexOnly` document's index entry.
@@ -331,8 +330,8 @@ public enum StateKey: Sendable, Equatable {
     }
 }
 
-/// What the proof shows at a cell's key.
-public enum CellState: Sendable, Equatable {
+/// What the proof shows at an entry's key.
+public enum EntryState: Sendable, Equatable {
     /// The value read from the proof.
     case value(StateValue)
     /// The proof shows the key holds nothing.
@@ -477,11 +476,11 @@ extension BatchResponseMetadata {
     }
 }
 
-extension StateCell {
+extension StateEntry {
     init(_ o: BatchJSONObject) throws {
         self.init(
             key: try StateKey(json: o.value("key"), path: "\(o.path).key"),
-            state: try CellState(json: o.value("state"), path: "\(o.path).state"))
+            state: try EntryState(json: o.value("state"), path: "\(o.path).state"))
     }
 }
 
@@ -494,9 +493,9 @@ extension BatchResult {
                 BatchItemResult(
                     itemIndex: try item.uint16("item_index"),
                     kind: try BatchItemKind(json: item.value("kind"), path: "\(item.path).kind"),
-                    cells: try item.objects("cells").map(StateCell.init))
+                    entries: try item.objects("entries").map(StateEntry.init))
             },
-            batchCells: try o.objects("batch_cells").map(StateCell.init),
+            batchEntries: try o.objects("batch_entries").map(StateEntry.init),
             guarantee: try ProofGuarantee(json: o.value("guarantee"), path: "\(o.path).guarantee"),
             ownerBalance: try o.optionalUInt64("owner_balance"),
             metadata: try BatchResponseMetadata(o.object("metadata")),
@@ -504,9 +503,11 @@ extension BatchResult {
             intent: intent)
     }
 
-    /// The success JSON of `dash_sdk_batch_execute`: the outcome alone.
+    /// The success JSON of `dash_sdk_batch_execute`: the outcome and any signed attempts.
     static func decode(sdkJSON json: String) throws -> BatchResult {
-        try BatchResult(BatchJSONObject(BatchJSONValue(json: json), path: "result"), intent: nil)
+        let result = try BatchJSONObject(BatchJSONValue(json: json), path: "result")
+        let intent = try result.optionalObject("intent").map { try BatchIntent($0) }
+        return try BatchResult(result, intent: intent)
     }
 
     /// The success JSON of `platform_wallet_batch_execute`:

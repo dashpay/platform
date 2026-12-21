@@ -1,5 +1,6 @@
 //! The `P2pqkh` platform addresses a wallet owns, and what Platform is proven to hold for each.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use bimap::BiBTreeMap;
@@ -171,7 +172,7 @@ impl P2pqkhAddressBook {
     ///
     /// # Errors
     /// As [`derive_p2pqkh_address_from_seed`].
-    pub fn derive_for_wallet(wallet: &Wallet) -> Result<Self, PlatformWalletError> {
+    pub fn derive_for_wallet(wallet: &Wallet) -> WalletResult<Self> {
         let mut book = Self::default();
         let Some(seed) = wallet.wallet_seed_bytes() else {
             return Ok(book);
@@ -351,7 +352,7 @@ impl P2pqkhAddressBook {
         seed: &[u8; 64],
         network: Network,
         branches: &[P2pqkhAddressBranch],
-    ) -> Result<Vec<(P2pqkhAddressSlot, P2pqkhAddressHash)>, PlatformWalletError> {
+    ) -> WalletResult<Vec<(P2pqkhAddressSlot, P2pqkhAddressHash)>> {
         let mut derived = Vec::new();
         for &branch in branches {
             for address_index in self.missing_indexes(branch) {
@@ -373,7 +374,7 @@ impl P2pqkhAddressBook {
         &mut self,
         slot: P2pqkhAddressSlot,
         hash: P2pqkhAddressHash,
-    ) -> Result<bool, PlatformWalletError> {
+    ) -> WalletResult<bool> {
         if let Some(held_at) = self.slot_of(&hash) {
             if held_at == slot {
                 return Ok(false);

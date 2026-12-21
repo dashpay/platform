@@ -262,9 +262,9 @@ final class DataContractUpdatePreviewDecodingTests: XCTestCase {
         )
     }
 
-    /// `Identifier` is `Data` of any length and `withFFIBytes` traps on a
-    /// length other than 32, so the update and its preview refuse a wrong
-    /// length, naming the argument, before any FFI call.
+    /// `Identifier` is `Data` of any length, so the update and its preview
+    /// refuse a length other than 32, naming the argument, before any FFI
+    /// call.
     func testShouldRefuseAnUpdateIdentifierThatIsNot32Bytes() {
         let valid = Data(repeating: 1, count: 32)
         let cases: [(name: String, owner: Data, contract: Data)] = [

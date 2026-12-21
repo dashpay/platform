@@ -1,5 +1,6 @@
 //! ProUpServTx (provider update service) orchestration.
 
+use crate::WalletResult;
 use dashcore::address::NetworkUnchecked;
 use dashcore::blockdata::script::{Script, ScriptBuf};
 use dashcore::blockdata::transaction::special_transaction::coinbase::CoinbasePayload;
@@ -74,7 +75,7 @@ pub async fn execute_masternode_update_service<S: TransactionSigner + ?Sized + S
     params: MasternodeUpdateServiceParams,
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
-) -> Result<Txid, PlatformWalletError> {
+) -> WalletResult<Txid> {
     let signed =
         prepare_masternode_update_service(wallet, spv, params, operator_secret, signer).await?;
     broadcast_special_transaction_guarded(wallet.core(), &signed).await
@@ -92,7 +93,7 @@ pub async fn execute_masternode_update_service<S: TransactionSigner + ?Sized + S
 pub async fn broadcast_special_transaction_guarded<B>(
     core: &CoreWallet<B>,
     signed: &SignedCoreTransaction,
-) -> Result<Txid, PlatformWalletError>
+) -> WalletResult<Txid>
 where
     B: TransactionBroadcaster + ?Sized,
 {
@@ -117,7 +118,7 @@ pub async fn prepare_masternode_update_service<S: TransactionSigner + ?Sized + S
     params: MasternodeUpdateServiceParams,
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError> {
+) -> WalletResult<SignedCoreTransaction> {
     let entries = spv
         .current_masternode_list_entries()
         .await
@@ -155,7 +156,7 @@ async fn entry_placeholder(
     platform_p2p_port: Option<u16>,
     script_payout: ScriptBuf,
     latest_coinbase: impl Future<Output = Option<CoinbasePayload>>,
-) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
+) -> WalletResult<ProviderUpdateServicePayload> {
     let placeholder = update_service_placeholder(
         list_shows_v24,
         |v24_active| {
@@ -181,7 +182,7 @@ async fn entry_placeholder(
 pub(crate) fn update_service_target<'a>(
     entries: &'a [MasternodeListEntry],
     pro_tx_hash: &[u8; 32],
-) -> Result<(&'a MasternodeListEntry, bool), PlatformWalletError> {
+) -> WalletResult<(&'a MasternodeListEntry, bool)> {
     let entry = entries
         .iter()
         .find(|entry| entry.pro_reg_tx_hash.as_byte_array() == pro_tx_hash)
@@ -206,9 +207,9 @@ fn refused_after_v24(payload: &ProviderUpdateServicePayload) -> bool {
 
 async fn update_service_placeholder(
     list_shows_v24: bool,
-    build: impl Fn(bool) -> Result<ProviderUpdateServicePayload, PlatformWalletError>,
+    build: impl Fn(bool) -> WalletResult<ProviderUpdateServicePayload>,
     latest_coinbase: impl Future<Output = Option<CoinbasePayload>>,
-) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
+) -> WalletResult<ProviderUpdateServicePayload> {
     let placeholder = build(list_shows_v24)?;
     if !refused_after_v24(&placeholder) {
         return Ok(placeholder);
@@ -229,7 +230,7 @@ async fn update_service_placeholder(
 async fn fetch_operator_reward(
     wallet: &PlatformWallet,
     pro_tx_hash: &[u8; 32],
-) -> Result<u16, PlatformWalletError> {
+) -> WalletResult<u16> {
     let transaction = fetch_registration_transaction(wallet, pro_tx_hash).await?;
     Ok(registration_payload(&transaction)?.operator_reward)
 }
@@ -264,7 +265,7 @@ pub async fn execute_masternode_update_service_with_values<S: TransactionSigner 
     operator_payout_address: Option<String>,
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
-) -> Result<Txid, PlatformWalletError> {
+) -> WalletResult<Txid> {
     let signed = prepare_masternode_update_service_with_values(
         wallet,
         spv,
@@ -288,7 +289,7 @@ pub async fn prepare_masternode_update_service_with_values<S: TransactionSigner 
     operator_payout_address: Option<String>,
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError> {
+) -> WalletResult<SignedCoreTransaction> {
     let entries = spv
         .current_masternode_list_entries()
         .await
@@ -331,7 +332,7 @@ async fn values_placeholder(
     script_payout: ScriptBuf,
     summaries: &[MasternodeListSummary],
     latest_coinbase: impl Future<Output = Option<CoinbasePayload>>,
-) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
+) -> WalletResult<ProviderUpdateServicePayload> {
     let placeholder = update_service_placeholder(
         list_shows_v24,
         |v24_active| {
@@ -358,7 +359,7 @@ async fn values_placeholder(
 fn require_unused_endpoints(
     payload: &ProviderUpdateServicePayload,
     summaries: &[MasternodeListSummary],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let target = payload.pro_tx_hash.to_byte_array();
     let endpoints = all_socket_addresses(&payload.service_address);
     for other in summaries.iter().filter(|other| other.pro_tx_hash != target) {
@@ -382,7 +383,7 @@ pub(crate) fn prepare_update_service_placeholder_from_values(
     v24_active: bool,
     values: &UpdateServiceValues,
     script_payout: ScriptBuf,
-) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
+) -> WalletResult<ProviderUpdateServicePayload> {
     let entry_is_v3 = match &entry.service_address {
         MasternodeNetInfo::Extended(net_info) if !net_info.purposes.is_empty() => {
             return Err(PlatformWalletError::InvalidParameter(
@@ -507,7 +508,7 @@ pub(crate) fn validate_update_service_values(
     entry: &MasternodeListSummary,
     values: &UpdateServiceValues,
     summaries: &[MasternodeListSummary],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let service: SocketAddr = values.service_address.parse().map_err(|e| {
         PlatformWalletError::InvalidParameter(format!(
             "service address is not a valid ip:port: {e}"
@@ -629,7 +630,7 @@ pub(crate) async fn fetch_transaction_checked(
     wallet: &PlatformWallet,
     txid_wire: &[u8; 32],
     what: &str,
-) -> Result<Transaction, PlatformWalletError> {
+) -> WalletResult<Transaction> {
     let display = display_hex(txid_wire);
     let fetched = wallet
         .sdk()
@@ -647,7 +648,7 @@ pub(crate) fn require_requested_transaction(
     transaction: &Transaction,
     txid_wire: &[u8; 32],
     what: &str,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let expected = Txid::from_byte_array(*txid_wire);
     let actual = transaction.txid();
     if actual != expected {
@@ -661,13 +662,13 @@ pub(crate) fn require_requested_transaction(
 pub(crate) async fn fetch_registration_transaction(
     wallet: &PlatformWallet,
     pro_tx_hash: &[u8; 32],
-) -> Result<Transaction, PlatformWalletError> {
+) -> WalletResult<Transaction> {
     fetch_transaction_checked(wallet, pro_tx_hash, "registration transaction").await
 }
 
 pub(crate) fn registration_payload(
     transaction: &Transaction,
-) -> Result<&ProviderRegistrationPayload, PlatformWalletError> {
+) -> WalletResult<&ProviderRegistrationPayload> {
     match &transaction.special_transaction_payload {
         Some(TransactionPayload::ProviderRegistrationPayloadType(registration)) => Ok(registration),
         _ => Err(PlatformWalletError::InvalidParameter(format!(
@@ -677,10 +678,7 @@ pub(crate) fn registration_payload(
     }
 }
 
-/// Consensus accepts only P2PKH and P2SH payout scripts in provider
-/// transactions (`bad-protx-payee`) — anything else (a witness program,
-/// say) would fund and sign a transaction the mempool refuses.
-pub(crate) fn require_standard_payout_script(script: &Script) -> Result<(), PlatformWalletError> {
+pub(crate) fn require_standard_payout_script(script: &Script) -> WalletResult<()> {
     if script.is_p2pkh() || script.is_p2sh() {
         Ok(())
     } else {
@@ -702,7 +700,7 @@ pub(crate) fn resolve_operator_payout_script(
     operator_reward: u16,
     operator_payout_address: Option<&str>,
     network: Network,
-) -> Result<ScriptBuf, PlatformWalletError> {
+) -> WalletResult<ScriptBuf> {
     match (operator_reward, operator_payout_address) {
         (0, None) => Ok(ScriptBuf::new()),
         (0, Some(_)) => Err(PlatformWalletError::InvalidParameter(
@@ -729,7 +727,7 @@ pub(crate) fn payout_script_for_address(
     address: &str,
     network: Network,
     what: &str,
-) -> Result<ScriptBuf, PlatformWalletError> {
+) -> WalletResult<ScriptBuf> {
     let address = address
         .parse::<DashAddress<NetworkUnchecked>>()
         .map_err(|e| {
@@ -749,7 +747,7 @@ pub(crate) fn payout_script_for_address(
 pub(crate) fn verify_operator_secret(
     expected_operator_key: &[u8; 48],
     operator_secret: &[u8; 32],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let (basic, legacy) = bls_public_keys(operator_secret).ok_or_else(|| {
         PlatformWalletError::InvalidParameter(
             "the operator key is not a valid BLS secret key".to_string(),
@@ -769,7 +767,7 @@ pub(crate) fn prepare_update_service_placeholder(
     v24_active: bool,
     platform_p2p_port: Option<u16>,
     script_payout: ScriptBuf,
-) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
+) -> WalletResult<ProviderUpdateServicePayload> {
     let (mn_type, platform_node_id) = match &entry.mn_type {
         EntryMasternodeType::HighPerformance {
             platform_node_id, ..
@@ -873,13 +871,9 @@ fn nothing_to_reassert() -> PlatformWalletError {
     )
 }
 
-/// A version-3 evonode's address map is re-asserted as is, so a platform
-/// P2P port the caller gives must be one the map already lists; any other
-/// would be silently dropped.
-fn require_listed_platform_p2p_port(
-    net_info: &ExtNetInfo,
-    port: u16,
-) -> Result<(), PlatformWalletError> {
+/// A version-3 evonode's address map is re-asserted as is, so a platform P2P port the caller gives
+/// must be one the map already lists; any other would be silently dropped.
+fn require_listed_platform_p2p_port(net_info: &ExtNetInfo, port: u16) -> WalletResult<()> {
     let listed: Vec<u16> = net_info
         .purposes
         .iter()
@@ -897,23 +891,15 @@ fn require_listed_platform_p2p_port(
     )))
 }
 
-/// Dash Core v24 refuses a version-3 address map (`ExtNetInfo::Validate`)
-/// with `bad-protx-netinfo-port` for port 0 and for every port `IsBadPort`
-/// lists, except 443 for Platform HTTPS, and with
-/// `bad-protx-dup-netinfo-entry` when it lists one address twice;
-/// rust-dashcore's [`ExtNetInfo::validate_ports_and_duplicates`] applies
-/// those rules. Pre-v3 entries were never held to them, so a legacy evonode
-/// can carry such a port, and its conversion gives all its services the
-/// same IP, so two services on one port repeat an address. The conversion
-/// is refused here before anything is built rather than broadcast to a
-/// network that never confirms it.
-///
-/// The helper's error does not name the entry it refuses. A converted map
-/// holds one entry per purpose, all at the legacy IP, so the entry is found
-/// by its port: the one on the refused port, or the two sharing a port.
-fn require_core_accepts_converted_net_info(
-    net_info: &ExtNetInfo,
-) -> Result<(), PlatformWalletError> {
+/// Dash Core v24 refuses a version-3 address map (`ExtNetInfo::Validate`) with
+/// `bad-protx-netinfo-port` for port 0 and for every port `IsBadPort` lists, except 443 for
+/// Platform HTTPS, and with `bad-protx-dup-netinfo-entry` when it lists one address twice;
+/// rust-dashcore's [`ExtNetInfo::validate_ports_and_duplicates`] applies those rules. Pre-v3
+/// entries were never held to them, so a legacy evonode can carry such a port, and its conversion
+/// gives all its services the same IP, so two services on one port repeat an address. The
+/// conversion is refused here before anything is built rather than broadcast to a network that
+/// never confirms it.
+fn require_core_accepts_converted_net_info(net_info: &ExtNetInfo) -> WalletResult<()> {
     let Err(error) = net_info.validate_ports_and_duplicates() else {
         return Ok(());
     };
@@ -997,7 +983,7 @@ fn service_entry(ip: IpAddr, port: u16) -> NetInfoEntry {
 pub(crate) fn update_service_builder(
     placeholder: ProviderUpdateServicePayload,
     operator_secret: Zeroizing<[u8; 32]>,
-) -> Result<TransactionBuilder, PlatformWalletError> {
+) -> WalletResult<TransactionBuilder> {
     Ok(core_transaction_builder()
         .add_op_return(&[])
         .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?
@@ -1054,7 +1040,7 @@ pub(crate) async fn build_sign_update_service<B, S>(
     placeholder: ProviderUpdateServicePayload,
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError>
+) -> WalletResult<SignedCoreTransaction>
 where
     B: TransactionBroadcaster + ?Sized,
     S: TransactionSigner + ?Sized + Sync,

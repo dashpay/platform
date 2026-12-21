@@ -8,6 +8,50 @@ export class StateTransitionsFacade {
     this.sdk = sdk;
   }
 
+  async broadcastRawStateTransition(
+    raw: wasm.RawStateTransition,
+    settings?: wasm.PutSettings,
+  ): Promise<void> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.broadcastRawStateTransition(raw, settings);
+  }
+
+  async waitForRawStateTransition(
+    raw: wasm.RawStateTransition,
+    guarantee?: wasm.ProofGuarantee,
+    settings?: wasm.PutSettings,
+  ): Promise<wasm.StateTransitionWaitResult> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.waitForRawStateTransition(raw, guarantee, settings);
+  }
+
+  async broadcastRawStateTransitionAndWait(
+    raw: wasm.RawStateTransition,
+    guarantee?: wasm.ProofGuarantee,
+    settings?: wasm.PutSettings,
+  ): Promise<wasm.StateTransitionWaitResult> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.broadcastRawStateTransitionAndWait(raw, guarantee, settings);
+  }
+
+  async verifiedTransitionReceipt(
+    raw: wasm.RawStateTransition,
+    settings?: wasm.RequestSettings,
+  ): Promise<wasm.VerifiedTransactionReceipt | undefined> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.verifiedTransitionReceipt(raw, settings);
+  }
+
+  async signIdentityTransition(
+    transition: wasm.StateTransition,
+    key: wasm.IdentityPublicKey,
+    signer: wasm.IdentitySigner,
+    verifiedMaxWitnessBytes?: bigint,
+  ): Promise<wasm.IdentityTransitionIntent> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.signIdentityTransition(transition, key, signer, verifiedMaxWitnessBytes);
+  }
+
   async broadcastStateTransition(
     stateTransition: wasm.StateTransition,
     settings?: wasm.PutSettings,

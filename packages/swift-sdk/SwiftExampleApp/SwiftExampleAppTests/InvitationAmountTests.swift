@@ -16,7 +16,7 @@ final class InvitationAmountTests: XCTestCase {
         XCTAssertTrue(warning.contains("0.00696739 DASH"), warning)
         XCTAssertTrue(warning.contains("You can still try"), warning)
         XCTAssertTrue(
-            warning.contains("If Platform refuses because the amount is too small, the invitation is not used up."),
+            warning.contains("If Platform refuses because the amount is too small, this attempt will not consume the invitation."),
             warning)
 
         XCTAssertNil(loaded(3_000_000, mayBeTooSmall: false).warning)
@@ -32,7 +32,7 @@ final class InvitationAmountTests: XCTestCase {
         XCTAssertEqual(
             InvitationAmount.refusal(amountDuffs: 300_000, requiredDuffs: 465_677),
             "This invitation holds 0.003 DASH, but a new identity needs 0.00465677 DASH. "
-                + "It was not used up. Ask the sender for a larger invitation."
+                + "This attempt did not consume the invitation. Ask the sender for a larger invitation."
         )
     }
 }

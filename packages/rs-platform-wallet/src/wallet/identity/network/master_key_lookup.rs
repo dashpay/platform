@@ -1,6 +1,7 @@
 //! Finding the identity registered at one of a wallet's identity indices: the hashes its
 //! MASTER key may have, and which of the identities found there the wallet holds.
 
+use crate::WalletResult;
 use dash_sdk::platform::identity_keys::{
     master_key_hashes, IdentityFoundByMasterKey, MasterKeyHash,
 };
@@ -24,7 +25,7 @@ pub(super) fn seed_master_key_hashes(
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
-) -> Result<Vec<MasterKeyHash>, PlatformWalletError> {
+) -> WalletResult<Vec<MasterKeyHash>> {
     master_key_hashes(seed, network, identity_index).map_err(|e| {
         PlatformWalletError::InvalidIdentityData(format!(
             "Failed to derive the master keys at identity index {identity_index}: {e}"
@@ -45,14 +46,7 @@ pub(super) enum ResidentMasterKeys {
 }
 
 impl ResidentMasterKeys {
-    /// What `wallet` gives to look its `identity_index` up with. A wallet that holds no
-    /// private key (`WalletType::ExternalSignable`, whose seed lives outside the wallet
-    /// manager) is refused: its caller resolves the seed and looks the index up from it.
-    pub(super) fn of(
-        wallet: &Wallet,
-        network: Network,
-        identity_index: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    pub(super) fn of(wallet: &Wallet, network: Network, identity_index: u32) -> WalletResult<Self> {
         match wallet.wallet_seed_bytes() {
             Some(seed) => Ok(Self::Seed(seed)),
             None => Ok(Self::Bip32Hash(MasterKeyHash {
@@ -71,7 +65,7 @@ impl ResidentMasterKeys {
         self,
         network: Network,
         identity_index: u32,
-    ) -> Result<Vec<MasterKeyHash>, PlatformWalletError> {
+    ) -> WalletResult<Vec<MasterKeyHash>> {
         match self {
             Self::Seed(seed) => seed_master_key_hashes(&seed, network, identity_index),
             Self::Bip32Hash(hash) => Ok(vec![hash]),

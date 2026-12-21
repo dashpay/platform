@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import org.dashfoundation.dashsdk.persistence.hexToByteArray
 
 /** The SDK returns an outcome directly. The wallet pairs it with its pending record. */
 internal object BatchJson {
@@ -30,6 +31,15 @@ internal object BatchJson {
     // name (or the converse) still reaches the app with its full payload.
     private val JsonObject.kind get() = field<Int>("tag") to field<String>("type")
 
+    fun transition(text: String): TransitionPair = with(json.parseToJsonElement(text).jsonObject) {
+        TransitionPair(
+            transaction = field<String>("transaction").hexToByteArray(),
+            witness = optional<String>("witness")?.hexToByteArray(),
+            id = field<String>("id").hexToByteArray(),
+            receipt = optional("receipt"),
+        )
+    }
+
     fun outcome(text: String): BatchResult {
         val root = json.parseToJsonElement(text).jsonObject
         val result = root["result"]?.jsonObject ?: root
@@ -40,10 +50,10 @@ internal object BatchJson {
                     BatchItemResult(
                         item.field("item_index"),
                         item.field<JsonObject>("kind").itemKind(),
-                        item.cells("cells"),
+                        item.stateEntries("entries"),
                     )
                 },
-                batchCells = cells("batch_cells"),
+                batchEntries = stateEntries("batch_entries"),
                 guarantee = field<JsonObject>("guarantee").guarantee(),
                 ownerBalance = field("owner_balance"),
                 metadata = field("metadata"),
@@ -57,7 +67,16 @@ internal object BatchJson {
     // or any non-BatchException failure during or after submission means the
     // batch may have been signed and sent. Do not re-sign until resolved.
     fun failure(text: String?, message: String): BatchError {
-        val root = text?.let { json.parseToJsonElement(it).jsonObject } ?: return BatchError.SdkError(message)
+        if (text == null) return BatchError.SdkError(message)
+        return try {
+            decodeFailure(json.parseToJsonElement(text).jsonObject, message)
+        } catch (_: Exception) {
+            BatchError.UnreadableOutcome(message)
+        }
+    }
+
+    private fun decodeFailure(root: JsonObject, message: String): BatchError {
+        require("error" in root && "intent" in root)
         val intent = root.intent()
         val error = root.optional<JsonObject>("error")
         if (error == null) {
@@ -84,9 +103,16 @@ internal object BatchJson {
         }
     }
 
-    private fun JsonObject.intent(): BatchIntent? = optional<JsonObject>("intent")?.run {
+    fun pending(text: String): List<BatchIntent> =
+        json.parseToJsonElement(text).jsonArray.map { it.jsonObject.record() }
+
+    fun resolved(text: String): BatchIntent = json.parseToJsonElement(text).jsonObject.record()
+
+    private fun JsonObject.intent(): BatchIntent? = optional<JsonObject>("intent")?.record()
+
+    private fun JsonObject.record(): BatchIntent {
         val state = field<JsonObject>("state")
-        BatchIntent(
+        return BatchIntent(
             intentId = field("intent_id"),
             attempts = field("attempts"),
             state = when (state.kind) {
@@ -96,6 +122,7 @@ internal object BatchJson {
                 else -> BatchIntent.State.Other(state.kind.first, state)
             },
             identityId = optional("identity_id"),
+            firstContract = optional("first_contract"),
             nonces = optional("nonces"),
             heldNonces = optional("held_nonces"),
             consumedNonces = optional("consumed_nonces"),
@@ -139,9 +166,9 @@ internal object BatchJson {
         else -> BatchItemKind.Other(id.first, this)
     }
 
-    private fun JsonObject.cells(name: String) = getValue(name).jsonArray.map { element ->
-        val cell = element.jsonObject
-        StateCell(cell.field<JsonObject>("key").key(), cell.field<JsonObject>("state").state())
+    private fun JsonObject.stateEntries(name: String) = getValue(name).jsonArray.map { element ->
+        val entry = element.jsonObject
+        StateEntry(entry.field<JsonObject>("key").key(), entry.field<JsonObject>("state").state())
     }
 
     private fun JsonObject.groupStatus() = when (field<JsonObject>("status").kind) {
@@ -177,11 +204,11 @@ internal object BatchJson {
         else -> StateKey.Other(id.first, this)
     }
 
-    private fun JsonObject.state(): CellState = when (val id = kind) {
-        0 to "value" -> CellState.Value(field<JsonObject>("value").stateValue())
-        1 to "absent" -> CellState.Absent
-        2 to "commitment" -> CellState.Commitment(field("stored"), field("matches_item"))
-        else -> CellState.Other(id.first, this)
+    private fun JsonObject.state(): EntryState = when (val id = kind) {
+        0 to "value" -> EntryState.Value(field<JsonObject>("value").stateValue())
+        1 to "absent" -> EntryState.Absent
+        2 to "commitment" -> EntryState.Commitment(field("stored"), field("matches_item"))
+        else -> EntryState.Other(id.first, this)
     }
 
     private fun JsonObject.stateValue(): StateValue = when (val id = kind) {

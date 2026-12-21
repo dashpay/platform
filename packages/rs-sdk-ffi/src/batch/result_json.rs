@@ -8,9 +8,10 @@
 //! numbers.
 //!
 //! The outcome has two parts that are never folded into one: the final state the merged
-//! proof shows at `metadata.height` (`items`, `batch_cells`, `guarantee`, `owner_balance`),
+//! proof shows at `metadata.height` (`items`, `batch_entries`, `guarantee`, `owner_balance`),
 //! and the execution, proved by `receipt` when the node sent one.
 
+use super::intent_json::{signed_batch_to_json, SignedBatch};
 use crate::FFIError;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dpp::document::Document;
@@ -22,7 +23,7 @@ use dash_sdk::dpp::state_transition::proof_result::StateTransitionProofResult;
 use dash_sdk::dpp::tokens::info::v0::IdentityTokenInfoV0Accessors;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dash_sdk::platform::transition::batch::{
-    BatchItemKind, BatchItemResult, CellState, ProofGuarantee, StateCell, StateKey, StateValue,
+    BatchItemKind, BatchItemResult, EntryState, ProofGuarantee, StateEntry, StateKey, StateValue,
     VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
@@ -95,7 +96,7 @@ const OTHER: &str = "other";
 /// The tag of `other` for each enum. It stays fixed when typed tags are added.
 pub const OTHER_ITEM_KIND_TAG: u16 = 255;
 pub const OTHER_STATE_KEY_TAG: u16 = 255;
-pub const OTHER_CELL_STATE_TAG: u16 = 255;
+pub const OTHER_ENTRY_STATE_TAG: u16 = 255;
 pub const OTHER_STATE_VALUE_TAG: u16 = 255;
 
 /// A value of a type this build has no mapping for: `other`, with its debug form.
@@ -110,7 +111,7 @@ fn group_action_status(status: &GroupActionStatus) -> Value {
     }
 }
 
-/// What a cell's key is, in domain terms.
+/// What an entry's key is, in domain terms.
 pub fn state_key_to_json(key: &StateKey) -> Value {
     match key {
         StateKey::Document {
@@ -300,14 +301,14 @@ pub fn state_value_to_json(value: &StateValue) -> Value {
     }
 }
 
-/// What the proof shows at a cell's key.
-pub fn cell_state_to_json(state: &CellState) -> Value {
+/// What the proof shows at an entry's key.
+pub fn entry_state_to_json(state: &EntryState) -> Value {
     match state {
-        CellState::Value(value) => {
+        EntryState::Value(value) => {
             tagged("value", 0, json!({ "value": state_value_to_json(value) }))
         }
-        CellState::Absent => tagged("absent", 1, json!({})),
-        CellState::Commitment {
+        EntryState::Absent => tagged("absent", 1, json!({})),
+        EntryState::Commitment {
             stored,
             matches_item,
         } => tagged(
@@ -315,20 +316,20 @@ pub fn cell_state_to_json(state: &CellState) -> Value {
             2,
             json!({ "stored": hex::encode(stored), "matches_item": matches_item }),
         ),
-        CellState::Other(bytes) => tagged(
+        EntryState::Other(bytes) => tagged(
             OTHER,
-            OTHER_CELL_STATE_TAG,
+            OTHER_ENTRY_STATE_TAG,
             json!({ "bytes": hex::encode(bytes) }),
         ),
-        other => unknown(OTHER_CELL_STATE_TAG, other),
+        other => unknown(OTHER_ENTRY_STATE_TAG, other),
     }
 }
 
 /// One key the merged proof names, and what it holds.
-pub fn state_cell_to_json(cell: &StateCell) -> Value {
+pub fn state_entry_to_json(entry: &StateEntry) -> Value {
     json!({
-        "key": state_key_to_json(&cell.key),
-        "state": cell_state_to_json(&cell.state),
+        "key": state_key_to_json(&entry.key),
+        "state": entry_state_to_json(&entry.state),
     })
 }
 
@@ -336,7 +337,7 @@ fn item_to_json(item: &BatchItemResult) -> Value {
     json!({
         "item_index": item.item_index,
         "kind": batch_item_kind_to_json(&item.kind),
-        "cells": item.cells.iter().map(state_cell_to_json).collect::<Vec<_>>(),
+        "entries": item.entries.iter().map(state_entry_to_json).collect::<Vec<_>>(),
     })
 }
 
@@ -387,10 +388,20 @@ pub fn batch_result_to_json(wait: &StateTransitionWaitResult) -> Result<Value, F
     let state = merged_batch_state(wait)?;
     Ok(json!({
         "items": state.items.iter().map(item_to_json).collect::<Vec<_>>(),
-        "batch_cells": state.batch_cells.iter().map(state_cell_to_json).collect::<Vec<_>>(),
+        "batch_entries": state.batch_entries.iter().map(state_entry_to_json).collect::<Vec<_>>(),
         "guarantee": guarantee(wait.outcome.guarantee()),
         "owner_balance": wait.outcome.owner_balance(),
         "metadata": metadata_to_json(&wait.metadata),
         "receipt": receipt_to_json(&wait.receipt),
     }))
+}
+
+/// Keep the SDK outcome flat for existing clients, with the signed attempts alongside it.
+pub(super) fn signed_batch_result_to_json(
+    wait: &StateTransitionWaitResult,
+    intent: &SignedBatch,
+) -> Result<Value, FFIError> {
+    let mut result = batch_result_to_json(wait)?;
+    result["intent"] = signed_batch_to_json(intent);
+    Ok(result)
 }

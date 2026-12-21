@@ -1,0 +1,547 @@
+/**
+ * The identities screens: the fill-ins between calls (prepared keys into the
+ * registration, derived keys into the keys to add, a looked-up name into the
+ * recipient, a preview into the reviewed update), the registration progress
+ * the app keeps, the list rows that open detail screens, Base58 defaults of
+ * the queries, and the masked secrets. Each call press is still one native
+ * call with the form's values.
+ *
+ * @format
+ */
+
+import {
+  inputValue,
+  open,
+  output,
+  press,
+  renderApp,
+  settle,
+  shownTestIds,
+  text,
+  type,
+  unmountApp,
+} from '../jest/harness';
+import {
+  nativeCalls,
+  nativeModule,
+  resetNativeModule,
+} from '../jest/nativeDashSdkMock';
+import { identitiesStore } from '../src/screens/identities/state';
+import { base58OfHex } from '../src/screens/identities/format';
+
+const W = 'aa'.repeat(32);
+const I = 'bb'.repeat(32);
+const KEY = {
+  keyId: 0,
+  keyType: 0,
+  purpose: 0,
+  securityLevel: 0,
+  publicKey: '02'.concat('ab'.repeat(32)),
+  readOnly: false,
+  contractBounds: null,
+  totalBudget: null,
+  expiresAt: null,
+};
+
+/** A `StoredIdentity` row of the wallet `W`. */
+function storedRow(identityId: string) {
+  return {
+    identityId,
+    walletId: W,
+    identityIndex: 2,
+    balance: '5',
+    revision: '1',
+    isLocal: true,
+    alias: null,
+    dpnsName: null,
+    mainDpnsName: null,
+    identityType: 'User',
+    createdAt: '1',
+    lastUpdated: '1',
+    lastSyncedAt: null,
+  };
+}
+
+beforeEach(async () => {
+  resetNativeModule();
+  identitiesStore.reset();
+  await renderApp();
+  await type('session-managerId-input', 'm');
+  await type('session-walletId-input', W);
+  await type('session-identityId-input', I);
+});
+
+afterEach(unmountApp);
+
+test('a registration takes the prepared keys and the derived DashPay pair, and its progress is listed', async () => {
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue({
+    identityIndex: 4,
+    keys: [KEY],
+    takesClassicalDashPayKeys: true,
+    fundingMinimumCredits: null,
+  });
+  nativeModule.deriveAndStoreIdentityKey.mockResolvedValue({
+    publicKey: '03'.concat('cd'.repeat(32)),
+    derivationPath: null,
+  });
+  let finish: (id: string) => void = () => {};
+  nativeModule.registerIdentityWithFunding.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+  );
+
+  await open('identity-create');
+  await type('prepareNewIdentityKeys-identityIndex-input', '4');
+  await press('prepareNewIdentityKeys-button');
+  expect(JSON.parse(inputValue('identity-create-keys-input'))).toStrictEqual([KEY]);
+
+  // The pair's slot follows the own keys, bound to DashPay's contactRequest.
+  await press('identity-create-derive-encryption');
+  expect(shownTestIds().has('screen-identity-key-derive')).toBe(true);
+  expect(inputValue('deriveAndStoreIdentityKey-keyId-input')).toBe('1');
+  await press('deriveAndStoreIdentityKey-button');
+  expect(nativeCalls().deriveAndStoreIdentityKey).toStrictEqual([
+    ['m', W, { identityIndex: 4, keyId: 1, keyType: 0, purpose: 1, securityLevel: 3 }],
+  ]);
+  await press('back-button');
+  await press('identity-create-add-staged-button');
+  const keys = JSON.parse(inputValue('identity-create-keys-input'));
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toStrictEqual({
+    keyId: 1,
+    keyType: 0,
+    purpose: 1,
+    securityLevel: 3,
+    publicKey: '03'.concat('cd'.repeat(32)),
+    readOnly: false,
+    contractBounds: {
+      kind: 'singleContractDocumentType',
+      id: 'a2a1b4ac6fef22ea2a1a68e8123644b357875f6b412c18109281c146e7b271bc',
+      documentTypeName: 'contactRequest',
+    },
+    totalBudget: null,
+    expiresAt: null,
+  });
+
+  await type('registerIdentityWithFunding-amountDuffs-input', '250000');
+  await press('registerIdentityWithFunding-button');
+  expect(nativeCalls().registerIdentityWithFunding).toStrictEqual([
+    ['m', W, { amountDuffs: '250000', accountIndex: 0, identityIndex: 4, keys }],
+  ]);
+  expect(text('registrations-row-0-title')).toContain('core, slot 4: registering');
+
+  await settle(() => finish(I));
+  expect(text('registrations-row-0-title')).toContain('registered');
+  expect(output('registerIdentityWithFunding')).toStrictEqual({ call: 1, ok: true, value: I });
+});
+
+test('a failed registration is listed with its message', async () => {
+  nativeModule.registerIdentityFromAddresses.mockRejectedValue(new Error('no inputs'));
+  await open('identity-create');
+  await type('prepareNewIdentityKeys-identityIndex-input', '0');
+  await press('registerIdentityFromAddresses-button');
+  expect(text('registrations-row-0-title')).toContain('addresses, slot 0: failed');
+  expect(text('registrations-row-0-detail')).toBe('no inputs');
+});
+
+test('a stored identity row opens its detail and becomes the session identity', async () => {
+  const other = 'cc'.repeat(32);
+  nativeModule.storedIdentities.mockResolvedValue([
+    {
+      identityId: other,
+      walletId: W,
+      identityIndex: 2,
+      balance: '5',
+      revision: '1',
+      isLocal: true,
+      alias: null,
+      dpnsName: 'bob',
+      mainDpnsName: null,
+      identityType: 'User',
+      createdAt: '1',
+      lastUpdated: '1',
+      lastSyncedAt: null,
+    },
+  ]);
+  await open('identities');
+  await press('storedIdentities-button');
+  expect(text('identities-row-0-title')).toContain('bob');
+
+  await press('identities-row-0');
+  expect(shownTestIds().has('screen-identity-detail')).toBe(true);
+  expect(inputValue('session-identityId-input')).toBe(other);
+  expect(text('identity-detail-id')).toBe(other);
+
+  await press('refreshIdentity-button');
+  expect(nativeCalls().refreshIdentity).toStrictEqual([['m', W, other]]);
+});
+
+test('should remove an opened identity through the manager it was listed under, after the session manager changed', async () => {
+  const other = 'cc'.repeat(32);
+  nativeModule.storedIdentities.mockResolvedValue([
+    {
+      identityId: other,
+      walletId: W,
+      identityIndex: 2,
+      balance: '5',
+      revision: '1',
+      isLocal: true,
+      alias: null,
+      dpnsName: null,
+      mainDpnsName: null,
+      identityType: 'User',
+      createdAt: '1',
+      lastUpdated: '1',
+      lastSyncedAt: null,
+    },
+  ]);
+  await open('identities');
+  await press('storedIdentities-button');
+  await press('identities-row-0');
+  await type('session-managerId-input', 'n');
+
+  expect(text('identity-detail-manager')).toBe('manager m');
+  await press('removeIdentityFromDevice-button');
+  expect(nativeCalls().removeIdentityFromDevice).toStrictEqual([['m', other]]);
+});
+
+test('should remove a listed identity through the manager it was read under, when the session switched manager before the row was opened', async () => {
+  const other = 'cc'.repeat(32);
+  nativeModule.storedIdentities.mockResolvedValue([storedRow(other)]);
+  await open('identities');
+  await press('storedIdentities-button');
+  expect(nativeCalls().storedIdentities).toStrictEqual([['m', W]]);
+  await type('session-managerId-input', 'n');
+  await type('session-walletId-input', 'ff'.repeat(32));
+
+  await press('identities-row-0');
+  expect(text('identity-detail-manager')).toBe('manager m');
+  await press('refreshIdentity-button');
+  await press('removeIdentityFromDevice-button');
+
+  expect(nativeCalls().refreshIdentity).toStrictEqual([['m', W, other]]);
+  expect(nativeCalls().removeIdentityFromDevice).toStrictEqual([['m', other]]);
+});
+
+test('should open a registered identity under the manager and wallet the registration used, after the session switched', async () => {
+  nativeModule.registerIdentityFromAddresses.mockResolvedValue(I);
+  await open('identity-create');
+  await type('prepareNewIdentityKeys-identityIndex-input', '0');
+  await type('identity-create-keys-input', JSON.stringify([KEY]));
+  await press('registerIdentityFromAddresses-button');
+  expect(text('registrations-row-0-title')).toContain('registered');
+  await type('session-managerId-input', 'n');
+  await type('session-walletId-input', 'ff'.repeat(32));
+
+  await press('registrations-row-0');
+  expect(shownTestIds().has('screen-identity-detail')).toBe(true);
+  expect(text('identity-detail-manager')).toBe('manager m');
+  await press('refreshIdentity-button');
+  await press('removeIdentityFromDevice-button');
+
+  expect(nativeCalls().refreshIdentity).toStrictEqual([['m', W, I]]);
+  expect(nativeCalls().removeIdentityFromDevice).toStrictEqual([['m', I]]);
+});
+
+test('should show a listed identity whose manager was closed since, and offer no removal', async () => {
+  const other = 'cc'.repeat(32);
+  nativeModule.openManager.mockResolvedValueOnce('manager-a').mockResolvedValueOnce('manager-b');
+  nativeModule.closeManager.mockResolvedValue(undefined);
+  nativeModule.storedIdentities.mockResolvedValue([storedRow(other)]);
+  await open('wallet');
+  await press('openManager-button');
+  await open('identities');
+  await press('storedIdentities-button');
+  expect(nativeCalls().storedIdentities).toStrictEqual([['manager-a', W]]);
+  await open('wallet');
+  await press('closeManager-button');
+  await press('openManager-button');
+  expect(inputValue('session-managerId-input')).toBe('manager-b');
+
+  await open('identities');
+  await press('identities-row-0');
+  expect(text('identity-detail-manager')).toBe('manager manager-a (closed)');
+  expect(shownTestIds().has('identity-detail-manager-closed')).toBe(true);
+  expect(shownTestIds().has('removeIdentityFromDevice-button')).toBe(false);
+  expect(nativeCalls().removeIdentityFromDevice).toBeUndefined();
+});
+
+test('should derive a key for an update under the identity\'s manager and wallet, and take in only that wallet\'s keys', async () => {
+  const other = 'cc'.repeat(32);
+  const derivedKey = '03'.concat('cd'.repeat(32));
+  nativeModule.storedIdentities.mockResolvedValue([storedRow(other)]);
+  nativeModule.deriveAndStoreIdentityKey.mockResolvedValue({ publicKey: derivedKey, derivationPath: null });
+  nativeModule.updateIdentity.mockResolvedValue(undefined);
+  await open('identities');
+  await press('storedIdentities-button');
+  await press('identities-row-0');
+  await press('identity-detail-open-update');
+  await type('session-managerId-input', 'n');
+  await type('session-walletId-input', 'ff'.repeat(32));
+
+  // A key derived from the session's new wallet stays out of this update.
+  await open('identity-key-derive', { identityIndex: '9', keyId: '7' });
+  await press('deriveAndStoreIdentityKey-button');
+  await press('back-button');
+  await press('identity-update-open-derive');
+  expect(inputValue('deriveAndStoreIdentityKey-identityIndex-input')).toBe('2');
+  await type('deriveAndStoreIdentityKey-keyId-input', '5');
+  await press('deriveAndStoreIdentityKey-button');
+  await press('back-button');
+  await press('identity-update-add-staged-button');
+  await press('updateIdentity-button');
+
+  expect(nativeCalls().deriveAndStoreIdentityKey).toStrictEqual([
+    ['n', 'ff'.repeat(32), { identityIndex: 9, keyId: 7, keyType: 0, purpose: 0, securityLevel: 2 }],
+    ['m', W, { identityIndex: 2, keyId: 5, keyType: 0, purpose: 0, securityLevel: 2, identityId: other }],
+  ]);
+  const sent = nativeCalls().updateIdentity;
+  expect(sent).toHaveLength(1);
+  expect(sent[0].slice(0, 3)).toStrictEqual(['m', W, other]);
+  const { addPublicKeys } = sent[0][3] as { addPublicKeys: unknown[] };
+  expect(addPublicKeys).toHaveLength(1);
+  expect(addPublicKeys[0]).toMatchObject({ keyId: 5, publicKey: derivedKey });
+});
+
+test('a resumable registration lock opens the create screen with its outpoint and slot', async () => {
+  nativeModule.trackedAssetLocks.mockResolvedValue([
+    {
+      outPointTxid: 'ee'.repeat(32),
+      outPointVout: 1,
+      fundingType: 0,
+      status: 2,
+      registrationIndex: 6,
+      instantLockPresent: true,
+      chainLockHeight: 0,
+      identityRecipient: null,
+      identityRecipientUnassigned: false,
+    },
+  ]);
+  await open('identities');
+  await press('trackedAssetLocks-button');
+  await press('assetLocks-row-0');
+
+  expect(shownTestIds().has('screen-identity-create')).toBe(true);
+  expect(inputValue('resumeIdentityWithAssetLock-outPointTxid-input')).toBe('ee'.repeat(32));
+  expect(inputValue('resumeIdentityWithAssetLock-outPointVout-input')).toBe('1');
+  expect(inputValue('prepareNewIdentityKeys-identityIndex-input')).toBe('6');
+  expect(inputValue('resumeIdentityWithAssetLock-keySetIndex-input')).toBe('6');
+});
+
+test('should open a top-up lock that records no recipient with an empty recipient, under the manager and wallet it was listed under', async () => {
+  const recorded = 'dd'.repeat(32);
+  const topUpLock = (txidByte: string, identityRecipient: string | null) => ({
+    outPointTxid: txidByte.repeat(32),
+    outPointVout: 0,
+    fundingType: 1,
+    status: 2,
+    registrationIndex: 0,
+    instantLockPresent: true,
+    chainLockHeight: 0,
+    identityRecipient,
+    identityRecipientUnassigned: identityRecipient === null,
+  });
+  nativeModule.trackedAssetLocks.mockResolvedValue([
+    topUpLock('e1', null),
+    topUpLock('e2', recorded),
+  ]);
+  await open('identities');
+  await press('trackedAssetLocks-button');
+  // The session moves to another manager, wallet and identity after the read.
+  await type('session-managerId-input', 'n');
+  await type('session-walletId-input', 'ff'.repeat(32));
+  await type('session-identityId-input', 'cc'.repeat(32));
+
+  await press('assetLocks-row-0');
+  expect(shownTestIds().has('screen-identity-top-up')).toBe(true);
+  expect(inputValue('identity-top-up-identityId-input')).toBe('');
+  expect(inputValue('identity-top-up-txid-input')).toBe('e1'.repeat(32));
+  await type('identity-top-up-identityId-input', I);
+  await press('assignTopUpRecipient-button');
+  expect(nativeCalls().assignTopUpRecipient).toStrictEqual([
+    [
+      'm',
+      W,
+      {
+        outPointTxid: 'e1'.repeat(32),
+        outPointVout: 0,
+        identityId: I,
+        acknowledgeUnknownConsumption: false,
+      },
+    ],
+  ]);
+  await press('back-button');
+
+  // A lock that records its recipient starts with that identity.
+  await press('assetLocks-row-1');
+  expect(inputValue('identity-top-up-identityId-input')).toBe(recorded);
+  await press('back-button');
+
+  // A top-up opened without a lock still starts with the session's identity.
+  await open('identity-top-up');
+  expect(inputValue('identity-top-up-identityId-input')).toBe('cc'.repeat(32));
+});
+
+test('should send a resume the prepared keys with the slot that derived them as its one slot', async () => {
+  nativeModule.prepareNewIdentityKeys.mockResolvedValue({
+    identityIndex: 6,
+    keys: [KEY],
+    takesClassicalDashPayKeys: false,
+    fundingMinimumCredits: null,
+  });
+  nativeModule.resumeIdentityWithAssetLock.mockResolvedValue(I);
+  await open('identity-create');
+  await type('prepareNewIdentityKeys-identityIndex-input', '6');
+  await press('prepareNewIdentityKeys-button');
+  expect(inputValue('resumeIdentityWithAssetLock-keySetIndex-input')).toBe('6');
+  await type('resumeIdentityWithAssetLock-outPointTxid-input', 'ee'.repeat(32));
+  await type('resumeIdentityWithAssetLock-outPointVout-input', '1');
+  await press('resumeIdentityWithAssetLock-button');
+
+  expect(nativeCalls().resumeIdentityWithAssetLock).toStrictEqual([
+    [
+      'm',
+      W,
+      { outPointTxid: 'ee'.repeat(32), outPointVout: 1, keySet: { identityIndex: 6, keys: [KEY] } },
+    ],
+  ]);
+});
+
+test('a name is looked up with resolveName into the recipient, and the transfer sends the id', async () => {
+  const bob = 'dd'.repeat(32);
+  nativeModule.resolveName.mockResolvedValue(bob);
+  await open('identity-transfer');
+  await type('transferCredits-toIdentityId-input', 'bob');
+  await press('transferCredits-lookup-button');
+  expect(nativeCalls().resolveName).toStrictEqual([['m', W, 'bob']]);
+  expect(inputValue('transferCredits-toIdentityId-input')).toBe(bob);
+  expect(text('transferCredits-lookup-status')).toBe(`bob is ${bob}`);
+
+  await type('transferCredits-amount-input', '1000');
+  await press('transferCredits-button');
+  expect(nativeCalls().transferCredits).toStrictEqual([
+    ['m', W, { fromIdentityId: I, toIdentityId: bob, amount: '1000' }],
+  ]);
+});
+
+test('should ignore a name lookup that answers after the recipient was edited', async () => {
+  let answer: (id: string | null) => void = () => undefined;
+  nativeModule.resolveName.mockReturnValue(
+    new Promise<string | null>(resolve => {
+      answer = resolve;
+    }),
+  );
+  await open('identity-transfer');
+  await type('transferCredits-toIdentityId-input', 'alice');
+  await press('transferCredits-lookup-button');
+  await type('transferCredits-toIdentityId-input', 'ee'.repeat(32));
+  await settle(() => answer('dd'.repeat(32)));
+
+  expect(inputValue('transferCredits-toIdentityId-input')).toBe('ee'.repeat(32));
+  expect(text('transferCredits-lookup-status')).toBe('');
+  await type('transferCredits-amount-input', '1');
+  await press('transferCredits-button');
+  expect(nativeCalls().transferCredits).toStrictEqual([
+    ['m', W, { fromIdentityId: I, toIdentityId: 'ee'.repeat(32), amount: '1' }],
+  ]);
+});
+
+test('should send each destination of a transfer to addresses by its storage bytes', async () => {
+  const destinations = [{ destination: '02'.concat('22'.repeat(32)), credits: '5000' }];
+  await open('identity-transfer');
+  await type('transferCreditsToAddresses-destinations-input', JSON.stringify(destinations));
+  await press('transferCreditsToAddresses-button');
+  expect(nativeCalls().transferCreditsToAddresses).toStrictEqual([['m', W, I, destinations]]);
+});
+
+test('the identity queries take the session identity in Base58 by default', async () => {
+  await open('identity-queries');
+  await press('getIdentityBalance-button');
+  await type('identity-queries-identityId-input', 'Explicit');
+  await press('getIdentityNonce-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    getIdentityBalance: [['m', base58OfHex(I)]],
+    getIdentityNonce: [['m', 'Explicit']],
+  });
+});
+
+test('Base58 of hex matches the SDKs', () => {
+  expect(base58OfHex('00'.repeat(32))).toBe('1'.repeat(32));
+  expect(base58OfHex('000001')).toBe('112');
+  expect(base58OfHex(Buffer.from('Hello World').toString('hex'))).toBe('JxF12TrwUP45BMd');
+  expect(base58OfHex('not hex')).toBe('not hex');
+});
+
+test('a key limits preview fills the reviewed update, which is sent as it came', async () => {
+  const preview = {
+    identityId: I,
+    keyId: 2,
+    signingKeyId: 0,
+    currentTotalBudget: null,
+    currentExpiresAt: null,
+    newTotalBudget: '1000',
+    newExpiresAt: null,
+  };
+  nativeModule.previewIdentityKeyLimitsUpdate.mockResolvedValue(preview);
+  await open('identity-key-limits');
+  await type('previewIdentityKeyLimitsUpdate-keyId-input', '2');
+  await type('previewIdentityKeyLimitsUpdate-addBudget-input', '1000');
+  await press('previewIdentityKeyLimitsUpdate-button');
+  await press('updateIdentityKeyLimitsAsReviewed-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    previewIdentityKeyLimitsUpdate: [['m', W, { identityId: I, keyId: 2, addBudget: '1000' }]],
+    updateIdentityKeyLimitsAsReviewed: [['m', W, preview]],
+  });
+});
+
+test('should send the key check the public key alone', async () => {
+  await open('identity-key-detail');
+  await type('identity-key-detail-publicKey-input', KEY.publicKey);
+  await press('hasIdentityPrivateKey-button');
+  expect(nativeCalls().hasIdentityPrivateKey).toStrictEqual([['m', KEY.publicKey]]);
+});
+
+test('the revealed private key and the key preview stay masked until revealed', async () => {
+  nativeModule.revealIdentityPrivateKey.mockResolvedValue('11'.repeat(32));
+  await open('identity-key-detail');
+  await press('revealIdentityPrivateKey-button');
+  expect(text('revealIdentityPrivateKey-output')).not.toContain('11'.repeat(32));
+  await press('revealIdentityPrivateKey-reveal-button');
+  expect(output('revealIdentityPrivateKey')).toStrictEqual({ call: 1, ok: true, value: '11'.repeat(32) });
+});
+
+test('a key row opens its detail, and its disable link fills the update', async () => {
+  nativeModule.storedIdentityKeys.mockResolvedValue([
+    {
+      keyId: 3,
+      purpose: '0',
+      securityLevel: '2',
+      keyType: '0',
+      readOnly: false,
+      disabledAt: null,
+      totalBudget: null,
+      expiresAt: null,
+      publicKey: KEY.publicKey,
+      contractBoundsKind: null,
+      contractBoundsData: null,
+      contractBoundsDocumentTypeName: null,
+      hasPrivateKey: true,
+    },
+  ]);
+  await open('identity-keys');
+  await press('storedIdentityKeys-button');
+  expect(text('keys-row-0-title')).toContain('key 3: AUTHENTICATION, HIGH');
+  await press('keys-row-0');
+  expect(inputValue('identity-key-detail-publicKey-input')).toBe(KEY.publicKey);
+
+  await press('identity-key-detail-open-disable');
+  expect(inputValue('updateIdentity-disablePublicKeyIds-input')).toBe('3');
+  await press('updateIdentity-button');
+  expect(nativeCalls().updateIdentity).toStrictEqual([
+    ['m', W, I, { addPublicKeys: [], disablePublicKeyIds: [3] }],
+  ]);
+});

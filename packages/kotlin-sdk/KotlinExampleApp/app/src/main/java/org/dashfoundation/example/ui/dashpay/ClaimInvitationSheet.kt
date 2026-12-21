@@ -134,7 +134,7 @@ fun ClaimInvitationSheet(
         val uri = previewedUri ?: return@LaunchedEffect
         val dashpay = claimWallet?.dashpay ?: return@LaunchedEffect
         amount = try {
-            val duffs = dashpay.invitationClaimStatus(uri).amountDuffs
+            val duffs = dashpay.invitationClaimStatusForThisWallet(uri).amountDuffs
             val check = try {
                 dashpay.invitationAmountCheck(duffs)
             } catch (e: CancellationException) {
@@ -408,10 +408,10 @@ internal fun invitationAmountWarning(amount: InvitationAmount): String? {
     val check = (amount as? InvitationAmount.Known)?.check?.takeIf { it.mayBeTooSmall } ?: return null
     return "This invitation may be too small: creating an identity can take up to " +
         "${bareDash(check.estimatedDuffs)} DASH. You can still try to claim it. If Platform " +
-        "refuses because the amount is too small, the invitation is not used up."
+        "refuses because the amount is too small, this attempt will not consume the invitation."
 }
 
 /** What to show when Platform refused a claim because the voucher is too small. */
 internal fun invitationTooSmallMessage(amountDuffs: Long, requiredDuffs: Long): String =
     "This invitation holds ${bareDash(amountDuffs)} DASH, but a new identity needs " +
-        "${bareDash(requiredDuffs)} DASH. It was not used up. Ask the sender for a larger invitation."
+        "${bareDash(requiredDuffs)} DASH. This attempt did not consume the invitation. Ask the sender for a larger invitation."

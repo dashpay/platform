@@ -1,0 +1,212 @@
+/**
+ * The voting screens' own logic, what the reference apps do in app code:
+ * the session identity crosses as base58 where the voting calls take it, a
+ * listed proposal opens with its id, a loaded masternode is remembered and
+ * fills a vote's voter, a contest votes on ["dash", <encoded label>], and
+ * the emergency switches are worded from the SDK's values only.
+ *
+ * @format
+ */
+
+import {
+  open,
+  press,
+  renderApp,
+  shownTestIds,
+  text,
+  type,
+  unmountApp,
+  inputValue,
+} from '../jest/harness';
+import {
+  nativeCalls,
+  nativeModule,
+  resetNativeModule,
+} from '../jest/nativeDashSdkMock';
+import {
+  base58FromHex,
+  flipShareText,
+  reverseHexBytes,
+  switchTitle,
+} from '../src/screens/voting/support';
+
+const IDENTITY = 'bb'.repeat(32);
+const IDENTITY_BASE58 = 'DdqGmK5uamYN5vmuZrzpQhKeehLdwtPLVJdhu5P2iJKC';
+const PROPOSAL = 'Ac4wfhBLDXYfrdXeqBhVz2fW6rTNTKgxNhUwPbkbbxDT';
+const PRO_TX = 'ee'.repeat(32);
+
+beforeEach(async () => {
+  resetNativeModule();
+  await renderApp();
+  await type('session-managerId-input', 'm');
+  await type('session-walletId-input', 'w');
+  await type('session-identityId-input', IDENTITY);
+});
+
+afterEach(unmountApp);
+
+test('should convert ids as the reference apps do, and pass anything else on as typed', () => {
+  expect(base58FromHex(IDENTITY)).toBe(IDENTITY_BASE58);
+  expect(
+    base58FromHex(
+      'e668c659af66aee1e72c186dde7b5b7e0a1d712a09c40d5721f622bf53c53155',
+    ),
+  ).toBe('GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec');
+  expect(base58FromHex('0000' + 'ab'.repeat(30))).toBe(
+    '11bQ6PnPGdxf4fnoorSn1WM221zEU4AnUHpS8At39vi',
+  );
+  expect(base58FromHex('not hex')).toBe('not hex');
+  expect(base58FromHex('')).toBe('');
+
+  expect(reverseHexBytes('0102ff')).toBe('ff0201');
+  expect(reverseHexBytes('xyz')).toBe('xyz');
+
+  expect(switchTitle('stopTransfersToCore')).toBe('Stop Transfers To Core');
+  expect(flipShareText(29, 100)).toBe('Flipped by 29 of 100 evonodes (29%)');
+  expect(flipShareText(2, 3)).toBe('Flipped by 2 of 3 evonodes (66.6%)');
+  expect(flipShareText(0, 0)).toBe('No evonode has flipped it');
+});
+
+test('should list own proposals by the session identity in base58, and open a proposal from its row', async () => {
+  const proposal = {
+    id: PROPOSAL,
+    ownerId: IDENTITY_BASE58,
+    revision: null,
+    createdAtMs: null,
+    updatedAtMs: null,
+    title: 'Raise the limit?',
+    description: 'Yes raises it.',
+    url: null,
+    passPercent: 60,
+    minimumTurnoutPercent: 10,
+    endDateMs: '1736000000000',
+  };
+  nativeModule.listDecisionProposalsByOwner.mockResolvedValue([proposal]);
+  nativeModule.fetchDecisionProposal.mockResolvedValue(proposal);
+  await open('decisionProposals');
+
+  await type('decisionProposals-limit-input', '20');
+  await press('listDecisionProposalsByOwner-button');
+  await press('decisionProposals-row-0');
+
+  expect(shownTestIds().has('screen-decisionProposal')).toBe(true);
+  expect(inputValue('decisionProposal-proposalId-input')).toBe(PROPOSAL);
+  await press('fetchDecisionProposal-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    listDecisionProposalsByOwner: [['m', IDENTITY_BASE58, { limit: 20 }]],
+    fetchDecisionProposal: [['m', PROPOSAL]],
+  });
+});
+
+test("should remember a loaded masternode and fill a vote's voter with it", async () => {
+  nativeModule.loadMasternodeForVoting.mockResolvedValue({
+    kind: 'loaded',
+    role: 'voter',
+    identityId: 'cc'.repeat(32),
+    identityJson: '{}',
+    votingKeyCheck: { kind: 'valid' },
+  });
+  nativeModule.castDecisionProposalVote.mockResolvedValue(undefined);
+  await open('masternodeLoad');
+  await type('masternodeLoad-proTxHash-input', PRO_TX);
+  await press('loadMasternodeForVoting-button');
+  expect(inputValue('storeMasternodeKey-identityId-input')).toBe(
+    'cc'.repeat(32),
+  );
+
+  await open('decisionProposal', { proposalId: PROPOSAL });
+  await press('castDecisionProposalVote-voter-row-0');
+  await press('castDecisionProposalVote-choice-no');
+  await press('castDecisionProposalVote-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    loadMasternodeForVoting: [['m', PRO_TX, null]],
+    castDecisionProposalVote: [
+      ['m', PROPOSAL, 'no', { identityId: 'cc'.repeat(32), proTxHash: PRO_TX }],
+    ],
+  });
+});
+
+test('should vote on a contest at ["dash", <encoded label>], for a contender tapped in base58', async () => {
+  nativeModule.normalizeDpnsLabel.mockResolvedValue('0xf0rd');
+  nativeModule.contestedIndexValueText.mockResolvedValue('\\0xf0rd');
+  nativeModule.fetchContestVoteState.mockResolvedValue({
+    label: '0xf0rd',
+    endTimeMs: '1736000000000',
+    contenders: [
+      { identityId: 'aa'.repeat(32), voteTally: 1 },
+      { identityId: IDENTITY, voteTally: 5 },
+    ],
+    abstainVotes: 0,
+    lockVotes: 0,
+    winner: { kind: 'none' },
+  });
+  nativeModule.castContestedResourceVote.mockResolvedValue(undefined);
+  await open('contestDetail');
+
+  await type('normalizeDpnsLabel-label-input', 'Oxford');
+  await press('normalizeDpnsLabel-button');
+  await press('contestedIndexValueText-button');
+  await press('fetchContestVoteState-button');
+  expect(text('fetchContestVoteState-row-0-title')).toContain('5 votes (you)');
+  await press('fetchContestVoteState-row-0');
+  await type('castContestedResourceVote-voterIdentityId-input', IDENTITY);
+  await type('castContestedResourceVote-voterProTxHash-input', PRO_TX);
+  await type(
+    'castContestedResourceVote-votingKeyIdentifier-input',
+    'mnvoting.x',
+  );
+  await press('castContestedResourceVote-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    normalizeDpnsLabel: [['m', 'Oxford']],
+    contestedIndexValueText: [['0xf0rd']],
+    fetchContestVoteState: [['m', 'w', IDENTITY, '0xf0rd']],
+    castContestedResourceVote: [
+      [
+        'm',
+        {
+          dataContractId: 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec',
+          documentTypeName: 'domain',
+          indexName: 'parentNameAndLabel',
+          indexValues: ['dash', '\\0xf0rd'],
+          choice: { kind: 'towardsIdentity', identityId: IDENTITY_BASE58 },
+          voter: {
+            identityId: IDENTITY,
+            proTxHash: PRO_TX,
+            votingKeyIdentifier: 'mnvoting.x',
+          },
+        },
+      ],
+    ],
+  });
+});
+
+test('should word the emergency switches from the SDK values only', async () => {
+  nativeModule.fetchEmergencySwitches.mockResolvedValue({
+    protocolVersion: 16,
+    blockHeight: '120',
+    blockTimeMs: '1734567890123',
+    switches: [
+      {
+        emergencySwitch: 'stopTransfersToCore',
+        id: 0,
+        flippedEvonodes: 75,
+        totalEvonodes: 100,
+        pauseTiersFired: 3,
+        pausedUntilMs: '1734600000000',
+        paused: false,
+        offSinceMs: '1734567000000',
+        off: true,
+      },
+    ],
+  });
+  await open('emergencySwitches');
+  await press('fetchEmergencySwitches-button');
+
+  expect(text('emergencySwitches-row-0-title')).toContain(
+    'Stop Transfers To Core: Off since',
+  );
+  expect(shownTestIds().has('emergencySwitches-summary')).toBe(true);
+});
