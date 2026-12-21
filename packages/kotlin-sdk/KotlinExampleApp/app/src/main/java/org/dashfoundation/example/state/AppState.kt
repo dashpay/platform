@@ -81,6 +81,15 @@ class AppState(
     val localCorePeers: StateFlow<String> = _localCorePeers.asStateFlow()
 
     /**
+     * The "Stream platform addresses" preference of the Sync tab. Off by
+     * default. The wallet manager's setting starts off on every manager Rust
+     * builds, so `AppContainer` applies this one to each manager it
+     * activates and whenever it changes.
+     */
+    private val _streamPlatformAddresses = MutableStateFlow(false)
+    val streamPlatformAddresses: StateFlow<Boolean> = _streamPlatformAddresses.asStateFlow()
+
+    /**
      * The devnet's name (`dashd -devnet=<name>`) — iOS `platformDevnetName`
      * key (OptionsView.swift). SPV needs it on devnet: it goes into the user
      * agent, and Dash Core devnet peers drop handshakes without it. It also
@@ -201,6 +210,7 @@ class AppState(
         _useDockerSetup.value = prefs[KEY_DOCKER] ?: false
         _useLocalhostCore.value = prefs[KEY_USE_LOCAL_CORE] ?: false
         _localCorePeers.value = prefs[KEY_LOCAL_CORE_PEERS] ?: ""
+        _streamPlatformAddresses.value = prefs[KEY_STREAM_PLATFORM_ADDRESSES] ?: false
         _devnetName.value = prefs[KEY_DEVNET_NAME] ?: ""
         _devnetQuorumUrl.value = prefs[KEY_DEVNET_QUORUM_URL] ?: ""
         savedAppliedDevnet = prefs[KEY_APPLIED_DEVNET_QUORUM_URL]
@@ -517,6 +527,12 @@ class AppState(
         savePreference { it[KEY_LOCAL_CORE_PEERS] = peers }
     }
 
+    /** Save the "Stream platform addresses" preference; `AppContainer` applies it. */
+    fun setStreamPlatformAddresses(enabled: Boolean) {
+        _streamPlatformAddresses.value = enabled
+        savePreference { it[KEY_STREAM_PLATFORM_ADDRESSES] = enabled }
+    }
+
     fun setDevnetName(name: String) {
         _devnetName.value = name
         savePreference { it[KEY_DEVNET_NAME] = name }
@@ -724,5 +740,8 @@ class AppState(
         // counterpart: iOS rebuilds from the fields on launch).
         private val KEY_APPLIED_DEVNET_NAME = stringPreferencesKey("appliedDevnetName")
         private val KEY_APPLIED_DEVNET_QUORUM_URL = stringPreferencesKey("appliedDevnetQuorumURL")
+
+        // The Sync tab's "Stream platform addresses" toggle.
+        private val KEY_STREAM_PLATFORM_ADDRESSES = booleanPreferencesKey("streamPlatformAddresses")
     }
 }
