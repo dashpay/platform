@@ -70,4 +70,4 @@ pub use traits::{
     persists_outbound_account_markers, FailedAfterBufferCommitted, ListedCoreTxid,
     PersistenceError, PersistenceErrorKind, PlatformWalletPersistence, StoreAndCommitError,
 };
-pub use wallet_accounting::{is_owned, wallet_accounting, wallet_direction};
+pub use wallet_accounting::{is_owned, wallet_accounting, wallet_direction, wallet_fee};
