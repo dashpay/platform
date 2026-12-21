@@ -7,12 +7,15 @@ use drive_proof_verifier::types::{
     ShieldedEncryptedNote, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
     TokenShieldedEncryptedNotesQuery,
 };
+use tokio::runtime::Handle;
+use tokio::task::unconstrained;
 use tokio_util::sync::CancellationToken;
 
 use super::cancelled_scan_tests::{coordinator_over, note_to, opaque_note, WALLET};
 use super::keys::AccountViewingKeys;
 use super::token_pool::{ShieldedTokenPoolWatch, TokenPoolNoteSource};
-use super::NetworkShieldedCoordinator;
+use super::{NetworkShieldedCoordinator, SubwalletId};
+use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
 use crate::manager::shielded_sync::WalletShieldedOutcome;
 
 const TOKEN_VALUE: u64 = 40;
@@ -131,6 +134,45 @@ async fn should_scan_the_token_pools_in_a_pass_whose_credit_scan_stops_at_a_gap(
         "the credit scan stops at the gap: {summary:?}"
     );
     assert_token_pool_scanned(&coordinator, "credit scan stopped at a gap").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_scan_the_token_pools_in_a_pass_superseded_too_often() {
+    let keys = fixtures::orchard_keys(&[42; 64], 0).viewing_keys();
+    let credit = [vec![opaque_note(0)]];
+    let coordinator = Arc::new(watched_coordinator(pools(&keys, Some(&credit)).await, &keys).await);
+    // Each credit batch restores the wallet, which supersedes the scan, until the pass gives up.
+    let weak = Arc::downgrade(&coordinator);
+    coordinator.install_tree_progress_handler(Some(Arc::new(move |_, _| {
+        let Some(coordinator) = weak.upgrade() else {
+            return;
+        };
+        let start = ShieldedSyncStartState {
+            per_subwallet: BTreeMap::from([(
+                SubwalletId::new(WALLET, 0),
+                ShieldedSubwalletStartState {
+                    has_sync_state: true,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        tokio::task::block_in_place(|| {
+            Handle::current().block_on(unconstrained(
+                coordinator.restore_for_wallet(WALLET, &start),
+            ))
+        })
+        .unwrap();
+    })));
+
+    let summary = coordinator.sync(true, &CancellationToken::new()).await;
+
+    assert_matches!(
+        summary.wallet_results.get(&WALLET),
+        Some(WalletShieldedOutcome::Err(message)) if message.contains("superseded"),
+        "the credit scan is superseded too often: {summary:?}"
+    );
+    assert_token_pool_scanned(&coordinator, "credit scan superseded too often").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

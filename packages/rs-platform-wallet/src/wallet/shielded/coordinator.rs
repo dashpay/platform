@@ -1617,7 +1617,7 @@ impl NetworkShieldedCoordinator {
         }
 
         let token_pool_activity = self
-            .sync_watched_token_pools(&subwallets, notes.covered_height, cancel)
+            .sync_watched_token_pools(&epoch, &subwallets, notes.covered_height, cancel)
             .await;
 
         let balances_per_sub = match super::sync::balances_across(&self.store, &subwallets).await {
@@ -1771,15 +1771,17 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Scan the watched token pools ([`sync_token_pools`]), settle the identity-paid token pool
-    /// spends, and release the token note reservations of spends that can no longer execute.
-    /// Returns whether the scan found anything or failed for a pool.
+    /// The token pool step of a pass whose credit pool scan completed: scan the watched token pools
+    /// ([`sync_token_pools`]), settle the identity-paid token pool spends, and release the token
+    /// note reservations of spends that can no longer execute, once the token scans reach the
+    /// height the credit scan covered (`credit_covered_height`). Returns whether the scan found
+    /// anything or failed for a pool.
     ///
-    /// The token pools have their own leaves, notes and watermarks, so nothing here needs the
-    /// pass's credit pool scan except the release, which waits for the token scans to reach the
-    /// height that scan covered: `credit_covered_height` `None` releases nothing.
+    /// `epoch` is the watch taken before `subwallets` was read: an account purged or re-keyed
+    /// since gets nothing more from the scan.
     async fn sync_watched_token_pools(
         &self,
+        epoch: &EpochWatch<'_>,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         credit_covered_height: Option<u64>,
         cancel: &CancellationToken,
@@ -1787,7 +1789,14 @@ impl NetworkShieldedCoordinator {
         if cancel.is_cancelled() {
             return false;
         }
-        let token_pools = sync_token_pools(&*self.sdk, &self.store, subwallets, cancel).await;
+        let token_pools = sync_token_pools(
+            &*self.sdk,
+            &self.store,
+            subwallets,
+            &|id| epoch.state_kept(&id),
+            cancel,
+        )
+        .await;
         cancel
             .run_until_cancelled(settle_identity_signed_token_spends(&self.sdk, &self.store))
             .await;
@@ -1797,21 +1806,34 @@ impl NetworkShieldedCoordinator {
             credit_covered_height,
         )
         .await;
-        token_pools.new_notes > 0 || token_pools.newly_spent > 0 || !token_pools.failed.is_empty()
+        token_pools.found_activity()
     }
 
     /// The token pool step of a pass whose credit pool scan did not complete (a failed read, a gap
     /// between ranges, or repeated supersession). The token pools do not depend on that scan, so
     /// the notes a confirmed token pool spend used leave the reserved balance in this pass rather
-    /// than in the first later pass whose credit scan completes. The accounts are read again: a
-    /// superseded scan's snapshot is out of date. Activity found here keeps the next background
-    /// pass from being skipped as caught up.
+    /// than in the first later pass whose credit scan completes.
+    ///
+    /// It only scans. Settling identity-paid token spends (which reads nonces and may send their
+    /// transitions again) and releasing reservations wait for a completed pass, so a pass that
+    /// already failed on the network does not spend longer failing. The accounts are read again,
+    /// under a new epoch watch: a superseded scan's snapshot is out of date. Activity found here
+    /// keeps the next background pass from being skipped as caught up.
     async fn sync_token_pools_after_incomplete_scan(&self, cancel: &CancellationToken) {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let epoch = self.store_epoch.watch();
         let subwallets = self.subwallet_snapshot().await;
-        if self
-            .sync_watched_token_pools(&subwallets, None, cancel)
-            .await
-        {
+        let token_pools = sync_token_pools(
+            &*self.sdk,
+            &self.store,
+            &subwallets,
+            &|id| epoch.state_kept(&id),
+            cancel,
+        )
+        .await;
+        if token_pools.found_activity() {
             if let Ok(mut guard) = self.last_caught_up_at.lock() {
                 *guard = None;
             }
