@@ -762,19 +762,21 @@ extension SDK {
     /// `dash_sdk_data_contracts_fetch_many`, in the order asked, each as its
     /// contract JSON object. A contract Platform proves absent is left out.
     /// The request fails as a whole: an error throws for every id.
+    ///
+    /// The fetch blocks on the network inside Rust, so it runs on the shared
+    /// Platform query queue (see ``performBlockingQuery(_:)``) instead of on
+    /// the caller's actor.
     public func dataContractGetMultiple(ids: [String]) async throws -> [[String: Any]] {
-        guard let handle = handle else {
-            throw SDKError.invalidState("SDK not initialized")
-        }
-
         // A JSON array, so no id is split or trimmed on the way.
         let idsData = try JSONSerialization.data(withJSONObject: ids)
         guard let idsJSON = String(data: idsData, encoding: .utf8) else {
             throw SDKError.serializationError("Failed to encode the contract ids")
         }
 
-        let result = dash_sdk_data_contracts_fetch_many(handle, idsJSON)
-        return try Self.parseDataContracts(processStringResult(result), ids: ids)
+        let json = try await performBlockingQuery { handle in
+            try Self.consumeStringResult(dash_sdk_data_contracts_fetch_many(handle, idsJSON))
+        }
+        return try Self.parseDataContracts(json, ids: ids)
     }
 
     /// The contracts of a `dash_sdk_data_contracts_fetch_many` answer (a JSON
@@ -2786,29 +2788,37 @@ extension SDK {
     /// - Throws: `SDKError.invalidParameter` when
     ///   `startAtGroupContractPosition` or `count` is above 65535 (the FFI
     ///   takes both as `UInt16`); the FFI's error when the fetch fails.
+    ///
+    /// The fetch blocks on the network inside Rust, so it runs on the shared
+    /// Platform query queue (see ``performBlockingQuery(_:)``) instead of on
+    /// the caller's actor.
     public func getGroupInfos(
         contractId: String,
         startAtGroupContractPosition: UInt32?,
         startGroupContractPositionIncluded: Bool,
         count: UInt32?
     ) async throws -> [[String: Any]] {
-        guard let handle = handle else {
-            throw SDKError.invalidState("SDK not initialized")
-        }
         let startPosition: UInt16? = try startAtGroupContractPosition.map {
             try Self.narrowedFFIArgument($0, "startAtGroupContractPosition")
         }
         let limit: UInt16 = try Self.narrowedFFIArgument(count ?? 100, "count")
 
-        let result = dash_sdk_group_get_infos(
-            handle,
-            contractId,
-            startPosition != nil,
-            startPosition ?? 0,
-            startGroupContractPositionIncluded,
-            limit
-        )
-        return try processJSONArrayResult(result)
+        let json = try await performBlockingQuery { handle in
+            // No data and no error is the FFI's empty page.
+            try Self.consumeOptionalStringResult(
+                dash_sdk_group_get_infos(
+                    handle,
+                    contractId,
+                    startPosition != nil,
+                    startPosition ?? 0,
+                    startGroupContractPositionIncluded,
+                    limit
+                ))
+        }
+        guard let json else {
+            return []
+        }
+        return try Self.parseJSONArray(json)
     }
 
     /// Get group actions
