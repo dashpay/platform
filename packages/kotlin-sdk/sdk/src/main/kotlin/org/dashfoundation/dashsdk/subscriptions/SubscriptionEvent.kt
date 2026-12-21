@@ -20,10 +20,13 @@ sealed class SubscriptionEvent {
      * @param blockHeight the height of the block it executed in
      * @param blockTimeMs that block's time, in milliseconds since the Unix epoch
      * @param protocolVersion the protocol version the block executed under
-     * @param stateTransitionHash the SHA-256 of the transition as committed (its Tenderdash
-     *   hash), 32 bytes, computed by the SDK
+     * @param stateTransitionHash the SHA-256 of the transition as the block holds it (its
+     *   Tenderdash hash), 32 bytes, computed by the SDK; not always the hash of
+     *   [stateTransition]
      * @param stateTransition the transition as `StateTransition::serialize_to_bytes` writes
-     *   it; [parse] decodes it
+     *   it; [parse] decodes it. The SDK writes it from the decoded transition, so these are
+     *   not always the block's bytes: do not expect their SHA-256 to equal
+     *   [stateTransitionHash]
      * @param matchedFilters indexes, in the filters the subscription was opened with, of the
      *   filters the node matched. The node's word: no proof covers it
      * @param matchedBatchPositions for a batch, positions of the document transitions the

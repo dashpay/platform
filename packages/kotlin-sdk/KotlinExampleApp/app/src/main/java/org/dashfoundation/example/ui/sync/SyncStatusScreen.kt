@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
@@ -505,8 +506,21 @@ private fun StateTransitionWatchRows(
             return@LaunchedEffect
         }
         while (true) {
-            watchRunning = runCatching { current.isStateTransitionWatchRunning() }.getOrNull()
-            watchStreaming = runCatching { current.isStateTransitionWatchStreaming() }.getOrNull()
+            // A failed read shows as unknown; a cancelled one ends the effect.
+            watchRunning = try {
+                current.isStateTransitionWatchRunning()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            watchStreaming = try {
+                current.isStateTransitionWatchStreaming()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
             delay(1_000)
         }
     }

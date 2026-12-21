@@ -50,7 +50,9 @@ sealed class SubscriptionFilter {
         /**
          * [filters] as the JSON array `dash_sdk_subscription_open` reads: each filter an
          * object with one key, `documents` or `addresses`, camelCase fields, and only the
-         * fields that were given. Where clauses are embedded as given.
+         * fields that were given. Where clauses and price values are read as JSON and written
+         * back as the same JSON values: whitespace can differ, the values cannot, and a number
+         * keeps its text.
          *
          * @throws DashSdkError.InvalidParameter when a where clause or a price value is not
          *   JSON. Nothing else is checked here.
@@ -83,7 +85,7 @@ data class DocumentActionMatch(
 /**
  * A clause on a document's price: a where clause without its field. [valueJson] is the
  * clause's JSON value as given (an integer number of credits for a comparison, an array for
- * `between` or `in`); it is embedded unchanged, so a `u64` stays exact.
+ * `between` or `in`); a number in it keeps its text, so a `u64` stays exact.
  */
 data class PriceClause(val operator: String, val valueJson: String) {
     companion object {
