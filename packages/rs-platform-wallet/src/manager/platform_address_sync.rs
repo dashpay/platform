@@ -15,6 +15,7 @@ use dash_async::ThreadRegistry;
 
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
+use crate::manager::pending_operations::resume_loop_can_run;
 use crate::manager::sync_loop::{
     start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
 };
@@ -189,6 +190,11 @@ impl PlatformAddressSyncManager {
                     WalletSyncOutcome::Err(e.to_string())
                 }
             };
+            // The resume loop looks at pending operations between passes.
+            // Where it cannot run, a pass looks, as it did before the loop.
+            if !resume_loop_can_run() {
+                wallet.settle_open_operations().await;
+            }
             summary.wallet_results.insert(wallet_id, outcome);
         }
 

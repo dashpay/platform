@@ -35,7 +35,7 @@ mod tests;
 pub mod view;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_sdk::platform::transition::broadcast_request::{
@@ -109,6 +109,11 @@ impl From<ReserveError> for PlatformWalletError {
     }
 }
 
+/// The operations whose reservation was dropped while the store could not
+/// withdraw them: nobody signs them any more, and they still hold their
+/// intent key and their gates.
+type Unwithdrawn = Arc<Mutex<Vec<OperationId>>>;
+
 /// A recorded operation of which nothing was dispatched yet.
 ///
 /// Dropped before its dispatch is claimed (the signature failed, the caller
@@ -116,6 +121,9 @@ impl From<ReserveError> for PlatformWalletError {
 /// gates.
 pub(crate) struct Reservation {
     store: Arc<dyn OutboxStore>,
+    /// Where a withdrawal the store failed is left for the engine to try
+    /// again.
+    unwithdrawn: Unwithdrawn,
     id: OperationId,
     /// The wallet the operation was recorded for.
     wallet_id: WalletId,
@@ -138,17 +146,30 @@ impl Drop for Reservation {
         match self.store.withdraw(self.id) {
             // A purge took it with its wallet.
             Ok(()) | Err(OutboxStoreError::NotFound(_)) => {}
-            // It stays recorded, holding its intent key, until the store is
-            // next opened, which drops what was never dispatched.
+            // It stays recorded, holding its intent key and its gates,
+            // until the engine withdraws it before its next reservation, or
+            // the store is next opened, which drops what was never
+            // dispatched.
+            Err(error @ OutboxStoreError::Storage(_)) => {
+                tracing::warn!(
+                    operation = %self.id,
+                    %error,
+                    "a pending operation that was never dispatched could not be withdrawn yet"
+                );
+                self.unwithdrawn
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(self.id);
+            }
             Err(
-                error @ (OutboxStoreError::NotAllowed { .. }
-                | OutboxStoreError::Unreadable(_)
-                | OutboxStoreError::Storage(_)),
-            ) => tracing::warn!(
-                operation = %self.id,
-                %error,
-                "a pending operation that was never dispatched could not be withdrawn"
-            ),
+                error @ (OutboxStoreError::NotAllowed { .. } | OutboxStoreError::Unreadable(_)),
+            ) => {
+                tracing::warn!(
+                    operation = %self.id,
+                    %error,
+                    "a pending operation that was never dispatched could not be withdrawn"
+                )
+            }
         }
     }
 }
@@ -232,6 +253,12 @@ pub(crate) struct Outbox {
     /// One lock per operation being resolved: an outcome is applied by one
     /// resolver at a time.
     resolving: Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>,
+    /// Held while a record is read and then changed on what was read, so
+    /// of two callers that close the same operation one finds it closed and
+    /// tells nobody, and of two that find its bytes due one sends them.
+    changing: Mutex<()>,
+    /// Withdrawals the store failed, tried again before each reservation.
+    unwithdrawn: Unwithdrawn,
 }
 
 impl Outbox {
@@ -243,6 +270,8 @@ impl Outbox {
             #[cfg(test)]
             stage_hook: Mutex::new(None),
             resolving: Mutex::new(HashMap::new()),
+            changing: Mutex::new(()),
+            unwithdrawn: Unwithdrawn::default(),
         }
     }
 
@@ -303,37 +332,75 @@ impl Outbox {
         wallet_id: WalletId,
         id: OperationId,
     ) -> Result<(), OutboxStoreError> {
-        self.store.abandon(wallet_id, id, now())?;
-        self.announce_closed(wallet_id, id);
+        let at = now();
+        // What the record becomes, worked out before the store is asked, so
+        // that telling the observer needs no read after the change. A record
+        // this build cannot read is read back from its plain values instead.
+        let closed = {
+            let _changing = self.changing();
+            let before = match self.store.get(id) {
+                Ok(record) => record,
+                Err(OutboxStoreError::Unreadable(_)) => None,
+                Err(error) => return Err(error),
+            };
+            self.store.abandon(wallet_id, id, at)?;
+            before.and_then(|mut record| record.abandon(at).ok().map(|()| record))
+        };
+        match closed {
+            Some(record) => self.announce(&OperationSummary::of(&record)),
+            None => self.announce_stored(wallet_id, id),
+        }
         Ok(())
     }
 
     /// Close an operation whose outcome is durably in the wallet's state,
     /// and tell the observer, once: closing what is closed tells nobody.
     pub(super) fn close(&self, id: OperationId) -> Result<(), OutboxStoreError> {
-        let open = self.store.get(id)?.filter(PendingOperation::is_open);
-        self.store.mark_applied(id, now())?;
-        if let Some(record) = open {
-            self.announce_closed(record.wallet_id, id);
+        let at = now();
+        let closed = {
+            let _changing = self.changing();
+            let open = self.store.get(id)?.filter(PendingOperation::is_open);
+            self.store.mark_applied(id, at)?;
+            // The record as the store now holds it, by the same rule the
+            // store applied: no read after the change, which could fail and
+            // lose the announcement of a change that was made.
+            open.and_then(|mut record| record.mark_applied(at).ok().map(|()| record))
+        };
+        if let Some(record) = closed {
+            self.announce(&OperationSummary::of(&record));
         }
         Ok(())
     }
 
-    /// Tell the observer of the closed operation `id`.
-    fn announce_closed(&self, wallet_id: WalletId, id: OperationId) {
-        let Some(observer) = &self.observer else {
+    /// The lock a record is read and then changed under.
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tell the observer of a closed operation.
+    fn announce(&self, summary: &OperationSummary) {
+        if let Some(observer) = &self.observer {
+            observer(&PendingOperationInfo::of(summary, &ResumePolicy::DEFAULT));
+        }
+    }
+
+    /// Tell the observer of the closed operation `id` as the store lists
+    /// it: for a record this build cannot read, which only the listing
+    /// describes.
+    fn announce_stored(&self, wallet_id: WalletId, id: OperationId) {
+        if self.observer.is_none() {
             return;
-        };
-        let summary: Option<OperationSummary> = match self.store.summaries(wallet_id) {
-            Ok(all) => all.into_iter().find(|summary| summary.id == id),
+        }
+        match self.store.summaries(wallet_id) {
+            Ok(all) => {
+                if let Some(summary) = all.iter().find(|summary| summary.id == id) {
+                    self.announce(summary);
+                }
+            }
             Err(error) => {
                 tracing::warn!(operation = %id, %error,
                     "a closed pending operation could not be read to announce it");
-                None
             }
-        };
-        if let Some(summary) = summary {
-            observer(&PendingOperationInfo::of(&summary, &ResumePolicy::DEFAULT));
         }
     }
 
@@ -372,6 +439,7 @@ impl Outbox {
         // Once each and in one order, whatever the store.
         gates.sort_unstable();
         gates.dedup();
+        self.withdraw_leftovers();
         let outcome = self
             .store
             .insert(NewOperation {
@@ -385,12 +453,35 @@ impl Outbox {
         match outcome {
             InsertOutcome::Inserted(id) => Ok(Reservation {
                 store: Arc::clone(&self.store),
+                unwithdrawn: Arc::clone(&self.unwithdrawn),
                 id,
                 wallet_id,
                 withdraw_on_drop: true,
             }),
             InsertOutcome::IntentHeld { by } => Err(ReserveError::InProgress { by }),
             InsertOutcome::GateHeld { gate, by } => Err(ReserveError::GateHeld { gate, by }),
+        }
+    }
+
+    /// Withdraw the operations whose reservation was dropped while the store
+    /// failed, so a store that works again gives back what they hold. One
+    /// the store still cannot withdraw is kept for the next call.
+    fn withdraw_leftovers(&self) {
+        let leftovers = std::mem::take(
+            &mut *self
+                .unwithdrawn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for id in leftovers {
+            if let Err(OutboxStoreError::Storage(error)) = self.store.withdraw(id) {
+                tracing::warn!(operation = %id, %error,
+                    "a pending operation that was never dispatched could not be withdrawn yet");
+                self.unwithdrawn
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(id);
+            }
         }
     }
 

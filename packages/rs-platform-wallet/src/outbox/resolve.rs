@@ -22,6 +22,7 @@ use dpp::version::PlatformVersion;
 
 use super::crash_point::Stage;
 use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
+use super::policy::ResumePolicy;
 use super::record::{CannotLandReason, LandedBy, OperationId, OperationState, PendingOperation};
 use super::store::OutboxStoreError;
 use super::{now, Outbox};
@@ -224,49 +225,96 @@ impl Outbox {
         }
     }
 
-    /// Send the stored bytes of a dispatched operation once more.
+    /// Send the stored bytes of a dispatched operation once more, when
+    /// `policy` says they are due at `now`; `None` when they are not.
     ///
-    /// The network executes the same bytes at most once, so this is always
-    /// safe. Whatever the node answers, the record's state stays as it was:
-    /// only [`Self::resolve`] decides an outcome.
+    /// Whether they are due is read from the record in the same step that
+    /// counts the send, so two callers that both found the operation due
+    /// send its bytes once between them, and the send limit holds.
+    pub(crate) async fn rebroadcast_if_due(
+        &self,
+        sdk: &dash_sdk::Sdk,
+        wallet: &PlatformWallet,
+        id: OperationId,
+        policy: &ResumePolicy,
+        now: u64,
+    ) -> Result<Option<BroadcastDelivery>, ResolveError> {
+        self.rebroadcast(sdk, wallet, id, |record| {
+            policy.rebroadcast_due(record.rebroadcasts, record.last_attempt_at, now)
+        })
+        .await
+    }
+
+    /// Send the stored bytes of a dispatched operation once more, whenever
+    /// they were last sent.
+    #[cfg(test)]
     pub(crate) async fn rebroadcast_once(
         &self,
         sdk: &dash_sdk::Sdk,
         wallet: &PlatformWallet,
         id: OperationId,
     ) -> Result<BroadcastDelivery, ResolveError> {
+        self.rebroadcast(sdk, wallet, id, |_| true)
+            .await?
+            .ok_or(ResolveError::NotDispatched(id))
+    }
+
+    /// Send the stored bytes of a dispatched operation once more, if `due`
+    /// says so of the record as it stands.
+    ///
+    /// The network executes the same bytes at most once, so this is always
+    /// safe. Whatever the node answers, the record's state stays as it was:
+    /// only [`Self::resolve`] decides an outcome.
+    async fn rebroadcast(
+        &self,
+        sdk: &dash_sdk::Sdk,
+        wallet: &PlatformWallet,
+        id: OperationId,
+        due: impl FnOnce(&PendingOperation) -> bool,
+    ) -> Result<Option<BroadcastDelivery>, ResolveError> {
         // Held until the dispatch is over, so the wallet's removal, which
         // purges the record, waits for it. The caller must not hold it.
         let _generation = wallet.core().generation_payment_guard().await;
         if !wallet.core().is_current_generation().await {
             return Err(ResolveError::WalletRemoved(id));
         }
-        let record = self.load(wallet, id)?;
-        if record.state != OperationState::Dispatched {
-            return Err(ResolveError::NotDispatched(id));
-        }
-        let (raw, transition, version) = latest_transition(&record)?;
-        // Noted before the dispatch: from here the first send, should it
-        // still be running and end with nothing sent, cannot withdraw the
-        // record. A record withdrawn first is not found, and nothing is sent.
-        self.store()
-            .note_rebroadcast(id, now())
-            .map_err(|error| match error {
-                OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
-                other @ (OutboxStoreError::NotAllowed { .. }
-                | OutboxStoreError::Unreadable(_)
-                | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
-            })?;
-        Ok(broadcast_stored_checked(
-            sdk,
-            &transition,
-            &raw,
-            None,
-            || Ok::<_, std::convert::Infallible>(()),
-            version,
-        )
-        .await
-        .unwrap_or_else(|stop| match stop.error {}))
+        let (raw, transition, version) = {
+            // Read, judged and counted as one step of this engine.
+            let _changing = self.changing();
+            let record = self.load(wallet, id)?;
+            if record.state != OperationState::Dispatched {
+                return Err(ResolveError::NotDispatched(id));
+            }
+            if !due(&record) {
+                return Ok(None);
+            }
+            let stored = latest_transition(&record)?;
+            // Noted before the dispatch: from here the first send, should it
+            // still be running and end with nothing sent, cannot withdraw the
+            // record. A record withdrawn first is not found, and nothing is
+            // sent.
+            self.store()
+                .note_rebroadcast(id, now())
+                .map_err(|error| match error {
+                    OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
+                    other @ (OutboxStoreError::NotAllowed { .. }
+                    | OutboxStoreError::Unreadable(_)
+                    | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
+                })?;
+            stored
+        };
+        Ok(Some(
+            broadcast_stored_checked(
+                sdk,
+                &transition,
+                &raw,
+                None,
+                || Ok::<_, std::convert::Infallible>(()),
+                version,
+            )
+            .await
+            .unwrap_or_else(|stop| match stop.error {}),
+        ))
     }
 
     fn load(

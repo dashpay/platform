@@ -27,7 +27,7 @@ use tokio::runtime::{Handle, RuntimeFlavor};
 use crate::changeset::PlatformWalletPersistence;
 use crate::error::PlatformWalletError;
 use crate::manager::sync_loop::{start_sync_loop, Admission, SyncCoordinator, SyncLoop};
-use crate::manager::{PlatformWalletManager, WalletWorker};
+use crate::manager::{PlatformWalletManager, QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::OperationId;
@@ -80,8 +80,17 @@ impl PendingOperationsManager {
         );
     }
 
-    fn stop(&self) {
+    /// Stop the loop without waiting for the pass in flight.
+    pub(super) fn stop(&self) {
         self.sync.cancel_loop();
+    }
+
+    /// Bar new passes and wait for the pass in flight, without stopping the
+    /// loop: passes run again once the guard is dropped. `None` when the
+    /// pass did not drain in time.
+    #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
+    pub(crate) async fn quiesce_held(&self) -> Option<QuiesceGuard<'_>> {
+        self.sync.drain(|| {}, COORDINATOR_DRAIN_BUDGET).await
     }
 
     /// Stop the loop and wait up to `budget` for the pass in flight, for
@@ -170,9 +179,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// pending operations are then looked at when the next request on the
     /// wallet meets them, and by [`PendingOperationsManager::settle_now`].
     pub(super) fn resume_pending_operations(&self) {
-        let on_multi_thread = Handle::try_current()
-            .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread);
-        if on_multi_thread {
+        if resume_loop_can_run() {
             Arc::clone(&self.pending_operations_manager).start();
         }
     }
@@ -201,13 +208,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// **This is not a cancel.** The operation's signed bytes were handed to
     /// the network, or may have been: it may already have executed, and it
-    /// may still execute later. What giving up is safe against is narrow: a
-    /// new spend from the same Platform addresses signs the nonces the old
-    /// one signed, so at most one of the two executes. It is **not** safe
-    /// against asking for the same thing again from other inputs: a new
-    /// top-up of the same identity from other addresses can execute beside
-    /// the old one, and the identity is then topped up twice. A host must
-    /// say so before it lets the user do this, and passes
+    /// may still execute later. Giving up does **not** make asking for the
+    /// same thing again safe. A new spend from the same Platform addresses
+    /// signs the nonces the old one signed only while the old one has not
+    /// executed, and then at most one of the two executes; once the old one
+    /// has executed, the new one signs the next nonces and executes too. A
+    /// new top-up of the same identity from other addresses can always
+    /// execute beside the old one. Either way the identity can be topped up
+    /// twice, so the user checks the balance before sending again. A host
+    /// must say so before it lets the user do this, and passes
     /// `acknowledge_possible_execution` only once the user accepted it.
     ///
     /// Taken for an open operation that is dispatched, and for one this
@@ -254,4 +263,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 }
             })
     }
+}
+
+/// Whether the resume loop can run on the runtime this is called from: it is
+/// a registry worker, which needs a multi-thread Tokio runtime.
+pub(super) fn resume_loop_can_run() -> bool {
+    Handle::try_current().is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
 }
