@@ -6891,6 +6891,7 @@ dependencies = [
  "serde",
  "serde_json",
  "simple-signer",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-metrics",

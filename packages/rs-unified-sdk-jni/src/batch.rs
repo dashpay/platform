@@ -12,7 +12,7 @@ use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
 use platform_wallet_ffi::batch::{
     platform_wallet_batch_execute, platform_wallet_batch_list_pending,
-    platform_wallet_batch_resolve_pending,
+    platform_wallet_batch_resolve_pending, platform_wallet_batch_retry_pending,
 };
 use platform_wallet_ffi::{
     platform_wallet_string_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
@@ -294,27 +294,65 @@ pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_re
     intent: JByteArray,
     slot: JObjectArray,
 ) -> jstring {
+    recover_batch(
+        &mut env,
+        identity,
+        intent,
+        slot,
+        |id, intent, output, error| {
+            platform_wallet_batch_resolve_pending(wallet as u64, id, intent, output, error)
+        },
+    )
+}
+
+/// # Safety
+/// The caller keeps the wallet live until the call returns.
+#[no_mangle]
+pub unsafe extern "system" fn Java_org_dashfoundation_dashsdk_ffi_BatchNative_retryPendingBatch(
+    mut env: JNIEnv,
+    _this: JObject,
+    wallet: jlong,
+    identity: JByteArray,
+    intent: JByteArray,
+    slot: JObjectArray,
+) -> jstring {
+    recover_batch(&mut env, identity, intent, slot, |id, intent, output, _| {
+        platform_wallet_batch_retry_pending(wallet as u64, id, intent, output)
+    })
+}
+
+fn recover_batch(
+    env: &mut JNIEnv,
+    identity: JByteArray,
+    intent: JByteArray,
+    slot: JObjectArray,
+    call: impl FnOnce(
+        *const u8,
+        *const u8,
+        *mut *mut c_char,
+        *mut *mut c_char,
+    ) -> PlatformWalletFFIResult,
+) -> jstring {
     // A panic before or after FFI must also keep the original payment's class.
     catch_unwind(AssertUnwindSafe(|| {
-        let (id, intent) = match recovery_inputs(&mut env, &identity, &intent, &slot) {
+        let (id, intent) = match recovery_inputs(env, &identity, &intent, &slot) {
             Ok(ids) => ids,
             Err(message) => {
-                throw_recovery_input_error(&mut env, &message);
+                throw_recovery_input_error(env, &message);
                 return ptr::null_mut();
             }
         };
         let mut output = Output::new(platform_wallet_string_free);
         let mut error = Output::new(platform_wallet_string_free);
-        let result = platform_wallet_batch_resolve_pending(
-            wallet as u64,
+        let result = call(
             id.as_ptr(),
             intent.as_ptr(),
             &mut output.value,
             &mut error.value,
         );
-        wallet_output(&mut env, result, output, error, &slot)
+        wallet_output(env, result, output, error, &slot)
     }))
-    .unwrap_or_else(|_| handback_failed(&mut env))
+    .unwrap_or_else(|_| handback_failed(env))
 }
 
 #[cfg(test)]
