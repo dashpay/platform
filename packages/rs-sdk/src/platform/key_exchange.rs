@@ -1631,7 +1631,7 @@ impl Sdk {
         &self,
         identity_id: Identifier,
     ) -> Result<ProvedIdentity, Error> {
-        fetch_proved_identity(self, identity_id).await
+        fetch_proved_identity(self, identity_id, None).await
     }
 
     /// The keys `key_ids` of the identity `identity_id`, proved, read once, which a node may
