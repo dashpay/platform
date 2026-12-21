@@ -14,7 +14,8 @@ use dash_sdk::platform::dashpay::{
     private_contact_request_identities, private_contact_request_signature,
     private_contact_request_signing_data, private_contact_request_signing_keys,
     private_contact_requests_from_scan, recipient_key_purpose_is_valid, PrivateContactRequest,
-    ProvedIdentity, RejectedPrivateContactRequest, PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+    ProvedIdentity, RejectedPrivateContactRequest, SentPrivateContactRequest,
+    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
 };
 use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, PrivateDocumentEntry};
 use dash_sdk::platform::private_document_scan::{
@@ -552,6 +553,21 @@ pub(super) fn private_request_record(
         .map(|label| encrypt_account_label(shared_key, &label_iv, label));
     record.auto_accept_proof = request.auto_accept_proof.clone();
     record
+}
+
+/// The id of the key of `recipient` that an entry sealed to the point `sealed_to` is for: a
+/// secp256k1 key whose purpose a recipient key may have.
+fn key_id_sealed_to(recipient: &Identity, sealed_to: &PublicKey) -> Option<KeyID> {
+    recipient
+        .public_keys()
+        .iter()
+        .find(|(_, key)| {
+            key.key_type() == KeyType::ECDSA_SECP256K1
+                && recipient_key_purpose_is_valid(key.purpose())
+                && PublicKey::from_slice(key.data().as_slice())
+                    .is_ok_and(|point| point == *sealed_to)
+        })
+        .map(|(key_id, _)| *key_id)
 }
 
 fn scanning_key(key: &IdentityPublicKey) -> bool {
@@ -1333,7 +1349,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let recorded = Box::pin(self.read_back_private_request(
             sender_identity_id,
-            recipient_identity_id,
+            &recipient_identity,
             &expected,
             paid.height,
             crypto,
@@ -1366,7 +1382,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 
     /// Read a paid private request back from the store with a private sync, and return the
-    /// sender's tracked request to `recipient_identity_id` when it is `expected`, the one paid for.
+    /// sender's tracked request to `recipient` when it is `expected`, the one paid for.
+    ///
+    /// `recipient` is the copy the send sealed the entry to, so the entry's recipient key is
+    /// resolved from it and the read fetches the recipient only for another entry to it
+    /// (`scan_private_contacts`).
     ///
     /// The payment's proof was made at `paid_height`, so the store holds the entry in every block
     /// from it on. A node may still answer from an earlier block, which the SDK takes within its
@@ -1380,7 +1400,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     async fn read_back_private_request<C>(
         &self,
         sender_identity_id: &Identifier,
-        recipient_identity_id: &Identifier,
+        recipient: &Identity,
         expected: &ContactRequest,
         paid_height: u64,
         crypto: &C,
@@ -1388,6 +1408,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         C: ContactCryptoProvider + Sync,
     {
+        let recipient_identity_id = &recipient.id();
         // What the last read that returned showed, for the warning when no read recorded it.
         let mut last_complete = None;
         let mut last_end_height = None;
@@ -1395,38 +1416,43 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if attempt > 0 {
                 tokio::time::sleep(POST_SEND_READ_BACK_RETRY_DELAY).await;
             }
-            let read_again =
-                match Box::pin(self.scan_private_contacts(crypto, POST_SEND_SYNC_PAGES)).await {
-                    Ok(pass) => {
-                        last_complete = Some(pass.report.complete);
-                        last_end_height = pass.end_height;
-                        let read_again = !pass.report.complete
-                            || pass.end_height.is_some_and(|height| height < paid_height);
-                        if read_again {
-                            tracing::debug!(
-                                sender = %sender_identity_id,
-                                recipient = %recipient_identity_id,
-                                attempt,
-                                complete = pass.report.complete,
-                                end_height = ?pass.end_height,
-                                paid_height,
-                                "private contact request paid for; the read back did not finish \
-                                 or came from before the payment's block"
-                            );
-                        }
-                        read_again
-                    }
-                    Err(error) => {
-                        tracing::warn!(
+            let read_again = match Box::pin(self.scan_private_contacts(
+                crypto,
+                POST_SEND_SYNC_PAGES,
+                Some(recipient),
+            ))
+            .await
+            {
+                Ok(pass) => {
+                    last_complete = Some(pass.report.complete);
+                    last_end_height = pass.end_height;
+                    let read_again = !pass.report.complete
+                        || pass.end_height.is_some_and(|height| height < paid_height);
+                    if read_again {
+                        tracing::debug!(
                             sender = %sender_identity_id,
                             recipient = %recipient_identity_id,
                             attempt,
-                            %error,
-                            "private contact request paid for; reading it back failed"
+                            complete = pass.report.complete,
+                            end_height = ?pass.end_height,
+                            paid_height,
+                            "private contact request paid for; the read back did not finish \
+                             or came from before the payment's block"
                         );
-                        matches!(&error, PlatformWalletError::Sdk(error) if error.can_retry())
                     }
-                };
+                    read_again
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        sender = %sender_identity_id,
+                        recipient = %recipient_identity_id,
+                        attempt,
+                        %error,
+                        "private contact request paid for; reading it back failed"
+                    );
+                    matches!(&error, PlatformWalletError::Sdk(error) if error.can_retry())
+                }
+            };
             let recorded = match self
                 .with_managed(sender_identity_id, |managed| {
                     managed
@@ -1593,15 +1619,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         C: ContactCryptoProvider + Sync,
     {
-        Ok(Box::pin(self.scan_private_contacts(crypto, max_pages))
-            .await?
-            .report)
+        Ok(
+            Box::pin(self.scan_private_contacts(crypto, max_pages, None))
+                .await?
+                .report,
+        )
     }
 
+    /// A pass over the store, as [`Self::sync_private_contact_requests`] makes it.
+    ///
+    /// `sealed_to` is a copy of the recipient of a request the wallet just sealed and paid for,
+    /// which the send fetched before paying. A sent entry to it sealed to a key that copy holds
+    /// takes its key id from the copy, with no fetch of the recipient: a key id names the same key
+    /// in every copy of an identity, as Platform never changes or removes a key, and a fetch right
+    /// after the payment would tell the node that serves it which identity the new entry is likely
+    /// to. Any other sent entry is resolved from a fetch proved at or after its block, as an older
+    /// copy may lack the key it was sealed to.
     async fn scan_private_contacts<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
         max_pages: usize,
+        sealed_to: Option<&Identity>,
     ) -> WalletResult<PrivateStorePass> {
         self.release_discharged_private_requests().await?;
         self.reconcile_private_scan_keys().await?;
@@ -1711,8 +1749,19 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 self.persister
                     .note_private_store_size_proved(read.total_count);
                 let reaches_end = read.next_position >= pass_total;
+                let sealed_to_key = |sent: &SentPrivateContactRequest| {
+                    sealed_to
+                        .filter(|recipient| recipient.id() == sent.recipient_id)
+                        .and_then(|recipient| {
+                            key_id_sealed_to(recipient, &sent.recipient_public_key)
+                        })
+                };
                 let mut stale_recipients: BTreeMap<Identifier, u64> = BTreeMap::new();
-                for sent in &read.sent {
+                for sent in read
+                    .sent
+                    .iter()
+                    .filter(|sent| sealed_to_key(sent).is_none())
+                {
                     let height = stale_recipients.entry(sent.recipient_id).or_default();
                     *height = (*height).max(sent.block_height);
                 }
@@ -1747,7 +1796,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 let held: BTreeSet<Identifier> = read
                     .sent
                     .iter()
-                    .filter(|sent| unreadable_recipients.contains(&sent.recipient_id))
+                    .filter(|sent| {
+                        sealed_to_key(sent).is_none()
+                            && unreadable_recipients.contains(&sent.recipient_id)
+                    })
                     .map(|sent| sent.sender_id)
                     .collect();
 
@@ -1787,24 +1839,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     ));
                 }
                 for sent in &read.sent {
-                    if unreadable_recipients.contains(&sent.recipient_id) {
+                    let from_sealed_copy = sealed_to_key(sent);
+                    if from_sealed_copy.is_none()
+                        && unreadable_recipients.contains(&sent.recipient_id)
+                    {
                         continue;
                     }
-                    let recipient_key_id = recipients
-                        .get(&sent.recipient_id)
-                        .and_then(|proved| proved.identity.as_ref())
-                        .and_then(|recipient| {
-                            recipient
-                                .public_keys()
-                                .iter()
-                                .find(|(_, key)| {
-                                    key.key_type() == KeyType::ECDSA_SECP256K1
-                                        && recipient_key_purpose_is_valid(key.purpose())
-                                        && PublicKey::from_slice(key.data().as_slice())
-                                            .is_ok_and(|point| point == sent.recipient_public_key)
-                                })
-                                .map(|(key_id, _)| *key_id)
-                        });
+                    let recipient_key_id = from_sealed_copy.or_else(|| {
+                        recipients
+                            .get(&sent.recipient_id)
+                            .and_then(|proved| proved.identity.as_ref())
+                            .and_then(|recipient| {
+                                key_id_sealed_to(recipient, &sent.recipient_public_key)
+                            })
+                    });
                     let Some(recipient_key_id) = recipient_key_id else {
                         tracing::warn!(
                             sender = %sent.sender_id,
