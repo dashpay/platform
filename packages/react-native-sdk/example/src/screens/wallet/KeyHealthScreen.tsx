@@ -166,7 +166,7 @@ export function KeyHealthScreen({ params }: ScreenProps) {
 
       <Action
         call="probeIdentityKeyRecoverability"
-        note="Android: whether a key's stored private key opens. iOS rejects."
+        note="Whether a key's stored private key is usable now: on iOS the Keychain copy, checked by Rust (a locked Keychain rejects); on Android a real decrypt."
         run={() =>
           probeIdentityKeyRecoverability(
             managerId,
@@ -191,7 +191,7 @@ export function KeyHealthScreen({ params }: ScreenProps) {
 
       <Action
         call="repairIdentityKey"
-        note="Android: derives the key again and stores its private key. iOS rejects."
+        note="Derives the key again and stores its private key."
         run={() =>
           repairIdentityKey(
             managerId,
