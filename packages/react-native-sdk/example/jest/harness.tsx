@@ -12,7 +12,7 @@
  * `jest/nativeDashSdkMock.ts` to stub and inspect calls.
  */
 import React from 'react';
-import { StyleSheet } from 'react-native';
+import { StyleSheet, TextInput } from 'react-native';
 import ReactTestRenderer, {
   ReactTestInstance,
   ReactTestRenderer as Renderer,
@@ -119,9 +119,16 @@ export function pressable(
   return node;
 }
 
-function input(testID: string): ReactTestInstance {
+/**
+ * The text input of `testID` (the shown one when several are mounted): the
+ * `TextInput` itself, as a device types into it, not a component that wraps
+ * it and takes the same props.
+ */
+export function input(testID: string): ReactTestInstance {
   const candidates = allByTestId(testID).filter(
-    candidate => typeof candidate.props.onChangeText === 'function',
+    candidate =>
+      candidate.type === TextInput &&
+      typeof candidate.props.onChangeText === 'function',
   );
   const node = candidates.find(isShown) ?? candidates[0];
   if (node === undefined) {
@@ -144,6 +151,33 @@ export async function type(testID: string, value: string): Promise<void> {
   }
   await ReactTestRenderer.act(async () => {
     node.props.onChangeText(value);
+  });
+}
+
+/**
+ * An edit as iOS reports it: `onChange` with the field's whole text and the
+ * caret after the edit, then `onChangeText` with the text, as React Native's
+ * TextInput calls them. {@link type} reports only the text.
+ */
+export async function edit(
+  testID: string,
+  shown: string,
+  caret: number,
+): Promise<void> {
+  const node = input(testID);
+  if (!isShown(node)) {
+    throw new Error(`${testID} is not shown: open its screen first`);
+  }
+  await ReactTestRenderer.act(async () => {
+    node.props.onChange?.({
+      nativeEvent: {
+        text: shown,
+        selection: { start: caret, end: caret },
+        eventCount: 0,
+        target: 0,
+      },
+    });
+    node.props.onChangeText(shown);
   });
 }
 
