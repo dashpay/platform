@@ -357,6 +357,11 @@ pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &d
     assert!(not_allowed(store.record_attempt(id, attempt())));
     assert!(not_allowed(store.mark_applied(id, CREATED_AT)));
     assert!(not_allowed(store.set_outcome(id, OperationState::Recorded)));
+    // Abandoned is not an outcome: only `abandon` gives up, and it closes.
+    assert!(not_allowed(
+        store.set_outcome(id, OperationState::Abandoned)
+    ));
+    assert_eq!(stored(store, id).state, OperationState::Dispatched);
     store.set_outcome(id, LANDED).expect("set outcome");
     // The same outcome again changes nothing; another one is refused, and so
     // is withdrawing what is known to have landed.

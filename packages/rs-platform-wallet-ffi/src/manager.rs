@@ -251,8 +251,9 @@ pub struct PlatformWalletManagerOptionsFFI {
     /// until Rust calls the table's `release_fn`, which can be after the
     /// manager is destroyed, and one live manager uses a host's
     /// rows at a time. A callback that fails refuses what needed it with
-    /// `ErrorPendingOperationStore` and nothing of it is sent; the manager
-    /// never falls back to memory.
+    /// `ErrorPendingOperationStore`: a new request is not sent, and for an
+    /// operation sent earlier it decides nothing. The manager never falls
+    /// back to memory.
     pub pending_operation_store: *const PendingOperationStoreCallbacksFFI,
 }
 

@@ -184,6 +184,11 @@ impl SyncLoop {
         Duration::from_secs(self.interval_secs.load(Ordering::Acquire))
     }
 
+    /// Whether `worker`, another worker of the same registry, is running.
+    pub(crate) fn worker_is_running(&self, worker: WalletWorker) -> bool {
+        self.registry.is_running(worker)
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.registry.is_running(self.worker)
     }

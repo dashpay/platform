@@ -522,6 +522,10 @@ impl PendingOperation {
         if !outcome.is_final() {
             return Err(self.refuse("setting an outcome that is not final"));
         }
+        // Not an outcome: only `abandon` gives up, and closes as it does.
+        if outcome == OperationState::Abandoned {
+            return Err(self.refuse("setting abandoned as an outcome"));
+        }
         if self.state == outcome {
             return Ok(());
         }

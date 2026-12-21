@@ -1,8 +1,6 @@
 //! Event handling for the platform wallet.
 
-#[cfg(feature = "shielded")]
 use std::any::Any;
-#[cfg(feature = "shielded")]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
@@ -133,10 +131,27 @@ impl PlatformEventManager {
     }
 
     /// Dispatch a closed pending operation to every handler.
+    ///
+    /// A handler that panics is contained: the operation is closed in the
+    /// store before this is called and is announced once, so the other
+    /// handlers must still hear of it, and the resume loop that called must
+    /// go on to the next operation.
     pub fn on_pending_operation_resolved(&self, operation: &PendingOperationInfo) {
         let handlers = self.handlers.load();
         for h in handlers.iter() {
-            h.on_pending_operation_resolved(operation);
+            let delivered = catch_unwind(AssertUnwindSafe(|| {
+                h.on_pending_operation_resolved(operation)
+            }));
+            if let Err(payload) = delivered {
+                tracing::error!(
+                    wallet_id = %hex::encode(operation.wallet_id),
+                    operation = %hex::encode(operation.id),
+                    panic = panic_message(payload.as_ref()),
+                    "a pending operation handler panicked; the other handlers still receive \
+                     this event"
+                );
+                dispose_panic_payload(payload);
+            }
         }
     }
 
@@ -196,7 +211,6 @@ impl PlatformEventManager {
     }
 }
 
-#[cfg(feature = "shielded")]
 fn panic_message(payload: &(dyn Any + Send)) -> &str {
     payload
         .downcast_ref::<&str>()
@@ -205,7 +219,6 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
         .unwrap_or("non-string panic payload")
 }
 
-#[cfg(feature = "shielded")]
 fn dispose_panic_payload(payload: Box<dyn Any + Send>) {
     if let Err(second) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
         tracing::error!("a shielded balance handler's panic payload panicked when dropped");

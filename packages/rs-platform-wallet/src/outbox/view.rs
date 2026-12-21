@@ -19,7 +19,8 @@ pub enum PendingOperationStoreStatus {
     /// database's `SqliteOutboxStore`).
     File,
     /// In the storage of the host the manager was built with. A call the
-    /// host fails refuses what needed it, with nothing of it sent.
+    /// host fails refuses what needed it: a new request is not sent. For an
+    /// operation sent earlier it decides nothing.
     Host,
 }
 
