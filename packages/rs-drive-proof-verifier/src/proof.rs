@@ -108,7 +108,6 @@ use dpp::identity::identities_contract_keys::IdentitiesContractKeys;
 use dpp::identity::Purpose;
 use dpp::platform_value::{self};
 use dpp::prelude::{AddressNonce, DataContract, Identifier, Identity};
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
@@ -1996,8 +1995,9 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
         // A response without a proof is refused before the transition is decoded
         response.proof().or(Err(Error::NoProofInResult))?;
 
-        let state_transition = StateTransition::deserialize_from_bytes_untrusted(
+        let state_transition = StateTransition::deserialize_committed_for_proof(
             &request.state_transition,
+            platform_version,
         )
         .map_err(|e| Error::ProtocolError {
             error: e.to_string(),

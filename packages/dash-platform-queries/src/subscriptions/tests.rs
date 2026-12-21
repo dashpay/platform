@@ -47,11 +47,12 @@ use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAsse
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::shield_transition::ShieldTransition;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::PlatformVersion;
+use dpp::version::{FeatureVersionBounds, PlatformVersion};
 use drive::query::{ValueClause, WhereClause, WhereOperator};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -1086,6 +1087,60 @@ fn should_match_a_u16_array_against_a_list_given_as_bytes_after_the_wire() {
         assert!(matches(&filters, &ranked(&[1, 500])).is_some());
         assert!(matches(&filters, &ranked(&[3])).is_none());
     }
+}
+
+#[test]
+fn should_match_a_committed_split_batch_in_a_subscription_block() {
+    let contract = contract();
+    let mut transition = batch(id(1), vec![create_document(&contract, 10, "alice")]);
+    transition.set_signature(vec![7; 65].into());
+    let mut version = PlatformVersion::latest().clone();
+    version.consensus.segregated_witness_active = true;
+    let serialization = &mut version.dpp.state_transition_serialization_versions;
+    serialization.split_form = Some(FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    });
+    let raw = RawStateTransition::split(&transition, None, &version).unwrap();
+    let filters = resolve(
+        vec![nice_documents(
+            &contract,
+            DocumentActionMatch::new(DocumentAction::Create)
+                .with_new_document_where(name_equals("alice")),
+        )],
+        &contract,
+    )
+    .unwrap();
+    let bytes = raw.transaction;
+    assert!(decode_committed_state_transition(&bytes, PlatformVersion::get(15).unwrap()).is_err());
+    let mut padded = bytes.clone();
+    padded.push(0);
+    for generation in [0, 1, 2] {
+        version
+            .drive_abci
+            .methods
+            .state_transition_processing
+            .decode_raw_state_transitions = generation;
+        let decoded = decode_committed_state_transition(&bytes, &version).unwrap();
+        assert_eq!(
+            filters.matches(&decoded, &version),
+            Some(FilterMatch {
+                matched_filters: vec![0],
+                matched_batch_positions: vec![0],
+            })
+        );
+        assert!(decode_committed_state_transition(&padded, &version).is_err());
+    }
+    version
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .decode_raw_state_transitions = 3;
+    assert!(matches!(
+        decode_committed_state_transition(&bytes, &version),
+        Err(ProtocolError::UnknownVersionMismatch { received: 3, .. })
+    ));
 }
 
 /// A committed transition decodes as its block's protocol version decoded it: bytes left over
