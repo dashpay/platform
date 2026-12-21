@@ -1477,3 +1477,16 @@ fn build_config_object_refuses_roles_at_protocol_versions_14_and_15() {
         }
     }
 }
+
+#[test]
+fn should_name_the_malformed_contract_json_without_an_identity_prefix() {
+    // The wallet owns the subject; the parser's own wording follows it.
+    let error = parse_required_json("documents", "")
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("Invalid documents JSON: "), "{error}");
+    let error = parse_optional_json("tokens", Some("{} x"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("Invalid tokens JSON: "), "{error}");
+}

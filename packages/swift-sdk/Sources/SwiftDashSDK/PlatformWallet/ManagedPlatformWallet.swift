@@ -4264,8 +4264,8 @@ extension ManagedPlatformWallet {
     ///
     /// Convenient for UI layers that track identities by ID and don't
     /// hold a live `ManagedIdentity` handle. Returns `nil` when the
-    /// identity has no cached profile; throws `.identityNotFound`
-    /// when the wallet doesn't know this identity.
+    /// identity has no cached profile; throws `.notFound`, with a
+    /// message naming the identity, when the wallet doesn't hold it.
     ///
     /// Sync, lock-free — call `syncDashPayProfiles()` first when you
     /// want the freshest on-chain data.
@@ -4349,7 +4349,8 @@ extension ManagedPlatformWallet {
     ///
     /// Returns the number of identities for which a `profile` document
     /// was found on-chain. Identities with no on-chain profile have
-    /// their local cache cleared (if any).
+    /// their local cache cleared (if any). Throws when the profiles
+    /// cannot be fetched, leaving every cached profile as it was.
     ///
     /// Blocks the Rust side on an 8 MB tokio worker until the sync
     /// completes — expected to be driven from an async context so the
