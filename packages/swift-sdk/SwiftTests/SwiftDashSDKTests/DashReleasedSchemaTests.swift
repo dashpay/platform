@@ -145,6 +145,98 @@ final class DashReleasedSchemaTests: XCTestCase {
         }
     }
 
+    /// Copy of the published V6 store, opened through the live container.
+    private func migratedV6Store(in directory: URL) throws -> URL {
+        let fixture = try XCTUnwrap(DashReleasedSchemaRegistry.fixtures.first {
+            $0.version.versionIdentifier == Schema.Version(6, 0, 0)
+        })
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("accounting.store")
+        try FileManager.default.copyItem(at: source(fixture), to: url)
+        return url
+    }
+
+    /// The V6 → V7 stage keeps every stored transaction, its scalars and its
+    /// coin links, and leaves the migrated wallet due for the backfill.
+    // TODO(macOS-validation): Run the V6-to-V7 accounting migration tests on macOS.
+    @MainActor
+    func testShouldKeepV6TransactionsAndLinksAndLeaveTheWalletUnbackfilled() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let container = try DashModelContainer.create(url: migratedV6Store(in: directory))
+        let context = container.mainContext
+        let transactions = try context.fetch(FetchDescriptor<PersistentTransaction>())
+        XCTAssertEqual(transactions.count, 2)
+        let stored: [(txid: Data, height: UInt32)] = [
+            (Data(repeating: 0x32, count: 32), 110), (Data(repeating: 0x34, count: 32), 100),
+        ]
+        for (txid, height) in stored {
+            let row = try XCTUnwrap(transactions.first { $0.txid == txid })
+            XCTAssertEqual(row.transactionData, Data([0x03, 0x00]))
+            XCTAssertEqual(row.blockHeight, height)
+            XCTAssertEqual(row.netAmount, 0)
+            XCTAssertEqual(row.direction, 0)
+            XCTAssertNil(row.fee)
+            XCTAssertTrue(row.walletAccounting.isEmpty)
+        }
+        let txo = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentTxo>()).first)
+        XCTAssertEqual(txo.transaction?.txid, Data(repeating: 0x34, count: 32))
+        XCTAssertEqual(txo.spendingTransaction?.txid, Data(repeating: 0x32, count: 32))
+        let wallet = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentWallet>()).first)
+        XCTAssertFalse(wallet.transactionAccountingBackfilled)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<PersistentTransactionAccounting>()).isEmpty)
+    }
+
+    /// The first load after the migration offers the wallet's V6 history,
+    /// stores Rust's rows and the marker, and a reopen keeps both and asks
+    /// for nothing more.
+    @MainActor
+    func testShouldBackfillAMigratedV6WalletOnceAndKeepItsRowsAcrossReopen() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = try migratedV6Store(in: directory)
+        let walletId = Data(repeating: 0x31, count: 32)
+        let spend = Data(repeating: 0x32, count: 32)
+        let funding = Data(repeating: 0x34, count: 32)
+        func row(_ txid: Data, net: Int64, direction: UInt32) -> TransactionAccountingFFI {
+            var row = TransactionAccountingFFI()
+            withUnsafeMutableBytes(of: &row.txid) { $0.copyBytes(from: txid) }
+            row.net_amount = net
+            row.direction = direction
+            return row
+        }
+        var offered: [[Data]] = []
+        try autoreleasepool {
+            let handler = PlatformWalletPersistenceHandler(
+                modelContainer: try DashModelContainer.create(url: url), network: .testnet)
+            handler.backfillTransactionAccounting(walletId: walletId) { unaccounted, otherHistory in
+                offered.append(unaccounted + otherHistory)
+                return .init(rows: [
+                    row(spend, net: -1_000, direction: CoreDirectionCode.outgoing),
+                    row(funding, net: 1_000, direction: CoreDirectionCode.incoming),
+                ], complete: true)
+            }
+        }
+        XCTAssertEqual(offered, [[Data([0x03, 0x00]), Data([0x03, 0x00])]])
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: url)
+            let context = container.mainContext
+            let transactions = try context.fetch(FetchDescriptor<PersistentTransaction>())
+            XCTAssertEqual(transactions.first { $0.txid == spend }?.netAmount(for: walletId), -1_000)
+            XCTAssertEqual(
+                transactions.first { $0.txid == funding }?.direction(for: walletId), CoreDirectionCode.incoming)
+            XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersistentTransactionAccounting>()), 2)
+            let wallet = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentWallet>()).first)
+            XCTAssertTrue(wallet.transactionAccountingBackfilled)
+            PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+                .backfillTransactionAccounting(walletId: walletId) { unaccounted, otherHistory in
+                    offered.append(unaccounted + otherHistory)
+                    return .init(rows: [], complete: true)
+                }
+        }
+        XCTAssertEqual(offered.count, 1, "a backfilled wallet is not offered again")
+    }
+
     @MainActor
     func testRuntimePlanHasNoDuplicateModelChecksums() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

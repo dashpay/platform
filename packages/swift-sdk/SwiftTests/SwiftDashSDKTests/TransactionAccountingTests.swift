@@ -4,8 +4,9 @@ import DashSDKFFI
 @testable import SwiftDashSDK
 
 /// The Swift store persists the per-wallet accounting `rs-platform-wallet`
-/// emits and displays it; it never derives it. The rule itself is tested in
-/// Rust (`platform_wallet::changeset::wallet_accounting`).
+/// computes and displays it; it never derives it. The rule itself is tested
+/// in Rust (`platform_wallet::changeset::wallet_accounting`); here `compute`
+/// stands in for `platform_wallet_compute_history_accounting`.
 @MainActor
 final class TransactionAccountingTests: XCTestCase {
     private let walletA = Data(repeating: 1, count: 32)
@@ -30,39 +31,44 @@ final class TransactionAccountingTests: XCTestCase {
         return row
     }
 
-    /// Hand the handler `rows` the way Rust's extension slot does: inside a
-    /// round, optionally followed by the backfill's completion marker.
+    /// Hand the handler live `rows` the way Rust's extension slot does:
+    /// inside a round.
     @discardableResult
     private func account(
         _ handler: PlatformWalletPersistenceHandler, walletId: Data,
-        _ rows: [TransactionAccountingFFI], markBackfilled: Bool = false, success: Bool = true
+        _ rows: [TransactionAccountingFFI]
     ) -> Bool {
         handler.beginChangeset(walletId: walletId)
-        var stored = rows.withUnsafeBufferPointer {
+        let stored = rows.withUnsafeBufferPointer {
             handler.persistTransactionAccounting(walletId: walletId, rows: $0.baseAddress, count: UInt($0.count))
         }
-        if markBackfilled {
-            stored = handler.persistCoreHistoryAccounted(walletId: walletId) && stored
-        }
-        _ = handler.endChangeset(walletId: walletId, success: success)
+        _ = handler.endChangeset(walletId: walletId, success: true)
         return stored
     }
 
-    /// The bodies `loadCoreHistoryForAccounting` offers, returning the loan.
-    private func offered(
-        _ handler: PlatformWalletPersistenceHandler, walletId: Data
-    ) throws -> (backfilled: Bool, bodies: [Data]) {
-        let history = handler.loadCoreHistoryForAccounting(walletId: walletId)
-        XCTAssertFalse(history.errored)
-        guard let rows = history.rows else {
-            XCTAssertEqual(history.count, 0)
-            return (history.backfilled, [])
+    /// Run the load-time backfill with `compute` standing in for Rust,
+    /// recording what it was offered.
+    @discardableResult
+    private func backfill(
+        _ handler: PlatformWalletPersistenceHandler, walletId: Data,
+        _ compute: (_ unaccounted: [Data], _ funding: [Data]) throws -> WalletHistoryAccounting.Result
+    ) -> [(unaccounted: [Data], funding: [Data])] {
+        var offers: [(unaccounted: [Data], funding: [Data])] = []
+        handler.backfillTransactionAccounting(walletId: walletId) { unaccounted, funding in
+            offers.append((unaccounted, funding))
+            return try compute(unaccounted, funding)
         }
-        let bodies = (0..<history.count).map { index -> Data in
-            Data(bytes: rows[index].tx_bytes!, count: Int(rows[index].tx_bytes_len))
-        }
-        handler.loadCoreHistoryForAccountingFree(rows: UnsafeRawPointer(rows))
-        return (history.backfilled, bodies)
+        return offers
+    }
+
+    private func isBackfilled(_ container: ModelContainer, _ walletId: Data) throws -> Bool {
+        try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<PersistentWallet>()).first {
+            $0.walletId == walletId
+        }).transactionAccountingBackfilled
+    }
+
+    private func accountingRows(_ container: ModelContainer) throws -> [PersistentTransactionAccounting] {
+        try ModelContext(container).fetch(FetchDescriptor<PersistentTransactionAccounting>())
     }
 
     private func transaction(_ container: ModelContainer, _ txid: Data) throws -> PersistentTransaction {
@@ -155,33 +161,6 @@ final class TransactionAccountingTests: XCTestCase {
         XCTAssertEqual(stored.direction(for: walletA), CoreDirectionCode.outgoing)
     }
 
-    /// The load-time backfill's rows and marker commit with its round.
-    func testShouldCommitTheBackfillsRowsAndMarkerTogether() throws {
-        let (container, handler) = try makeStore()
-        persist(handler, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
-
-        XCTAssertTrue(account(handler, walletId: walletA,
-                              [row(txid, net: -60, direction: CoreDirectionCode.outgoing)], markBackfilled: true))
-
-        XCTAssertEqual(try transaction(container, txid).netAmount(for: walletA), -60)
-        XCTAssertEqual(try offered(handler, walletId: walletA).backfilled, true)
-    }
-
-    /// A failed backfill round leaves neither rows nor marker, so the next
-    /// load offers the history again.
-    func testShouldDropTheBackfillsRowsAndMarkerWhenItsRoundFails() throws {
-        let (container, handler) = try makeStore()
-        persist(handler, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
-
-        account(handler, walletId: walletA,
-                [row(txid, net: -60, direction: CoreDirectionCode.outgoing)], markBackfilled: true, success: false)
-
-        XCTAssertNil(try transaction(container, txid).netAmount(for: walletA))
-        let history = try offered(handler, walletId: walletA)
-        XCTAssertFalse(history.backfilled)
-        XCTAssertEqual(history.bodies, [Data([1])])
-    }
-
     func testShouldIgnoreAccountingForATransactionTheStoreDoesNotHold() throws {
         let (container, handler) = try makeStore()
 
@@ -219,87 +198,186 @@ final class TransactionAccountingTests: XCTestCase {
         XCTAssertEqual(tx.displayDirectionCode(for: nil), CoreDirectionCode.incoming)
     }
 
-    func testShouldOfferNothingWhenEveryTransactionHasTheWalletsRow() throws {
-        let (_, handler) = try makeStore()
-        persist(handler, walletId: walletA, txid: txid, bytes: Data([1, 2]), net: 40)
-        account(handler, walletId: walletA, [row(txid, net: 40, direction: CoreDirectionCode.incoming)])
-
-        let history = try offered(handler, walletId: walletA)
-
-        XCTAssertFalse(history.backfilled, "Rust still has to record completion")
-        XCTAssertEqual(history.bodies, [])
-    }
-
-    /// Only this wallet's transactions lacking its row cross; Rust fetches
-    /// any funding transaction it needs on its own. Every loan is returned.
-    func testShouldOfferOnlyTheWalletsUnaccountedTransactions() throws {
-        let (_, handler) = try makeStore()
-        let other = Data(repeating: 4, count: 32)
-        persist(handler, walletId: walletA, txid: txid, bytes: Data([1, 2]), net: 40)
-        persist(handler, walletId: walletA, txid: other, bytes: Data([7, 8, 9]), net: -40)
-        persist(handler, walletId: walletB, txid: Data(repeating: 5, count: 32), bytes: Data([5]), net: 1)
-        account(handler, walletId: walletA, [row(txid, net: 40, direction: CoreDirectionCode.incoming)])
-
-        let history = try offered(handler, walletId: walletA)
-
-        XCTAssertFalse(history.backfilled)
-        XCTAssertEqual(history.bodies, [Data([7, 8, 9])])
-        XCTAssertEqual(handler.outstandingCoreHistoryLoanCount, 0)
-    }
-
-    /// Once the marker is stored, later loads skip the history entirely.
-    func testShouldReportABackfilledWalletWithoutOfferingHistory() throws {
-        let (_, handler) = try makeStore()
-        persist(handler, walletId: walletA, txid: txid, bytes: Data([1, 2]), net: 40)
-        account(handler, walletId: walletA, [], markBackfilled: true)
-
-        let history = try offered(handler, walletId: walletA)
-
-        XCTAssertTrue(history.backfilled)
-        XCTAssertEqual(history.bodies, [])
-    }
-
-    /// The backfill end to end through the C shims Rust calls: read the
-    /// unaccounted body, return the loan, write the row and the marker in
-    /// one round, then report the wallet backfilled.
-    func testShouldDriveTheBackfillThroughTheExtensionShims() throws {
+    /// Rust's live slot is the only accounting callback the handler wires;
+    /// it upserts through the shim exactly like the direct call.
+    func testShouldStoreLiveAccountingThroughTheExtensionShim() throws {
         let (container, handler) = try makeStore()
         persist(handler, walletId: walletA, txid: txid, bytes: Data([1, 2]), net: 40)
         let callbacks = handler.makePersistenceCallbacksExtension()
-        let load = try XCTUnwrap(callbacks.on_load_core_history_for_accounting_fn)
-        let free = try XCTUnwrap(callbacks.on_load_core_history_for_accounting_free_fn)
         let persistRows = try XCTUnwrap(callbacks.on_persist_transaction_accounting_fn)
-        let accounted = try XCTUnwrap(callbacks.on_persist_core_history_accounted_fn)
         let context = Unmanaged.passUnretained(handler).toOpaque()
         let rows = [row(txid, net: -60, direction: CoreDirectionCode.outgoing, fee: 5)]
 
         try walletA.withUnsafeBytes { wallet in
             let walletBytes = try XCTUnwrap(wallet.bindMemory(to: UInt8.self).baseAddress)
-            var backfilled = true
-            var entries: UnsafePointer<CoreHistoryTransactionFFI>?
-            var count: UInt = 0
-            XCTAssertEqual(load(context, walletBytes, &backfilled, &entries, &count), 0)
-            XCTAssertFalse(backfilled)
-            XCTAssertEqual(count, 1)
-            let entry = try XCTUnwrap(entries)[0]
-            XCTAssertEqual(Data(bytes: try XCTUnwrap(entry.tx_bytes), count: Int(entry.tx_bytes_len)), Data([1, 2]))
-            free(context, entries, count)
-            XCTAssertEqual(handler.outstandingCoreHistoryLoanCount, 0)
-
             handler.beginChangeset(walletId: walletA)
             XCTAssertEqual(rows.withUnsafeBufferPointer {
                 persistRows(context, walletBytes, $0.baseAddress, UInt($0.count))
             }, 0)
-            XCTAssertEqual(accounted(context, walletBytes), 0)
             XCTAssertTrue(handler.endChangeset(walletId: walletA, success: true))
-
-            XCTAssertEqual(load(context, walletBytes, &backfilled, &entries, &count), 0)
-            XCTAssertTrue(backfilled)
-            XCTAssertEqual(count, 0)
-            XCTAssertNil(entries)
-            XCTAssertEqual(load(nil, walletBytes, &backfilled, &entries, &count), 1)
         }
         XCTAssertEqual(try transaction(container, txid).fee(for: walletA), 5)
+    }
+
+    /// Only this wallet's transactions lacking its row are accounted; its
+    /// other stored transactions are their funding set. Another wallet's
+    /// history and stub rows without bytes are not offered.
+    func testShouldOfferUnaccountedTransactionsAndTheWalletsOtherHistoryAsFunding() throws {
+        let (_, handler) = try makeStore()
+        let unaccounted = Data(repeating: 4, count: 32)
+        let stub = Data(repeating: 6, count: 32)
+        persist(handler, walletId: walletA, txid: txid, bytes: Data([1, 2]), net: 40)
+        persist(handler, walletId: walletA, txid: unaccounted, bytes: Data([7, 8, 9]), net: -40)
+        persist(handler, walletId: walletA, txid: Data(repeating: 9, count: 32), outputs: [(stub, 5)])
+        persist(handler, walletId: walletB, txid: Data(repeating: 5, count: 32), bytes: Data([5]), net: 1)
+        account(handler, walletId: walletA, [row(txid, net: 40, direction: CoreDirectionCode.incoming)])
+
+        let offers = backfill(handler, walletId: walletA) { _, _ in .init(rows: [], complete: false) }
+
+        XCTAssertEqual(offers.count, 1)
+        XCTAssertEqual(offers.first?.unaccounted, [Data([7, 8, 9])])
+        XCTAssertEqual(offers.first?.funding, [Data([1, 2])])
+    }
+
+    func testShouldInsertBackfilledRowsOnlyWhereTheWalletHasNone() throws {
+        let (container, handler) = try makeStore()
+        let unaccounted = Data(repeating: 4, count: 32)
+        persist(handler, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
+        persist(handler, walletId: walletA, txid: unaccounted, bytes: Data([2]), net: -40)
+        account(handler, walletId: walletA, [row(txid, net: 40, direction: CoreDirectionCode.incoming)])
+
+        backfill(handler, walletId: walletA) { _, _ in
+            .init(rows: [
+                row(txid, net: 1, direction: CoreDirectionCode.outgoing),
+                row(unaccounted, net: -40, direction: CoreDirectionCode.outgoing, fee: 2),
+            ], complete: true)
+        }
+
+        XCTAssertEqual(try accountingRows(container).count, 2)
+        XCTAssertEqual(try transaction(container, txid).netAmount(for: walletA), 40)
+        XCTAssertEqual(try transaction(container, unaccounted).netAmount(for: walletA), -40)
+        XCTAssertEqual(try transaction(container, unaccounted).fee(for: walletA), 2)
+    }
+
+    /// A live row that lands while Rust computes the backfill is newer and
+    /// is kept.
+    func testShouldNotOverwriteALiveRowCommittedWhileTheBackfillComputed() throws {
+        let (container, handler) = try makeStore()
+        persist(handler, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
+
+        backfill(handler, walletId: walletA) { _, _ in
+            self.account(handler, walletId: self.walletA,
+                         [row(self.txid, net: -60, direction: CoreDirectionCode.outgoing)])
+            return .init(rows: [row(self.txid, net: 40, direction: CoreDirectionCode.incoming)], complete: true)
+        }
+
+        let stored = try transaction(container, txid)
+        XCTAssertEqual(stored.walletAccounting.count, 1)
+        XCTAssertEqual(stored.netAmount(for: walletA), -60)
+        XCTAssertEqual(stored.direction(for: walletA), CoreDirectionCode.outgoing)
+        XCTAssertTrue(try isBackfilled(container, walletA))
+    }
+
+    /// Saving inside an open round would commit its staged writes early, so
+    /// the backfill's write waits for the round to end.
+    func testShouldParkTheBackfillWriteWhileARoundIsOpen() throws {
+        let (container, handler) = try makeStore()
+        persist(handler, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
+
+        handler.beginChangeset(walletId: walletB)
+        backfill(handler, walletId: walletA) { _, _ in
+            .init(rows: [row(self.txid, net: 40, direction: CoreDirectionCode.incoming)], complete: true)
+        }
+        XCTAssertTrue(try accountingRows(container).isEmpty)
+        XCTAssertFalse(try isBackfilled(container, walletA))
+        XCTAssertTrue(handler.endChangeset(walletId: walletB, success: true))
+
+        XCTAssertEqual(try transaction(container, txid).netAmount(for: walletA), 40)
+        XCTAssertTrue(try isBackfilled(container, walletA))
+    }
+
+    /// An incomplete pass stores what Rust could account and leaves the
+    /// wallet for the next load; a complete one ends the backfill for good.
+    func testShouldSetTheMarkerOnlyWhenComplete() throws {
+        let (container, handler) = try makeStore()
+        let unresolved = Data(repeating: 4, count: 32)
+        persist(handler, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
+        persist(handler, walletId: walletA, txid: unresolved, bytes: Data([2]), net: -40)
+
+        var offers = backfill(handler, walletId: walletA) { _, _ in
+            .init(rows: [row(self.txid, net: 40, direction: CoreDirectionCode.incoming)], complete: false)
+        }
+        XCTAssertEqual(offers.first?.unaccounted.count, 2)
+        XCTAssertEqual(try accountingRows(container).count, 1)
+        XCTAssertFalse(try isBackfilled(container, walletA))
+
+        offers = backfill(handler, walletId: walletA) { _, _ in
+            .init(rows: [row(unresolved, net: -40, direction: CoreDirectionCode.outgoing)], complete: true)
+        }
+        XCTAssertEqual(offers.first?.unaccounted, [Data([2])])
+        XCTAssertEqual(offers.first?.funding, [Data([1])])
+        XCTAssertTrue(try isBackfilled(container, walletA))
+
+        offers = backfill(handler, walletId: walletA) { _, _ in .init(rows: [], complete: true) }
+        XCTAssertTrue(offers.isEmpty, "a backfilled wallet is skipped")
+        XCTAssertEqual(try accountingRows(container).count, 2)
+    }
+
+    func testShouldMarkAWalletWithNothingToAccountWithoutAskingRust() throws {
+        let (container, handler) = try makeStore()
+        persist(handler, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
+        account(handler, walletId: walletA, [row(txid, net: 40, direction: CoreDirectionCode.incoming)])
+
+        let offers = backfill(handler, walletId: walletA) { _, _ in .init(rows: [], complete: false) }
+
+        XCTAssertTrue(offers.isEmpty)
+        XCTAssertTrue(try isBackfilled(container, walletA))
+    }
+
+    /// A failed history read is not an empty history: nothing is computed
+    /// and the wallet stays unmarked.
+    func testShouldWriteNothingWhenTheHistoryReadFails() throws {
+        let (container, setup) = try makeStore()
+        persist(setup, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: container, network: .testnet,
+            modelFetcher: FetchFaultInjector(faulting: PersistentTxo.self))
+
+        let offers = backfill(handler, walletId: walletA) { _, _ in
+            .init(rows: [row(self.txid, net: 40, direction: CoreDirectionCode.incoming)], complete: true)
+        }
+
+        XCTAssertTrue(offers.isEmpty)
+        XCTAssertTrue(try accountingRows(container).isEmpty)
+        XCTAssertFalse(try isBackfilled(container, walletA))
+    }
+
+    func testShouldWriteNothingWhenTheComputationFails() throws {
+        struct ComputeFailure: Error {}
+        let (container, handler) = try makeStore()
+        persist(handler, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
+
+        backfill(handler, walletId: walletA) { _, _ in throw ComputeFailure() }
+
+        XCTAssertTrue(try accountingRows(container).isEmpty)
+        XCTAssertFalse(try isBackfilled(container, walletA))
+    }
+
+    /// The rows and the marker commit together: a write whose transaction
+    /// lookup fails stores neither.
+    func testShouldStoreNeitherRowsNorMarkerWhenTheWriteFails() throws {
+        let (container, setup) = try makeStore()
+        persist(setup, walletId: walletA, txid: txid, bytes: Data([1]), net: 40)
+        let handler = PlatformWalletPersistenceHandler(
+            modelContainer: container, network: .testnet,
+            modelFetcher: FetchFaultInjector(faulting: PersistentTransaction.self))
+
+        backfill(handler, walletId: walletA) { _, _ in
+            .init(rows: [row(self.txid, net: 40, direction: CoreDirectionCode.incoming)], complete: true)
+        }
+
+        XCTAssertTrue(try accountingRows(container).isEmpty)
+        XCTAssertFalse(try isBackfilled(container, walletA))
     }
 
     func testShouldDeleteOnlyTheDepartingWalletsRows() throws {
