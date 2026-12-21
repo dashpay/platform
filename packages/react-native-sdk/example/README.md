@@ -138,7 +138,9 @@ as `undefined`. A choice of `omitted` leaves that option out.
 
 A JSON field (`sendShieldedTip`'s `expectedRecipient`) is passed as
 `JSON.parse(text)` when the text parses and as the text itself when it does
-not, so the module's refusal of a wrong value is what shows. A list of numbers
+not, so the module's refusal of a wrong value is what shows. Left empty it is
+left out, and as `expectedRecipient` is required on both platforms, the
+module refuses the call (`args.expectedRecipient is required`). A list of numbers
 (`bindShielded`'s `accounts`) is a JSON field when it starts with `[`, so
 `["a"]` reaches the module, and otherwise numbers separated by commas: `0, 1`
 is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
