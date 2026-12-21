@@ -129,6 +129,43 @@ impl FeeStrategyStepByAddress {
 }
 
 impl PlatformAddressWallet {
+    /// As [`Self::transfer_needs_p2pqkh_seed`], but before asking for the seed refuse
+    /// outputs the SDK or the verified network version already rules out. This adds no
+    /// network query. [`Self::transfer`] still checks the current version before spending.
+    pub async fn transfer_with_outputs_needs_p2pqkh_seed(
+        &self,
+        account_index: u32,
+        inputs: &InputSelection,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+    ) -> WalletResult<bool> {
+        if !self
+            .transfer_needs_p2pqkh_seed(account_index, inputs)
+            .await?
+        {
+            return Ok(false);
+        }
+        // The input check may have learned that the network has reached the P2PQKH
+        // version even if this SDK is still cold. An older observation cannot rule
+        // out activation, so in that case check only the SDK's own output rules.
+        let verified = self
+            .sdk
+            .protocol_version_info()
+            .verified_version
+            .filter(|version| *version >= p2pqkh_addresses_since());
+        let version = self.sdk.version();
+        let credited: Vec<_> = outputs.keys().collect();
+        refuse_uncreditable_addresses(
+            &credited,
+            StateTransitionType::AddressFundsTransfer,
+            version,
+            verified.is_some(),
+            || std::future::ready(Ok(verified.unwrap_or(version.protocol_version))),
+        )
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
+        Ok(true)
+    }
+
     /// Transfer credits between platform addresses.
     ///
     /// Input addresses can be specified explicitly or selected automatically from the account via

@@ -11,6 +11,7 @@ use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo
 use dpp::consensus::{basic::BasicError, ConsensusError};
 use dpp::shielded::compute_minimum_shielded_fee;
 use grovedb_commitment_tree::ProvingKey;
+use std::sync::{OnceLock, Weak};
 use std::task::{Context, Poll, Waker};
 
 const NOTE: u64 = 100_000_000_000;
@@ -46,6 +47,9 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
             .build()
             .unwrap(),
     );
+    // The network accepts this type, but the SDK is pinned below activation.
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
     let store = store_with(&[]).await;
     let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     let error = unshield_with_plan(
@@ -151,7 +155,6 @@ async fn cold_sdk_on_network_at(network: u32) -> Arc<dash_sdk::Sdk> {
 
 #[tokio::test]
 async fn should_refresh_a_cold_sdk_before_checking_an_unplanned_post_quantum_unshield() {
-    let store = store_with(&[]).await;
     for address in [
         PlatformAddress::P2pqkh([9; 32]),
         PlatformAddress::P2pqsh([9; 32]),
@@ -160,27 +163,54 @@ async fn should_refresh_a_cold_sdk_before_checking_an_unplanned_post_quantum_uns
         for network in [PlatformVersion::latest().protocol_version, since - 1] {
             let sdk = cold_sdk_on_network_at(network).await;
             assert_eq!(sdk.protocol_version_number(), 14);
-
-            let error = unshield_on(&sdk, &store, &address).await;
-
-            assert_eq!(
-                sdk.protocol_version_number(),
-                network,
-                "{address}: {error:?}"
-            );
+            // A real proved query advances the unpinned SDK. A mock version
+            // alone cannot do that, so let its epoch responses advance it.
+            let result = payout::unshield_version(&sdk, &address, None, || async {
+                assert_eq!(sdk.refresh_protocol_version().await?, network);
+                Ok(network)
+            })
+            .await;
+            assert_eq!(sdk.protocol_version_number(), network);
             if network >= since {
-                assert_matches!(
-                    &error,
-                    PlatformWalletError::ShieldedNoUnspentNotes
-                        | PlatformWalletError::ShieldedInsufficientBalance { .. }
-                );
+                assert_eq!(result.unwrap().protocol_version, network);
             } else {
-                assert_matches!(error.dispatched_source(),
-                    PlatformWalletError::ShieldedBuildError(message)
-                        if message.contains(&format!("protocol version {network} does not have")));
+                let refused = result.unwrap_err();
+                assert_matches!(refused.dispatched_source(),
+                    PlatformWalletError::Sdk(source) if matches!(source.consensus_error(),
+                        Some(ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_)))));
+                assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
             }
-            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         }
+    }
+}
+
+#[tokio::test]
+async fn should_preserve_a_failed_unshield_version_lookup_before_reserving_any_notes() {
+    let store = store_with(&[note(0, 10 * NOTE)]).await;
+    let held = store.read().await;
+    for address in [
+        PlatformAddress::P2pkh([9; 20]),
+        PlatformAddress::P2sh([9; 20]),
+        PlatformAddress::P2pqkh([9; 32]),
+        PlatformAddress::P2pqsh([9; 32]),
+    ] {
+        let cold = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_initial_version(PlatformVersion::get(14).unwrap())
+                .build()
+                .unwrap(),
+        );
+        let mut spend = Box::pin(unshield_on(&cold, &store, &address));
+        let Poll::Ready(refused) = spend.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("unshield to {address} waited for the store without a verified answer");
+        };
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::Sdk(dash_sdk::Error::Config(_))
+        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(held.get_unspent_notes(ID).unwrap().len(), 1);
     }
 }
 
@@ -228,7 +258,7 @@ async fn should_refuse_an_unplanned_unshield_to_an_address_deprecated_by_either_
 }
 
 #[tokio::test]
-async fn should_recheck_classical_unshield_destinations_before_reusing_an_anchor() {
+async fn should_recheck_an_older_observation_before_crediting_a_classical_address() {
     let build = PlatformVersion::get(15).unwrap();
     for address in [
         PlatformAddress::P2pkh([9; 20]),
@@ -240,16 +270,15 @@ async fn should_recheck_classical_unshield_destinations_before_reusing_an_anchor
             .unwrap();
         sdk.mock_verified_protocol_version(build.protocol_version)
             .unwrap();
-        let observed = sdk.protocol_version_info().verified_version;
-        payout::check_unshield_destination(&sdk, &address, observed, build)
+        payout::unshield_version(&sdk, &address, None, || sdk.network_protocol_version_now())
             .await
             .expect("a classical destination is still credited at version 15");
-
-        sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
-            .unwrap();
-        let refused = payout::check_unshield_destination(&sdk, &address, observed, build)
-            .await
-            .unwrap_err();
+        let refused = payout::unshield_version(&sdk, &address, None, || async {
+            sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)?;
+            sdk.network_protocol_version_now().await
+        })
+        .await
+        .unwrap_err();
         assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }
@@ -265,11 +294,14 @@ async fn should_recheck_a_pre_activation_observation_before_a_post_quantum_unshi
         PlatformAddress::P2pqsh([9; 32]),
     ] {
         let since = address.initial_protocol_version();
-        // Supply the old observation separately so the mock has no fresh answer.
-        let unavailable =
-            payout::check_unshield_destination(&unconfirmed, &address, Some(since - 1), latest)
-                .await
-                .unwrap_err();
+        unconfirmed
+            .mock_verified_protocol_version(since - 1)
+            .unwrap();
+        let unavailable = payout::unshield_version(&unconfirmed, &address, None, || async {
+            Err(dash_sdk::Error::Config("no fresh answer".into()))
+        })
+        .await
+        .unwrap_err();
         assert_matches!(
             unavailable.dispatched_source(),
             PlatformWalletError::Sdk(dash_sdk::Error::Config(_))
@@ -277,10 +309,13 @@ async fn should_recheck_a_pre_activation_observation_before_a_post_quantum_unshi
         assert_eq!(unavailable.payment_delivery(), PaymentDelivery::NotSent);
 
         let activated = sdk();
-        activated.mock_verified_protocol_version(since).unwrap();
-        payout::check_unshield_destination(&activated, &address, Some(since - 1), latest)
-            .await
-            .expect("a newer proof of activation supersedes the older observation");
+        activated.mock_verified_protocol_version(since - 1).unwrap();
+        payout::unshield_version(&activated, &address, None, || async {
+            activated.mock_verified_protocol_version(since)?;
+            activated.network_protocol_version_now().await
+        })
+        .await
+        .expect("a new proof of activation supersedes the earlier observation");
 
         let refused = unshield_at(latest.protocol_version, Some(since - 1), &store, &address).await;
         let PlatformWalletError::Sdk(source) = refused.dispatched_source() else {
@@ -301,11 +336,14 @@ async fn should_report_an_unsupported_version_learned_after_the_unshield_observa
     let address = PlatformAddress::P2pqkh([9; 32]);
     let observed = address.initial_protocol_version() - 1;
     let unsupported = latest.protocol_version + 1;
-    sdk.mock_verified_protocol_version(unsupported).unwrap();
+    sdk.mock_verified_protocol_version(observed).unwrap();
 
-    let refused = payout::check_unshield_destination(&sdk, &address, Some(observed), latest)
-        .await
-        .unwrap_err();
+    let refused = payout::unshield_version(&sdk, &address, None, || async {
+        sdk.mock_verified_protocol_version(unsupported)?;
+        sdk.network_protocol_version_now().await
+    })
+    .await
+    .unwrap_err();
 
     assert_matches!(&refused, PlatformWalletError::NetworkProtocolVersionUnsupported {
         network, ..
@@ -324,7 +362,7 @@ async fn should_let_an_unshield_past_the_address_check_to_a_type_its_version_cre
     ] {
         let store = store_with(&[]).await;
 
-        let error = unshield_at(version, None, &store, &address).await;
+        let error = unshield_at(version, Some(version), &store, &address).await;
 
         assert_matches!(
             &error,
@@ -902,7 +940,18 @@ impl VersionMovesDuringAnchorFetch {
         let store = Arc::new(RwLock::new(store));
 
         let start = PlatformVersion::get(start_version(kind)).unwrap();
-        let builder = dash_sdk::SdkBuilder::new_mock();
+        // A mock response advances the build version alone. Model a proved
+        // anchor response by advancing the unshield preflight's observation
+        // with it, without keeping the SDK alive through its observer.
+        let network = Arc::new(OnceLock::<Weak<dash_sdk::Sdk>>::new());
+        let observed = Arc::clone(&network);
+        let builder = dash_sdk::SdkBuilder::new_mock().with_protocol_version_observer(Arc::new(
+            move |version| {
+                if let Some(sdk) = observed.get().and_then(Weak::upgrade) {
+                    sdk.mock_verified_protocol_version(version).unwrap();
+                }
+            },
+        ));
         let mut sdk = if pinned {
             builder.with_version(start)
         } else {
@@ -917,6 +966,11 @@ impl VersionMovesDuringAnchorFetch {
             .await
             .unwrap();
         let sdk = Arc::new(sdk);
+        if matches!(kind, ShieldedSpendKind::Unshield) {
+            sdk.mock_verified_protocol_version(start.protocol_version)
+                .unwrap();
+            network.set(Arc::downgrade(&sdk)).unwrap();
+        }
         let plan = plan_spend(
             &sdk,
             &store,

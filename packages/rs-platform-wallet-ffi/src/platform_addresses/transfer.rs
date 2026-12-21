@@ -323,17 +323,20 @@ unsafe fn transfer(
     let wallet = unwrap_option_or_return!(option);
 
     let signs_for_p2pqkh = mnemonic_resolver_handle.is_some();
-    let (input_selection, seed) = match mnemonic_resolver_handle {
-        None => (input_selection, None),
+    let (input_selection, output_map, seed) = match mnemonic_resolver_handle {
+        None => (input_selection, output_map, None),
         Some(resolver) => {
-            // Before the seed is read: a transfer that needs none, or is
-            // refused, leaves the host's keychain alone.
+            // Let the wallet refuse known invalid destinations before accessing the keychain.
             let asked = wallet.clone();
-            let (needed, input_selection) = block_on_worker(async move {
+            let (needed, input_selection, output_map) = block_on_worker(async move {
                 let needed = asked
-                    .transfer_needs_p2pqkh_seed(account_index, &input_selection)
+                    .transfer_with_outputs_needs_p2pqkh_seed(
+                        account_index,
+                        &input_selection,
+                        &output_map,
+                    )
                     .await;
-                (needed, input_selection)
+                (needed, input_selection, output_map)
             });
             let seed = if unwrap_result_or_return!(needed) {
                 Some(unwrap_result_or_return!(resolve_seed_from_resolver(
@@ -343,7 +346,7 @@ unsafe fn transfer(
             } else {
                 None
             };
-            (input_selection, seed)
+            (input_selection, output_map, seed)
         }
     };
     let signer_addr = signer_address_handle as usize;
@@ -834,6 +837,49 @@ mod tests {
             );
             assert_eq!(resolver.asked(), 0);
             assert!(signer.asked().is_empty());
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_deprecated_output_before_reading_the_mnemonic_for_a_held_p2pqkh_input() {
+        let latest = PlatformVersion::latest();
+        let pinned = dash_sdk::SdkBuilder::new_mock()
+            .with_network(dashcore::Network::Testnet)
+            .with_version(latest)
+            .build()
+            .unwrap();
+        pinned
+            .mock_verified_protocol_version(latest.protocol_version)
+            .unwrap();
+        let cold = mock_sdk();
+        assert!(cold.protocol_version_number() < latest.protocol_version);
+        for sdk in [cold, pinned] {
+            let version = sdk.protocol_version_number();
+            let wallet = wallet_over(sdk, p2pqkh_storing_persister());
+            let own = [wallet.p2pqkh_addresses()[0].address()];
+            for destination in [
+                PlatformAddress::P2pkh([0x33; 20]),
+                PlatformAddress::P2sh([0x33; 20]),
+            ] {
+                for inputs in [Some(own.as_slice()), None] {
+                    let signer = HostSigner::default();
+                    let resolver = CountingResolver::new(None);
+                    let refused =
+                        transfer_to_with_resolver(destination, &wallet, inputs, &signer, &resolver);
+                    assert_eq!(
+                        resolver.asked(),
+                        0,
+                        "SDK {version}, {destination}: {}",
+                        message(&refused)
+                    );
+                    assert_eq!(refused.consensus_code, 10830);
+                    assert_eq!(
+                        refused.payment_delivery,
+                        PlatformWalletFFIPaymentDelivery::NotSent
+                    );
+                    assert!(signer.asked().is_empty());
+                }
+            }
         }
     }
 

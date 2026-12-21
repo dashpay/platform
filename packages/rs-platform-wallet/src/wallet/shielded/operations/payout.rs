@@ -158,34 +158,47 @@ impl Payout<'_> {
     }
 }
 
-pub(super) async fn check_unshield_destination(
+/// A proof may raise an unpinned SDK's version. Capture the version used for
+/// selection, fees and proving only after checking the destination. A saved
+/// plan keeps its original version checks at reservation and anchor retrieval.
+pub(super) async fn unshield_version<Fut>(
     sdk: &dash_sdk::Sdk,
     address: &PlatformAddress,
-    observed: Option<u32>,
-    platform_version: &PlatformVersion,
-) -> WalletResult<()> {
-    check_unshield_output_address(address, platform_version)
+    expected_plan: Option<&[u8; 32]>,
+    network_version_now: impl FnOnce() -> Fut,
+) -> WalletResult<&'static PlatformVersion>
+where
+    Fut: Future<Output = Result<u32, dash_sdk::Error>>,
+{
+    let initial = sdk.version();
+    if expected_plan.is_none() {
+        // The SDK's initial version alone cannot show whether a network has
+        // activated or deprecated an address type. Even a cached anchor can
+        // straddle the activation boundary.
+        refuse_uncreditable_addresses(
+            &[address],
+            StateTransitionType::Unshield,
+            initial,
+            true,
+            network_version_now,
+        )
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
+    }
+    let version = sdk.version();
+    check_unshield_output_address(address, version)
         .map_err(PlatformWalletError::shielded_build)
         .map_err(PlatformWalletError::before_dispatch)?;
-    // Check the SDK's own rules first. A lower network observation can predate
-    // either activation or deprecation, even while the last probe's hold still applies.
-    refuse_uncreditable_addresses(
-        &[address],
-        StateTransitionType::Unshield,
-        platform_version,
-        true,
-        || async {
-            match observed {
-                Some(version) if version < PlatformVersion::latest().protocol_version => {
-                    sdk.network_protocol_version_now().await
-                }
-                Some(version) => Ok(version),
-                None => Ok(platform_version.protocol_version),
-            }
-        },
-    )
-    .await
-    .map_err(PlatformWalletError::before_dispatch)
+    if expected_plan.is_some() || version.protocol_version != initial.protocol_version {
+        refuse_uncreditable_address(
+            address,
+            StateTransitionType::Unshield,
+            version,
+            version.protocol_version,
+        )
+        .await?;
+    }
+    Ok(version)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,30 +222,18 @@ where
     let account = id.account_index;
     let views = keys.viewing_keys();
     let (operation, spend_kind, kind) = payout.terms();
-    // A cold SDK can start below activation. Let it learn the network's version
-    // before capturing the one used to check, price and build the spend. Pins stay fixed.
-    if let (Payout::Unshield(address), None) = (&payout, expected_plan) {
-        if sdk.protocol_version_number() < address.initial_protocol_version() {
-            sdk.refresh_protocol_version()
-                .await
-                .map_err(PlatformWalletError::Sdk)
-                .map_err(PlatformWalletError::before_dispatch)?;
+    let platform_version = match &payout {
+        Payout::Unshield(address) => {
+            unshield_version(sdk, address, expected_plan, || {
+                sdk.network_protocol_version_now()
+            })
+            .await?
         }
-    }
-    let platform_version = sdk.version();
+        _ => sdk.version(),
+    };
     let script = payout.script();
     let (change, notes, total_input, exact_fee, mut reservation) = async {
         let change = default_orchard_address(&views)?;
-        if let Payout::Unshield(address) = &payout {
-            // With a plan, leave a version mismatch to the reservation's ShieldedPlanChanged
-            // check. A version learned from the anchor is still checked before proving.
-            let observed = if expected_plan.is_none() {
-                sdk.protocol_version_info().verified_version
-            } else {
-                None
-            };
-            check_unshield_destination(sdk, address, observed, platform_version).await?;
-        }
         let (notes, total_input, exact_fee, reservation) = reserve_priced_spend(
             sdk,
             store,
