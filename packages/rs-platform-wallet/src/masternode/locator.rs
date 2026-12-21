@@ -41,8 +41,7 @@ use dpp::bls::{PublicKey as BlsPublicKey, SecretKey as BlsSecretKey};
 use dpp::ed25519_dalek::SigningKey;
 use dpp::identifier::MasternodeIdentifiers;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{Identity, Purpose};
+use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use dpp::secp256k1::{PublicKey as SecpPublicKey, SecretKey as SecpSecretKey};
 use zeroize::Zeroizing;
@@ -50,6 +49,9 @@ use zeroize::Zeroizing;
 use super::list::{find_in_summaries, MasternodeListQuery, MasternodeListSummary};
 use super::record::MasternodeRecord;
 use crate::spv::SpvRuntime;
+use crate::wallet::identity::network::{
+    select_owner_withdrawal_key, select_transfer_withdrawal_key,
+};
 use crate::wallet::platform_wallet::WalletId;
 
 // ---------------------------------------------------------------------------
@@ -639,38 +641,24 @@ pub fn platform_roles_from_identity(
     let mut wire = id_bytes;
     wire.reverse();
 
+    let keys = identity.public_keys().values();
+    let payout = select_transfer_withdrawal_key(keys.clone(), key_id).is_some();
     if let Some(summary) = summaries.iter().find(|s| s.pro_tx_hash == wire) {
-        // Owner identity. Which of its keys is ours decides the role.
-        let mut roles = BTreeSet::new();
-        for key in identity.public_keys().values() {
-            if key.data().as_slice() != key_id {
-                continue;
-            }
-            match key.purpose() {
-                Purpose::OWNER => {
-                    roles.insert(MasternodeKeyRole::Owner);
-                }
-                Purpose::TRANSFER => {
-                    roles.insert(MasternodeKeyRole::OwnerPayout);
-                }
-                _ => {}
-            }
-        }
-        return roles
-            .into_iter()
-            .map(|role| PlatformKeyRole {
-                pro_tx_hash: summary.pro_tx_hash,
-                role,
-            })
-            .collect();
+        let owner = select_owner_withdrawal_key(keys, key_id).is_some();
+        return [
+            owner.then_some(MasternodeKeyRole::Owner),
+            payout.then_some(MasternodeKeyRole::OwnerPayout),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|role| PlatformKeyRole {
+            pro_tx_hash: summary.pro_tx_hash,
+            role,
+        })
+        .collect();
     }
 
-    // Operator identity of some listed node? Only its payout key is ours.
-    if !identity
-        .public_keys()
-        .values()
-        .any(|k| k.data().as_slice() == key_id && k.purpose() == Purpose::TRANSFER)
-    {
+    if !payout {
         return Vec::new();
     }
     let id = identity.id();
@@ -993,6 +981,8 @@ pub fn verify_masternode_key_text(
 mod tests {
     use super::super::list::test_support::{evonode, ip, masternode};
     use super::*;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+    use dpp::identity::{KeyType, Purpose};
 
     // A fixed secp256k1 secret and its derived ids.
     const SECP_SECRET: [u8; 32] = [0x11u8; 32];
@@ -1323,7 +1313,7 @@ mod tests {
     fn identity_with(id: [u8; 32], keys: Vec<(Purpose, [u8; 20])>) -> Identity {
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::v0::IdentityV0;
-        use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
+        use dpp::identity::{IdentityPublicKey, SecurityLevel};
         use dpp::platform_value::BinaryData;
         let public_keys = keys
             .into_iter()
@@ -1572,5 +1562,31 @@ mod tests {
         assert_eq!(MasternodeKeyRole::Operator.as_u8(), 2);
         assert_eq!(MasternodeKeyRole::PlatformNode.as_u8(), 3);
         assert_eq!(MasternodeKeyRole::from_u8(6), None);
+    }
+
+    #[test]
+    fn should_ignore_disabled_and_script_hash_keys_for_masternode_roles() {
+        let summaries = list();
+        let node = &summaries[1];
+        let owner = node.pro_tx_hash_display();
+        let operator = Identifier::create_operator_identifier(&owner, &node.operator_public_key);
+        let hash = [7; 20];
+        for (id, purpose) in [
+            (owner, Purpose::OWNER),
+            (owner, Purpose::TRANSFER),
+            (operator.to_buffer(), Purpose::TRANSFER),
+        ] {
+            let mut identity = identity_with(id, vec![(purpose, hash)]);
+            identity
+                .public_keys_mut()
+                .get_mut(&0)
+                .unwrap()
+                .set_disabled_at(1);
+            assert!(platform_roles_from_identity(&identity, &hash, &summaries).is_empty());
+            let key = identity.public_keys_mut().get_mut(&0).unwrap();
+            key.remove_disabled_at();
+            key.set_key_type(KeyType::BIP13_SCRIPT_HASH);
+            assert!(platform_roles_from_identity(&identity, &hash, &summaries).is_empty());
+        }
     }
 }

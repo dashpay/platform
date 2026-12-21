@@ -5462,6 +5462,7 @@ dependencies = [
  "grovedb-commitment-tree",
  "hex",
  "image",
+ "integer-encoding",
  "key-wallet",
  "key-wallet-manager",
  "log",
