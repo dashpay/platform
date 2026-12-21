@@ -32,8 +32,8 @@ use super::signing_key::{first_available, require_available};
 use std::cmp::Reverse;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The key types Platform verifies an identity signature by (Drive's
-/// `validate_state_transition_identity_signed`). Pass these as `key_types` to
+/// The key types Platform verifies an identity signature by, in the wallet's order
+/// ([`KeyType::signs_identity_signed_transitions`]). Pass these as `key_types` to
 /// [`check_signing_key`] for a key the caller chose, so it is refused exactly where Platform
 /// refuses it. The wallet's own choice of a credit transfer or withdrawal key uses them too.
 /// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. `ML_DSA_44` and
@@ -506,8 +506,7 @@ pub(super) fn check_signing_key_eligibility(
     key_types: &[KeyType],
     scope: SigningScope<'_>,
 ) -> Result<(), dash_sdk::Error> {
-    if !key_types.contains(&key.key_type()) || !PLATFORM_SIGNING_KEY_TYPES.contains(&key.key_type())
-    {
+    if !key_types.contains(&key.key_type()) || !key.key_type().signs_identity_signed_transitions() {
         return Err(signature_refusal(
             SignatureError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(key.key_type()),

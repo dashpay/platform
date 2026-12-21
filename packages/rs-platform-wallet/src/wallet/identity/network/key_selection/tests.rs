@@ -895,31 +895,12 @@ fn should_report_a_wrong_key_type_before_a_wrong_purpose_as_drive_does() {
     );
 }
 
-fn platform_verifies_signatures_by(key_type: KeyType) -> bool {
-    match key_type {
-        KeyType::ECDSA_SECP256K1
-        | KeyType::BLS12_381
-        | KeyType::ECDSA_HASH160
-        | KeyType::ML_DSA_44
-        | KeyType::ML_DSA_65
-        | KeyType::ML_DSA_65_HASH256
-        | KeyType::SLH_DSA_SHA2_128S
-        | KeyType::ECDSA_P384
-        | KeyType::ML_DSA_65_ECDSA_P384 => true,
-        KeyType::BIP13_SCRIPT_HASH
-        | KeyType::EDDSA_25519_HASH160
-        | KeyType::ML_KEM_768
-        | KeyType::ML_KEM_1024
-        | KeyType::ML_KEM_768_ECDH_P384 => false,
-    }
-}
-
 #[test]
 fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies() {
     for key_type in KeyType::all_key_types() {
         assert_eq!(
             PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-            platform_verifies_signatures_by(key_type)
+            key_type.signs_identity_signed_transitions()
         );
     }
     for key_type in WALLET_SIGNING_KEY_TYPES {
@@ -933,7 +914,7 @@ fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies(
 #[test]
 fn should_refuse_a_key_type_platform_does_not_verify_even_when_the_caller_allows_it() {
     for key_type in KeyType::all_key_types() {
-        if platform_verifies_signatures_by(key_type) {
+        if key_type.signs_identity_signed_transitions() {
             continue;
         }
         let mut subject = key(1, SecurityLevel::HIGH);
