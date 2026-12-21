@@ -615,7 +615,7 @@ mod tests {
     use std::ffi::CString;
 
     #[test]
-    fn private_key_hex_is_lowercase_and_nul_terminated() {
+    fn should_write_private_key_hex_lowercase_and_nul_terminated() {
         let hex = private_key_hex_zeroizing(&[0x00, 0xab, 0x7f, 0xff]);
         assert_eq!(hex.as_slice(), b"00ab7fff\0");
         let text = CString::from_vec_with_nul(hex.to_vec()).expect("one terminating NUL");
@@ -623,12 +623,12 @@ mod tests {
     }
 
     #[test]
-    fn private_key_hex_of_nothing_is_only_the_terminator() {
+    fn should_write_only_the_terminator_for_an_empty_private_key() {
         assert_eq!(private_key_hex_zeroizing(&[]).as_slice(), b"\0");
     }
 
     #[test]
-    fn provider_key_constructor_takes_an_int_and_six_strings() {
+    fn should_give_the_provider_key_constructor_an_int_and_six_strings() {
         assert_eq!(
             PROVIDER_KEY_CONSTRUCTOR
                 .matches("Ljava/lang/String;")

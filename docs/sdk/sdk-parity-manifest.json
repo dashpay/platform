@@ -213,6 +213,7 @@
     "dash_sdk_emergency_switch_vote": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
     "dash_sdk_emergency_switch_vote_with_signer": "packages/rs-sdk-ffi/src/emergency_switch/transitions.rs",
     "platform_wallet_manager_platform_address_sync_sync_now": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
+    "platform_wallet_manager_platform_address_sync_sync_now_with_pass_id": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_platform_address_sync_is_syncing": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds": "packages/rs-platform-wallet-ffi/src/platform_address_sync.rs",
     "platform_wallet_manager_shielded_fund_from_asset_lock": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -4237,7 +4238,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
-          "id": "contractModerationWalletSymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheContractModerationWalletSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -4331,7 +4332,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
-          "id": "contractModerationWalletSymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheContractModerationWalletSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -4990,7 +4991,7 @@
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.castMasternodeContestedResourceVote (PlatformWalletManagerMasternodeVote.kt, port of the Swift file of the same name) bridges platform_wallet_manager_masternode_cast_contested_resource_vote through one JNI export (MasternodeVoteNative, rs-unified-sdk-jni/src/masternode_vote.rs) with the manager's mnemonic resolver, so no voting private key reaches Kotlin; a choice outside a byte or a key index hint outside a u32 is refused at the JNI boundary. Partial: the JNI refusals are covered only by the instrumented FfiSmokeTest (dpnsContestSymbolsBindAndRejectInvalidInput), no JVM test can reach the call, and no gate casts such a vote. KotlinExampleApp has no control for it yet; port the SwiftExampleApp WalletMasternodeVoteSheet, reusing its walletMasternodeVote.* identifiers."
+          "reason": "PlatformWalletManager.castMasternodeContestedResourceVote (PlatformWalletManagerMasternodeVote.kt, port of the Swift file of the same name) bridges platform_wallet_manager_masternode_cast_contested_resource_vote through one JNI export (MasternodeVoteNative, rs-unified-sdk-jni/src/masternode_vote.rs) with the manager's mnemonic resolver, so no voting private key reaches Kotlin; a choice outside a byte or a key index hint outside a u32 is refused at the JNI boundary. Partial: the JNI refusals are covered only by the instrumented FfiSmokeTest (shouldBindTheDpnsContestSymbolsAndRejectInvalidInput), no JVM test can reach the call, and no gate casts such a vote. KotlinExampleApp has no control for it yet; port the SwiftExampleApp WalletMasternodeVoteSheet, reusing its walletMasternodeVote.* identifiers."
         }
       },
       "verification": [
@@ -5013,7 +5014,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
-          "id": "dpnsContestSymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheDpnsContestSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -5569,7 +5570,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
-          "id": "p2pqkhSymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheP2pqkhSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
         }
@@ -5640,7 +5641,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
-          "id": "p2pqkhSymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheP2pqkhSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
         }
@@ -5890,7 +5891,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
-          "id": "platformAddressAmountSymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindThePlatformAddressAmountSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
         }
@@ -6549,7 +6550,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
-          "id": "shieldedTokenIdentitySymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -6669,7 +6670,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
-          "id": "shieldedTokenIdentitySymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -6805,7 +6806,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
-          "id": "shieldedTokenIdentitySymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -7021,7 +7022,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
-          "id": "shieldedTokenIdentitySymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -7125,7 +7126,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
-          "id": "shieldedTokenIdentitySymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -7237,7 +7238,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractAndShieldedTokenIdentityFfiTest.kt",
-          "id": "shieldedTokenIdentitySymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
@@ -8390,7 +8391,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
-          "id": "masternodeSymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindTheMasternodeSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
         }
@@ -8613,6 +8614,7 @@
       "area": "correctness",
       "shared_apis": [
         "platform_wallet_manager_platform_address_sync_sync_now",
+        "platform_wallet_manager_platform_address_sync_sync_now_with_pass_id",
         "platform_wallet_manager_platform_address_sync_is_syncing",
         "platform_wallet_manager_platform_address_sync_last_sync_unix_seconds"
       ],
@@ -8736,7 +8738,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
-          "id": "platformAddressAmountSymbolsBindAndRejectInvalidInput",
+          "id": "shouldBindThePlatformAddressAmountSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
         }

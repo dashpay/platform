@@ -8,7 +8,7 @@ package org.dashfoundation.dashsdk.ffi
  * (`wallet/PlatformWalletManagerMasternodeVote.kt`).
  *
  * The descriptor is checked only at runtime: change both sides together and
- * keep `FfiSmokeTest.dpnsContestSymbolsBindAndRejectInvalidInput` passing.
+ * keep `FfiSmokeTest.shouldBindTheDpnsContestSymbolsAndRejectInvalidInput` passing.
  */
 internal object MasternodeVoteNative {
     init { NativeLoader.ensureLoaded() }

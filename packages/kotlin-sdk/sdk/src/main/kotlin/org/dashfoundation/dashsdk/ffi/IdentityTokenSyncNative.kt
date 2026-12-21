@@ -6,7 +6,7 @@ package org.dashfoundation.dashsdk.ffi
  * [WalletManagerNative]), implemented in
  * `rs-unified-sdk-jni/src/identity_token_sync.rs`. The method descriptors
  * there are checked only at runtime: change both sides together and keep
- * `FfiSmokeTest.identityTokenSyncSymbolsBindAndRejectInvalidInput` passing.
+ * `FfiSmokeTest.shouldBindTheIdentityTokenSyncSymbolsAndRejectInvalidInput` passing.
  *
  * `u64` values cross as the raw bits of a `Long`. The row snapshots cross as
  * byte blobs (see `IdentityTokenSyncRows.decode`).

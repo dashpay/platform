@@ -8,7 +8,7 @@ package org.dashfoundation.dashsdk.ffi
  * (`platform_wallet_token_history_kind_is_indexed_by_date`, `_by_identity`),
  * implemented in `rs-unified-sdk-jni/src/token_history.rs`. The method
  * descriptors there are checked only at runtime: change both sides together
- * and keep `FfiSmokeTest.tokenHistorySymbolsBindAndRejectInvalidInput`
+ * and keep `FfiSmokeTest.shouldBindTheTokenHistorySymbolsAndRejectInvalidInput`
  * passing.
  *
  * Each read returns the page JSON Rust wrote. `kind`, `role`, `action` and

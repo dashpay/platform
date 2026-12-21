@@ -6,7 +6,7 @@ package org.dashfoundation.dashsdk.ffi
  * `rs-unified-sdk-jni/src/token_group_queries.rs`. Each returns the FFI's
  * JSON text unchanged, or `null` where the FFI returned no data. The method
  * descriptors there are checked only at runtime: change both sides together
- * and keep `FfiSmokeTest.tokenGroupQuerySymbolsBindAndRejectInvalidInput`
+ * and keep `FfiSmokeTest.shouldBindTheTokenGroupQuerySymbolsAndRejectInvalidInput`
  * passing.
  *
  * Id lists cross as the comma-separated base58 text the FFI reads.

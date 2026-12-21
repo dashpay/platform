@@ -12,7 +12,7 @@ package org.dashfoundation.dashsdk.ffi
  * A negative `limit` is refused by the JNI layer (the FFI takes a `u32`), and
  * a string holding a NUL is refused rather than cut short. The method
  * descriptors are checked only at runtime: change both sides together and
- * keep `FfiSmokeTest.dpnsContestSymbolsBindAndRejectInvalidInput` passing.
+ * keep `FfiSmokeTest.shouldBindTheDpnsContestSymbolsAndRejectInvalidInput` passing.
  */
 internal object DpnsContestsNative {
     init { NativeLoader.ensureLoaded() }

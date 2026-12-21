@@ -252,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn test_get_group_infos_null_contract_id() {
+    fn should_refuse_a_null_contract_id_in_get_group_infos() {
         let handle = create_mock_sdk_handle();
         unsafe {
             let result = dash_sdk_group_get_infos(handle, std::ptr::null(), false, 0, false, 10);

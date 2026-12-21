@@ -5,7 +5,7 @@ package org.dashfoundation.dashsdk.ffi
  * `platform_wallet_token_set_price_tiers`, implemented in
  * `rs-unified-sdk-jni/src/token_price_tiers.rs`. The method descriptor there
  * is checked only at runtime: change both sides together and keep
- * `FfiSmokeTest.tokenPriceTiersSymbolBindsAndRejectsInvalidInput` passing.
+ * `FfiSmokeTest.shouldBindTheTokenPriceTiersSymbolAndRejectInvalidInput` passing.
  *
  * Tier `i` is `minimumAmounts[i]` and `pricesPerToken[i]`, each the raw bits
  * of a `u64`. Positions and the group tuple cross as `Int` and are refused

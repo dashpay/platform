@@ -14,7 +14,7 @@ import org.junit.Test
 class OncePerIdentityClaimStoreTest {
 
     @Test
-    fun `already-claimed rejection is recognised by its consensus code`() {
+    fun `should recognise the already-claimed rejection by its consensus code`() {
         val rejection = claimFailure(consensusCode = 40722, consensusKind = STATE_KIND)
         assertTrue(OncePerIdentityClaimStore.isAlreadyClaimed(rejection))
         // Wrapped by a caller on the way up, the SDK error is still found.
@@ -24,7 +24,7 @@ class OncePerIdentityClaimStoreTest {
     }
 
     @Test
-    fun `another consensus rejection is not the already-claimed one`() {
+    fun `should not read another consensus rejection as the already-claimed one`() {
         // `TokenNotForDirectSale`, the state error one code below.
         assertFalse(
             OncePerIdentityClaimStore.isAlreadyClaimed(
@@ -34,7 +34,7 @@ class OncePerIdentityClaimStoreTest {
     }
 
     @Test
-    fun `error text is never read as the already-claimed rejection`() {
+    fun `should never read error text as the already-claimed rejection`() {
         // A failure that was not a consensus rejection, whatever its message
         // says: the code as a number of its own, the sentence rs-dpp renders,
         // and the digits inside a timestamp.

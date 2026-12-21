@@ -24,7 +24,7 @@ import org.junit.runner.RunWith
 class SyncAndAddressSymbolsSmokeTest {
 
     @Test
-    fun masternodeSymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheMasternodeSymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         val shortWallet = assertThrows(DashSDKException::class.java) {
             MasternodesNative.list(0L, ByteArray(31))
@@ -45,7 +45,7 @@ class SyncAndAddressSymbolsSmokeTest {
     }
 
     @Test
-    fun platformAddressAmountSymbolsBindAndRejectInvalidInput() {
+    fun shouldBindThePlatformAddressAmountSymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         assertThrows(DashSDKException::class.java) { PlatformAddressAmountsNative.totalCredits(0L) }
         val negativeAmount = assertThrows(DashSDKException::class.java) {
@@ -69,7 +69,7 @@ class SyncAndAddressSymbolsSmokeTest {
     }
 
     @Test
-    fun p2pqkhSymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheP2pqkhSymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         val defaults = P2pqkhNative.defaults()
         assertEquals(2, defaults.size)
@@ -120,7 +120,7 @@ class SyncAndAddressSymbolsSmokeTest {
     }
 
     @Test
-    fun syncStatusSymbolsBindAndRejectAnUnknownManager() {
+    fun shouldBindTheSyncStatusSymbolsAndRejectAnUnknownManager() {
         NativeLoader.ensureLoaded()
         assertThrows(DashSDKException::class.java) {
             SyncStatusNative.lastShieldedSyncUnixSeconds(0L)

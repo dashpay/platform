@@ -5,7 +5,7 @@ package org.dashfoundation.dashsdk.ffi
  * implemented in `rs-unified-sdk-jni/src/platform_info.rs`. Both return the
  * JSON text the C function writes. The descriptors there are checked only at
  * runtime: change both sides together and keep
- * `FfiSmokeTest.platformInfoSymbolsBind` passing.
+ * `FfiSmokeTest.shouldBindThePlatformInfoSymbols` passing.
  */
 internal object PlatformInfoNative {
     init { NativeLoader.ensureLoaded() }

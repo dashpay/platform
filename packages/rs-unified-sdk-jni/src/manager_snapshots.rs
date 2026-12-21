@@ -459,7 +459,7 @@ mod tests {
     ));
 
     #[test]
-    fn wallet_identity_rows_put_the_index_little_endian_before_the_id() {
+    fn should_put_the_index_little_endian_before_the_id_in_wallet_identity_rows() {
         let rows = [
             WalletIdentityRowFFI {
                 registration_index: 1,
@@ -479,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn no_rows_is_an_empty_buffer() {
+    fn should_write_an_empty_buffer_for_no_rows() {
         assert!(wallet_identity_rows(&[]).is_empty());
     }
 

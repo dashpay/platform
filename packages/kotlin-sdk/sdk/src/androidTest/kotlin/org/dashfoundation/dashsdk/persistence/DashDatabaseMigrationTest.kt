@@ -1112,7 +1112,7 @@ class DashDatabaseMigrationTest {
      * of a wallet, and an address hash at one slot of a wallet only.
      */
     @Test
-    fun migrate23To24AddsThePostQuantumAddressTable() {
+    fun shouldAddThePostQuantumAddressTableMigrating23To24() {
         helper.createDatabase(dbName, 23).close()
 
         val db = helper.runMigrationsAndValidate(dbName, 24, true, DashDatabase.MIGRATION_23_24)

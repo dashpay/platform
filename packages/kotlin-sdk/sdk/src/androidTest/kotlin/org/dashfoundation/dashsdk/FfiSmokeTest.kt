@@ -151,7 +151,7 @@ class FfiSmokeTest {
      * boundary (code 1) before Rust runs.
      */
     @Test
-    fun walletUtilitySymbolsBind() {
+    fun shouldBindTheWalletUtilitySymbols() {
         NativeLoader.ensureLoaded()
         val phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
         assertTrue(WalletUtilitiesNative.mnemonicValidate(phrase))
@@ -187,7 +187,7 @@ class FfiSmokeTest {
 
     /** The manager snapshot exports bind and refuse a malformed wallet id at the boundary. */
     @Test
-    fun managerSnapshotSymbolsBind() {
+    fun shouldBindTheManagerSnapshotSymbols() {
         NativeLoader.ensureLoaded()
         assertThrows(DashSDKException::class.java) { ManagerSnapshotsNative.listWalletIds(0L) }
         assertThrows(DashSDKException::class.java) { ManagerSnapshotsNative.platformAddressSyncConfig(0L) }
@@ -207,7 +207,7 @@ class FfiSmokeTest {
 
     /** The Platform information exports bind and refuse a null SDK handle. */
     @Test
-    fun platformInfoSymbolsBind() {
+    fun shouldBindThePlatformInfoSymbols() {
         NativeLoader.ensureLoaded()
         assertThrows(DashSDKException::class.java) { PlatformInfoNative.protocolVersionInfo(0L) }
         assertThrows(DashSDKException::class.java) { PlatformInfoNative.platformStatus(0L) }
@@ -221,7 +221,7 @@ class FfiSmokeTest {
      * network or wallet call.
      */
     @Test
-    fun dpnsContestSymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheDpnsContestSymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         val negativeLimit = assertThrows(DashSDKException::class.java) {
             DpnsContestsNative.allContestedUsernames(0L, -1, null)
@@ -288,7 +288,7 @@ class FfiSmokeTest {
      * index questions return the wallet's answer without a wallet.
      */
     @Test
-    fun tokenHistorySymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheTokenHistorySymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
         assertEquals(1, code { TokenHistoryNative.byDate(0L, ByteArray(31), 0, null, 0) })
@@ -304,7 +304,7 @@ class FfiSmokeTest {
 
     /** The price tiers export binds and refuses bad input before anything is signed. */
     @Test
-    fun tokenPriceTiersSymbolBindsAndRejectsInvalidInput() {
+    fun shouldBindTheTokenPriceTiersSymbolAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
         fun call(
@@ -324,7 +324,7 @@ class FfiSmokeTest {
 
     /** The token and group query exports bind; a null SDK handle is the FFI's error. */
     @Test
-    fun tokenGroupQuerySymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheTokenGroupQuerySymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.identitiesTokenBalances(0L, "a", "b") }
         assertThrows(DashSDKException::class.java) { TokenGroupQueriesNative.identityTokenInfos(0L, "a", null) }
@@ -342,7 +342,7 @@ class FfiSmokeTest {
 
     /** The identity token sync exports bind and refuse a short id or a ragged token list (code 1). */
     @Test
-    fun identityTokenSyncSymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheIdentityTokenSyncSymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
         assertEquals(1, code { IdentityTokenSyncNative.lastSyncUnixSeconds(0L, ByteArray(31)) })

@@ -35,7 +35,7 @@ class ContractAndShieldedTokenIdentityFfiTest {
     private fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
 
     @Test
-    fun contractModerationWalletSymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheContractModerationWalletSymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         assertEquals(1, code { ContractModerationNative.feeClaimEligibility(1L, shortId) })
         assertEquals(1, code { ContractModerationNative.moderationOffer(1L, shortId) })
@@ -77,7 +77,7 @@ class ContractAndShieldedTokenIdentityFfiTest {
     }
 
     @Test
-    fun contractQueriesSymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheContractQuerySymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         val contract = "11111111111111111111111111111111"
         assertEquals(1, code { ContractQueriesNative.dataContractFetchHistory(0L, contract, -1L, 0L, 0L) })
@@ -88,7 +88,7 @@ class ContractAndShieldedTokenIdentityFfiTest {
     }
 
     @Test
-    fun shieldedTokenIdentitySymbolsBindAndRejectInvalidInput() {
+    fun shouldBindTheShieldedTokenIdentitySymbolsAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         // The exports exist only in a build with shielded support.
         assumeTrue("the native library has no shielded support", Sdk.hasShielded())
@@ -125,7 +125,7 @@ class ContractAndShieldedTokenIdentityFfiTest {
     }
 
     @Test
-    fun shieldedFundFromAssetLockBindsWithTheBuiltCallback() {
+    fun shouldBindShieldedFundFromAssetLockWithTheBuiltCallback() {
         NativeLoader.ensureLoaded()
         assumeTrue("the native library has no shielded support", Sdk.hasShielded())
         val bridge = AssetLockBuiltBridge { }

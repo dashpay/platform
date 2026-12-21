@@ -9,7 +9,7 @@ package org.dashfoundation.dashsdk.ffi
  * (`wallet/ManagedPlatformWalletDpnsNames.kt`).
  *
  * The method descriptors are checked only at runtime: change both sides
- * together and keep `FfiSmokeTest.dpnsContestSymbolsBindAndRejectInvalidInput`
+ * together and keep `FfiSmokeTest.shouldBindTheDpnsContestSymbolsAndRejectInvalidInput`
  * passing.
  */
 internal object WalletDpnsNative {

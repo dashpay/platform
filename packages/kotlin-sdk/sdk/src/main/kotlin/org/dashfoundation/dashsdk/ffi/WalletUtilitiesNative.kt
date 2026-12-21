@@ -7,7 +7,7 @@ package org.dashfoundation.dashsdk.ffi
  * index, an identity key derived at its wallet slot, and which identity key a
  * private key belongs to. The method descriptors there are checked only at
  * runtime: change both sides together and keep
- * `FfiSmokeTest.walletUtilitySymbolsBind` passing.
+ * `FfiSmokeTest.shouldBindTheWalletUtilitySymbols` passing.
  */
 internal object WalletUtilitiesNative {
     init { NativeLoader.ensureLoaded() }

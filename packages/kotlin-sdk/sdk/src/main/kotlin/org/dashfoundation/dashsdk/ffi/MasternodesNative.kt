@@ -7,7 +7,7 @@ package org.dashfoundation.dashsdk.ffi
  * `platform_wallet_manager_masternode_withdraw`), implemented in
  * `rs-unified-sdk-jni/src/masternodes.rs`. The method descriptors there are
  * checked only at runtime: change both sides together and keep
- * `FfiSmokeTest.masternodeSymbolsBindAndRejectInvalidInput` passing.
+ * `FfiSmokeTest.shouldBindTheMasternodeSymbolsAndRejectInvalidInput` passing.
  */
 internal object MasternodesNative {
     init { NativeLoader.ensureLoaded() }

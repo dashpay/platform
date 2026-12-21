@@ -7,7 +7,7 @@ package org.dashfoundation.dashsdk.ffi
  * `long[]` (a `u64` keeps its bits), id lists as concatenated 32-byte ids. A
  * per-wallet state Rust reports as not found returns null without an
  * exception. The descriptors there are checked only at runtime: change both
- * sides together and keep `FfiSmokeTest.managerSnapshotSymbolsBind` passing.
+ * sides together and keep `FfiSmokeTest.shouldBindTheManagerSnapshotSymbols` passing.
  */
 internal object ManagerSnapshotsNative {
     init { NativeLoader.ensureLoaded() }
