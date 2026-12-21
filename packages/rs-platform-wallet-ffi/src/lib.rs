@@ -80,6 +80,8 @@ pub mod multiple_choice_proposal;
 pub mod new_identity_keys;
 pub mod outpoint_locks;
 pub mod parse_state_transition;
+pub mod pending_operation_store;
+pub mod pending_operations;
 pub mod persistence;
 pub mod platform_address_p2pqkh_types;
 pub mod platform_address_sync;
@@ -193,6 +195,14 @@ pub use mnemonic_words::*;
 pub use multiple_choice_proposal::*;
 pub use new_identity_keys::*;
 pub use outpoint_locks::*;
+pub use pending_operation_store::{
+    platform_wallet_pending_operation_store_check, PendingOperationBytesFFI,
+    PendingOperationRowFFI, PendingOperationSinkFn, PendingOperationStoreCallbacksFFI,
+    PENDING_OPERATION_STORE_FAILED, PENDING_OPERATION_STORE_GATE_HELD,
+    PENDING_OPERATION_STORE_INTENT_HELD, PENDING_OPERATION_STORE_NOT_FOUND,
+    PENDING_OPERATION_STORE_OK,
+};
+pub use pending_operations::*;
 pub use persistence::*;
 pub use platform_address_sync::*;
 pub use platform_address_types::*;
