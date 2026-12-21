@@ -165,7 +165,11 @@ impl<C: CoreRPCLike> Platform<C> {
             let owner_keys = read_keys(owner_id)?;
             if owner_keys.is_empty() {
                 if core.state.owner_address.is_some() {
-                    tracing::warn!(%pro_tx_hash,"masternode has an owner address and no owner identity; its payout key is not reconciled");
+                    tracing::warn!(
+                        %pro_tx_hash,
+                        "masternode has an owner address and no owner identity; \
+                         its payout key is not reconciled"
+                    );
                     report.owners_without_identity += 1;
                 }
             } else {
@@ -185,7 +189,10 @@ impl<C: CoreRPCLike> Platform<C> {
                     .to_buffer();
             let operator_keys = read_keys(operator_id)?;
             if operator_keys.is_empty() {
-                tracing::warn!(%pro_tx_hash,"masternode has no operator identity; its payout key is not reconciled");
+                tracing::warn!(
+                    %pro_tx_hash,
+                    "masternode has no operator identity; its payout key is not reconciled"
+                );
                 report.operators_without_identity += 1;
                 continue;
             }

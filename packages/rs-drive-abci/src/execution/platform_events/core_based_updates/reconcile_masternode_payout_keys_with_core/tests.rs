@@ -226,17 +226,19 @@ fn check_fleet(count: u8) {
         }
     }
 }
+
 #[test]
 fn should_give_script_hash_keys_to_owners_and_operators_core_pays_to_a_script() {
     check_fleet(1)
 }
+
 #[test]
 fn should_reconcile_a_fleet_that_shares_one_script_payout_in_one_batch() {
     check_fleet(20)
 }
 
-fn list_node(entries: usize) -> MasternodeListItem {
-    let mut mn = masternode(2, None);
+fn list_node(id: u8, entries: usize) -> MasternodeListItem {
+    let mut mn = masternode(id, None);
     mn.state.payout_address = None;
     mn.state.payouts = Some(
         (0..entries)
@@ -251,8 +253,61 @@ fn list_node(entries: usize) -> MasternodeListItem {
 }
 
 #[test]
+fn should_create_a_shared_script_hash_tree_for_twenty_owners_in_one_batch() {
+    let fleet: Vec<_> = (1..=20).map(|id| list_node(id, 1)).collect();
+    let owners: Vec<_> = fleet
+        .iter()
+        .map(|mn| mn.pro_tx_hash.to_byte_array())
+        .collect();
+    let (platform, state) = listed(fleet);
+    let tx = platform.drive.grove.start_transaction();
+
+    // Unlike scalar payouts, sole script entries produced no TRANSFER key at version 15.
+    for &owner in &owners {
+        assert!(keys(&platform, &tx, owner)
+            .values()
+            .all(|key| key.purpose() != Purpose::TRANSFER));
+    }
+    assert!(!platform
+        .drive
+        .has_non_unique_public_key_hash(HASH, Some(&tx), &PlatformVersion::get(15).unwrap().drive)
+        .unwrap());
+
+    assert_eq!(
+        reconcile(&platform, &state, &tx).unwrap(),
+        Report {
+            masternodes: owners.len(),
+            owner_identities_changed: owners.len(),
+            owner_script_payouts: owners.len(),
+            ..Default::default()
+        }
+    );
+    assert_eq!(
+        platform
+            .drive
+            .fetch_identity_ids_by_non_unique_public_key_hash(
+                HASH,
+                None,
+                None,
+                Some(&tx),
+                PlatformVersion::latest(),
+            )
+            .unwrap(),
+        owners
+    );
+    for owner in owners {
+        let keys = keys(&platform, &tx, owner);
+        let payout = &keys[&2];
+        assert_eq!(payout.purpose(), Purpose::TRANSFER);
+        assert_eq!(payout.key_type(), KeyType::BIP13_SCRIPT_HASH);
+        assert_eq!(payout.data().as_slice(), HASH);
+        assert!(!payout.is_disabled());
+    }
+}
+
+#[test]
 fn should_give_a_key_to_an_owner_whose_only_list_entry_pays_a_script() {
-    let (platform, state) = listed(vec![list_node(1)]);
+    let (platform, state) = listed(vec![list_node(2, 1)]);
     let tx = platform.drive.grove.start_transaction();
     assert_eq!(keys(&platform, &tx, [2; 32]).len(), 1);
     let report = reconcile(&platform, &state, &tx).unwrap();
@@ -266,7 +321,7 @@ fn should_give_a_key_to_an_owner_whose_only_list_entry_pays_a_script() {
 
 #[test]
 fn should_change_nothing_for_key_hash_payouts_and_split_lists() {
-    let (platform, state) = listed(vec![masternode(1, Some(8)), list_node(2)]);
+    let (platform, state) = listed(vec![masternode(1, Some(8)), list_node(2, 2)]);
     let tx = platform.drive.grove.start_transaction();
     let before = root(&platform, &tx);
     assert_eq!(
@@ -311,7 +366,11 @@ fn should_not_touch_the_transfer_keys_of_an_operator_identity_the_masternode_ret
 #[test]
 fn should_derive_the_operator_identity_from_the_stored_operator_key() {
     let mut legacy = script_node(1);
-    legacy.state.pub_key_operator=hex::decode("06ebb5ebd9079d73577e0900c9c10139d7d7213247e32b9b8823cd80e6a18e16a497ac57508e23b4a0e0510bfc880ad9").unwrap();
+    legacy.state.pub_key_operator = hex::decode(
+        "06ebb5ebd9079d73577e0900c9c10139d7d7213247e32b9b\
+         8823cd80e6a18e16a497ac57508e23b4a0e0510bfc880ad9",
+    )
+    .unwrap();
     let mut basic = legacy.clone();
     basic.state.pub_key_operator[0] = 0x86;
     let (platform, state) = setup(vec![legacy.clone()], Ok(full(vec![basic.clone()])));
@@ -437,18 +496,36 @@ fn should_write_nothing_the_second_time() {
     );
     assert_eq!(root(&platform, &tx), once);
 }
+
 #[test]
 fn should_ask_core_once_about_the_last_committed_core_height() {
-    let (platform, state) = listed(vec![]);
+    let mut platform = TestPlatformBuilder::new()
+        .with_initial_protocol_version(15)
+        .build_with_mock_rpc()
+        .set_genesis_state();
+    let mut state = platform.state.load().as_ref().clone();
+    state.set_genesis_block_info(Some(BlockInfo {
+        core_height: HEIGHT,
+        ..Default::default()
+    }));
+    state.mark_saved();
+    let committed_height = state.last_committed_core_height();
+    platform
+        .core_rpc
+        .expect_get_protx_diff_with_masternodes()
+        .withf(move |base, block| base.is_none() && *block == committed_height)
+        .once()
+        .return_once(|_, _| Ok(full(vec![])));
     let tx = platform.drive.grove.start_transaction();
     assert_eq!(
         reconcile(&platform, &state, &tx).unwrap(),
         Report::default()
     );
 }
+
 #[test]
 fn should_not_change_the_platform_state() {
-    let (platform, state) = listed(vec![script_node(1), list_node(1)]);
+    let (platform, state) = listed(vec![script_node(1), list_node(2, 1)]);
     let tx = platform.drive.grove.start_transaction();
     assert_eq!(
         reconcile(&platform, &state, &tx)
