@@ -236,10 +236,9 @@ impl PayoutFixture {
 
     fn add_later_credits(&self, transaction: &Transaction) {
         let credits = dash_to_credits!(0.2);
-        let version = PlatformVersion::latest();
         self.platform
             .drive
-            .add_to_system_credits(credits, Some(transaction), version)
+            .add_to_system_credits(credits, Some(transaction), self.version)
             .expect("later system credits");
         self.platform
             .drive
@@ -249,7 +248,7 @@ impl PayoutFixture {
                 &BlockInfo::default_with_time(UPDATE_TIME),
                 true,
                 Some(transaction),
-                version,
+                self.version,
             )
             .expect("later payout credits");
     }
@@ -273,7 +272,7 @@ impl PayoutFixture {
             Some(key),
             PreferredKeyPurposeForSigningWithdrawal::Any,
             nonce,
-            PlatformVersion::latest(),
+            self.version,
             None,
         )
         .await
@@ -286,7 +285,7 @@ impl PayoutFixture {
                 &self.platform.state.load(),
                 &BlockInfo::default_with_time(UPDATE_TIME + 1),
                 transaction,
-                PlatformVersion::latest(),
+                self.version,
                 false,
                 None,
             )

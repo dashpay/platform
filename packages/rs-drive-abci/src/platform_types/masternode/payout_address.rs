@@ -59,7 +59,11 @@ impl MasternodePayout {
 /// The payout an address names, from its payload alone: the network is not read.
 /// `None` without an address and for a payload that is neither kind.
 pub fn typed_payout(address: Option<&Address<NetworkUnchecked>>) -> Option<MasternodePayout> {
-    match address?.payload() {
+    typed_payout_from_payload(address?.payload())
+}
+
+fn typed_payout_from_payload(payload: &Payload) -> Option<MasternodePayout> {
+    match payload {
         Payload::PubkeyHash(hash) => Some(MasternodePayout::P2pkh(hash.to_byte_array())),
         Payload::ScriptHash(hash) => Some(MasternodePayout::P2sh(hash.to_byte_array())),
         _ => None,
@@ -69,17 +73,7 @@ pub fn typed_payout(address: Option<&Address<NetworkUnchecked>>) -> Option<Maste
 /// The payout a script pays, when the script is exactly the pay-to-public-key-hash or the
 /// pay-to-script-hash template. `None` for every other script.
 pub fn typed_payout_of_script(script: &Script) -> Option<MasternodePayout> {
-    if script.is_p2pkh() {
-        Some(MasternodePayout::P2pkh(
-            script.as_bytes().get(3..23)?.try_into().ok()?,
-        ))
-    } else if script.is_p2sh() {
-        Some(MasternodePayout::P2sh(
-            script.as_bytes().get(2..22)?.try_into().ok()?,
-        ))
-    } else {
-        None
-    }
+    typed_payout_from_payload(&Payload::from_script(script).ok()?)
 }
 
 /// The one destination a masternode's owner reward is paid to: its payout address, or the

@@ -22,8 +22,6 @@ where
         let mut identity = Identity::create_basic_identity(operator_identifier, platform_version)?;
         identity.add_public_keys(Self::get_operator_identity_keys(
             masternode.state.pub_key_operator.clone(),
-            // Inert for every protocol version selecting this generation: the 20 bytes of the
-            // payout address are what Core's RPC client gave here before it gave the address.
             // Inert for every protocol version selecting this generation: generation 0 of the key
             // builder takes the 20 bytes back out.
             payout_hash(masternode.state.operator_payout_address.as_ref())

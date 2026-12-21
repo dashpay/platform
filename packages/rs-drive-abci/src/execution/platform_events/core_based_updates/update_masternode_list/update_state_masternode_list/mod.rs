@@ -41,8 +41,8 @@ const BASIC_SIGN_BIT: u8 = 0x20;
 
 /// Whether `new` is the basic-scheme encoding of the BLS public key that `old` encodes in the
 /// legacy scheme. The verdict decides whether a masternode keeps its operator identity, so the
-/// encodings it accepts are pinned by tests. `update_state_masternode_list` v0, v1 and v2 use it,
-/// so a change of behaviour here needs new generations of all three.
+/// encodings it accepts are pinned by tests. `update_state_masternode_list` v0, v1, v2 and v3
+/// use it, so a change of behaviour here needs new generations of all four.
 ///
 /// The legacy flags are moved to their basic-scheme positions and the result must decode as a
 /// basic-scheme key: an x coordinate below the field modulus, a point on the curve and in the

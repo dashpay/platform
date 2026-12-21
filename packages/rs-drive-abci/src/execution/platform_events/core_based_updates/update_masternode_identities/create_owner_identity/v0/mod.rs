@@ -108,7 +108,7 @@ mod tests {
     /// and its id must match `get_owner_identifier`.
     #[test]
     fn v0_create_owner_identity_has_single_key_and_matches_identifier() {
-        let platform_version = PlatformVersion::get(15).expect("PV15");
+        let platform_version = PlatformVersion::get(3).expect("PV3");
         let pro_tx = [0xabu8; 32];
         let mn = make_masternode(pro_tx, [0x12u8; 20]);
 
@@ -126,7 +126,7 @@ mod tests {
     /// Different pro_tx_hash must produce different owner identity ids.
     #[test]
     fn v0_distinct_pro_tx_hashes_yield_distinct_owner_identities() {
-        let platform_version = PlatformVersion::get(15).expect("PV15");
+        let platform_version = PlatformVersion::get(3).expect("PV3");
         let a = make_masternode([0x01u8; 32], [0u8; 20]);
         let b = make_masternode([0x02u8; 32], [0u8; 20]);
 
