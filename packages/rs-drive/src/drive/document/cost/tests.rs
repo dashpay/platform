@@ -22,7 +22,7 @@ use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::{platform_value, Identifier};
-use dpp::serialization::PlatformSerializable;
+use dpp::serialization::{PlatformSerializable, Signable};
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
@@ -614,6 +614,82 @@ fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
         let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
         assert_eq!(quote_archive(key_type, latest), bytes.len() as u64 * 6_750);
     }
+}
+
+/// From protocol version 16 the node charges an identity signature for hashing the signable
+/// bytes it is checked over: 100 credits and 5,000 for each whole 64-byte block. The estimate
+/// prices it exactly, from the batch it builds, and a fee increase raises it with the rest of
+/// the processing. Protocol version 15 charges no such hash.
+#[test]
+fn should_price_the_hash_of_the_signed_bytes_from_protocol_version_16() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |user_fee_increase, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.user_fee_increase = user_fee_increase;
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::new(),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost
+    };
+    let hash_part = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "signedBytesHash")
+            .cloned()
+    };
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(hash_part(&quote(0, version_15)), None);
+
+    let latest = PlatformVersion::latest();
+    let (document, _) =
+        sized_document(&contract, note, &BTreeMap::new(), latest).expect("sized document");
+    let create = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        None,
+        1,
+        latest,
+        None,
+        None,
+    )
+    .expect("document create transition");
+    let signable_len = StateTransition::from(BatchTransitionV1 {
+        owner_id: document.owner_id(),
+        transitions: vec![BatchedTransition::Document(create.into())],
+        ..Default::default()
+    })
+    .signable_bytes()
+    .expect("signable bytes")
+    .len() as u64;
+    let expected = 100 + 5_000 * (signable_len / 64);
+    assert!(signable_len >= 64);
+
+    let plain = quote(0, latest);
+    let part = hash_part(&plain).expect("the hash of the signed bytes");
+    assert!(part.exact);
+    assert_eq!(part.credits.new_values, expected);
+    assert_eq!(part.credits.known_values, expected);
+
+    // A 100% fee increase adds the same again, in the fee increase part.
+    let doubled = quote(100, latest);
+    assert_eq!(hash_part(&doubled), Some(part));
+    let increase = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "feeIncrease")
+            .expect("the fee increase")
+            .credits
+            .new_values
+    };
+    assert_eq!(increase(&doubled), plain.processing_credits().new_values);
 }
 
 #[test]
