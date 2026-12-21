@@ -63,12 +63,16 @@ pub struct RequestSettings {
     /// ([AddressList::get_live_address](crate::AddressList::get_live_address)).
     ///
     /// For a request that would tell the nodes answering the client's other requests something
-    /// they should not learn together, such as the identity a payment just sent to: none of
-    /// those nodes answers it, though the node that does sees it, and nothing stops operators
-    /// from sharing what they log. The request opens a connection to a node the client may not
-    /// have one to, and advances no rotation. When no live address is outside the active set,
-    /// as with a list of no more addresses than the set holds, it takes the active set's next
-    /// address, as without this setting. Defaults to `false`.
+    /// they should not learn together, such as the identity a payment just sent to. Best effort:
+    /// no node in the active set when an attempt is sent answers it, but the node that does
+    /// sees it, nothing stops operators from sharing what they log, and the set changes over
+    /// minutes, so that node may take the client's other requests before or after.
+    ///
+    /// The request opens a connection to a node the client may not have one to, and advances no
+    /// rotation. Each attempt goes to an address none of the request's earlier attempts went
+    /// to. Once no live address outside the active set is left, as with a list of no more
+    /// addresses than the set holds, an attempt takes the active set's next address, as
+    /// without this setting. Defaults to `false`.
     pub outside_active_set: Option<bool>,
 }
 

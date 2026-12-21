@@ -500,15 +500,26 @@ impl AddressList {
     }
 
     /// Get a live address outside the active set, picked at random, for a request that the
-    /// nodes taking the client's other requests should not answer
+    /// nodes taking the client's other requests at the time should not answer
     /// ([RequestSettings::outside_active_set](crate::RequestSettings)).
     ///
     /// Outside means neither in the active set, whatever its slots' expiry, nor evicted from it
     /// since the last [Self::get_live_address]: both have been taking the client's other
-    /// requests. Advances no
-    /// rotation and promotes nothing. Returns `None` when every live address is in or was just
-    /// evicted from the active set.
+    /// requests. Advances no rotation, promotes nothing and reserves nothing: the address may
+    /// join the active set at a later refill, and an address that leaves the set may be picked
+    /// here later, so the separation holds when the address is picked, not for the requests
+    /// before or after it. Returns `None` when every live address is in or was just evicted
+    /// from the active set.
     pub fn get_live_standby_address(&self) -> Option<Address> {
+        self.get_live_standby_address_excluding(&HashSet::new())
+    }
+
+    /// [Self::get_live_standby_address], picking none of `excluded`: the standby addresses a
+    /// request's earlier attempts went to.
+    pub(crate) fn get_live_standby_address_excluding(
+        &self,
+        excluded: &HashSet<Address>,
+    ) -> Option<Address> {
         // Seeded outside the critical section, as in `get_live_address`.
         let mut rng = SmallRng::from_entropy();
         let guard = self.addresses.read().unwrap();
@@ -518,6 +529,7 @@ impl AddressList {
             .iter()
             .filter(|(address, status)| {
                 status.is_live(now)
+                    && !excluded.contains(*address)
                     && !rotation.evicted.contains(*address)
                     && !rotation
                         .active

@@ -5,6 +5,7 @@ use dapi_grpc::tonic::async_trait;
 #[cfg(not(target_arch = "wasm32"))]
 use dapi_grpc::tonic::transport::Certificate;
 use dapi_grpc::tonic::Status;
+use std::collections::HashSet;
 use std::fmt::{Debug, Display};
 use std::time::Duration;
 use tracing::Instrument;
@@ -17,8 +18,8 @@ use crate::transport::Socks5Proxy;
 use crate::transport::{self, TransportError};
 use crate::{
     transport::{TransportClient, TransportRequest},
-    AddressList, CanRetry, DapiRequestExecutor, ExecutionError, ExecutionResponse, ExecutionResult,
-    RequestSettings,
+    Address, AddressList, CanRetry, DapiRequestExecutor, ExecutionError, ExecutionResponse,
+    ExecutionResult, RequestSettings,
 };
 
 /// Intended minimum for the Envoy-advertised `RateLimit-Reset` ban duration.
@@ -1237,6 +1238,7 @@ mod tests {
         use super::*;
         use crate::transport::BoxFuture;
         use crate::Uri;
+        use std::sync::{Arc, Mutex};
 
         #[derive(Debug)]
         struct Pong;
@@ -1295,7 +1297,7 @@ mod tests {
             DapiClient::new(list.with_active_set_size(1), RequestSettings::default())
         }
 
-        async fn served_by(client: &DapiClient, settings: RequestSettings) -> crate::Address {
+        async fn served_by(client: &DapiClient, settings: RequestSettings) -> Address {
             client
                 .execute(Ping, settings)
                 .await
@@ -1316,6 +1318,93 @@ mod tests {
                     "the other requests stay on the active set"
                 );
             }
+        }
+
+        /// A client that knows the node it was made for.
+        struct UriClient {
+            uri: Uri,
+        }
+
+        impl TransportClient for UriClient {
+            fn with_uri(uri: Uri, _pool: &ConnectionPool) -> Result<Self, TransportError> {
+                Ok(Self { uri })
+            }
+
+            fn with_uri_and_settings(
+                uri: Uri,
+                _settings: &AppliedRequestSettings,
+                _pool: &ConnectionPool,
+            ) -> Result<Self, TransportError> {
+                Ok(Self { uri })
+            }
+        }
+
+        /// Answers only at `answers`, failing as an unavailable node everywhere else, and notes
+        /// each node it is sent to.
+        #[derive(Clone, Debug)]
+        struct AnswerOnlyAt {
+            answers: Uri,
+            sent_to: Arc<Mutex<Vec<Uri>>>,
+        }
+
+        impl Mockable for AnswerOnlyAt {}
+
+        impl TransportRequest for AnswerOnlyAt {
+            type Client = UriClient;
+            type Response = Pong;
+
+            const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
+
+            fn method_name(&self) -> &'static str {
+                "answer_only_at"
+            }
+
+            fn execute_transport<'c>(
+                self,
+                client: &'c mut Self::Client,
+                _settings: &AppliedRequestSettings,
+            ) -> BoxFuture<'c, Result<Self::Response, TransportError>> {
+                self.sent_to
+                    .lock()
+                    .expect("sent_to lock")
+                    .push(client.uri.clone());
+                if client.uri == self.answers {
+                    Box::pin(async { Ok(Pong) })
+                } else {
+                    Box::pin(async { Err(TransportError::Grpc(Status::unavailable("down"))) })
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn should_retry_a_request_outside_the_active_set_on_another_standby_then_the_set() {
+            let client =
+                client("http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003");
+            let active = served_by(&client, RequestSettings::default()).await;
+            let sent_to = Arc::new(Mutex::new(Vec::new()));
+            let request = AnswerOnlyAt {
+                answers: active.uri().clone(),
+                sent_to: Arc::clone(&sent_to),
+            };
+            // With banning off, a failed standby is neither banned nor, as it is in no
+            // rotation, evicted: only the request's own record keeps a retry off it.
+            let settings = RequestSettings {
+                ban_failed_address: Some(false),
+                retries: Some(5),
+                ..OUTSIDE
+            };
+
+            let response = client
+                .execute(request, settings)
+                .await
+                .expect("the active node answers once both standbys failed");
+
+            assert_eq!(response.address, active);
+            let sent_to = sent_to.lock().expect("sent_to lock").clone();
+            assert_eq!(sent_to.len(), 3, "{sent_to:?}");
+            assert_ne!(sent_to[0], sent_to[1], "each standby is tried once");
+            assert!(sent_to[..2].iter().all(|uri| uri != active.uri()));
+            assert_eq!(&sent_to[2], active.uri());
         }
 
         #[tokio::test]
@@ -1383,18 +1472,32 @@ impl DapiRequestExecutor for DapiClient {
         let mut possibly_accepted = false;
         // Track the last transport error for when all addresses get exhausted
         let mut last_transport_error: Option<TransportError> = None;
+        // The standby addresses this execution already sent an attempt to: a retry goes to
+        // another, as a failed standby is not in the rotation an eviction would take it out of,
+        // and the caller may have turned banning off.
+        let mut tried_standbys: HashSet<Address> = HashSet::new();
 
         let result: ExecutionResult<R::Response, DapiClientError> = async {
             loop {
                 // Try to get an address to initialize transport on: outside the active set for a
                 // request that asks for it, while one is live.
                 let address = if applied_settings.outside_active_set {
-                    self.address_list.get_live_standby_address().or_else(|| {
-                        tracing::debug!(
-                            "no live address outside the active set; taking the active set's next"
-                        );
-                        self.address_list.get_live_address()
-                    })
+                    match self
+                        .address_list
+                        .get_live_standby_address_excluding(&tried_standbys)
+                    {
+                        Some(standby) => {
+                            tried_standbys.insert(standby.clone());
+                            Some(standby)
+                        }
+                        None => {
+                            tracing::debug!(
+                                "no live address outside the active set left to try; taking \
+                                 the active set's next"
+                            );
+                            self.address_list.get_live_address()
+                        }
+                    }
                 } else {
                     self.address_list.get_live_address()
                 };
