@@ -1075,9 +1075,15 @@ export interface StateTransitionSubscriptionEvent {
   blockTimeMs: UInt64String;
   /** The protocol version the block executed under. */
   protocolVersion: number;
-  /** SHA-256 of `stateTransitionBytes` (its Tenderdash hash), 32 bytes, computed by the SDK. */
+  /** SHA-256 of the transition as the block holds it (its Tenderdash hash), 32 bytes, computed by the SDK. */
   stateTransitionHash: Hex;
-  /** The serialized transition as the block holds it. */
+  /**
+   * The transition, serialized again by the SDK after decoding it. These are
+   * not always the bytes the block holds (a block can hold a transition
+   * apart from its signatures), so hashing them need not give
+   * `stateTransitionHash`. The web SDKs' field of this name holds the
+   * block's bytes.
+   */
   stateTransitionBytes: Hex;
   /** Indexes, in the subscription's filters, of the filters the node matched. Not proved. */
   matchedFilters: number[];
