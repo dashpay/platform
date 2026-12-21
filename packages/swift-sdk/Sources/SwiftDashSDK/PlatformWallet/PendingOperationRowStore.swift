@@ -45,7 +45,8 @@ final class PendingOperationRowStore: @unchecked Sendable {
         qos: .userInitiated
     )
     /// Confined to `queue`.
-    private let context: ModelContext
+    private var context: ModelContext
+    private let modelContainer: ModelContainer
     private let networkRaw: UInt32
     /// Whether the store was retired. Confined to `queue`.
     private var retired = false
@@ -57,9 +58,8 @@ final class PendingOperationRowStore: @unchecked Sendable {
     private var fullSyncs = 0
 
     init(modelContainer: ModelContainer, network: Network) {
-        let context = ModelContext(modelContainer)
-        context.autosaveEnabled = false
-        self.context = context
+        self.modelContainer = modelContainer
+        self.context = Self.makeContext(modelContainer)
         self.networkRaw = network.rawValue
         self.storeFiles = modelContainer.configurations
             .filter { !$0.isStoredInMemoryOnly }
@@ -73,6 +73,12 @@ final class PendingOperationRowStore: @unchecked Sendable {
     /// is still running for it gets an error and stores nothing.
     func retire() {
         queue.sync { retired = true }
+    }
+
+    private static func makeContext(_ container: ModelContainer) -> ModelContext {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        return context
     }
 
     /// Make every save fail with `error` until it is set back to `nil`.
@@ -261,7 +267,9 @@ final class PendingOperationRowStore: @unchecked Sendable {
     // MARK: - Queue
 
     /// Run `body` on the store's queue; what it left unsaved when it throws
-    /// is discarded, so a failed call stores nothing.
+    /// is discarded, so a failed call stores nothing. The whole context is
+    /// replaced, not rolled back: a context rolled back after it deleted a
+    /// row with gates can trap in SwiftData the next time it reads them.
     private func onQueue<T>(_ body: () throws -> T) throws -> T {
         try queue.sync {
             // The caller is a Rust thread, which has no pool of its own.
@@ -270,7 +278,7 @@ final class PendingOperationRowStore: @unchecked Sendable {
                 do {
                     return try body()
                 } catch {
-                    context.rollback()
+                    context = Self.makeContext(modelContainer)
                     throw error
                 }
             }
