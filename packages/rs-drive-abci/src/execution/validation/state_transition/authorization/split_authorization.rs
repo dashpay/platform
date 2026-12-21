@@ -19,7 +19,8 @@ use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyI
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::split_form::{
     split_signed_part, verify_address_entry, verify_asset_lock_key_entry,
-    verify_identity_key_entry, verify_proof_of_possession_entry, SplitStateTransitionV0,
+    verify_identity_key_entry, verify_proof_of_possession_entry, SlotDeclaration,
+    SplitStateTransitionV0,
 };
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -132,6 +133,11 @@ impl<'a> SplitStateTransitionAuthorization<'a> {
 
     pub(super) fn invalid_possession(&self) -> Option<&IdentityPublicKeyInCreation> {
         let split = self.split;
+        // Only keys with a proof occupy a slot. A leading identity or asset lock
+        // signature also counts towards the position in the declaration sequence.
+        let mut positions = split.slots.iter().enumerate().filter_map(|(index, slot)| {
+            matches!(slot, SlotDeclaration::ProofOfPossession { .. }).then_some(index)
+        });
         split
             .transition
             .public_keys_in_creation()
@@ -140,8 +146,12 @@ impl<'a> SplitStateTransitionAuthorization<'a> {
                 if !key.key_type().is_unique_key_type() {
                     return !key.signature().is_empty();
                 }
+                let Some(index) = positions.next() else {
+                    return true;
+                };
                 verify_proof_of_possession_entry(
                     &split.signed_part,
+                    index,
                     key.key_type(),
                     key.data().as_slice(),
                     key.signature().as_slice(),
@@ -318,13 +328,22 @@ impl AddressWitnessAuthorization for SplitStateTransitionAuthorization<'_> {
         {
             return Ok(invalid_signature());
         }
-        for ((address, slot), witness) in inputs
+        let slots = split
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| match slot {
+                SlotDeclaration::Address(address) => Some((index, address)),
+                _ => None,
+            });
+        for ((address, (index, slot)), witness) in inputs
             .keys()
-            .zip(split.address_slots())
+            .zip(slots)
             .zip(split.transition.address_witnesses())
         {
             if verify_address_entry(
                 &split.signed_part,
+                index,
                 address,
                 slot,
                 witness,
