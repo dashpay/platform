@@ -433,19 +433,20 @@ Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`
 | Tier | Count (approx.) | Automatable? |
 |---|---|---|
 | Essential | 22 | yes |
-| Common | 54 | yes |
-| Thorough | 60 | yes |
-| Uncommon | 73 | yes |
+| Common | 55 | yes |
+| Thorough | 63 | yes |
+| Uncommon | 86 | yes |
 | Manual | 2 (`CORE-08`, `DP-10`) | no — physical device |
 
 **By layer (automatable only):**
 
 | Layer | Count (approx.) |
 |---|---|
-| Core | 19 |
-| Platform | 126 |
-| Cross | 21 |
+| Core | 20 |
+| Platform | 140 |
+| Cross | 22 |
 | Shielded | 43 |
+| — (`SYS-05`) | 1 |
 
 **Headline intersection — `Essential ∩ Platform` (the most common QA request):** `ID-02`, `ID-03`, `ID-04`, `ADDR-07`, `DPNS-01`, `DPNS-02`, `DPNS-03`, `DPNS-04`. Essential Core lives in §4.1 (`CORE-01..08`); Essential cross-layer identity creation is `ID-01`; Essential shielded is `SH-01..06`.
 
