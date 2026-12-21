@@ -226,6 +226,20 @@ The optional `receipt` proves inclusion and the execution code at its own
 block, which can be earlier. A verified receipt with code zero satisfies a
 strict wait even when `outcome.guarantee()` is `AffectedState`.
 
+A wait can also ask the node for the state of the same keys at the block before
+the one that executed the transition (`prove_state_before_block`). The two
+state proofs then show what that block changed. Neither of them shows that the
+transition is in that block, so such an answer is accepted only with its
+receipt: the block's header and block id, signed by the quorum, and the Merkle
+paths of the transaction to the header's `data_hash` and of its execution
+result to `results_hash`. The wait checks that the receipt's block id is the
+one the answer's proof is signed under, and that the block id its header
+follows is the one the proof of the state before is signed under, so the three
+are about one block and the block before it. An answer that carries the state
+before the block without a receipt, or with the receipt of another block, is
+refused. The result path matters as much as the transaction path: being in a
+block does not mean a transition executed, and the path proves the code.
+
 The signature authenticates the state root, protocol version, height, time and
 core-chain-locked height through the state ID, and the vote's chain ID, height,
 round and block ID. The trusted quorum is selected by its type, hash and

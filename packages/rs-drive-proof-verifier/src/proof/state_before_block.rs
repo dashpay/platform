@@ -7,10 +7,16 @@
 //! Both are signed by the same chain's quorums, and the blocks follow one another, so together
 //! they show what that one block changed.
 //!
-//! What is verified is that pair of adjacent snapshots. That the transition is in the later
-//! block is what the node reports, not something these proofs show: neither proof covers the
-//! transition's hash or its result. A client that needs it proves the transaction's inclusion
-//! and result in that block separately, with the wait receipt or `getBlocks`.
+//! What these two proofs show is that pair of adjacent snapshots. Neither covers the
+//! transition's hash or its result, so that the transition is in the later block is shown by
+//! the answer's transaction receipt: the block's signed header with the Merkle paths of the
+//! transaction and of its result. The receipt's block must be the one between the two
+//! snapshots, by block id and not by height alone
+//! ([`check_block_of_state_proofs`](crate::block_proof::check_block_of_state_proofs)). A
+//! version 1 answer carries a receipt whenever the node can build one, and a version 0
+//! answer when the wait asked for the state before the block. A caller that reads the pair
+//! requires it with [`verify_wait_inclusion`](super::wait_receipt::verify_wait_inclusion),
+//! on the answer as it arrived.
 //!
 //! The pair shows the change of the block, not of one transition: another transition of the
 //! same block that touched the same keys is part of it.
@@ -104,9 +110,12 @@ pub struct StateTransitionResultAroundBlock {
 /// carries it. The state transition is decoded once for both proofs.
 ///
 /// Both proofs are verified against the quorum signature of their own block, the two blocks
-/// must be of the same chain, and they must follow one another. A V1 receipt, when
-/// present, must prove execution in the later block. Without one, inclusion remains
-/// unproved by the pair.
+/// must be of the same chain, and they must follow one another. A receipt, when present,
+/// must prove execution in the later block, and name that block and the one before it by
+/// the block ids the two proofs are signed under. Without one, inclusion remains unproved by
+/// the pair: a caller that took the receipt out of the response first, or that must not
+/// accept a pair without one, checks the answer as it arrived with
+/// [`verify_wait_inclusion`](super::wait_receipt::verify_wait_inclusion).
 ///
 /// The state before the block is read when the caller and the node that made the proof are
 /// both at protocol version 16 or later, for every kind whose proof names keys that can be
@@ -411,6 +420,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(metadata_at(height)),
                 state_before_block,
+                transaction_receipt: None,
             })),
         }
     }

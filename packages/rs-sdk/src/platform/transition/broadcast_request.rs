@@ -302,7 +302,9 @@ fn wait_request(id: [u8; 32]) -> WaitForStateTransitionResultRequest {
             prove: true,
             // A proof of an owned, fee-paying transition carries the owner's balance itself.
             request_user_balance: false,
-            // The SDK does not read the state before the block yet.
+            // The SDK does not ask for the state before the block on a version 0 wait. When
+            // a wait asks for it, the answer carries the receipt that proves the transition
+            // is in that block, and `wait_with_verifier` refuses the answer without it.
             prove_state_before_block: false,
         })),
     }

@@ -42,7 +42,7 @@ use dpp::version::feature_initial_protocol_versions::{
 };
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
-use drive_proof_verifier::verify_wait_transaction_receipt;
+use drive_proof_verifier::verify_wait_inclusion;
 #[cfg(target_arch = "wasm32")]
 use futures::{
     future::{select, Either},
@@ -1191,11 +1191,19 @@ impl TransitionSubmission<'_> {
                 Some(wait_for_state_transition_result_response::Version::V1(result)) if v1 => {
                     // Verify once over the exact transaction (without the sidecar). FromProof
                     // below receives only the snapshot and the locally joined transition.
-                    if result.transaction_receipt.take().is_some() {
+                    //
+                    // The state before the block is read only beside the receipt: the two
+                    // state proofs say what a block changed, and the receipt that it is the
+                    // block which holds this transaction. An answer that carries the first
+                    // without the second is refused, as one whose receipt is of another
+                    // block than the two proofs name.
+                    if result.transaction_receipt.take().is_some()
+                        || result.state_before_block.is_some()
+                    {
                         let provider = sdk.context_provider_arc();
                         let verified: Option<drive_proof_verifier::VerifiedTransactionReceipt> =
                             verify_fetching_quorum_keys(provider.as_ref(), 1, || {
-                                verify_wait_transaction_receipt(
+                                verify_wait_inclusion(
                                     &self.request().state_transition,
                                     grpc_response,
                                     provider.as_ref(),
@@ -1362,6 +1370,9 @@ impl TransitionSubmission<'_> {
 
 #[cfg(test)]
 mod address_nonce_tests;
+
+#[cfg(all(test, feature = "mocks"))]
+mod inclusion_tests;
 
 #[cfg(test)]
 mod tests {

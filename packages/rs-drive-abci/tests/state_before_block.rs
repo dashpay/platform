@@ -310,6 +310,7 @@ fn response(
                 proof: Some(proof),
                 metadata: Some(metadata),
             }),
+            transaction_receipt: None,
         })),
     }
 }
