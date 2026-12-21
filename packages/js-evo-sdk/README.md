@@ -204,10 +204,11 @@ Strict `broadcastAndWait` and `waitForResponse` accept a result whose proof
 only authenticates the affected state (a merged snapshot, a balance transfer,
 an identity create from protocol version 16, among others) only with a verified
 receipt carrying code zero. A verified nonzero code proves a paid refusal. A V1
-error without a receipt leaves execution unresolved and raises
+transition refusal without a receipt leaves execution unresolved and raises
 `ExecutionNotProved`, except that `broadcastAndWait` still settles a batch's or
-a contract create's or update's refusal when a proved block shows it. Check the
-original transaction before resubmitting. Use `waitForAffectedState` or
+a contract create's or update's refusal when a proved block shows it. A node
+that reports it could not build the proof is a node failure: the wait asks
+another node. Check the original transaction before resubmitting. Use `waitForAffectedState` or
 `broadcastAndWaitForAffectedState` to accept a verified snapshot alone. From
 protocol version 16 every wait, a batch intent's included, uses V1 and asks for
 a receipt; below it, every wait uses V0.
