@@ -1,4 +1,7 @@
 use super::*;
+use crate::wallet::asset_lock::orchestration::{
+    refuse_deprecated_addresses, verified_network_version,
+};
 
 pub(super) enum Payout<'a> {
     IdentityTopUp(Identifier),
@@ -158,6 +161,16 @@ impl Payout<'_> {
     }
 }
 
+fn check_unshield_destination(
+    address: &PlatformAddress,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    // Unshield can be active even when the recipient's address type is not.
+    check_unshield_output_address(address, platform_version)
+        .map_err(PlatformWalletError::shielded_build)?;
+    refuse_deprecated_addresses(&[address], platform_version)
+}
+
 /// A proof may raise an unpinned SDK's version. Capture the version used for
 /// selection, fees and proving only after checking the destination. A saved
 /// plan keeps its original version checks at reservation and anchor retrieval.
@@ -170,33 +183,24 @@ pub(super) async fn unshield_version<Fut>(
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
-    let initial = sdk.version();
-    if expected_plan.is_none() {
-        // The SDK's initial version alone cannot show whether a network has
-        // activated or deprecated an address type. Even a cached anchor can
-        // straddle the activation boundary.
-        refuse_uncreditable_addresses(
-            &[address],
-            StateTransitionType::Unshield,
-            initial,
-            true,
-            network_version_now,
-        )
-        .await
-        .map_err(PlatformWalletError::before_dispatch)?;
-    }
+    let checked_network = if expected_plan.is_none() {
+        // A deprecated output already fails locally. For every other output
+        // get a fresh proof, even when an anchor can be reused.
+        refuse_deprecated_addresses(&[address], sdk.version())
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let network = verified_network_version(network_version_now)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        check_unshield_destination(address, network)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        Some(network.protocol_version)
+    } else {
+        None
+    };
     let version = sdk.version();
-    check_unshield_output_address(address, version)
-        .map_err(PlatformWalletError::shielded_build)
-        .map_err(PlatformWalletError::before_dispatch)?;
-    if expected_plan.is_some() || version.protocol_version != initial.protocol_version {
-        refuse_uncreditable_address(
-            address,
-            StateTransitionType::Unshield,
-            version,
-            version.protocol_version,
-        )
-        .await?;
+    if checked_network != Some(version.protocol_version) {
+        check_unshield_destination(address, version)
+            .map_err(PlatformWalletError::before_dispatch)?;
     }
     Ok(version)
 }
@@ -224,6 +228,8 @@ where
     let (operation, spend_kind, kind) = payout.terms();
     let platform_version = match &payout {
         Payout::Unshield(address) => {
+            // Reject an empty payment before asking the network about its destination.
+            ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
             unshield_version(sdk, address, expected_plan, || {
                 sdk.network_protocol_version_now()
             })

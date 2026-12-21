@@ -8,7 +8,6 @@ use dash_sdk::{
     query_types::ExtendedEpochInfos,
 };
 use dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
-use dpp::consensus::{basic::BasicError, ConsensusError};
 use dpp::shielded::compute_minimum_shielded_fee;
 use grovedb_commitment_tree::ProvingKey;
 use std::sync::{OnceLock, Weak};
@@ -153,6 +152,25 @@ async fn cold_sdk_on_network_at(network: u32) -> Arc<dash_sdk::Sdk> {
     Arc::new(sdk)
 }
 
+fn assert_inactive_unshield_address(
+    refused: &PlatformWalletError,
+    address: &PlatformAddress,
+    network: u32,
+) {
+    let PlatformWalletError::ShieldedBuildError(message) = refused.dispatched_source() else {
+        panic!("expected an inactive address refusal, got {refused:?}");
+    };
+    let expected =
+        check_unshield_output_address(address, PlatformVersion::get(network).unwrap()).unwrap_err();
+    assert_eq!(message, &expected.to_string());
+    assert!(message.contains(address.type_name()));
+    assert!(message.contains(&format!("protocol version {network} does not have")));
+    assert!(message.contains(&format!(
+        "protocol version {} or later",
+        address.initial_protocol_version()
+    )));
+}
+
 #[tokio::test]
 async fn should_refresh_a_cold_sdk_before_checking_an_unplanned_post_quantum_unshield() {
     for address in [
@@ -175,9 +193,7 @@ async fn should_refresh_a_cold_sdk_before_checking_an_unplanned_post_quantum_uns
                 assert_eq!(result.unwrap().protocol_version, network);
             } else {
                 let refused = result.unwrap_err();
-                assert_matches!(refused.dispatched_source(),
-                    PlatformWalletError::Sdk(source) if matches!(source.consensus_error(),
-                        Some(ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_)))));
+                assert_inactive_unshield_address(&refused, &address, network);
                 assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
             }
         }
@@ -318,13 +334,7 @@ async fn should_recheck_a_pre_activation_observation_before_a_post_quantum_unshi
         .expect("a new proof of activation supersedes the earlier observation");
 
         let refused = unshield_at(latest.protocol_version, Some(since - 1), &store, &address).await;
-        let PlatformWalletError::Sdk(source) = refused.dispatched_source() else {
-            panic!("expected an inactive address refusal, got {refused:?}");
-        };
-        assert_matches!(source.consensus_error(),
-            Some(ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error)))
-                if error.required_protocol_version() == since
-                    && error.current_protocol_version() == since - 1);
+        assert_inactive_unshield_address(&refused, &address, since - 1);
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }
 }

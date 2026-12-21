@@ -366,6 +366,18 @@ where
     })
 }
 
+/// Check deprecation independently of activation. A caller that can name the
+/// inactive address type can then report it instead of the whole transition.
+pub(crate) fn refuse_deprecated_addresses(
+    credited: &[&PlatformAddress],
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    refuse_unless_valid(validate_credited_address_types(
+        credited.iter().copied(),
+        platform_version,
+    ))
+}
+
 pub(crate) async fn refuse_uncreditable_addresses<Fut>(
     credited: &[&PlatformAddress],
     transition_type: StateTransitionType,
@@ -376,10 +388,7 @@ pub(crate) async fn refuse_uncreditable_addresses<Fut>(
 where
     Fut: Future<Output = Result<u32, dash_sdk::Error>>,
 {
-    refuse_unless_valid(validate_credited_address_types(
-        credited.iter().copied(),
-        sdk_version,
-    ))?;
+    refuse_deprecated_addresses(credited, sdk_version)?;
     if !sends_core_lock || !validity_depends_on_network_version(credited) {
         return Ok(());
     }
