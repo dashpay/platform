@@ -3,7 +3,7 @@ use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_execution_context::v0::{
-    paid_failures_among, BlockExecutionContextV0Setters, ProposerResults,
+    BlockExecutionContextV0Setters, ProposerResults,
 };
 use crate::platform_types::block_execution_outcome;
 use crate::platform_types::block_proposal::v0::BlockProposal;
@@ -374,15 +374,6 @@ where
         )?,
         app_version: platform_version.protocol_version as u64,
     };
-
-    // The results are those of the transactions the block keeps, in block order
-    let kept_transactions = response
-        .tx_records
-        .iter()
-        .filter(|record| matches!(record.action(), TxAction::Unmodified | TxAction::Added))
-        .count();
-    block_execution_context
-        .set_paid_failures(paid_failures_among(&response.tx_results, kept_transactions));
 
     block_execution_context.set_proposer_results(Some(ProposerResults {
         #[cfg(any(test, feature = "mocks"))]

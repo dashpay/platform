@@ -10,7 +10,6 @@ use crate::metrics;
 use crate::perf::{self, PhaseTimer};
 use crate::platform_types::cleaned_abci_messages::finalized_block_cleaned_request::v0::FinalizeBlockCleanedRequest;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
-use crate::platform_types::state_transition_execution_proofs::state_transitions_that_executed;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::Network;
 use std::sync::atomic::Ordering;
@@ -181,10 +180,7 @@ where
     // committed state and the platform state are both the previous block's.
     let state_transition_proofs_before_block = app
         .platform()
-        .prove_registered_state_transitions_before_block(state_transitions_that_executed(
-            &request_finalize_block.block.data.txs,
-            block_execution_context.paid_failures(),
-        ));
+        .prove_registered_state_transitions_before_block(&request_finalize_block.block.data.txs);
 
     // Sampled on the blocks that had something to prove only, as is the proving after the
     // commit below
@@ -514,7 +510,6 @@ mod tests {
             block_platform_state: platform_state,
             proposer_results: None,
             consensus_params_record: None,
-            paid_failures: Default::default(),
         }
         .into()
     }
@@ -1489,7 +1484,6 @@ mod tests {
 
     mod state_transition_execution_proofs {
         use super::*;
-        use crate::execution::types::block_execution_context::v0::paid_failures_among;
         use crate::platform_types::platform_state::PlatformStateV0Methods;
         use crate::platform_types::state_transition_execution_proofs::{
             BlockProvingBudget, MAX_PROVED_BYTES_PER_BLOCK,
@@ -1531,15 +1525,13 @@ mod tests {
         use dpp::system_data_contracts::load_system_data_contract;
         use dpp::util::hash::hash_single;
         use dpp::version::mocks::v8_test::TEST_PLATFORM_V8;
-        use dpp::version::TryIntoPlatformVersioned;
         use drive::drive::Drive;
         use drive::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
         use rand::rngs::StdRng;
         use rand::SeedableRng;
         use simple_signer::signer::SimpleSigner;
-        use std::collections::{BTreeMap, BTreeSet};
+        use std::collections::BTreeMap;
         use std::time::{Duration, Instant};
-        use tenderdash_abci::proto::abci::ExecTxResult;
 
         const FIRST_BLOCK_TIME_MS: u64 = 1_700_000_000_000;
         const SECOND_BLOCK_TIME_MS: u64 = 1_700_000_003_000;
@@ -1660,8 +1652,7 @@ mod tests {
 
         /// Runs a block that holds `raw_state_transitions` through `finalize_block` on `app`,
         /// committing it into `platform` for real. The transitions are applied to the block's
-        /// transaction first, as processing the block's proposal would have, and the block's
-        /// paid failures are recorded as it records them.
+        /// transaction first, as processing the block's proposal would have.
         fn finalize_real_block_with_state_transitions<'a>(
             platform: &'a TempPlatform<MockCoreRPCLike>,
             app: &FullAbciApplication<'a, MockCoreRPCLike>,
@@ -1698,30 +1689,15 @@ mod tests {
                     .into_execution_results()
             };
 
-            let tx_results: Vec<ExecTxResult> = results
-                .iter()
-                .cloned()
-                .filter_map(|result| {
-                    result
-                        .try_into_platform_versioned(platform_version)
-                        .transpose()
-                })
-                .collect::<Result<_, _>>()
-                .expect("expected the results of the block's transactions");
-            let mut proposal = block_execution_context(
-                platform_state,
-                height,
-                block_time_ms,
-                previous_block_time_ms,
-            );
-            proposal.set_paid_failures(paid_failures_among(
-                &tx_results,
-                raw_state_transitions.len(),
-            ));
             app.block_execution_context
                 .write()
                 .unwrap()
-                .replace(proposal);
+                .replace(block_execution_context(
+                    platform_state,
+                    height,
+                    block_time_ms,
+                    previous_block_time_ms,
+                ));
 
             let mut request = finalize_block_request(
                 platform.config.abci.chain_id.clone(),
@@ -1990,126 +1966,6 @@ mod tests {
                     )
                     .len(),
                 1
-            );
-        }
-
-        /// An update of `sender`'s identity that disables its transfer key, signed with its
-        /// master key. It names `revision` as the identity's next one: any but 1 is refused,
-        /// after the fee is paid.
-        async fn update_disabling_the_transfer_key(sender: &Sender, revision: u64) -> Vec<u8> {
-            let master_key = sender
-                .identity
-                .public_keys()
-                .get(&0)
-                .expect("expected the master key");
-            let mut update: StateTransition =
-                IdentityUpdateTransition::V0(IdentityUpdateTransitionV0 {
-                    identity_id: sender.identity.id(),
-                    revision,
-                    nonce: 1,
-                    disable_public_keys: vec![sender.transfer_key.id()],
-                    signature_public_key_id: master_key.id(),
-                    ..Default::default()
-                })
-                .into();
-            let data = update.signable_bytes().expect("expected signable bytes");
-            update.set_signature(
-                sender
-                    .signer
-                    .sign(master_key, data.as_slice())
-                    .await
-                    .expect("expected to sign"),
-            );
-            update.serialize_to_bytes().expect("expected to serialize")
-        }
-
-        /// An identity update naming the wrong revision is kept in its block as a paid
-        /// failure. A wait answers it with its error and never reads a pair, so the node makes
-        /// none for it, and still makes the pair of the transfer that executed.
-        #[tokio::test]
-        async fn should_not_prove_a_registered_state_transition_the_block_holds_as_a_paid_failure()
-        {
-            let mut platform = platform();
-            let alice = sender(&mut platform, 240);
-            let bob = sender(&mut platform, 241);
-            let carol = sender(&mut platform, 242);
-            let app = FullAbciApplication::new(&platform.platform);
-            let proofs = &platform.state_transition_execution_proofs;
-
-            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
-                .expect("the first block must finalize");
-
-            let failed = update_disabling_the_transfer_key(&alice, 3).await;
-            let executed = transfer(&carol, bob.identity.id(), 1).await;
-            for (index, raw) in [&failed, &executed].into_iter().enumerate() {
-                proofs
-                    .register(hash_single(raw), lease_of(index as u64))
-                    .expect("expected to register");
-            }
-
-            let results = finalize_real_block_with_state_transitions(
-                &platform,
-                &app,
-                2,
-                SECOND_BLOCK_TIME_MS,
-                Some(FIRST_BLOCK_TIME_MS),
-                vec![failed.clone(), executed.clone()],
-            );
-            assert!(
-                matches!(
-                    results[0],
-                    StateTransitionExecutionResult::PaidConsensusError { .. }
-                ),
-                "{:?}",
-                results[0]
-            );
-            assert!(
-                matches!(
-                    results[1],
-                    StateTransitionExecutionResult::SuccessfulExecution { .. }
-                ),
-                "{:?}",
-                results[1]
-            );
-
-            // No pair for the failure, which stays registered until its wait releases it
-            assert_eq!(proofs.get(&hash_single(&failed)), None);
-            assert!(proofs.is_registered(&hash_single(&failed)));
-            assert!(proofs.get(&hash_single(&executed)).is_some());
-        }
-
-        /// A paid failure takes none of a block's time, so the registered transitions after
-        /// it are proved as if it were not in the block.
-        #[tokio::test]
-        async fn should_not_spend_the_time_of_a_block_on_a_paid_failure() {
-            let mut platform = platform();
-            let alice = sender(&mut platform, 244);
-            let bob = sender(&mut platform, 245);
-            let app = FullAbciApplication::new(&platform.platform);
-
-            finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
-                .expect("the first block must finalize");
-
-            let transfers = registered_transfers(&platform, &alice, bob.identity.id(), 5).await;
-            let budget = BlockProvingBudget {
-                before: Duration::from_millis(3),
-                ..BlockProvingBudget::NODE
-            };
-            // The time lasts for two transactions. With the first two of the block held as
-            // paid failures, it goes to the two after them
-            let paid_failures = BTreeSet::from([0, 1]);
-            let pending = platform.prove_registered_state_transitions_before_block_within(
-                state_transitions_that_executed(&transfers, &paid_failures),
-                budget,
-                stepping_clock(Instant::now(), Duration::from_millis(1)),
-            );
-
-            assert_eq!(
-                pending
-                    .iter()
-                    .map(|pending| pending.hash())
-                    .collect::<Vec<_>>(),
-                transfers[2..4].iter().map(hash_single).collect::<Vec<_>>()
             );
         }
 

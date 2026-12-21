@@ -502,7 +502,6 @@ where
                 proposer_results: None,
                 // Legacy proposals produce no parameter record.
                 consensus_params_record: None,
-                paid_failures: Default::default(),
             }
             .into();
 

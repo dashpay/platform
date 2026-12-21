@@ -1,5 +1,5 @@
 use crate::execution::types::block_state_info::BlockStateInfo;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::platform_types::epoch_info::EpochInfo;
 use crate::platform_types::platform_state::PlatformState;
@@ -7,7 +7,7 @@ use crate::platform_types::withdrawal::unsigned_withdrawal_txs::v0::UnsignedWith
 
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
-use tenderdash_abci::proto::abci::{ExecTxResult, ResponsePrepareProposal};
+use tenderdash_abci::proto::abci::ResponsePrepareProposal;
 use tenderdash_abci::proto::types::{ConsensusParams, PartSetHeader};
 
 /// A prepared proposal or the accepted verdict for a proposal with a sidecar.
@@ -55,36 +55,7 @@ pub struct BlockExecutionContextV0 {
     /// The full effective set after this block's update. Discarded with the proposal
     /// unless FinalizeBlock commits this context.
     pub consensus_params_record: Option<Box<ConsensusParams>>,
-    /// The positions, among the block's transactions, of those the block holds as paid
-    /// failures: each was refused with a consensus error and paid its fee, and did nothing it
-    /// asked for. Not consensus: only the proving of registered state transitions reads it,
-    /// to leave them out.
-    pub paid_failures: BTreeSet<usize>,
 }
-
-/// The positions in `tx_results` of the paid failures, when `tx_results` are the execution
-/// results of the `block_transactions` transactions a block keeps, one for each, in block
-/// order: a transaction a block keeps either executed, with code 0, or was refused with a
-/// consensus error and paid its fee.
-///
-/// When there is not one result for each of the block's transactions, a position here is not a
-/// position in the block, so none is given: the proving then leaves no transaction out, as
-/// before it knew of paid failures.
-pub(crate) fn paid_failures_among(
-    tx_results: &[ExecTxResult],
-    block_transactions: usize,
-) -> BTreeSet<usize> {
-    if tx_results.len() != block_transactions {
-        return BTreeSet::new();
-    }
-    tx_results
-        .iter()
-        .enumerate()
-        .filter(|(_, tx_result)| tx_result.code != 0)
-        .map(|(position, _)| position)
-        .collect()
-}
-
 /// A trait defining getter methods for interacting with a BlockExecutionContextV0.
 pub trait BlockExecutionContextV0Getters {
     /// Returns the block_state_info field.
@@ -104,9 +75,6 @@ pub trait BlockExecutionContextV0Getters {
 
     /// The complete set to persist on commit, if this proposal changes it.
     fn consensus_params_record(&self) -> Option<&ConsensusParams>;
-
-    /// The positions, among the block's transactions, of its paid failures.
-    fn paid_failures(&self) -> &BTreeSet<usize>;
 }
 
 /// A trait defining setter methods for interacting with a BlockExecutionContextV0.
@@ -128,9 +96,6 @@ pub trait BlockExecutionContextV0Setters {
 
     /// Attach the effective set to this proposal without changing committed state.
     fn set_consensus_params_record(&mut self, params: ConsensusParams);
-
-    /// Sets the positions, among the block's transactions, of its paid failures.
-    fn set_paid_failures(&mut self, paid_failures: BTreeSet<usize>);
 }
 
 /// A trait defining methods for interacting with a BlockExecutionContextV0.
@@ -195,10 +160,6 @@ impl BlockExecutionContextV0Getters for BlockExecutionContextV0 {
     fn consensus_params_record(&self) -> Option<&ConsensusParams> {
         self.consensus_params_record.as_deref()
     }
-
-    fn paid_failures(&self) -> &BTreeSet<usize> {
-        &self.paid_failures
-    }
 }
 
 impl BlockExecutionContextV0Setters for BlockExecutionContextV0 {
@@ -225,10 +186,6 @@ impl BlockExecutionContextV0Setters for BlockExecutionContextV0 {
 
     fn set_consensus_params_record(&mut self, params: ConsensusParams) {
         self.consensus_params_record = Some(Box::new(params));
-    }
-
-    fn set_paid_failures(&mut self, paid_failures: BTreeSet<usize>) {
-        self.paid_failures = paid_failures;
     }
 }
 
@@ -277,32 +234,5 @@ impl BlockExecutionContextV0OwnedGetters for BlockExecutionContextV0 {
     /// Consumes the object and returns the owned `ProposerResults`.
     fn proposer_results_owned(self) -> Option<ProposerResults> {
         self.proposer_results
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn result(code: u32) -> ExecTxResult {
-        ExecTxResult {
-            code,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn should_give_the_positions_of_the_paid_failures_of_a_block() {
-        let tx_results = [result(0), result(10212), result(0), result(40105)];
-        assert_eq!(paid_failures_among(&tx_results, 4), BTreeSet::from([1, 3]));
-    }
-
-    /// Results that are not one for each of the block's transactions do not index the block,
-    /// so no transaction is left out on their word.
-    #[test]
-    fn should_give_no_position_when_the_results_are_not_one_for_each_transaction() {
-        let tx_results = [result(0), result(10212)];
-        assert!(paid_failures_among(&tx_results, 3).is_empty());
-        assert!(paid_failures_among(&tx_results, 1).is_empty());
     }
 }

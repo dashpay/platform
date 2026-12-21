@@ -90,7 +90,6 @@ mod tests {
             block_platform_state,
             proposer_results: None,
             consensus_params_record: None,
-            paid_failures: Default::default(),
         });
 
         // When should_checkpoint version is None, the dispatcher returns Ok(None) directly
@@ -146,7 +145,6 @@ mod tests {
             block_platform_state,
             proposer_results: None,
             consensus_params_record: None,
-            paid_failures: Default::default(),
         });
 
         let result = platform.should_checkpoint(&block_execution_context, &modified_version);

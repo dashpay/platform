@@ -126,7 +126,6 @@ pub(crate) fn process_epoch_change(
         block_platform_state: platform_state,
         proposer_results: None,
         consensus_params_record: None,
-        paid_failures: Default::default(),
     }
     .into();
 
