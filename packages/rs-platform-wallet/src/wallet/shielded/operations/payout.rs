@@ -188,13 +188,21 @@ where
             check_unshield_output_address(address, platform_version)
                 .map_err(PlatformWalletError::shielded_build)
                 .map_err(PlatformWalletError::before_dispatch)?;
-            // If the anchor fetch reveals a different network version, ensure_version_unchanged
-            // rejects the spend before proving it, so this check needs no extra query.
+            // With a plan, leave a version mismatch to the reservation's ShieldedPlanChanged
+            // check. Otherwise use any verified observation even when the SDK is pinned.
+            // A version learned from the anchor is still checked before proving.
+            let network_version = if expected_plan.is_some() {
+                platform_version.protocol_version
+            } else {
+                sdk.protocol_version_info()
+                    .verified_version
+                    .unwrap_or(platform_version.protocol_version)
+            };
             refuse_uncreditable_address(
                 address,
                 StateTransitionType::Unshield,
                 platform_version,
-                platform_version.protocol_version,
+                network_version,
             )
             .await?;
         }
