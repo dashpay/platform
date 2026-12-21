@@ -333,6 +333,7 @@ async fn transfer_with_outcome(
     let pending_entry = Some(entry);
     let result = save_spend_then_broadcast(
         store,
+        None,
         subwallet(),
         &pending_entry,
         [7; 32],

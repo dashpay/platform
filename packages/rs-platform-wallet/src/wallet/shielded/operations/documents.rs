@@ -138,8 +138,6 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     };
     let pending_entry = record_pending_private_document_create(
         store,
-        persister,
-        wallet_id,
         id,
         &views,
         data_contract_id,
@@ -236,8 +234,6 @@ pub(in crate::wallet::shielded) async fn record_pending_private_document_create<
     S: ShieldedStore,
 >(
     store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
     id: SubwalletId,
     views: &AccountViewingKeys,
     data_contract_id: Identifier,
@@ -247,10 +243,8 @@ pub(in crate::wallet::shielded) async fn record_pending_private_document_create<
     spent_notes: &[ShieldedNote],
 ) -> Option<ShieldedActivityEntry> {
     let (kind, counterparty) = purpose.activity(data_contract_id);
-    record_pending_activity(
+    stage_pending_activity(
         store,
-        persister,
-        wallet_id,
         id,
         views,
         LiveEntryParams {
@@ -313,26 +307,18 @@ where
     } = submission;
     let mut pair_hold = JournaledPairHold::note(persister, private_contact, journaled);
     let result = async {
-        let anchored = arm_pending_release(
+        let anchored = arm_spend_record(
             store,
+            persister,
             id,
+            &pending_entry,
             anchor,
             anchor_height,
-            &pending_entry,
             selected_notes,
-        )
-        .await?;
-        arm_redrive_with_context(
-            store,
-            id,
-            pending_entry.as_ref().map(|entry| entry.id),
-            anchor,
-            selected_notes.iter().map(|note| note.nullifier).collect(),
             &state_transition,
             "private document create from shielded pool",
             private_contact,
             Some(payment_started),
-            anchor_height,
             Some(spend_context),
         )
         .await?;

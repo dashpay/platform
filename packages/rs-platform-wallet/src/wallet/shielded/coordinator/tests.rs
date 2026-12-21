@@ -882,8 +882,6 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
 
     let row = record_pending_token_purchase(
         coordinator.store(),
-        None,
-        wallet_id,
         id,
         &views,
         token_id,
@@ -1026,8 +1024,6 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
 
     let document_row = record_pending_private_document_create(
         coordinator.store(),
-        None,
-        wallet_id,
         id,
         &views,
         data_contract_id,
@@ -1054,8 +1050,6 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
     let recipient = identifier(0x77);
     let row = record_pending_private_document_create(
         coordinator.store(),
-        None,
-        wallet_id,
         id,
         &views,
         data_contract_id,

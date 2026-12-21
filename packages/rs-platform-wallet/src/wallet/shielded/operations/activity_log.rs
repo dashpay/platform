@@ -70,10 +70,14 @@ pub(in crate::wallet::shielded) fn shielded_actions(
     }
 }
 
-pub(super) async fn record_pending_activity<S: ShieldedStore>(
+/// Build a spend's Pending row and save it in memory only, first, so the scan deriver already
+/// sees its cmxs and never derives a second row for the same outputs. The host gets the row
+/// from [`queue_pending_row`] only once the spend's record is durable: a note spend through
+/// [`arm_spend_record`], ShieldFromIdentity through its retry guard. A stop before that leaves
+/// no Pending row on the host, and the in-memory one is failed by the sync pass when nothing
+/// holds its notes.
+pub(super) async fn stage_pending_activity<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
     id: SubwalletId,
     keys: &AccountViewingKeys,
     params: LiveEntryParams<'_>,
@@ -92,8 +96,30 @@ pub(super) async fn record_pending_activity<S: ShieldedStore>(
         cmxs = entry.note_cmxs.len(),
         "live activity entry recorded (pending)"
     );
-    queue_shielded_activity(store, persister, wallet_id, id, entry.clone()).await;
+    if let Err(e) = store.write().await.save_activity(id, &entry) {
+        warn!(
+            entry_id = %hex::encode(entry.id),
+            error = %e,
+            "live activity entry: in-memory save_activity failed; the host still gets the row \
+             once its record is saved"
+        );
+    }
     Some(entry)
+}
+
+/// Queue a row [`stage_pending_activity`] built to the host's persister.
+pub(super) fn queue_pending_row(
+    persister: Option<&WalletPersister>,
+    id: SubwalletId,
+    pending_entry: &Option<ShieldedActivityEntry>,
+) {
+    if let Some(entry) = pending_entry {
+        queue_shielded_changeset(
+            persister,
+            id.wallet_id,
+            changeset_for_entry(id, entry.clone()),
+        );
+    }
 }
 
 /// V0 binds the gross debit. Only a proved result identifies the fee

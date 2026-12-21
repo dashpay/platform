@@ -258,10 +258,8 @@ where
             expected_plan,
         };
         dispatch_check.ensure_holds()?;
-        pending = record_pending_activity(
+        pending = stage_pending_activity(
             store,
-            persister,
-            wallet_id,
             id,
             &views,
             LiveEntryParams {
@@ -280,6 +278,7 @@ where
             sdk,
             &dispatch_check,
             store,
+            persister,
             id,
             &pending,
             root,

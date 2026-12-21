@@ -70,6 +70,48 @@ pub(super) async fn arm_pending_release<S: ShieldedStore>(
     Ok(true)
 }
 
+/// Save a note spend's record, then hand its Pending row to the host: the one place a note
+/// spend's row reaches the persister. The note reservations take the spend's anchor
+/// ([`arm_pending_release`]), the record is saved durably ([`arm_redrive_with_context`]), and
+/// only then is the row queued, with no await after the save. A stop at any point before leaves
+/// no Pending row on the host, only the in-memory one, which the sync pass fails once nothing
+/// holds its notes; a stop after it leaves a record that rehydrates and resolves the row.
+/// Returns whether the reservations took the anchor.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn arm_spend_record<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    id: SubwalletId,
+    pending_entry: &Option<ShieldedActivityEntry>,
+    anchor: [u8; 32],
+    anchor_height: u64,
+    notes: &[ShieldedNote],
+    state_transition: &StateTransition,
+    operation: &'static str,
+    private_contact: Option<PrivateContactPayment>,
+    payment_started: Option<&PaymentStarted>,
+    context: Option<SpendContext>,
+) -> WalletResult<bool> {
+    let anchored =
+        arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
+    arm_redrive_with_context(
+        store,
+        id,
+        pending_entry.as_ref().map(|entry| entry.id),
+        anchor,
+        notes.iter().map(|note| note.nullifier).collect(),
+        state_transition,
+        operation,
+        private_contact,
+        payment_started,
+        anchor_height,
+        context,
+    )
+    .await?;
+    queue_pending_row(persister, id, pending_entry);
+    Ok(anchored)
+}
+
 pub(in crate::wallet::shielded) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
 
 pub(super) struct ProvedSpend {
@@ -83,6 +125,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     dispatch_check: &DispatchCheck<'_>,
     store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
@@ -95,6 +138,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
 ) -> Result<ProvedSpend, SpendFailure> {
     let (proof, metadata) = save_spend_then_broadcast(
         store,
+        persister,
         id,
         pending_entry,
         anchor,
@@ -124,6 +168,7 @@ pub(super) async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn save_spend_then_broadcast<S, R, B, Fut, T>(
     store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
@@ -142,18 +187,18 @@ where
     B: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, SpendFailure>>,
 {
-    arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
-    arm_redrive_with_context(
+    arm_spend_record(
         store,
+        persister,
         id,
-        pending_entry.as_ref().map(|entry| entry.id),
+        pending_entry,
         anchor,
-        notes.iter().map(|note| note.nullifier).collect(),
+        anchor_height,
+        notes,
         state_transition,
         operation,
         None,
         None,
-        anchor_height,
         context,
     )
     .await?;
