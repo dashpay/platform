@@ -97,9 +97,10 @@ pub type PendingOperationSinkFn =
 ///
 /// `context` must stay valid until `release_fn` is called, which can be
 /// after the manager is destroyed: a worker that missed its join budget, or
-/// a wallet handle the host still holds, keeps the store. A table without a
-/// `release_fn` therefore needs a context that is valid for the rest of the
-/// process.
+/// a wallet handle the host still holds, keeps the store. A table with a
+/// context and no `release_fn` is therefore refused when the manager is
+/// created: the host could not learn when the last callback has run. A
+/// context that needs no cleanup takes a `release_fn` that does nothing.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PendingOperationStoreCallbacksFFI {
@@ -402,8 +403,8 @@ impl OperationRowStore for HostRows {
 }
 
 /// The row store behind `callbacks`, or the refusal of a table this build
-/// cannot use: one whose `struct_size` does not cover every callback, or
-/// with a callback missing. A manager built without the host's store would
+/// cannot use: one whose `struct_size` does not cover every callback, with
+/// a callback missing, or with a context and no `release_fn`. A manager built without the host's store would
 /// keep pending operations in memory without the host knowing.
 ///
 /// # Safety
@@ -440,6 +441,15 @@ pub(crate) unsafe fn host_rows(
         release(&callbacks);
         return Err(refused("have a null callback"));
     };
+    // The store outlives the manager's destroy (a worker past its join
+    // budget, a wallet handle still held), so a context the host frees by
+    // itself could be called after it is gone. Nothing to release here.
+    if !callbacks.context.is_null() && callbacks.release_fn.is_none() {
+        return Err(refused(
+            "carry a context but no release_fn (pass one that does nothing if the context \
+             needs no cleanup)",
+        ));
+    }
     Ok(Arc::new(HostRows {
         context: callbacks.context,
         insert,
@@ -894,8 +904,18 @@ mod tests {
             }),
             Err(PlatformWalletFFIResultCode::ErrorInvalidParameter)
         );
+        // A context the host would have to free by itself, with no way to
+        // learn when the last callback has run.
+        assert_eq!(
+            code(PendingOperationStoreCallbacksFFI {
+                release_fn: None,
+                ..host.callbacks()
+            }),
+            Err(PlatformWalletFFIResultCode::ErrorInvalidParameter)
+        );
         // Released when the store it read was dropped and when it refused a
-        // table it read in full; never for the one it could not read.
+        // table it read in full; never for the one it could not read or the
+        // one with no `release_fn`.
         assert_eq!(host.released(), 2);
     }
 }
