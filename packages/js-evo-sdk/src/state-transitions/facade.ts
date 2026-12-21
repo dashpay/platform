@@ -1,6 +1,12 @@
 import type * as wasm from '../wasm.js';
 import type { EvoSDK } from '../sdk.js';
 
+/**
+ * Every wait returns a `StateTransitionWaitResult`. From protocol version 16 its
+ * `stateBeforeBlock` says whether the node proved the transition's keys at the block
+ * before the one that executed it, and `stateBeforeBlock.verified` holds that state when
+ * it did. Pass `{ proveStateBeforeBlock: false }` in the settings to not ask for it.
+ */
 export class StateTransitionsFacade {
   private sdk: EvoSDK;
 

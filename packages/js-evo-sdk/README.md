@@ -205,8 +205,8 @@ with a verified receipt carrying code zero. A verified nonzero code proves a
 paid refusal. A V1 error without a receipt leaves execution unresolved and
 raises `ExecutionNotProved`. Check the original transaction before resubmitting.
 Use `waitForAffectedState` or `broadcastAndWaitForAffectedState` to accept
-a verified snapshot alone. Ordinary single-item waits still use V0. A batch
-intent requests a receipt even for one item when the network supports V1.
+a verified snapshot alone. From protocol version 16 every wait uses V1, which
+carries a receipt when the node has one. Below it single-item waits use V0.
 
 A `BatchError` with kind `InsufficientBalance` gives `required` and `found` in
 credits. The local check covers the fee floor. The node may require a higher
@@ -216,6 +216,36 @@ credits. Success charges actual costs and leaves unused credits available.
 For a refusal, `error.refusal` carries a `consensusError` or `missingDetail`,
 an optional `itemIndex` and an optional receipt. Treat node details and the
 index as hints. Only `provedIncludedPaid` indicates a proved paid refusal.
+
+## The state before the block
+
+From protocol version 16 a wait also asks the node for a proof of the same keys
+at the block before the one that executed the transition. Every
+`StateTransitionWaitResult` carries the answer as `stateBeforeBlock`:
+
+```ts
+const wait = await sdk.stateTransitions.broadcastAndWait(stateTransition);
+const before = wait.stateBeforeBlock.verified; // StateBeforeBlock | undefined
+if (before) {
+  // Block wait.metadata.height - 1, verified against its own quorum signature
+  console.log(before.metadata.height, before.metadata.timeMs);
+  console.log(before.result, before.ownerBalance); // the keys before the block, wait.result after it
+} else {
+  console.log(wait.stateBeforeBlock.type); // 'notInResponse' | 'notReadable'
+}
+```
+
+`before.result` uses the proof result classes of `wait.result` (a batch is read
+per item as a `VerifiedBatchFinalState`). `before.ownerBalance` is the owner's
+balance in that block for the kinds whose proof carries it. A missing state
+before the block (`notInResponse`) is normal: a node proves it only when the
+wait reached it before that block was finalized, and within its limits.
+`notReadable` means this SDK cannot read the one the node sent. One that the
+node sent and that does not verify fails the whole wait. Pass
+`{ proveStateBeforeBlock: false }` in the settings to not ask for it. The
+typed facade methods (`documents.create`, `tokens.mint` and the like) keep
+returning their values and do not expose it; use `sdk.batch`,
+`stateTransitions.signIdentityTransition` or the `stateTransitions` waits.
 
 ## Document queries that need protocol version 14
 
