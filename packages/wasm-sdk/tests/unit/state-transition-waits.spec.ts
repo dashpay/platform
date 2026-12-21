@@ -61,10 +61,21 @@ async function withFixture(
     counts: { broadcasts: number; waits: number },
   ) => Promise<void>,
   batch?: sdk.StateTransition,
-  reply?: 'paid' | 'unverified' | 'legacy' | 'success' | 'execution',
+  reply?: 'paid' | 'unverified' | 'legacy' | 'success' | 'execution' | 'pair' | 'tampered-pair',
   hangWait = false,
 ): Promise<void> {
-  const vector = reply === 'execution' ? vectors.execution : vectors.snapshot;
+  const pair = reply === 'pair' || reply === 'tampered-pair';
+  let vector = vectors.snapshot;
+  if (reply === 'execution') {
+    vector = vectors.execution;
+  } else if (pair) {
+    vector = vectors.pair;
+  }
+  // The pair answers the document create with the state before its block; the tampered one
+  // signs that state over a root its proof does not have.
+  const responseBytes = reply === 'tampered-pair'
+    ? vectors.pair.tampered_response_bytes
+    : vector.response_bytes;
   const originalFetch = globalThis.fetch;
   const OriginalDate = globalThis.Date;
   const counts = { broadcasts: 0, waits: 0 };
@@ -124,9 +135,13 @@ async function withFixture(
       }
       if (request.url === `${DAPI_URL}${RPC_PATH}/waitForStateTransitionResult`) {
         if (batch) {
-          // The versioned request contains the original transaction hash and prove = true.
+          // The request carries the original transaction hash and prove = true. From protocol
+          // version 16 it is version 1 and asks for the state before the block
+          // (prove_state_before_block = true); on 15 it is version 0 and asks for neither.
           const hash = await crypto.subtle.digest('SHA-256', Uint8Array.from(batch.toBytes()));
-          await checkRequest(request, [reply === 'legacy' ? 10 : 18, 36, 10, 32, ...new Uint8Array(hash), 16, 1]);
+          await checkRequest(request, reply === 'legacy'
+            ? [10, 36, 10, 32, ...new Uint8Array(hash), 16, 1]
+            : [18, 38, 10, 32, ...new Uint8Array(hash), 16, 1, 32, 1]);
           counts.waits += 1;
           // Both refusal versions report code 10431 without consensus detail.
           // The signed vector uses block_proof::fixtures::owner_answer for
@@ -141,7 +156,7 @@ async function withFixture(
         if (hangWait) {
           return new Promise<Response>(() => {});
         }
-        return respond(grpcResponse(vector.response_bytes));
+        return respond(grpcResponse(responseBytes));
       }
       throw new Error(`Unexpected fixture request: ${request.method} ${request.url}`);
     };
@@ -158,7 +173,7 @@ async function withFixture(
         .withSettings(1000, 1000, 0, true)
         .build();
     }
-    if (reply === 'execution') {
+    if (reply === 'execution' || pair) {
       const contract = sdk.DataContract.fromBytes(
         Uint8Array.from(vectors.contract_bytes),
         false,
@@ -390,6 +405,45 @@ describe('Verified state transition waits', () => {
       }, undefined, 'execution');
     });
 
+    it(`should verify an answer carrying the state before the block through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const wait = await client[method](transition);
+        const { result, metadata } = wait;
+        try {
+          // The state before the block is verified against its own block's signature; the
+          // result is the state after it, as without one.
+          expect(result).to.be.instanceOf(sdk.VerifiedDocuments);
+          expect(wait.executionProved).to.equal(true);
+          expect(wait.guarantee).to.equal('ExecutionProved');
+          expect(wait.ownerBalance).to.equal(1000000n);
+          expect(metadata.height).to.equal(100n);
+          expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });
+        } finally {
+          result.free();
+          metadata.free();
+          wait.free();
+        }
+      }, undefined, 'pair');
+    });
+
+    it(`should fail the whole wait when the state before the block does not verify through ${method}`, async () => {
+      await withFixture(async (client, transition, counts) => {
+        const error = await client[method](transition).catch((e: unknown) => e);
+        if (!(error instanceof sdk.WasmSdkError)) {
+          throw new Error('Expected a proof error');
+        }
+        try {
+          // Not the state after the block on its own, and not a refusal of the transition
+          expect(error.kind).to.equal(sdk.WasmSdkErrorKind.Proof);
+          expect(error.message.startsWith('Failed to wait for state transition result:'))
+            .to.equal(method === 'broadcastAndWait');
+          expect(counts).to.deep.equal({ broadcasts: Number(method === 'broadcastAndWait'), waits: 1 });
+        } finally {
+          error.free();
+        }
+      }, undefined, 'tampered-pair');
+    });
+
     it(`should return a merged snapshot with a verified success receipt through ${method}`, async () => {
       await withFixture(async (client, transition) => {
         const wait = await client[method](transition);
@@ -474,9 +528,8 @@ describe('Verified state transition waits', () => {
         properties: { a: 'alpha' },
         entropy: new Uint8Array(32).fill(0x43),
       });
-      // The proof and metadata have the same field numbers in both response versions.
+      // The recorded answer is a version 1 answer, as the intent's wait is.
       const response = Uint8Array.from(vectors.execution.response_bytes);
-      response[0] = 18;
       const intent = await sdk.WasmSdk.mockDocumentIntent(context, contract, {
         ownerId, balance: 1000000000000n, identityKey, signer, items: [{ type: 'documentCreate', document }],
       }, response);

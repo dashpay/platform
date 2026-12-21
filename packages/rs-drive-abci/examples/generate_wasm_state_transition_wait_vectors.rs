@@ -1,5 +1,11 @@
-//! Generate deterministic signed responses for strict and affected-state waits.
+//! Generate deterministic signed responses for strict and affected-state waits, as a node
+//! answers the version 1 wait the SDK sends from protocol version 16, one of them with the
+//! state before the transition's block.
 
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    wait_for_state_transition_result_response_v1::Result as WaitResult, StateBeforeBlock,
+    WaitForStateTransitionResultResponseV1,
+};
 use dapi_grpc::platform::v0::{
     wait_for_state_transition_result_request, wait_for_state_transition_result_response,
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultRequest,
@@ -135,29 +141,36 @@ fn root(drive: &Drive) -> Vec<u8> {
         .to_vec()
 }
 
-fn wait_response(
-    drive: &Drive,
-    transition: &StateTransition,
-) -> WaitForStateTransitionResultResponse {
-    let pv = PlatformVersion::latest();
-    let metadata = ResponseMetadata {
-        height: 100,
+/// The metadata of the block at `height`, which the fixture's quorum signs.
+fn metadata_at(height: u64, time_ms: u64) -> ResponseMetadata {
+    ResponseMetadata {
+        height,
         core_chain_locked_height: 1,
-        time_ms: 1_000_000,
-        protocol_version: pv.protocol_version,
+        time_ms,
+        protocol_version: PlatformVersion::latest().protocol_version,
         chain_id: "dash-test-chain".into(),
         ..Default::default()
-    };
+    }
+}
+
+/// `grovedb_proof` signed by the fixture's quorum for the block `metadata` names, whose state
+/// root is `app_hash`.
+fn signed_proof(
+    grovedb_proof: Vec<u8>,
+    app_hash: Vec<u8>,
+    metadata: &ResponseMetadata,
+    block_id: [u8; 32],
+) -> Proof {
     let state_id = StateId {
         app_version: u64::from(metadata.protocol_version),
         core_chain_locked_height: metadata.core_chain_locked_height,
         time: metadata.time_ms,
-        app_hash: root(drive),
+        app_hash,
         height: metadata.height,
     };
     let vote = CanonicalVote {
         r#type: SignedMsgType::Precommit.into(),
-        block_id: vec![0x45; 32],
+        block_id: block_id.to_vec(),
         chain_id: metadata.chain_id.clone(),
         height: metadata.height as i64,
         round: 0,
@@ -174,12 +187,8 @@ fn wait_response(
             0,
         )
         .expect("Tenderdash vote hash");
-    let proof = Proof {
-        grovedb_proof: drive
-            .prove_state_transition(transition, None, pv)
-            .expect("transition proof")
-            .data
-            .expect("valid proof query"),
+    Proof {
+        grovedb_proof,
         quorum_hash: vec![0x46; 32],
         signature: quorum_secret()
             .sign(&digest)
@@ -189,21 +198,82 @@ fn wait_response(
         round: 0,
         block_id_hash: vote.block_id,
         quorum_type: 106,
-    };
+    }
+}
+
+/// The proof a node makes of `transition` in `drive`'s current state, with that state's root.
+fn transition_proof(drive: &Drive, transition: &StateTransition) -> (Vec<u8>, Vec<u8>) {
+    let proof = drive
+        .prove_state_transition(transition, None, PlatformVersion::latest())
+        .expect("transition proof")
+        .data
+        .expect("valid proof query");
+    (proof, root(drive))
+}
+
+/// A version 1 answer with the proof of `drive`'s current state at block 100, and the state
+/// before that block when the node proved it.
+fn wait_response(
+    drive: &Drive,
+    transition: &StateTransition,
+    state_before_block: Option<StateBeforeBlock>,
+) -> WaitForStateTransitionResultResponse {
+    let metadata = metadata_at(100, 1_000_000);
+    let (grovedb_proof, app_hash) = transition_proof(drive, transition);
+    let proof = signed_proof(grovedb_proof, app_hash, &metadata, [0x45; 32]);
     WaitForStateTransitionResultResponse {
-        version: Some(wait_for_state_transition_result_response::Version::V0(
-            wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV0 {
-                result: Some(
-                    wait_for_state_transition_result_response::wait_for_state_transition_result_response_v0::Result::Proof(proof),
-                ),
+        version: Some(wait_for_state_transition_result_response::Version::V1(
+            WaitForStateTransitionResultResponseV1 {
+                result: Some(WaitResult::Proof(proof)),
                 metadata: Some(metadata),
-                state_before_block: None,
+                state_before_block,
+                transaction_receipt: None,
             },
         )),
     }
 }
 
-fn case(drive: &Drive, transition: &StateTransition) -> serde_json::Value {
+/// The state of a transition's keys at block 99, the block before the one that ran it, signed
+/// for that block. A tampered one is signed over `signed_root`, a root its proof does not have.
+fn state_before_block(
+    (grovedb_proof, app_hash): (Vec<u8>, Vec<u8>),
+    signed_root: Option<Vec<u8>>,
+) -> StateBeforeBlock {
+    let metadata = metadata_at(99, 999_000);
+    StateBeforeBlock {
+        proof: Some(signed_proof(
+            grovedb_proof,
+            signed_root.unwrap_or(app_hash),
+            &metadata,
+            [0x44; 32],
+        )),
+        metadata: Some(metadata),
+    }
+}
+
+/// What the SDK sends from protocol version 16: a version 1 wait that asks for the state
+/// before the block.
+fn wait_request(transition: &StateTransition) -> WaitForStateTransitionResultRequest {
+    WaitForStateTransitionResultRequest {
+        version: Some(wait_for_state_transition_result_request::Version::V1(
+            wait_for_state_transition_result_request::WaitForStateTransitionResultRequestV1 {
+                state_transition_hash: transition
+                    .transaction_id()
+                    .expect("transition hash")
+                    .to_vec(),
+                prove: true,
+                request_user_balance: false,
+                prove_state_before_block: true,
+            },
+        )),
+    }
+}
+
+fn case(
+    drive: &Drive,
+    transition: &StateTransition,
+    state_before_block: Option<StateBeforeBlock>,
+) -> serde_json::Value {
     let bytes = transition
         .serialize_to_bytes()
         .expect("signed transition bytes");
@@ -211,24 +281,11 @@ fn case(drive: &Drive, transition: &StateTransition) -> serde_json::Value {
         witness: Vec::new(),
         state_transition: bytes.clone(),
     };
-    let wait = WaitForStateTransitionResultRequest {
-        version: Some(wait_for_state_transition_result_request::Version::V0(
-            wait_for_state_transition_result_request::WaitForStateTransitionResultRequestV0 {
-                state_transition_hash: transition
-                    .transaction_id()
-                    .expect("transition hash")
-                    .to_vec(),
-                prove: true,
-                request_user_balance: false,
-                prove_state_before_block: false,
-            },
-        )),
-    };
-    let response = wait_response(drive, transition);
+    let response = wait_response(drive, transition, state_before_block);
     json!({
         "transition_bytes": bytes,
         "broadcast_request_bytes": broadcast.encode_to_vec(),
-        "wait_request_bytes": wait.encode_to_vec(),
+        "wait_request_bytes": wait_request(transition).encode_to_vec(),
         "response": response,
         "response_bytes": response.encode_to_vec(),
         "state_root": root(drive)
@@ -266,7 +323,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     // The list already lacks the user. Its proof cannot establish an unban executed.
-    let snapshot = case(&drive, &unban);
+    let snapshot = case(&drive, &unban, None);
     let document = Document::V0(DocumentV0 {
         id: [0x44; 32].into(),
         owner_id: OWNER_ID.into(),
@@ -308,6 +365,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         &contract.document_type_for_name("note")?,
         pv,
     )?;
+    // The state of the create's keys in block 99, before the block that ran it: no document
+    let before = transition_proof(&drive, &create);
     setup_document(
         &drive,
         &committed,
@@ -315,16 +374,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         contract.document_type_for_name("note")?,
         None,
     );
+    let after_root = root(&drive);
+    // The same create, answered with the state before its block as a node that was asked in
+    // time proves it, and with one signed over a root its proof does not have
+    let mut pair = case(
+        &drive,
+        &create,
+        Some(state_before_block(before.clone(), None)),
+    );
+    pair["state_root_before"] = json!(before.1);
+    pair["tampered_response_bytes"] = json!(wait_response(
+        &drive,
+        &create,
+        Some(state_before_block(before, Some(after_root))),
+    )
+    .encode_to_vec());
     let quorum_public_key: Vec<u8> = quorum_secret().public_key().to_bytes().to_vec();
     let vectors = json!({
-        "fixture_format_version": 1,
+        "fixture_format_version": 2,
         "protocol_version": pv.protocol_version,
         "generator": "packages/rs-drive-abci/examples/generate_wasm_state_transition_wait_vectors.rs",
         "quorum_public_key": quorum_public_key,
         "inputs": { "height": 100, "time_ms": 1_000_000, "core_chain_locked_height": 1 },
         "contract_bytes": contract.serialize_to_bytes_with_platform_version(pv)?,
         "snapshot": snapshot,
-        "execution": case(&drive, &create)
+        "execution": case(&drive, &create, None),
+        "pair": pair
     });
     std::fs::write(
         output,

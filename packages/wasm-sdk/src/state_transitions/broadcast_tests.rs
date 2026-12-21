@@ -1,6 +1,5 @@
 use crate::error::WasmSdkErrorKind;
 use crate::sdk::WasmSdk;
-use crate::state_transitions::wait_test_support::sdk_wait;
 use dapi_grpc::platform::v0::{
     get_recent_state_transition_status_request::{
         GetRecentStateTransitionStatusRequestV0, Version as StatusRequestVersion,
@@ -10,7 +9,7 @@ use dapi_grpc::platform::v0::{
         GetRecentStateTransitionStatusResponseV0, Version as StatusResponseVersion,
     },
     wait_for_state_transition_result_response::{
-        wait_for_state_transition_result_response_v0::Result as WaitResult, Version,
+        wait_for_state_transition_result_response_v1::Result as WaitResult, Version,
     },
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse,
     GetRecentStateTransitionStatusRequest, GetRecentStateTransitionStatusResponse, Proof,
@@ -27,7 +26,7 @@ use dash_sdk::dpp::platform_value::Identifier;
 use dash_sdk::dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dash_sdk::dpp::state_transition::proof_result::{
-    StateTransitionProofGuarantee, StateTransitionProofResult,
+    EntryState, StateTransitionProofGuarantee, StateTransitionProofResult,
 };
 use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::version::PlatformVersion;
@@ -63,6 +62,7 @@ struct Vectors {
     contract_bytes: Vec<u8>,
     snapshot: Case,
     execution: Case,
+    pair: PairCase,
 }
 
 #[derive(serde::Deserialize)]
@@ -84,12 +84,41 @@ struct Case {
     state_root: Vec<u8>,
 }
 
+/// The document create of `execution`, answered with the state of its keys at the block
+/// before the one that ran it, and once with that state signed over a root its proof does not
+/// have.
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairCase {
+    transition_bytes: Vec<u8>,
+    broadcast_request_bytes: Vec<u8>,
+    wait_request_bytes: Vec<u8>,
+    response: WaitForStateTransitionResultResponse,
+    response_bytes: Vec<u8>,
+    state_root: Vec<u8>,
+    state_root_before: Vec<u8>,
+    tampered_response_bytes: Vec<u8>,
+}
+
+/// Which recorded answer a fixture replays.
+#[derive(Clone, Copy, PartialEq)]
+enum Answer {
+    /// An unban whose proof shows only the affected state.
+    Snapshot,
+    /// A document create whose proof shows it executed.
+    Execution,
+    /// The document create with the verified state before its block.
+    Pair,
+    /// The document create with a state before its block that does not verify.
+    TamperedPair,
+}
+
 fn vectors() -> Vectors {
     let vectors: Vectors = serde_json::from_str(include_str!(
         "../../tests/fixtures/state-transition-waits/signed-responses.json"
     ))
     .expect("signed wait vectors");
-    assert_eq!(vectors.fixture_format_version, 1);
+    assert_eq!(vectors.fixture_format_version, 2);
     assert_eq!(
         vectors.protocol_version,
         PlatformVersion::latest().protocol_version
@@ -373,6 +402,15 @@ async fn should_broadcast_the_retained_pair_and_look_up_receipts_by_transaction_
 }
 
 fn fixture(execution_proved: bool, failure: Failure, mutate: impl FnOnce(&mut Proof)) -> Setup {
+    let answer = if execution_proved {
+        Answer::Execution
+    } else {
+        Answer::Snapshot
+    };
+    fixture_of(answer, failure, mutate)
+}
+
+fn fixture_of(answer: Answer, failure: Failure, mutate: impl FnOnce(&mut Proof)) -> Setup {
     let vectors = vectors();
     let pv = PlatformVersion::latest();
     let contract =
@@ -395,10 +433,32 @@ fn fixture(execution_proved: bool, failure: Failure, mutate: impl FnOnce(&mut Pr
         })
         .build()
         .expect("mock SDK");
-    let case = if execution_proved {
-        vectors.execution
-    } else {
-        vectors.snapshot
+    let case = match answer {
+        Answer::Snapshot => vectors.snapshot,
+        Answer::Execution => vectors.execution,
+        Answer::Pair | Answer::TamperedPair => {
+            let pair = vectors.pair;
+            assert_eq!(pair.response.encode_to_vec(), pair.response_bytes);
+            assert_eq!(pair.transition_bytes, vectors.execution.transition_bytes);
+            assert_eq!(pair.state_root_before.len(), 32);
+            assert_ne!(pair.state_root_before, pair.state_root);
+            let response = if answer == Answer::TamperedPair {
+                WaitForStateTransitionResultResponse::decode(
+                    pair.tampered_response_bytes.as_slice(),
+                )
+                .expect("tampered pair response")
+            } else {
+                pair.response
+            };
+            Case {
+                transition_bytes: pair.transition_bytes,
+                broadcast_request_bytes: pair.broadcast_request_bytes,
+                wait_request_bytes: pair.wait_request_bytes,
+                response_bytes: response.encode_to_vec(),
+                response,
+                state_root: pair.state_root,
+            }
+        }
     };
     assert_eq!(case.state_root.len(), 32);
     assert_eq!(case.response.encode_to_vec(), case.response_bytes);
@@ -410,20 +470,13 @@ fn fixture(execution_proved: bool, failure: Failure, mutate: impl FnOnce(&mut Pr
     let broadcast = transition
         .broadcast_request_for_state_transition()
         .expect("broadcast request");
-    let recorded_wait = transition
-        .wait_for_state_transition_result_request()
-        .expect("proof wait request");
+    // The recorded wait is the one the SDK sends from protocol version 16: version 1, asking
+    // for the state before the block
+    let wait = default_wait_request(transition.transaction_id().expect("transaction id"), pv);
     assert_eq!(broadcast.encode_to_vec(), case.broadcast_request_bytes);
-    assert_eq!(recorded_wait.encode_to_vec(), case.wait_request_bytes);
+    assert_eq!(wait.encode_to_vec(), case.wait_request_bytes);
     let mut response = case.response;
     mutate(proof(&mut response));
-    // The SDK waits with version 1 from protocol version 16; the recorded answer is the same
-    // proof in that wire version
-    let (wait, response) = sdk_wait(
-        transition.transaction_id().expect("transaction id"),
-        response,
-        pv,
-    );
     let directory = tempfile::TempDir::new().expect("transport fixture directory");
     let broadcast_result: MockResult<BroadcastStateTransitionRequest> = match failure {
         Failure::Broadcast => Err(transport_failure()),
@@ -457,8 +510,8 @@ fn fixture(execution_proved: bool, failure: Failure, mutate: impl FnOnce(&mut Pr
 }
 
 fn proof(response: &mut WaitForStateTransitionResultResponse) -> &mut Proof {
-    let Version::V0(response) = response.version.as_mut().expect("response version") else {
-        panic!("fixture must use V0 wait response");
+    let Version::V1(response) = response.version.as_mut().expect("response version") else {
+        panic!("fixture must use V1 wait response");
     };
     match response.result.as_mut().expect("wait result") {
         WaitResult::Proof(proof) => proof,
@@ -684,5 +737,84 @@ async fn should_reject_invalid_signature_and_structural_proofs_under_both_polici
             );
             assert_counts(&setup, 0, 1).await;
         }
+    }
+}
+
+/// A node asked in time answers with the state of the create's keys at block 99 beside the
+/// state at block 100. Both are verified against their own block's quorum signature and come
+/// back from the wait: the document is absent before its block and present after it.
+#[tokio::test]
+async fn should_return_the_verified_state_before_the_block_of_a_signed_pair() {
+    for require in [
+        StateTransitionProofGuarantee::AffectedState,
+        StateTransitionProofGuarantee::ExecutionProved,
+    ] {
+        let setup = fixture_of(Answer::Pair, Failure::None, |_| {});
+        let wait = setup
+            .transition
+            .wait_for_outcome(setup.sdk.inner_sdk(), require, None)
+            .await
+            .expect("both proofs and both signatures must authenticate");
+
+        assert_eq!(
+            wait.outcome.guarantee(),
+            StateTransitionProofGuarantee::ExecutionProved
+        );
+        assert_eq!(wait.metadata.height, 100);
+        let StateTransitionProofResult::VerifiedDocuments(after) = wait.outcome.result() else {
+            panic!(
+                "expected the created document, got {}",
+                wait.outcome.result()
+            );
+        };
+        assert!(after.values().all(Option::is_some), "{after:?}");
+        let before = wait
+            .verified_state_before_block()
+            .expect("the answer carries the state before the block");
+        assert_eq!(before.metadata.height, 99);
+        assert_eq!(before.metadata.chain_id, wait.metadata.chain_id);
+        // The owner already held its balance in block 99
+        assert_eq!(before.owner_balance, Some(1_000_000));
+        let StateTransitionProofResult::VerifiedBatchFinalState(state) = &before.state else {
+            panic!(
+                "expected the batch's state before its block, got {}",
+                before.state
+            );
+        };
+        assert_eq!(state.items.len(), 1);
+        assert!(
+            state.items[0]
+                .entries
+                .iter()
+                .all(|entry| entry.state == EntryState::Absent),
+            "the document is absent before the block that created it: {:?}",
+            state.items[0].entries
+        );
+        assert_counts(&setup, 0, 1).await;
+    }
+}
+
+/// A state before the block that does not verify, here signed over a root its proof does not
+/// have, fails the whole wait under either policy: the verified state after the block is not
+/// returned on its own.
+#[tokio::test]
+async fn should_fail_the_whole_wait_when_the_state_before_the_block_does_not_verify() {
+    for require in [
+        StateTransitionProofGuarantee::AffectedState,
+        StateTransitionProofGuarantee::ExecutionProved,
+    ] {
+        let setup = fixture_of(Answer::TamperedPair, Failure::None, |_| {});
+        let error = setup
+            .transition
+            .wait_for_outcome(setup.sdk.inner_sdk(), require, None)
+            .await
+            .expect_err("a state before the block that does not verify fails the wait");
+
+        let error = match error {
+            SdkError::NoAvailableAddressesToRetry(inner) => *inner,
+            error => error,
+        };
+        assert!(matches!(error, SdkError::Proof(_)), "{error:?}");
+        assert_counts(&setup, 0, 1).await;
     }
 }
