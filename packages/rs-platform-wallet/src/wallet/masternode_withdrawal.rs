@@ -292,8 +292,8 @@ impl PlatformWallet {
 
     /// Submit an Identity Credit Withdrawal from the masternode's owner identity, signed with the
     /// wallet key chosen in `request.signing_key` and derived through `signer` at the path resolved
-    /// by [`Self::masternode_withdrawal_keys`] (`keys`). Returns the identity's remaining credit
-    /// balance as proven by Platform, with the proving block.
+    /// by [`Self::masternode_withdrawal_keys`] (`keys`). Returns the identity's balance as
+    /// the result proof shows it, with the block that proved it (see [`WithdrawalOutcome`]).
     ///
     /// Guards (all fail WITHOUT broadcasting):
     /// - owner path with a destination, or a key the wallet doesn't hold;

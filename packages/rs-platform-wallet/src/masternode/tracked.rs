@@ -901,9 +901,9 @@ impl TrackedMasternodes {
     /// (`role == Owner`; pays the registered payout address, no destination allowed) or the
     /// payout-address key (`role == OwnerPayout`; destination optional, defaults to the payout
     /// address itself). The key is used for this call only — nothing is retained. Returns the
-    /// identity's new balance in credits with the block that proved it. Owner withdrawals require a
-    /// single registered payout script. A later payout change can cause a refusal until it can be
-    /// verified.
+    /// identity's balance as the result proof shows it, with the block that proved it (see
+    /// [`WithdrawalOutcome`]). Owner withdrawals require a single registered payout script. A later
+    /// payout change can cause a refusal until it can be verified.
     pub async fn withdraw(
         &self,
         pro_tx_hash: &[u8; 32],

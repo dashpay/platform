@@ -1,18 +1,20 @@
-//! What a credit withdrawal leaves behind: the identity's remaining balance
-//! and the block that proved it.
+//! What a credit withdrawal's result proof shows: the identity's balance and
+//! the block that proved it.
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 
 use super::BlockTime;
 
-/// A withdrawal's result: the identity's remaining credits as Platform
-/// proved them, dated by the proving block so a host can order it against
-/// other balance reads.
+/// A withdrawal's result: the identity's credit balance as the withdrawal's result proof shows it,
+/// dated by the proving block so a host can order it against other balance reads. The proof
+/// authenticates a balance snapshot at that block. It does not by itself show that the withdrawal
+/// was executed in that block, nor that the block is the chain tip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WithdrawalOutcome {
-    /// The identity's credit balance after the withdrawal.
+    /// The identity's credit balance at `proved_at`.
     pub remaining_credits: u64,
-    /// The block whose proof carried `remaining_credits`.
+    /// The block whose proof carried `remaining_credits`. It orders balance snapshots; it is not
+    /// necessarily the latest block.
     pub proved_at: BlockTime,
 }
 
