@@ -1,6 +1,7 @@
 //! The main PlatformWallet struct combining core, identity (+DashPay), and platform sub-wallets.
 
 use crate::WalletResult;
+mod account_address_top_up;
 #[cfg(feature = "shielded")]
 mod binding;
 #[cfg(feature = "shielded")]
