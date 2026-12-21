@@ -224,7 +224,7 @@ fn shapes(version: &PlatformVersion) -> Vec<(u8, Vec<KeyType>, (Recipient, u8))>
                 shapes.push((p2pkh, vec![key_type; p2pqkh], recipients));
             }
         }
-        // As many as fit a transition, and too many of the largest, which are left out.
+        // Many of the largest: all of them fit a transition.
         for key_type in [KeyType::ML_DSA_65, KeyType::ML_DSA_65_ECDSA_P384] {
             shapes.push((0, vec![key_type; 11], recipients));
             shapes.push((4, vec![key_type; 10], recipients));
@@ -244,8 +244,12 @@ fn shapes(version: &PlatformVersion) -> Vec<(u8, Vec<KeyType>, (Recipient, u8))>
 
 #[tokio::test]
 async fn should_leave_what_the_network_asks_for_and_little_more() {
+    // One platform for every shape: the check changes nothing in it, and each shape sets the
+    // balance of every address it spends before it is checked.
+    let platform = platform();
     for protocol_version in FIRST_VERSION..=PlatformVersion::latest().protocol_version {
         let version = PlatformVersion::get(protocol_version).unwrap();
+        let mut too_large = 0;
         for (p2pkh, p2pqkh, recipients) in shapes(version) {
             let transfer = transfer(
                 p2pkh,
@@ -262,6 +266,7 @@ async fn should_leave_what_the_network_asks_for_and_little_more() {
                 transfer.raw.len()
             );
             if validate_state_transition_size(transfer.raw.len() as u64, version).is_err() {
+                too_large += 1;
                 continue;
             }
             let kept = transfer.kept(version);
@@ -270,7 +275,6 @@ async fn should_leave_what_the_network_asks_for_and_little_more() {
             // The others are emptied, or keep a balance: the oldest versions ask for less of
             // a transfer that empties them.
             for spare in [0, AMOUNT] {
-                let platform = platform();
                 for (index, input) in transfer.inputs.iter().enumerate() {
                     hold(
                         &platform,
@@ -286,6 +290,12 @@ async fn should_leave_what_the_network_asks_for_and_little_more() {
                 );
             }
         }
+        // Every shape fits a transition today. One that stops fitting is no longer held to
+        // the check, and that is to be seen here and not passed over.
+        assert_eq!(
+            too_large, 0,
+            "version {protocol_version}: shapes too large for a transition were not checked"
+        );
     }
 }
 

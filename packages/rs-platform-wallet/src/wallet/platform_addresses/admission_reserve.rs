@@ -53,6 +53,10 @@ pub(crate) fn transfer_storage_estimate<'a>(
 /// What the row paying the fee of a transfer from `inputs` to `outputs` has to hold for it,
 /// before the archive fee: no less than Drive's estimate, and no less than the version's
 /// minimum fee.
+///
+/// An input is priced as a `P2pqkh` one or as a `P2pkh` one. The wallet selects no `P2sh` or
+/// `P2pqsh` input; a selector that starts to needs their processing bounds added here, and
+/// their shapes added to the tests that hold this to Drive's check.
 pub(crate) fn transfer_admission_reserve<'a>(
     inputs: impl IntoIterator<Item = &'a PlatformAddress>,
     outputs: impl IntoIterator<Item = &'a PlatformAddress>,
