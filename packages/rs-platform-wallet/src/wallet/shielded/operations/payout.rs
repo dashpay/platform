@@ -167,24 +167,25 @@ pub(super) async fn check_unshield_destination(
     check_unshield_output_address(address, platform_version)
         .map_err(PlatformWalletError::shielded_build)
         .map_err(PlatformWalletError::before_dispatch)?;
-    // A pre-activation observation is only a lower bound. Ask past the probe hold,
-    // which can outlast the epoch it observed and miss activation in the next one.
-    let network_version = match observed {
-        Some(version) if version < address.initial_protocol_version() => sdk
-            .network_protocol_version_now()
-            .await
-            .map_err(PlatformWalletError::Sdk)
-            .map_err(PlatformWalletError::before_dispatch)?,
-        Some(version) => version,
-        None => platform_version.protocol_version,
-    };
-    refuse_uncreditable_address(
-        address,
+    // Check the SDK's own rules first. A lower network observation can predate
+    // either activation or deprecation, even while the last probe's hold still applies.
+    refuse_uncreditable_addresses(
+        &[address],
         StateTransitionType::Unshield,
         platform_version,
-        network_version,
+        true,
+        || async {
+            match observed {
+                Some(version) if version < PlatformVersion::latest().protocol_version => {
+                    sdk.network_protocol_version_now().await
+                }
+                Some(version) => Ok(version),
+                None => Ok(platform_version.protocol_version),
+            }
+        },
     )
     .await
+    .map_err(PlatformWalletError::before_dispatch)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -208,6 +209,16 @@ where
     let account = id.account_index;
     let views = keys.viewing_keys();
     let (operation, spend_kind, kind) = payout.terms();
+    // A cold SDK can start below activation. Let it learn the network's version
+    // before capturing the one used to check, price and build the spend. Pins stay fixed.
+    if let (Payout::Unshield(address), None) = (&payout, expected_plan) {
+        if sdk.protocol_version_number() < address.initial_protocol_version() {
+            sdk.refresh_protocol_version()
+                .await
+                .map_err(PlatformWalletError::Sdk)
+                .map_err(PlatformWalletError::before_dispatch)?;
+        }
+    }
     let platform_version = sdk.version();
     let script = payout.script();
     let (change, notes, total_input, exact_fee, mut reservation) = async {
