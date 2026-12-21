@@ -1649,19 +1649,8 @@ impl NetworkShieldedCoordinator {
         // cluster that a later note at the same height could only
         // confirm, never extend.
         let mut notes = notes;
-        match self
-            .derive_activity_into_changeset(&subwallets, &mut notes.changeset)
-            .await
-        {
-            Ok(()) if !cancel.is_cancelled() => {
-                self.fail_unresolvable_pending_spends(&subwallets, &mut notes.changeset)
-                    .await;
-            }
-            Ok(()) => {}
-            Err(e) => {
-                tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
-            }
-        }
+        self.settle_activity(&subwallets, &mut notes.changeset, cancel)
+            .await;
 
         let wallet_ids: HashSet<WalletId> = subwallets.iter().map(|(id, _)| id.wallet_id).collect();
         for wallet_id in wallet_ids {
@@ -2398,22 +2387,55 @@ impl NetworkShieldedCoordinator {
         Ok(())
     }
 
+    /// The end of a completed scan: derive each account's activity from it, then fail the
+    /// pending note spends nothing resolves, in every account whose derivation ran
+    /// ([`Self::fail_unresolvable_pending_spends`]). One account's failed derivation skips only
+    /// that account.
+    pub(in crate::wallet::shielded) async fn settle_activity(
+        &self,
+        subwallets: &[(SubwalletId, AccountViewingKeys)],
+        changeset: &mut ShieldedChangeSet,
+        cancel: &CancellationToken,
+    ) {
+        let mut derived = Vec::with_capacity(subwallets.len());
+        for subwallet in subwallets {
+            match self
+                .derive_activity_into_changeset(std::slice::from_ref(subwallet), changeset)
+                .await
+            {
+                Ok(()) => derived.push(subwallet.clone()),
+                Err(e) => tracing::warn!(
+                    wallet_id = %hex::encode(subwallet.0.wallet_id),
+                    account = subwallet.0.account_index,
+                    error = %e,
+                    "Shielded activity derivation failed; skipping this account this pass"
+                ),
+            }
+        }
+        if !cancel.is_cancelled() {
+            self.fail_unresolvable_pending_spends(&derived).await;
+        }
+    }
+
     /// Fail every live Pending note-spend row of `subwallets` that nothing can resolve any more,
-    /// after a completed scan whose activity deriver ran: no record of it is saved, no reservation
-    /// holds its notes, and the spend never executed (each note it spent is in the store and
-    /// unspent, and none of its output cmxs was seen). Such a row was left by a spend stopped
-    /// before its record was saved, by a build that queued its row before the record, or by a
-    /// stop between a record's retirement and its row's flip. Only the status changes.
+    /// after a completed scan whose activity deriver ran for the account. Such a row has no saved
+    /// record and no reserved note, the store knows every note it spent, and none of its own
+    /// output cmxs was seen. Each of its notes is then unspent, so the spend never executed, or
+    /// spent by another transition: a transition's nullifiers and its outputs land in the same
+    /// block, which a completed scan reads whole, so a spend that executed shows its outputs, and
+    /// the deriver confirms its row. Such a row was left by a spend stopped before its record was
+    /// saved, by a build that handed its row to the host before the record, or by a stop between
+    /// a record's retirement and its row's flip. Only the status changes, and it reaches the host
+    /// at once, not with the pass's changeset, which a superseded pass drops.
     ///
     /// Skipped: a wallet with a damaged record not loaded (it may be that row's), a token pool
     /// spend (its token note sweep settles it), a row with no spent note (a shield or
-    /// ShieldFromIdentity, never a note spend), and a scan-derived row (never Pending). A row
-    /// whose spend executed is the deriver's, which confirms it.
+    /// ShieldFromIdentity, never a note spend), and a scan-derived row (never Pending).
     async fn fail_unresolvable_pending_spends(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
-        changeset: &mut crate::changeset::ShieldedChangeSet,
     ) {
+        let persisters = self.persisters.read().await;
         for (id, _) in subwallets {
             let mut store = self.store.write().await;
             if store.has_unloaded_note_spends(id.wallet_id) {
@@ -2431,9 +2453,13 @@ impl NetworkShieldedCoordinator {
                     .into_iter()
                     .map(|note| note.nullifier)
                     .collect();
-                let seen: HashSet<[u8; 32]> = store
-                    .get_all_notes(*id)?
-                    .into_iter()
+                let notes = store.get_all_notes(*id)?;
+                let spent: BTreeMap<[u8; 32], bool> = notes
+                    .iter()
+                    .map(|note| (note.nullifier, note.is_spent))
+                    .collect();
+                let seen: HashSet<[u8; 32]> = notes
+                    .iter()
                     .map(|note| note.cmx)
                     .chain(
                         store
@@ -2442,9 +2468,9 @@ impl NetworkShieldedCoordinator {
                             .map(|note| note.cmx),
                     )
                     .collect();
-                Ok::<_, PlatformWalletError>((rows, recorded, free, seen))
+                Ok::<_, PlatformWalletError>((rows, recorded, free, spent, seen))
             })();
-            let (rows, recorded, free, seen) = match read {
+            let (rows, recorded, free, spent, seen) = match read {
                 Ok(read) => read,
                 Err(e) => {
                     tracing::warn!(
@@ -2455,13 +2481,19 @@ impl NetworkShieldedCoordinator {
                     continue;
                 }
             };
+            // A note the store does not know, or one a spend holds, may still be this row's.
+            let settled = |nullifier: &[u8; 32]| match spent.get(nullifier) {
+                Some(true) => true,
+                Some(false) => free.contains(nullifier),
+                None => false,
+            };
             for row in rows {
                 let unresolvable = row.status == ShieldedActivityStatus::Pending
                     && row.created_at_ms != 0
                     && !row.spent_nullifiers.is_empty()
                     && !is_token_pool_spend(&row.kind)
                     && !recorded.contains(&row.id)
-                    && row.spent_nullifiers.iter().all(|nf| free.contains(nf))
+                    && row.spent_nullifiers.iter().all(settled)
                     && !row.note_cmxs.iter().any(|cmx| seen.contains(cmx));
                 if !unresolvable {
                     continue;
@@ -2471,16 +2503,21 @@ impl NetworkShieldedCoordinator {
                     tracing::warn!(
                         entry_id = %hex::encode(row.id),
                         error = %e,
-                        "unresolvable pending spend: the failed row was not saved; the host is \
-                         still told"
+                        "unresolvable pending spend: the failed row was not saved; it stays \
+                         pending and the next pass retries"
                     );
+                    continue;
                 }
                 tracing::info!(
                     account = id.account_index,
                     entry_id = %hex::encode(row.id),
-                    "a pending spend with no record and its notes unspent and free is failed"
+                    "a pending spend with no record, no held note and no output seen is failed"
                 );
-                changeset.record_activity_entry(*id, failed);
+                super::operations::queue_shielded_changeset(
+                    persisters.get(&id.wallet_id),
+                    id.wallet_id,
+                    changeset_for_entry(*id, failed),
+                );
             }
         }
     }

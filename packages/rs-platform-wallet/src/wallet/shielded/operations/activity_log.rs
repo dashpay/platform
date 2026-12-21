@@ -81,14 +81,14 @@ pub(super) async fn stage_pending_activity<S: ShieldedStore>(
     id: SubwalletId,
     keys: &AccountViewingKeys,
     params: LiveEntryParams<'_>,
-) -> Option<ShieldedActivityEntry> {
+) -> WalletResult<Option<ShieldedActivityEntry>> {
     let kind = params.kind.clone();
     let Some(entry) = build_pending_entry(keys, params) else {
         warn!(
             ?kind,
             "live activity entry skipped: no wallet-visible output cmx recovered from the bundle"
         );
-        return None;
+        return Ok(None);
     };
     info!(
         ?kind,
@@ -96,15 +96,14 @@ pub(super) async fn stage_pending_activity<S: ShieldedStore>(
         cmxs = entry.note_cmxs.len(),
         "live activity entry recorded (pending)"
     );
-    if let Err(e) = store.write().await.save_activity(id, &entry) {
-        warn!(
-            entry_id = %hex::encode(entry.id),
-            error = %e,
-            "live activity entry: in-memory save_activity failed; the host still gets the row \
-             once its record is saved"
-        );
-    }
-    Some(entry)
+    // Without the row in memory the scan would derive a second row for the same outputs: the
+    // spend is refused before anything is armed or sent.
+    store.write().await.save_activity(id, &entry).map_err(|e| {
+        PlatformWalletError::ShieldedStoreError(format!(
+            "the spend's activity row could not be saved, so it is not broadcast: {e}"
+        ))
+    })?;
+    Ok(Some(entry))
 }
 
 /// Queue a row [`stage_pending_activity`] built to the host's persister.
@@ -113,11 +112,19 @@ pub(super) fn queue_pending_row(
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
 ) {
-    if let Some(entry) = pending_entry {
-        queue_shielded_changeset(
-            persister,
-            id.wallet_id,
-            changeset_for_entry(id, entry.clone()),
+    let (Some(persister), Some(entry)) = (persister, pending_entry) else {
+        return;
+    };
+    let full = PlatformWalletChangeSet {
+        shielded: Some(changeset_for_entry(id, entry.clone())),
+        ..Default::default()
+    };
+    if let Err(e) = persister.store(full) {
+        warn!(
+            entry_id = %hex::encode(entry.id),
+            error = %e,
+            "a spend's pending row was not queued to the host; its saved record still resolves \
+             the spend and a scan derives its row"
         );
     }
 }

@@ -273,7 +273,7 @@ where
                 spent_notes: &notes,
             },
         )
-        .await;
+        .await?;
         broadcast_shielded_spend_with_redrive(
             sdk,
             &dispatch_check,

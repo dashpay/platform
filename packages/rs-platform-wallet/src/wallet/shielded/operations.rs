@@ -474,7 +474,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
             spent_notes: &[],
         },
     )
-    .await;
+    .await?;
     // A shield spends no note and saves no record: its row is the host's from the start.
     queue_pending_row(persister, id, &pending_entry);
 
@@ -709,10 +709,37 @@ fn has_unresolved_identity_shield<S: ShieldedStore>(
 
 /// Save ShieldFromIdentity's retry guard durably, then hand its Pending row to the host
 /// ([`queue_pending_row`]), with no await after the save: a stop before the save leaves no
-/// Pending row on the host.
+/// Pending row on the host. A guard that is not saved fails the row: nothing was sent.
 async fn arm_identity_shield_redrive<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
+    id: SubwalletId,
+    pending_entry: &Option<ShieldedActivityEntry>,
+    state_transition: &StateTransition,
+) -> WalletResult<[u8; 32]> {
+    match save_identity_shield_guard(store, id, pending_entry, state_transition).await {
+        Ok(activity_id) => {
+            queue_pending_row(persister, id, pending_entry);
+            Ok(activity_id)
+        }
+        Err(e) => {
+            record_activity_status(
+                store,
+                persister,
+                id.wallet_id,
+                id,
+                pending_entry,
+                ShieldedActivityStatus::Failed,
+                None,
+            )
+            .await;
+            Err(e)
+        }
+    }
+}
+
+async fn save_identity_shield_guard<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     state_transition: &StateTransition,
@@ -753,7 +780,6 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
             },
         )
         .map_err(PlatformWalletError::shielded_store)?;
-    queue_pending_row(persister, id, pending_entry);
     Ok(entry.id)
 }
 
@@ -894,7 +920,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
             spent_notes: &[],
         },
     )
-    .await;
+    .await?;
 
     let activity_id =
         arm_identity_shield_redrive(store, persister, id, &pending_entry, &state_transition)
@@ -1501,7 +1527,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             &state_transition,
             &selected_notes,
         )
-        .await;
+        .await?;
 
         trace!("TokenPurchaseFromShieldedPool: state transition built, saving and broadcasting...");
         save_spend_then_broadcast(
@@ -1554,7 +1580,7 @@ pub(super) async fn record_pending_token_purchase<S: ShieldedStore>(
     fee: Credits,
     state_transition: &StateTransition,
     spent_notes: &[ShieldedNote],
-) -> Option<ShieldedActivityEntry> {
+) -> WalletResult<Option<ShieldedActivityEntry>> {
     stage_pending_activity(
         store,
         id,
@@ -2174,7 +2200,7 @@ where
                 spent_notes: &selected_notes,
             },
         )
-        .await;
+        .await?;
         if let Some(entry) = &pending_entry {
             token_reservation.rekey(
                 &*store.read().await,
@@ -2647,7 +2673,7 @@ where
             &views,
             identity_create_activity(&build, denomination, &selected_notes),
         )
-        .await;
+        .await?;
 
         let st = identity_create_from_shielded_pool_transition_at(
             build.public_keys,

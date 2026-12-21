@@ -147,6 +147,13 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
         &selected_notes,
     )
     .await;
+    let pending_entry = match pending_entry {
+        Ok(pending_entry) => pending_entry,
+        Err(e) => {
+            reservation.cancel().await;
+            return Err(e.before_dispatch());
+        }
+    };
     submit_private_document_payment(
         PrivateDocumentSubmission {
             store,
@@ -241,7 +248,7 @@ pub(in crate::wallet::shielded) async fn record_pending_private_document_create<
     fee: Credits,
     state_transition: &StateTransition,
     spent_notes: &[ShieldedNote],
-) -> Option<ShieldedActivityEntry> {
+) -> WalletResult<Option<ShieldedActivityEntry>> {
     let (kind, counterparty) = purpose.activity(data_contract_id);
     stage_pending_activity(
         store,
