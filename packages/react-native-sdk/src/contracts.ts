@@ -53,10 +53,28 @@ export interface KnownContract {
 
 /** Options of {@link fetchDataContractHistory}; each one left out is left to the SDK. */
 export interface DataContractHistoryOptions {
+  /**
+   * The most entries to return, 1 to 10, taken from the newest; left out,
+   * Platform's default (10).
+   */
   limit?: number;
+  /** Leave out or 0: the read asks for proofs, and Platform refuses an offset on a proved read. */
   offset?: number;
-  /** Milliseconds since the Unix epoch. */
+  /** Milliseconds since the Unix epoch: the entries stored after it. */
   startAtMs?: UInt64String;
+}
+
+/**
+ * One entry of {@link fetchDataContractHistory}'s JSON text: one version of
+ * the contract.
+ */
+export interface DataContractHistoryEntry {
+  /** When this version was stored, in milliseconds since the Unix epoch. */
+  time_ms: number;
+  /** The contract's version. */
+  version: number;
+  /** The contract's id and owner id, base58. */
+  contract: { id: string; owner_id: string };
 }
 
 /** Options of {@link fetchDataContractsByRange}; each one left out is left to the SDK. */
@@ -848,10 +866,15 @@ export function loadKnownContracts(managerId: ManagerId, contracts: KnownContrac
 }
 
 /**
- * The history of a keep-history contract, as the JSON text of its entries.
+ * The history of a keep-history contract, as the JSON text of an array of
+ * {@link DataContractHistoryEntry}: the newest versions stored after
+ * `startAtMs`, listed oldest first,
+ * `[{"time_ms", "version", "contract": {"id", "owner_id"}}]`. `[]` is a
+ * verified empty history, for example of a contract that does not keep
+ * history.
  *
- * Options left out are the SDKs' defaults: 100 entries from offset 0 and
- * time 0.
+ * Options left out are the SDKs' defaults: Platform's default count (10,
+ * also the most it accepts) from offset 0 and time 0.
  *
  * iOS: `SDK.dataContractGetHistory(id:limit:offset:startAtMs:)`.
  * Android: `Sdk.contracts.fetchHistory(contractId, limit, offset, startAtMs)`.

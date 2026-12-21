@@ -922,12 +922,18 @@ class Contracts internal constructor(private val sdk: Sdk) {
 
     /**
      * The history of the keep-history contract [contractId] (base58), as the
-     * JSON text of its entries array: `[{"block_height", "contract": {"id",
-     * "owner_id"}}]`, read with proofs. Port of Swift's
+     * JSON text of its entries array: the newest [limit] versions stored after
+     * [startAtMs], listed oldest first, `[{"time_ms", "version", "contract":
+     * {"id", "owner_id"}}]`, read with proofs. `time_ms` is when that version
+     * was stored (milliseconds since the Unix epoch) and `version` is the
+     * contract's version. Port of Swift's
      * `SDK.dataContractGetHistory(id:limit:offset:startAtMs:)`
      * (`PlatformQueryExtensions.swift`), with the same defaults: a null
-     * [limit] asks for 100 entries, a null [offset] or [startAtMs] for 0.
-     * Throws when Platform holds no history for the contract.
+     * [limit] leaves the count to Platform (10, also the most it accepts), a
+     * null [startAtMs] is 0 (no time filter). [offset] must be null or 0: the
+     * read asks for proofs, and Platform refuses an offset on a proved read.
+     * Returns `[]` for a verified empty history, for example of a contract
+     * that does not keep history; a failed read throws.
      */
     suspend fun fetchHistory(
         contractId: String,
@@ -939,7 +945,7 @@ class Contracts internal constructor(private val sdk: Sdk) {
             ContractQueriesNative.dataContractFetchHistory(
                 sdk.handle,
                 contractId,
-                (limit ?: 100u).toLong(),
+                (limit ?: 0u).toLong(),
                 (offset ?: 0u).toLong(),
                 (startAtMs ?: 0uL).toLong(),
             )
