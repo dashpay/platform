@@ -58,12 +58,14 @@ pub struct RegistrationDetails {
     pub platform_http_port: Option<u16>,
 }
 
-/// Key hashes learned from the node's Platform identities — the fields the
+/// Keys and payout information learned from the node's Platform identities, which the
 /// masternode list does not carry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlatformKeySnapshot {
     /// OWNER key of the owner identity.
     pub owner_key_hash: Option<[u8; 20]>,
+    /// Core output script resolved from the owner identity at the last refresh.
+    pub payout_script: Option<Vec<u8>>,
     /// Active P2PKH payout key of the owner identity. A script hash cannot sign.
     pub payout_key_hash: Option<[u8; 20]>,
     /// Active P2PKH payout key of the operator identity.
@@ -85,17 +87,18 @@ impl PlatformKeySnapshot {
                     && key.key_type() == KeyType::ECDSA_HASH160
             })
             .and_then(|key| key.data().as_slice().try_into().ok());
-        self.payout_key_hash = payout_signing_hash(identity);
+        let payout = drive_payout_script(identity);
+        self.payout_key_hash = payout
+            .as_ref()
+            .and_then(|script| p2pkh_script_hash(script.as_bytes()));
+        self.payout_script = payout.map(|script| script.to_bytes());
         self.owner_identity_balance = Some(identity.balance());
     }
 
     fn update_operator(&mut self, identity: &Identity) {
-        self.operator_payout_key_hash = payout_signing_hash(identity);
+        self.operator_payout_key_hash =
+            drive_payout_script(identity).and_then(|script| p2pkh_script_hash(script.as_bytes()));
     }
-}
-
-fn payout_signing_hash(identity: &Identity) -> Option<[u8; 20]> {
-    p2pkh_script_hash(drive_payout_script(identity)?.as_bytes())
 }
 
 /// Everything learned about a tracked masternode so far.
@@ -177,14 +180,17 @@ impl TrackedMasternode {
             }
         };
 
-        let payout_script = self
-            .key_reference()
-            .payout_key_hash
-            .map(|hash| p2pkh_script(&hash))
-            .or_else(|| {
-                reg.map(|r| r.payout_script.clone())
-                    .filter(|script| !script.is_empty() && p2pkh_script_hash(script).is_none())
-            });
+        // Once the owner identity has been fetched, even the absence of a payout
+        // supersedes registration. Older snapshots only stored the P2PKH hash.
+        let payout_script = match platform {
+            Some(p) if p.owner_identity_balance.is_some() => p
+                .payout_script
+                .clone()
+                .or_else(|| p.payout_key_hash.map(|hash| p2pkh_script(&hash))),
+            _ => reg
+                .filter(|r| !r.payout_script.is_empty())
+                .map(|r| r.payout_script.clone()),
+        };
 
         MasternodeRecord {
             pro_tx_hash: self.pro_tx_hash,
@@ -371,6 +377,7 @@ fn registration_from_json(value: &Value) -> Option<RegistrationDetails> {
 fn platform_to_json(platform: &PlatformKeySnapshot) -> Value {
     json!({
         "ownerKeyHash": hex_opt(platform.owner_key_hash),
+        "payoutScript": platform.payout_script.as_ref().map(hex::encode),
         "payoutKeyHash": hex_opt(platform.payout_key_hash),
         "operatorPayoutKeyHash": hex_opt(platform.operator_payout_key_hash),
         "ownerIdentityBalance": platform.owner_identity_balance,
@@ -383,6 +390,9 @@ fn platform_from_json(value: &Value) -> Option<PlatformKeySnapshot> {
     }
     Some(PlatformKeySnapshot {
         owner_key_hash: parse_hex(&value["ownerKeyHash"]),
+        payout_script: value["payoutScript"]
+            .as_str()
+            .and_then(|script| hex::decode(script).ok()),
         payout_key_hash: parse_hex(&value["payoutKeyHash"]),
         operator_payout_key_hash: parse_hex(&value["operatorPayoutKeyHash"]),
         owner_identity_balance: value["ownerIdentityBalance"].as_u64(),
