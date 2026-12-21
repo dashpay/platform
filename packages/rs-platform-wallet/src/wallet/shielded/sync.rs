@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
 use dash_sdk::platform::shielded::{
-    sync_shielded_notes_stream, try_decrypt_note, try_recover_outgoing_note,
+    sync_shielded_notes_stream, try_decrypt_note, try_decrypt_note_with_memo,
+    try_recover_outgoing_note, DASH_MEMO_SIZE,
 };
+use dash_sdk::query_types::ShieldedEncryptedNote;
 use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::state_transition::StateTransition;
 use futures::{Stream, StreamExt};
@@ -16,7 +18,7 @@ use tokio::sync::{RwLock, RwLockWriteGuard};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use super::activity::ShieldedActivityStatus;
+use super::activity::{non_zero_memo, ShieldedActivityStatus};
 use super::activity_recorder::with_status;
 use super::keys::AccountViewingKeys;
 use super::operations::shielded_actions;
@@ -121,6 +123,10 @@ pub struct MultiSyncNotesResult {
     /// so every nullifier spent there, was scanned, by this pass or an earlier one, and replayed
     /// against the notes.
     pub covered_height: Option<u64>,
+    /// The memos of the notes this pass saved, by subwallet and note commitment, leaving out the
+    /// empty ones. The store keeps no memo of a received note, so the activity derived at the end
+    /// of the pass reads a receipt's memo from here.
+    pub received_memos: BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
 }
 
 impl MultiSyncNotesResult {
@@ -480,6 +486,13 @@ where
             }
 
             for dn in batch.decrypted {
+                let memo = dn
+                    .position
+                    .checked_sub(batch.start_index)
+                    .and_then(|offset| batch.notes.get(usize::try_from(offset).ok()?))
+                    .map_or([0; DASH_MEMO_SIZE], |raw| {
+                        received_memo(&subwallets[0].1, raw)
+                    });
                 decrypted_by_subwallet
                     .entry(*driver_id)
                     .or_default()
@@ -488,6 +501,7 @@ where
                         cmx: dn.cmx,
                         note: dn.note,
                         block_height: batch.block_height,
+                        memo,
                     });
             }
             for (id, views) in subwallets.iter().skip(1) {
@@ -506,6 +520,7 @@ where
                                 cmx: cmx_bytes,
                                 note,
                                 block_height: batch.block_height,
+                                memo: received_memo(views, raw_note),
                             });
                     }
                 }
@@ -585,6 +600,7 @@ where
         spends_spent_elsewhere(&saved_spend_inputs(&*store, subwallets), &scanned_actions);
 
     let mut per_subwallet_new_notes: BTreeMap<SubwalletId, usize> = BTreeMap::new();
+    let mut received_memos: BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>> = BTreeMap::new();
     let mut changeset = ShieldedChangeSet::default();
     for (id, discovered) in &decrypted_by_subwallet {
         let Some((_, views)) = subwallets.iter().find(|(s, _)| s == id) else {
@@ -620,6 +636,9 @@ where
             store
                 .save_note(*id, &shielded_note)
                 .map_err(PlatformWalletError::shielded_store)?;
+            if let Some(memo) = non_zero_memo(&d.memo) {
+                received_memos.entry(*id).or_default().insert(d.cmx, memo);
+            }
             changeset.record_note(*id, shielded_note);
             *per_subwallet_new_notes.entry(*id).or_default() += 1;
         }
@@ -695,6 +714,7 @@ where
         total_scanned: scanned_volume,
         changeset,
         covered_height,
+        received_memos,
     }))
 }
 
@@ -993,6 +1013,15 @@ struct DiscoveredNote {
     cmx: [u8; 32],
     note: OrchardNote,
     block_height: u64,
+    /// The note's memo, all zero when it carries none.
+    memo: [u8; DASH_MEMO_SIZE],
+}
+
+/// The memo of a note `views` already decrypted, read with the full decryption the compact
+/// trial decryption leaves out. All zero when the full ciphertext does not decrypt.
+fn received_memo(views: &AccountViewingKeys, raw: &ShieldedEncryptedNote) -> [u8; DASH_MEMO_SIZE] {
+    try_decrypt_note_with_memo(&views.prepared_ivk, raw)
+        .map_or([0; DASH_MEMO_SIZE], |(_, _, memo)| memo)
 }
 
 /// One outgoing (sent) note recovered via OVK during a sync pass.
@@ -1000,7 +1029,7 @@ struct DiscoveredNote {
 struct RecoveredOutgoing {
     note: OrchardNote,
     recipient: PaymentAddress,
-    memo: [u8; dash_sdk::platform::shielded::DASH_MEMO_SIZE],
+    memo: [u8; DASH_MEMO_SIZE],
     block_height: u64,
 }
 

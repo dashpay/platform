@@ -38,6 +38,7 @@ pub use private_document::{
 };
 pub(crate) use private_document::{
     ensure_private_document_stores_within_limit, PRIVATE_DOCUMENT_TYPE_KEYWORDS,
+    PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1,
 };
 
 #[cfg(feature = "random-documents")]

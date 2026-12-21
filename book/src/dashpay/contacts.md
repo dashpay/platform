@@ -163,10 +163,10 @@ every request recorded today, with a post-quantum one. The pieces:
 
 ### What stays
 
-- `contactRequest` and `privateContactRequest` are unchanged in DashPay version 4, and the
-  network still admits the secp256k1 key pair they need. Contacts made before the upgrade
-  keep working: the keys they exchanged still derive addresses, and paying them is a Core
-  transaction.
+- Every `contactRequest` and `privateContactRequest` sent before the upgrade stays on
+  chain and reads as before: DashPay version 4 keeps both types with the properties and
+  indices they had. Contacts made before the upgrade keep working: the keys they exchanged
+  still derive addresses, and paying them is a Core transaction.
 - An identity that holds the classical pair keeps it.
 
 ### What changes for a wallet
@@ -176,6 +176,12 @@ every request recorded today, with a post-quantum one. The pieces:
   refuse to add the secp256k1 pair at creation (`takesClassicalDashPayKeys` tells a host
   which applies). Such an identity holds no key a `contactRequest` can be encrypted with or
   to, so its contacts are made through key exchanges.
+- **No new request of the earlier types.** DashPay version 4 closes `contactRequest` and
+  `privateContactRequest` to new ones (`creationRestrictionMode` 2), for every identity,
+  the ones that still hold the classical pair included. The network refuses a create of
+  either with consensus error 10416. A new contact, a reply to a request that is still
+  pending, and a new request to an existing contact all go through a key exchange and a
+  `privateContactRequestV2`.
 - **Two writes for a first contact, both from the shielded pool**: the exchange, then the
   request. A wallet needs shielded funds to make a contact, and an identity balance alone
   does not pay for either.
