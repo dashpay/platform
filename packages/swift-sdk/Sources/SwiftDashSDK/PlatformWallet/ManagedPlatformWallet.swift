@@ -2975,7 +2975,9 @@ extension ManagedPlatformWallet {
     ///   1. broadcasts the DPNS preorder + domain documents (signing
     ///      via the supplied `signer.handle`),
     ///   2. appends the new `DpnsNameInfo` to
-    ///      `ManagedIdentity.dpns_names`,
+    ///      `ManagedIdentity.dpns_names`, or, for a contested name
+    ///      (not owned until its contest ends), its normalized label to
+    ///      `ManagedIdentity.contested_dpns_names`,
     ///   3. queues the updated identity in the persister so the
     ///      SwiftData `PersistentIdentity` row refreshes via the
     ///      `on_persist_identities_fn` callback.

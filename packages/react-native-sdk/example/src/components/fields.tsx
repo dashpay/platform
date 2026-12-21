@@ -3,8 +3,17 @@
  * drives: the text input itself, and for a choice one button per option
  * (`<testID>-<option>`).
  */
-import React, { ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { ReactNode, useLayoutEffect, useRef } from 'react';
+import {
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  TextInputChangeEvent,
+  View,
+} from 'react-native';
+import { maskedText, unmaskEdit } from '../masking';
 import { monospace, usePalette } from '../theme';
 
 export function Section({
@@ -52,24 +61,36 @@ export function TextField({
   onChangeText: (text: string) => void;
   placeholder?: string;
   /**
-   * Masks the text (`secureTextEntry`, single line) and keeps it out of the
-   * keyboard's and the system's autofill, for a recovery phrase.
+   * Masks the text (single line) and keeps it out of the keyboard's and the
+   * system's autofill, for a recovery phrase or a private key.
+   *
+   * On Android the field is a password field (`secureTextEntry`). On iOS the
+   * app masks it instead: the native field only ever holds bullets, and each
+   * edit is turned back into the value (`masking.ts`). iOS takes a secure
+   * field for a password: focusing one opens the strong password sheet, which
+   * `textContentType` does not prevent on every iOS version, and once that
+   * sheet has been dismissed the field can show its text in clear, typed or
+   * set by the app.
    */
   secret?: boolean;
 }) {
   const palette = usePalette();
+  const maskedByApp = secret && Platform.OS === 'ios';
+  const unmasked = useUnmaskedEdits(value, onChangeText);
   return (
     <View style={styles.field}>
       <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
       <TextInput
         testID={testID}
         accessibilityLabel={label}
-        value={value}
-        onChangeText={onChangeText}
+        value={maskedByApp ? maskedText(value) : value}
+        onChange={maskedByApp ? unmasked.onChange : undefined}
+        onChangeText={maskedByApp ? unmasked.onChangeText : onChangeText}
         placeholder={placeholder}
         placeholderTextColor={palette.idle}
-        secureTextEntry={secret}
+        secureTextEntry={secret && !maskedByApp}
         textContentType={secret ? 'none' : undefined}
+        smartInsertDelete={maskedByApp ? false : undefined}
         autoCapitalize="none"
         autoCorrect={false}
         spellCheck={false}
@@ -86,6 +107,40 @@ export function TextField({
       />
     </View>
   );
+}
+
+/**
+ * The handlers of a field the app masks: each edit the field reports is
+ * turned back into the value before `onChangeText` gets it.
+ */
+function useUnmaskedEdits(value: string, onChangeText: (text: string) => void) {
+  // Where the selection ended after the edit: iOS reports it in `onChange`,
+  // which React Native calls just before `onChangeText`.
+  const caret = useRef<number | undefined>(undefined);
+  // The value last passed on and not rendered back yet, so that an edit
+  // reported before the next render builds on it rather than on `value`.
+  const unrendered = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    unrendered.current = null;
+  });
+  return {
+    onChange: (event: TextInputChangeEvent) => {
+      const { selection } = event.nativeEvent as {
+        selection?: { start: number; end: number };
+      };
+      caret.current = selection?.end;
+    },
+    onChangeText: (shown: string) => {
+      const next = unmaskEdit(
+        unrendered.current ?? value,
+        shown,
+        caret.current,
+      );
+      caret.current = undefined;
+      unrendered.current = next;
+      onChangeText(next);
+    },
+  };
 }
 
 export function ChoiceField<Option extends string>({

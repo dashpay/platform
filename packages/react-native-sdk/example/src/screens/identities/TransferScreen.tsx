@@ -10,7 +10,6 @@
  * session change makes an answer still on its way stale.
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Text } from 'react-native';
 import {
   resolveName,
   transferCredits,
@@ -24,6 +23,7 @@ import { jsonArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 export function TransferScreen({ params }: ScreenProps) {
   const palette = usePalette();
@@ -98,9 +98,9 @@ export function TransferScreen({ params }: ScreenProps) {
           onChangeText={editRecipient}
         />
         <Button testID="transferCredits-lookup-button" title="Look up the name (resolveName)" onPress={lookUpName} />
-        <Text testID="transferCredits-lookup-status" style={{ color: palette.muted }}>
+        <IdText testID="transferCredits-lookup-status" style={{ color: palette.muted }}>
           {lookup}
-        </Text>
+        </IdText>
         <TextField testID="transferCredits-amount-input" label="amount (credits)" value={amount} onChangeText={setAmount} />
       </Action>
 

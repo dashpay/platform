@@ -192,12 +192,15 @@ class DashSdkShieldedModule(reactContext: ReactApplicationContext) : NativeDashS
             null
         }
 
-    /** `PlatformWalletManager.shieldedResumeFundFromAssetLock(walletId, outPointTxid, outPointVout, recipientRaw43, surplusOutput)`. */
+    /**
+     * `PlatformWalletManager.shieldedResumeFundFromAssetLock(walletId, outPointTxid, outPointVout, recipientRaw43, surplusOutput)`,
+     * the display-order `txid` reversed to the wire order the SDK takes.
+     */
     override fun shieldedResumeFundFromAssetLock(managerId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = argsOf(args)
             val walletId = given.hex("walletId", ByteLength.WALLET_ID)
-            val txid = given.hex("txid", ByteLength.IDENTITY_ID)
+            val txid = given.txid("txid")
             val vout = given.count("vout")
             val recipient = given.hex("recipient", ByteLength.SHIELDED_ADDRESS)
             val surplus = given.optBytes("surplusOutput")

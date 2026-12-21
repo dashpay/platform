@@ -23,6 +23,7 @@ import type {
   ManagerId,
   Network,
   PaymentAddressKind,
+  Txid,
   UInt64String,
   WalletId,
 } from './types';
@@ -174,8 +175,11 @@ export interface SendDashPayPaymentArgs {
 
 /** A broadcast DashPay payment. */
 export interface DashPayPaymentSent {
-  /** 32 bytes, as the SDKs return them. */
-  txid: Hex;
+  /**
+   * The transaction id in display order (see {@link Txid}): the `txid` of
+   * its {@link DashPayPayment} row and the id block explorers show.
+   */
+  txid: Txid;
   /** The exact network fee of the broadcast transaction, in duffs. */
   feeDuffs: UInt64String;
 }
@@ -190,8 +194,8 @@ export interface DashPayPayment {
   amountDuffs: UInt64String;
   direction: number;
   status: number;
-  /** The transaction id as the SDK stores it (display hex). */
-  txid: string;
+  /** The transaction id in display order (see {@link Txid}), as the SDK stores it. */
+  txid: Txid;
   memo: string | null;
 }
 
@@ -253,8 +257,10 @@ export interface InvitationPreview {
 export interface StoredInvitation {
   /** `<txid display hex>:<vout>`. */
   outPointHex: string;
-  /** 36 bytes: the txid in wire order, then the vout as 4 little-endian bytes. */
-  rawOutPoint: Hex;
+  /** The voucher's txid in display order (see {@link Txid}), as {@link reclaimInvitationAsTopUp} takes it. */
+  outPointTxid: Txid;
+  /** The voucher's output index. */
+  outPointVout: number;
   walletId: WalletId;
   /** The DIP-13 invitation funding index. */
   fundingIndex: number;
@@ -305,10 +311,10 @@ export interface ClaimInvitationArgs {
 export interface ReclaimInvitationAsTopUpArgs {
   /** The identity credited. */
   identityId: IdentityId;
-  /** The first 32 bytes of the invitation's `rawOutPoint` (wire order). */
-  outPointTxid: Hex;
+  /** The invitation's `outPointTxid`, in display order (see {@link Txid}). */
+  outPointTxid: Txid;
   /**
-   * The last 4 bytes of `rawOutPoint`, little-endian. A u32 on iOS; Android
+   * The invitation's `outPointVout`. A u32 on iOS; Android
    * refuses 2^31 or more as a `bridge` error, as the Kotlin SDK takes a
    * non-negative `Int` (no Core transaction has that many outputs).
    */
@@ -317,7 +323,8 @@ export interface ReclaimInvitationAsTopUpArgs {
 
 /** Arguments of {@link reclaimInvitationAsNewIdentity}. */
 export interface ReclaimInvitationAsNewIdentityArgs {
-  outPointTxid: Hex;
+  /** As {@link ReclaimInvitationAsTopUpArgs.outPointTxid}. */
+  outPointTxid: Txid;
   /** As {@link ReclaimInvitationAsTopUpArgs.outPointVout}, Android's range included. */
   outPointVout: number;
   /** As {@link ClaimInvitationArgs.identityIndex}. */

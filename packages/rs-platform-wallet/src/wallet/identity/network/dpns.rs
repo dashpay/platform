@@ -5,6 +5,7 @@ use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
 use crate::WalletResult;
 
+use dash_sdk::platform::dpns_usernames::DpnsNameRegistration;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::fee::Credits;
 
@@ -180,8 +181,9 @@ impl IdentityWallet {
     /// is invoked through the caller-supplied trait object. Works for watch-only wallets where the
     /// seed lives in iOS Keychain rather than the in-process `WalletManager`.
     ///
-    /// On success the just-registered label is appended to `ManagedIdentity.dpns_names` and an
-    /// identity changeset is queued. The identity's balance after the registration is kept when the
+    /// On success the name is recorded as
+    /// [`Self::record_registered_dpns_name`] says: a name that joined a contest is listed as a
+    /// contest, not as owned. The identity's balance after the registration is kept when the
     /// domain's proof carries it (from protocol version 14).
     pub async fn register_name_with_external_signer<S>(
         &self,
@@ -271,34 +273,53 @@ impl IdentityWallet {
             .await?;
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
             .await;
+        self.record_registered_dpns_name(identity_id, name, registration)
+            .await;
 
+        Ok(result.full_domain_name)
+    }
+
+    /// Record the name `identity_id` just registered with `registration`. A registration that
+    /// joined a contest makes the identity a contender, not the owner: the contest's label joins
+    /// `ManagedIdentity.contested_dpns_names` (and the name leaves `dpns_names`, where an earlier
+    /// wallet stored it), and [`Self::sync_dpns_names`] adds the name once the contest awards it
+    /// to the identity. Any other registration is owned at once, and
+    /// `name` joins `ManagedIdentity.dpns_names`. Either way an identity changeset is queued.
+    async fn record_registered_dpns_name(
+        &self,
+        identity_id: &Identifier,
+        name: &str,
+        registration: &DpnsNameRegistration,
+    ) {
         let acquired_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .ok();
-        let label_to_store = name.to_string();
+        let mut wm = self.core.wallet_manager.write().await;
+        let Some(managed) = wm
+            .get_wallet_info_mut(&self.core.wallet_id)
+            .and_then(|info| info.identity_manager.managed_identity_mut(identity_id))
+        else {
+            return;
+        };
+        if registration.joins_contest() {
+            managed.add_contested_dpns_name(
+                registration.normalized_label().to_string(),
+                &self.persister,
+            );
+        } else if !managed
+            .dpns_names
+            .iter()
+            .any(|existing| existing.label == name)
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
-                if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                    if !managed
-                        .dpns_names
-                        .iter()
-                        .any(|existing| existing.label == label_to_store)
-                    {
-                        managed.add_dpns_name(
-                            DpnsNameInfo {
-                                label: label_to_store,
-                                acquired_at,
-                            },
-                            &self.persister,
-                        );
-                    }
-                }
-            }
+            managed.add_dpns_name(
+                DpnsNameInfo {
+                    label: name.to_string(),
+                    acquired_at,
+                },
+                &self.persister,
+            );
         }
-
-        Ok(result.full_domain_name)
     }
 
     /// Resolve a DPNS name to an identity identifier.
@@ -375,7 +396,8 @@ impl IdentityWallet {
     /// Fetch the list of DPNS contests `identity_id` is currently contending for (still in the
     /// voting period, not resolved) and replace the local
     /// [`ManagedIdentity.contested_dpns_names`](crate::wallet::identity::ManagedIdentity) list
-    /// wholesale with the canonical set.
+    /// wholesale with the canonical set. A name in it leaves `ManagedIdentity.dpns_names`: nobody
+    /// owns a name while its contest runs.
     pub async fn sync_contested_dpns_names(
         &self,
         identity_id: &Identifier,

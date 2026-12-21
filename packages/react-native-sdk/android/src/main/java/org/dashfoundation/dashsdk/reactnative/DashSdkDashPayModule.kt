@@ -396,7 +396,7 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         calls.run(promise) {
             val reclaim = Args.of(args, "args")
             val identityId = reclaim.hex("identityId", ByteLength.IDENTITY_ID)
-            val txid = reclaim.hex("outPointTxid", DashPayMarshal.TXID_LENGTH)
+            val txid = reclaim.txid("outPointTxid")
             val vout = reclaim.count("outPointVout")
             val entry = entry(managerId)
             val wallet = entry.wallet(walletIdBytes(walletId))
@@ -423,7 +423,7 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         promise: Promise,
     ) = calls.run(promise) {
         val reclaim = Args.of(args, "args")
-        val txid = reclaim.hex("outPointTxid", DashPayMarshal.TXID_LENGTH)
+        val txid = reclaim.txid("outPointTxid")
         val vout = reclaim.count("outPointVout")
         val identityIndex = reclaim.count("identityIndex")
         val keys = DashPayMarshal.claimKeys(args)
