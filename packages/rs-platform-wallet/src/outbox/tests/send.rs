@@ -473,6 +473,12 @@ fn should_withdraw_a_reservation_the_store_failed_to_withdraw_before_the_next_on
         Err(ReserveError::InProgress { by }) if by == left
     ));
     store.heal();
+    // What a request does before it reserves: it lists the open operations
+    // to settle the earlier ones, and must not meet this one.
+    assert!(outbox.open_operations(WALLET).expect("listed").is_empty());
+    outbox
+        .ensure_gates_free(WALLET, &[gate(1)])
+        .expect("the gate is free");
     let next = reserve(&outbox, WALLET).expect("reserved once the store works");
 
     assert_ne!(next.id(), left);

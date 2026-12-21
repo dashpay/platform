@@ -221,7 +221,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
 
 fn dispose_panic_payload(payload: Box<dyn Any + Send>) {
     if let Err(second) = catch_unwind(AssertUnwindSafe(move || drop(payload))) {
-        tracing::error!("a shielded balance handler's panic payload panicked when dropped");
+        tracing::error!("a handler's panic payload panicked when dropped");
         std::mem::forget(second);
     }
 }

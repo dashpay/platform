@@ -6,12 +6,14 @@ use std::sync::Arc;
 use crate::outbox::conformance::check_operation_row_store;
 use crate::outbox::kind::Attribution;
 use crate::outbox::now;
+use crate::outbox::policy::ResumePolicy;
 use crate::outbox::record::Attempt;
 use crate::outbox::record::{LandedBy, OperationState};
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
 use crate::outbox::store::{OutboxStoreError, CLOSED_RETENTION};
 use crate::outbox::store_contract::{attempt, dispatched, gate, operation, probe, stored, WALLET};
+use crate::outbox::view::{PendingOperationInfo, PendingOperationStatus};
 
 mod in_memory {
     use super::*;
@@ -136,6 +138,10 @@ fn should_answer_unreadable_for_a_row_whose_attempt_does_not_hash_to_its_bytes()
     let summaries = store.summaries(WALLET).expect("listed");
     assert_eq!(summaries.len(), 1);
     assert!(!summaries[0].readable && summaries[0].open);
+    // What a host is shown: not an operation the wallet is still resolving.
+    let shown = PendingOperationInfo::of(&summaries[0], &ResumePolicy::DEFAULT);
+    assert_eq!(shown.status, PendingOperationStatus::Unreadable);
+    assert!(shown.can_abandon && !shown.is_stalled);
     assert!(matches!(
         store.insert(operation(WALLET, "intent", &[gate(2)])),
         Ok(InsertOutcome::IntentHeld { by }) if by == id

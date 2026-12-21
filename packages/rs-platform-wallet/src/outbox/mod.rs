@@ -257,7 +257,8 @@ pub(crate) struct Outbox {
     /// of two callers that close the same operation one finds it closed and
     /// tells nobody, and of two that find its bytes due one sends them.
     changing: Mutex<()>,
-    /// Withdrawals the store failed, tried again before each reservation.
+    /// Withdrawals the store failed, tried again before the engine next
+    /// reserves, lists or checks gates.
     unwithdrawn: Unwithdrawn,
 }
 
@@ -316,6 +317,7 @@ impl Outbox {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperationInfo>, OutboxStoreError> {
+        self.withdraw_leftovers();
         Ok(self
             .store
             .summaries(wallet_id)?
@@ -376,7 +378,13 @@ impl Outbox {
             // The record as the store now holds it, by the same rule the
             // store applied: no read after the change, which could fail and
             // lose the announcement of a change that was made.
-            open.and_then(|mut record| record.mark_applied(at).ok().map(|()| record))
+            // Should the record have changed since it was read, so that the
+            // rule no longer applies to the copy, the closed record is read
+            // again: it was open, and it is announced.
+            open.and_then(|mut record| match record.mark_applied(at) {
+                Ok(()) => Some(record),
+                Err(_) => self.store.get(id).ok().flatten(),
+            })
         };
         if let Some(record) = closed {
             self.announce(&OperationSummary::of(&record));
@@ -457,7 +465,10 @@ impl Outbox {
 
     /// Withdraw the operations whose reservation was dropped while the store
     /// failed, so a store that works again gives back what they hold. One
-    /// the store still cannot withdraw is kept for the next call.
+    /// the store still cannot withdraw is kept for the next call. Run
+    /// before the engine reserves, lists or checks gates, so a request that
+    /// settles earlier operations first does not meet a record nobody is
+    /// signing.
     fn withdraw_leftovers(&self) {
         let leftovers = std::mem::take(
             &mut *self
@@ -483,6 +494,7 @@ impl Outbox {
         wallet_id: WalletId,
         gates: &[Gate],
     ) -> Result<(), ReserveError> {
+        self.withdraw_leftovers();
         match self
             .store
             .gate_holder(wallet_id, gates)
@@ -498,6 +510,7 @@ impl Outbox {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperation>, OutboxStoreError> {
+        self.withdraw_leftovers();
         self.store.open_operations(wallet_id)
     }
 
