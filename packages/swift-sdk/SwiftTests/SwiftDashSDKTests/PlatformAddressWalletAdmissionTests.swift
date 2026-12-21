@@ -4,10 +4,10 @@ import DashSDKFFI
 
 /// The async calls of `ManagedPlatformAddressWallet` hold the native-operation
 /// admission of the manager the wallet came from, so the manager's
-/// `shutdown()` waits for a transfer, withdrawal or resumed funding still
-/// running, and refuses a new one once it has begun. The fundings that build
-/// a fresh asset lock are deliberately left out, as the manager leaves its
-/// own out (#6003).
+/// `shutdown()` waits for a transfer or withdrawal still running, and refuses
+/// a new one once it has begun. The asset-lock fundings, fresh or resumed, are
+/// deliberately left out, as the manager leaves its own fresh funding out: a
+/// lock can wait for its ChainLock with no deadline (#6003).
 ///
 /// The address wallets here hold a null handle of their own: every native
 /// call answers at once with an error, without the network and without
@@ -119,11 +119,8 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
         let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let storage = NoMnemonicStorage()
         let hash20 = Data(repeating: 1, count: 20)
-        let txid = Data(repeating: 4, count: 32)
         let p2pkh = PlatformAddressDestination(storageBytes: Data([0]) + hash20)
         let credit = PlatformAddressDestinationCredit(destination: p2pkh, credits: 1_000_000)
-        let remainder = PlatformAddressDestinationFunding(destination: p2pkh, credits: nil)
-        let recipient = Wallet.FundFromAssetLockRecipient(addressType: 0, hash: hash20, credits: nil)
         let core = "yTestCoreAddress"
         let p2pqkh = Wallet.P2pqkhAddress(
             hash: Data(repeating: 9, count: 32),
@@ -161,37 +158,6 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
             },
             Call(label: "balanceHistory", name: "platformAddressBalanceHistory") {
                 _ = try await $0.balanceHistory(includeCompacted: true, minProvedHeight: 0)
-            },
-            Call(label: "resumeFundFromAssetLock(recipients:)", name: "platformAddressResumeFundFromAssetLock") {
-                _ = try await $0.resumeFundFromAssetLock(
-                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
-                    recipients: [recipient], signer: signer)
-            },
-            Call(label: "resumeFundFromAssetLock(destinations:)", name: "platformAddressResumeFundFromAssetLock") {
-                _ = try await $0.resumeFundFromAssetLock(
-                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
-                    destinations: [remainder], signer: signer)
-            },
-            Call(
-                label: "resumeFundFromAssetLockExternal(recipients:)",
-                name: "platformAddressResumeFundFromAssetLockExternal"
-            ) {
-                _ = try await $0.resumeFundFromAssetLockExternal(
-                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
-                    recipients: [
-                        recipient,
-                        Wallet.FundFromAssetLockRecipient(
-                            addressType: 0, hash: Data(repeating: 2, count: 20), credits: 1_000_000),
-                    ],
-                    signer: signer)
-            },
-            Call(
-                label: "resumeFundFromAssetLockExternal(destinations:)",
-                name: "platformAddressResumeFundFromAssetLockExternal"
-            ) {
-                _ = try await $0.resumeFundFromAssetLockExternal(
-                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
-                    destinations: [remainder], signer: signer)
             },
             Call(label: "p2pqkhReceiveAddress", name: "p2pqkhReceiveAddress") {
                 _ = try await $0.p2pqkhReceiveAddress()
@@ -233,9 +199,10 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
         ]
     }
 
-    private func freshFundingCalls() throws -> [Call] {
+    private func assetLockFundingCalls() throws -> [Call] {
         let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let hash20 = Data(repeating: 1, count: 20)
+        let txid = Data(repeating: 4, count: 32)
         let p2pkh = PlatformAddressDestination(storageBytes: Data([0]) + hash20)
         let remainder = PlatformAddressDestinationFunding(destination: p2pkh, credits: nil)
         let recipient = Wallet.FundFromAssetLockRecipient(addressType: 0, hash: hash20, credits: nil)
@@ -262,6 +229,26 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
                     amountDuffs: 100_000, fundingAccountIndex: 0, platformAccountIndex: 0,
                     destinations: [remainder], signer: signer)
             },
+            Call(label: "resumeFundFromAssetLock(recipients:)", name: "") {
+                _ = try await $0.resumeFundFromAssetLock(
+                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
+                    recipients: [recipient], signer: signer)
+            },
+            Call(label: "resumeFundFromAssetLock(destinations:)", name: "") {
+                _ = try await $0.resumeFundFromAssetLock(
+                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
+                    destinations: [remainder], signer: signer)
+            },
+            Call(label: "resumeFundFromAssetLockExternal(recipients:)", name: "") {
+                _ = try await $0.resumeFundFromAssetLockExternal(
+                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
+                    recipients: [recipient, external], signer: signer)
+            },
+            Call(label: "resumeFundFromAssetLockExternal(destinations:)", name: "") {
+                _ = try await $0.resumeFundFromAssetLockExternal(
+                    outPointTxid: txid, outPointVout: 0, platformAccountIndex: 0,
+                    destinations: [remainder], signer: signer)
+            },
         ]
     }
 
@@ -285,10 +272,10 @@ final class PlatformAddressWalletAdmissionTests: XCTestCase {
         }
     }
 
-    /// A fresh funding can wait for a ChainLock with no deadline, so the
-    /// manager's shutdown must not wait for it (#6003).
-    func testShouldNotAdmitTheFundingsThatBuildAFreshAssetLock() async throws {
-        for call in try freshFundingCalls() {
+    /// A funding, fresh or resumed, can wait for a ChainLock with no
+    /// deadline, so the manager's shutdown must not wait for it (#6003).
+    func testShouldNotAdmitTheAssetLockFundingsFreshOrResumed() async throws {
+        for call in try assetLockFundingCalls() {
             let manager = makeManager()
             var admitted: [String] = []
             manager.nativeOpAdmissionObserver = { admitted.append($0) }

@@ -7,15 +7,15 @@ import DashSDKFFI
 /// Background BLAST syncing is owned by `PlatformWalletManager`.
 ///
 /// Shutdown: the async calls (the transfers, the withdrawals and their
-/// preflights, the balance history, the resumed fundings and every P2PQKH
-/// call) hold the native-operation admission of the manager the wallet came
-/// from, from before their native call until their result is converted, as
-/// the manager's own async calls do. That manager's `shutdown()` waits for
+/// preflights, the balance history and every P2PQKH call) hold the
+/// native-operation admission of the manager the wallet came from, from
+/// before their native call until their result is converted, as the
+/// manager's own async calls do. That manager's `shutdown()` waits for
 /// them, its synchronous native entry points (`deleteWallet`, ...) refuse
 /// meanwhile, and once its shutdown has begun they throw
 /// `PlatformWalletError.invalidHandle` without reaching native code.
 /// Cancelling the calling task does not end the admission early. The
-/// fundings that build a fresh asset lock are not admitted (see
+/// asset-lock fundings, fresh or resumed, are not admitted (see
 /// `fundFromAssetLock`), nor are the synchronous reads, which read memory
 /// and write nothing. A wallet whose manager was released, or that no
 /// manager made, runs every call unadmitted.
@@ -1171,8 +1171,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// wait for a ChainLock with no deadline and `shutdown()` cannot cancel a
     /// native call, so this keeps shutdown from waiting on the funding
     /// itself (#6003). A shutdown that starts meanwhile can therefore finish
-    /// before this call does. Resume the lock with
-    /// `resumeFundFromAssetLock(...)`, which is admitted.
+    /// before this call does. Its resume, `resumeFundFromAssetLock(...)`, is
+    /// not admitted either.
     @discardableResult
     public func fundFromAssetLock(
         amountDuffs: UInt64,
@@ -1243,12 +1243,12 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// never landed, and the user picks the lock from a "Resumable
     /// Funding" surface.
     ///
-    /// Holds the manager's native-operation admission until it returns, like
-    /// `PlatformWalletManager.shieldedResumeFundFromAssetLock`: `shutdown()`
-    /// waits for it, and once shutdown has begun it is refused. A lock that
-    /// still needs its ChainLock waits for it with no deadline, so do not
-    /// shut down while a resume is in flight; shutdown cannot interrupt it
-    /// yet (#6003).
+    /// Not admitted as a native operation of the manager, like
+    /// [`fundFromAssetLock`]: a lock that still needs its ChainLock waits for
+    /// it with no deadline and `shutdown()` cannot cancel a native call, so
+    /// this keeps shutdown from waiting on the resume itself (#6003). A
+    /// shutdown that starts meanwhile can therefore finish before this call
+    /// does.
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order,
@@ -1276,7 +1276,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let recipientRows = recipients
         let coreSigner = MnemonicResolver()
 
-        return try await runAdmittedDetached("platformAddressResumeFundFromAssetLock") {
+        return try await Task.detached(priority: .userInitiated) {
             () -> [UpdatedBalance] in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
@@ -1306,7 +1306,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }
+        }.value
     }
 
     // MARK: - Fund an external recipient from a Core asset lock
@@ -1354,8 +1354,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// observe it.
     ///
     /// Not admitted as a native operation of the manager, for the same
-    /// reason as [`fundFromAssetLock`] (#6003); its resume,
-    /// [`resumeFundFromAssetLockExternal`], is admitted.
+    /// reason as [`fundFromAssetLock`] (#6003); nor is its resume,
+    /// [`resumeFundFromAssetLockExternal`].
     @discardableResult
     public func fundFromAssetLockExternal(
         amountDuffs: UInt64,
@@ -1428,8 +1428,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// recipient set pays the new set; the asset lock is a bearer input,
     /// not a commitment to a destination.
     ///
-    /// Holds the manager's native-operation admission until it returns, as
-    /// [`resumeFundFromAssetLock`] does, with the same ChainLock caveat.
+    /// Not admitted as a native operation of the manager, for the same
+    /// reason as [`resumeFundFromAssetLock`] (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order) —
@@ -1454,7 +1454,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let recipientRows = recipients
         let coreSigner = MnemonicResolver()
 
-        return try await runAdmittedDetached("platformAddressResumeFundFromAssetLockExternal") {
+        return try await Task.detached(priority: .userInitiated) {
             () -> [UpdatedBalance] in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
@@ -1484,7 +1484,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }
+        }.value
     }
 
     // MARK: - Fund destinations of any address type from a Core asset lock
@@ -1565,8 +1565,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// bridges `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
     /// Recipients are marshalled as in
     /// `fundFromAssetLock(amountDuffs:fundingAccountIndex:platformAccountIndex:destinations:signer:onAssetLockBuilt:maxFeeDuffs:)`.
-    /// Holds the manager's native-operation admission until it returns, as
-    /// the fixed-size overload does, with the same ChainLock caveat.
+    /// Like the fixed-size overload, this is not admitted as a native
+    /// operation of the manager (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
@@ -1589,7 +1589,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let rows = destinations
         let coreSigner = MnemonicResolver()
 
-        return try await runAdmittedDetached("platformAddressResumeFundFromAssetLock") {
+        return try await Task.detached(priority: .userInitiated) {
             () -> [UpdatedBalance] in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
@@ -1614,7 +1614,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }
+        }.value
     }
 
     /// Pay a THIRD PARTY's platform address, of any address type, from a
@@ -1683,9 +1683,9 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// `resumeFundFromAssetLockExternal(outPointTxid:outPointVout:platformAccountIndex:recipients:signer:)`;
     /// bridges
     /// `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
-    /// Pass exactly the list persisted before the original call. Holds the
-    /// manager's native-operation admission until it returns, as the
-    /// fixed-size overload does, with the same ChainLock caveat.
+    /// Pass exactly the list persisted before the original call. Like the
+    /// fixed-size overload, this is not admitted as a native operation of the
+    /// manager (#6003).
     ///
     /// - Parameters:
     ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
@@ -1708,7 +1708,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
         let rows = destinations
         let coreSigner = MnemonicResolver()
 
-        return try await runAdmittedDetached("platformAddressResumeFundFromAssetLockExternal") {
+        return try await Task.detached(priority: .userInitiated) {
             () -> [UpdatedBalance] in
             var outPoint = OutPointFFI(
                 txid: Self.txidTuple(from: outPointTxid),
@@ -1733,7 +1733,7 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
-        }
+        }.value
     }
 
     /// Marshal recipients into the FFI address array.

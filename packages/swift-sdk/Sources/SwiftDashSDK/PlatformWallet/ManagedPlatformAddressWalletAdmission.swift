@@ -4,8 +4,9 @@ import Foundation
 /// manager's shutdown: each holds the manager's native-operation admission
 /// (`PlatformWalletManager.admitNativeOp(_:)` / `finishNativeOp()`), the
 /// count `shutdown()` waits on before it destroys the native manager, so a
-/// transfer, withdrawal or resumed funding cannot still be running, and
-/// persisting, after `shutdown()` returned.
+/// transfer or withdrawal cannot still be running, and persisting, after
+/// `shutdown()` returned. The asset-lock fundings, fresh or resumed, are not
+/// admitted (#6003): see `ManagedPlatformAddressWallet.fundFromAssetLock`.
 extension ManagedPlatformAddressWallet {
     /// Run `body` holding the native-operation admission of `manager`.
     ///
