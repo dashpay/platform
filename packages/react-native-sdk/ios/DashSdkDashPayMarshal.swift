@@ -4,7 +4,8 @@ import Foundation
 /// The DashPay area's conversions between the module's plain values and the
 /// Swift SDK's types, for `DashSdkDashPayImpl`. Argument readers refuse a
 /// value that does not convert with a `bridge` error naming the field, never
-/// its value; result builders copy every field unchanged.
+/// its value; result builders copy every field unchanged, except that a Core
+/// txid the SDK holds in wire order is written in display order.
 enum DashSdkDashPayMarshal {
     // MARK: - Arguments
 
@@ -109,8 +110,11 @@ enum DashSdkDashPayMarshal {
         ]
     }
 
+    /// `DashPayPaymentSent`. The Swift SDK returns the txid in wire order;
+    /// it is written in display order (`DashSdkMarshal.displayHex`), the
+    /// order of the payments list's `txid` and of block explorers.
     static func paymentSent(txid: Data, feeDuffs: UInt64) -> [String: Any] {
-        ["txid": DashSdkMarshal.hex(txid), "feeDuffs": DashSdkMarshal.decimal(feeDuffs)]
+        ["txid": DashSdkMarshal.displayHex(txid), "feeDuffs": DashSdkMarshal.decimal(feeDuffs)]
     }
 
     static func payment(_ payment: DashPayPayment) -> [String: Any] {
@@ -184,12 +188,17 @@ enum DashSdkDashPayMarshal {
         ]
     }
 
-    /// The stored numbers are Rust's: `UInt32` seconds and a `UInt64` amount
-    /// the model keeps in signed types, written back unsigned.
-    static func invitation(_ row: PersistentInvitation) -> [String: Any] {
-        [
+    /// `StoredInvitation`. The stored numbers are Rust's: `UInt32` seconds
+    /// and a `UInt64` amount the model keeps in signed types, written back
+    /// unsigned. The row's 36-byte `rawOutPoint` (txid in wire order, vout
+    /// little-endian) is written as the two values the reclaim calls take:
+    /// the txid in display order and the vout (`DashSdkMarshal.outPoint`).
+    static func invitation(_ row: PersistentInvitation) throws -> [String: Any] {
+        let outPoint = try DashSdkMarshal.outPoint(row.rawOutPoint, "rawOutPoint")
+        return [
             "outPointHex": row.outPointHex,
-            "rawOutPoint": DashSdkMarshal.hex(row.rawOutPoint),
+            "outPointTxid": outPoint.txid,
+            "outPointVout": NSNumber(value: outPoint.vout),
             "walletId": DashSdkMarshal.hex(row.walletId),
             "fundingIndex": row.fundingIndexRaw,
             "amountDuffs": DashSdkMarshal.decimal(UInt64(bitPattern: row.amountDuffs)),

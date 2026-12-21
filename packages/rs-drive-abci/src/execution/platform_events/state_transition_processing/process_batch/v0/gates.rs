@@ -89,6 +89,7 @@ pub(crate) fn validate<C: CoreRPCLike>(
             true,
             false,
             signature.unwrap_or(&DecidedSignature),
+            input.split_transaction_len_if_split(),
             tx,
             context,
             platform_version,

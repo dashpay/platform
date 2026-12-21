@@ -132,14 +132,15 @@ class DashSdkWalletModule(reactContext: ReactApplicationContext) : NativeDashSdk
     }
 
     /**
-     * `transactionDao().getByTxids(txids)`, one read per batch of
+     * `transactionDao().getByTxids(txids)` of the display-order txids, each
+     * reversed to the wire order the rows are keyed by, one read per batch of
      * [WalletArgs.ID_CHUNK] distinct txids (the DAO's callers chunk it: the
      * framework SQLite of API 29 binds at most 999 variables).
      */
     override fun storedTransactions(managerId: String?, txids: ReadableArray?, promise: Promise) =
         calls.run(promise) {
             val database = entry(managerId).database
-            val ids = WalletArgs.hexList(txids, "txids")
+            val ids = WalletArgs.txidList(txids, "txids")
             val rows = WalletArgs.distinctChunks(ids).flatMap { database.transactionDao().getByTxids(it) }
             array(rows.map(WalletResults::storedTransaction))
         }

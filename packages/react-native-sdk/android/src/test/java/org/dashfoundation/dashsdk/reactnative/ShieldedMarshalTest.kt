@@ -291,10 +291,11 @@ class ShieldedMarshalTest {
     fun shouldWriteADrainOutcomeWithItsOutpointAndError() {
         val error = DashSdkError.PlatformWallet.WalletOperation("drain not finished")
         val outcome = ShieldedMarshal.drainOutcome(
-            WalletDrainOutcome(WalletDrainOutcome.State.Pending, WalletDrainOutpoint(ByteArray(32) { 0x0e }, 0), error),
+            WalletDrainOutcome(WalletDrainOutcome.State.Pending, WalletDrainOutpoint(ByteArray(32) { it.toByte() }, 0), error),
         )
         assertEquals("pending", outcome["state"])
-        assertEquals(mapOf("txid" to "0e".repeat(32), "vout" to 0.0), outcome["outpoint"])
+        // `txidWire` in display order, as `shieldedAssetLocks` keys the same lock.
+        assertEquals(mapOf("txid" to (31 downTo 0).joinToString("") { "%02x".format(it) }, "vout" to 0.0), outcome["outpoint"])
         assertEquals(ErrorInfo.of(error).toMap(), outcome["error"])
         assertEquals("wallet", (outcome["error"] as Map<*, *>)["domain"])
 

@@ -266,4 +266,6 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_role_delegation_depth: 4,        // read only by validate_permissions 0
     max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
     max_p2pqsh_keys: None,               // read only from protocol version 16
+    max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
+    max_temporary_classical_key_budget: None, // read only from protocol version 16
 };

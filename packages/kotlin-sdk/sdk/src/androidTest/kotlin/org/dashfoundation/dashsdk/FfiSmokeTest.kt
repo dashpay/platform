@@ -1214,6 +1214,33 @@ class FfiSmokeTest {
     }
 
     /**
+     * The shielded memo text export binds with the descriptor `FundingNative`
+     * declares, through the loaded library: the stored memo bytes reach Rust
+     * as they are, its text comes back as a Java string and no text as null.
+     * The rule itself is tested in Rust.
+     */
+    @Test
+    fun shieldedMemoTextSymbolBindsAndReadsTheMemo() {
+        NativeLoader.ensureLoaded()
+        // The export exists only in a build with shielded support.
+        assumeTrue("the native library has no shielded support", Sdk.hasShielded())
+        // A 36-byte memo of `kind` (4 bytes, little-endian) and `text`, zero-padded.
+        fun memo(kind: Int, text: String): ByteArray = ByteArray(36).also {
+            it[0] = kind.toByte()
+            text.toByteArray(Charsets.UTF_8).copyInto(it, destinationOffset = 4)
+        }
+
+        assertEquals("qa-ios-a", FundingNative.shieldedMemoText(memo(1, "qa-ios-a")))
+        // A supplementary character crosses intact.
+        assertEquals("thanks 🍕", FundingNative.shieldedMemoText(memo(1, "thanks 🍕")))
+        assertEquals("INV-2026-0042", FundingNative.shieldedMemoText(memo(2, "INV-2026-0042")))
+        assertNull(FundingNative.shieldedMemoText(ByteArray(0)))
+        assertNull(FundingNative.shieldedMemoText(ByteArray(36)))
+        assertNull(FundingNative.shieldedMemoText(memo(1, "qa").copyOf(35)))
+        assertNull(FundingNative.shieldedMemoText(memo(9, "qa")))
+    }
+
+    /**
      * Linkage and error propagation of the top-up of any identity from
      * Platform addresses: `CreditsNative.topUpIdentityFromAddresses` binds
      * with the descriptor Kotlin declares, its id and funding blob pass the

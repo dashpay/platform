@@ -119,6 +119,7 @@ export type NativeShieldedActivityEntry = {
   identityId: string | null;
   counterparty: string | null;
   memo: string | null;
+  memoText: string | null;
 };
 
 /** Plain shape of `ContactLists`. */

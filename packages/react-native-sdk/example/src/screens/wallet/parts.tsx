@@ -12,6 +12,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { failureText, successText } from '../../format';
 import { monospace, usePalette } from '../../theme';
 import { Button } from '../../components/fields';
+import { IdText } from '../../components/identified';
 
 /** A row of a list; tapping it opens its detail. */
 export function Row({
@@ -59,13 +60,13 @@ export function Line({
   return (
     <View style={styles.line}>
       <Text style={[styles.label, { color: palette.muted }]}>{label}</Text>
-      <Text
+      <IdText
         testID={testID}
         selectable
         style={[styles.value, { color: palette.text }]}
       >
         {value}
-      </Text>
+      </IdText>
     </View>
   );
 }
@@ -111,15 +112,15 @@ export function Flow({
       {children}
       <View style={styles.flowRow}>
         <Button testID={`${name}-button`} title={title} onPress={press} />
-        <Text
+        <IdText
           testID={`${name}-status`}
           style={[styles.status, { color: palette.muted }]}
         >
           {status}
-        </Text>
+        </IdText>
       </View>
       {text === '' ? null : (
-        <Text
+        <IdText
           testID={`${name}-output`}
           selectable
           style={[
@@ -128,7 +129,7 @@ export function Flow({
           ]}
         >
           {text}
-        </Text>
+        </IdText>
       )}
     </View>
   );

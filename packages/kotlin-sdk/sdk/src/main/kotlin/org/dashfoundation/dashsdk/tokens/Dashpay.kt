@@ -190,7 +190,12 @@ class Dashpay internal constructor(private val walletHandle: Long,
         override fun hashCode(): Int = 31 * txid.contentHashCode() + feeDuffs.hashCode()
     }
 
-    /** Sync DashPay profiles for every managed identity. Returns the synced count. */
+    /**
+     * Refresh the cached DashPay profile of every managed identity from
+     * Platform. Returns how many of the wallet's identities have a profile
+     * there, whether or not a cached profile changed. Throws when the profiles
+     * cannot be fetched, leaving every cached profile as it was.
+     */
     suspend fun syncProfiles(): Int = gate.op {
         mapNativeErrors { TokensNative.syncDashPayProfiles(walletHandle) }
     }

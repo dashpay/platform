@@ -1,7 +1,7 @@
 use super::document::sized_document_skipping;
 use super::{
     document_create_cost, document_type_create_cost, ContractCharge, CostAssumptions,
-    DocumentCreateCost, FieldChoice, Scenarios,
+    DocumentCreateCost, FieldChoice, ProcessingCost, Scenarios,
 };
 use crate::error::drive::DriveError;
 use crate::error::Error;
@@ -15,11 +15,13 @@ use dpp::document::{Document, DocumentV0Getters};
 use dpp::fee::archive_fee::archive_fee;
 use dpp::fee::Credits;
 use dpp::platform_value::Value;
+use dpp::serialization::Signable;
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, DocumentCreateTransition,
 };
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::util::witness_signature::identity_entry_len;
 use dpp::version::PlatformVersion;
@@ -50,6 +52,11 @@ impl DocumentCreateCostWithArchive {
 
 /// Price one document create from field sizes, including the archive fee
 /// for a signed legacy batch when enabled. Transient values occupy wire bytes.
+///
+/// From protocol version 16 the processing also holds the exact charge for
+/// hashing the batch's signable bytes, which the node adds where it checks the
+/// identity signature (`signedBytesHash`). It is priced here, and not by
+/// [`document_create_cost`], because only this builds the batch.
 pub fn document_type_create_cost_with_archive(
     contract: &DataContract,
     document_type: DocumentTypeRef,
@@ -96,26 +103,123 @@ pub fn document_type_create_cost_with_archive(
         platform_version,
     )?;
     cost.fields = fields;
-    let archive_credits = document_create_archive_credits(
+    let batch = document_create_batch(
         document_type,
         &document,
         assumptions,
         &cost.contract_charges,
         platform_version,
     )?;
+    let archive_credits = match &batch {
+        Some(batch) => {
+            let bytes = batch.legacy_archive_bytes(assumptions.signature_key_type)?;
+            Some(archive_fee(bytes, platform_version)?)
+        }
+        None => None,
+    };
+    if let Some(batch) = batch {
+        if charges_signed_bytes_hash(platform_version) {
+            let signable_len = StateTransition::Batch(batch).signable_bytes()?.len();
+            add_signed_bytes_hash(
+                &mut cost.processing,
+                signable_len,
+                assumptions,
+                platform_version,
+            )?;
+        }
+    }
     Ok(DocumentCreateCostWithArchive {
         cost,
         archive_credits,
     })
 }
 
-fn document_create_archive_credits(
+/// Whether the identity-signed check of `platform_version` charges for hashing the bytes the
+/// signature is checked over: generation 3 of `validate_state_transition_identity_signed`,
+/// which protocol version 16 selects.
+fn charges_signed_bytes_hash(platform_version: &PlatformVersion) -> bool {
+    platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .common_validation_methods
+        .validate_state_transition_identity_signed
+        >= 3
+}
+
+/// The whole SHA-256 blocks the node charges a hash of `byte_len` bytes for, by the count
+/// `platform_version` selects (`drive_abci.validation_and_processing.sha256_block_count`):
+/// generation 0 narrows the length to 16 bits first, generation 1 divides first and holds the
+/// count at `u16::MAX`.
+fn sha256_block_count(byte_len: usize, platform_version: &PlatformVersion) -> Result<u64, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .sha256_block_count
+    {
+        0 => Ok(u64::from(byte_len as u16 / 64)),
+        1 => Ok((byte_len / 64).min(usize::from(u16::MAX)) as u64),
+        received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            method: "document create cost (sha256_block_count)".to_string(),
+            known_versions: vec![0, 1],
+            received,
+        })),
+    }
+}
+
+/// Adds to `processing` the charge for hashing `signable_len` bytes, as the node prices it (a
+/// double SHA-256 of their whole blocks), before the fee increase part, and computes that
+/// part again over every other part, as the node applies the increase to the whole
+/// processing fee.
+fn add_signed_bytes_hash(
+    processing: &mut Vec<ProcessingCost>,
+    signable_len: usize,
+    assumptions: &CostAssumptions,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    let hashing = &platform_version.fee_version.hashing;
+    let blocks = sha256_block_count(signable_len, platform_version)?;
+    let credits = hashing
+        .single_sha256_base
+        .saturating_add(hashing.sha256_per_block.saturating_mul(blocks));
+    let part = ProcessingCost {
+        code: "signedBytesHash",
+        text: format!("hashing the {signable_len} signable bytes the signature is checked over"),
+        credits: Scenarios {
+            new_values: credits,
+            known_values: credits,
+        },
+        exact: true,
+    };
+    let Some(index) = processing
+        .iter()
+        .position(|part| part.code == "feeIncrease")
+    else {
+        processing.push(part);
+        return Ok(());
+    };
+    processing.insert(index, part);
+    let mut subtotal = Scenarios::default();
+    for part in &processing[..=index] {
+        subtotal.add(part.credits);
+    }
+    let increase = u64::from(assumptions.user_fee_increase);
+    processing[index + 1].credits = Scenarios {
+        new_values: subtotal.new_values.saturating_mul(increase) / 100,
+        known_values: subtotal.known_values.saturating_mul(increase) / 100,
+    };
+    Ok(())
+}
+
+/// The unsigned legacy batch that creates `document`, or `None` for a key type with no
+/// identity signature.
+fn document_create_batch(
     document_type: DocumentTypeRef,
     document: &Document,
     assumptions: &CostAssumptions,
     contract_charges: &[ContractCharge],
     platform_version: &PlatformVersion,
-) -> Result<Option<Credits>, Error> {
+) -> Result<Option<BatchTransition>, Error> {
     // Keep the other cost estimates available for key types with no identity signature.
     if identity_entry_len(assumptions.signature_key_type).is_none() {
         return Ok(None);
@@ -127,7 +231,7 @@ fn document_create_archive_credits(
         .default_current_version;
     if batch_version != 1 {
         return Err(Error::Drive(DriveError::UnknownVersionMismatch {
-            method: "document_create_archive_credits (batch)".to_string(),
+            method: "document_create_batch (batch)".to_string(),
             known_versions: vec![1],
             received: batch_version,
         }));
@@ -178,13 +282,11 @@ fn document_create_archive_credits(
         None,
     )?;
     let create = options.apply_contest_fund(options.apply_action_fee_agreement(create)?);
-    let batch = BatchTransition::V1(BatchTransitionV1 {
+    Ok(Some(BatchTransition::V1(BatchTransitionV1 {
         owner_id: document.owner_id(),
         transitions: vec![BatchedTransition::Document(create)],
         user_fee_increase: assumptions.user_fee_increase,
         signature_public_key_id: 0,
         signature: Default::default(),
-    });
-    let bytes = batch.legacy_archive_bytes(assumptions.signature_key_type)?;
-    Ok(Some(archive_fee(bytes, platform_version)?))
+    })))
 }

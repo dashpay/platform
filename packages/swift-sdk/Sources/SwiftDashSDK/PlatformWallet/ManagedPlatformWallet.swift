@@ -2975,7 +2975,9 @@ extension ManagedPlatformWallet {
     ///   1. broadcasts the DPNS preorder + domain documents (signing
     ///      via the supplied `signer.handle`),
     ///   2. appends the new `DpnsNameInfo` to
-    ///      `ManagedIdentity.dpns_names`,
+    ///      `ManagedIdentity.dpns_names`, or, for a contested name
+    ///      (not owned until its contest ends), its normalized label to
+    ///      `ManagedIdentity.contested_dpns_names`,
     ///   3. queues the updated identity in the persister so the
     ///      SwiftData `PersistentIdentity` row refreshes via the
     ///      `on_persist_identities_fn` callback.
@@ -4305,8 +4307,8 @@ extension ManagedPlatformWallet {
     ///
     /// Convenient for UI layers that track identities by ID and don't
     /// hold a live `ManagedIdentity` handle. Returns `nil` when the
-    /// identity has no cached profile; throws `.identityNotFound`
-    /// when the wallet doesn't know this identity.
+    /// identity has no cached profile; throws `.notFound`, with a
+    /// message naming the identity, when the wallet doesn't hold it.
     ///
     /// Sync, lock-free — call `syncDashPayProfiles()` first when you
     /// want the freshest on-chain data.
@@ -4390,7 +4392,8 @@ extension ManagedPlatformWallet {
     ///
     /// Returns the number of identities for which a `profile` document
     /// was found on-chain. Identities with no on-chain profile have
-    /// their local cache cleared (if any).
+    /// their local cache cleared (if any). Throws when the profiles
+    /// cannot be fetched, leaving every cached profile as it was.
     ///
     /// Blocks the Rust side on an 8 MB tokio worker until the sync
     /// completes — expected to be driven from an async context so the
@@ -6277,12 +6280,17 @@ extension ManagedPlatformWallet {
     /// row, so the transition carries the values that identify its entries
     /// and `deleteDocument(...)` (ids only) is refused for it. Any other
     /// document type is refused here before anything is signed.
-    /// `documentId` is the id `createDocument` returned and `propertiesJSON`
-    /// the document's own properties as it was created with them, in
-    /// `createDocument`'s format. A type whose entries commit to
-    /// `$createdAt` also needs that timestamp as a `"$createdAt"` number of
-    /// milliseconds in the same object; no other `$` field and no property
-    /// the type does not declare is accepted. Routes through
+    /// Take `documentId` from the document as a search returns it (its
+    /// `$id`), not from `createDocument`'s result, which can differ:
+    /// Platform identifies the entries by their values and does not match
+    /// `documentId` against them. `propertiesJSON` is the document's own
+    /// properties as it was created with them, in `createDocument`'s
+    /// format. A type whose entries commit to `$createdAt` also needs that
+    /// timestamp as a `"$createdAt"` number of milliseconds in the same
+    /// object; no other `$` field and no property the type does not declare
+    /// is accepted. A refusal before anything is signed has delivery
+    /// `.notSent`; only a failure from signing onward can be `.maybeSent`.
+    /// Routes through
     /// `IdentityWallet::delete_document_by_values_with_signer` (via
     /// `platform_wallet_document_delete_by_values`).
     public func deleteDocument(
