@@ -8,6 +8,7 @@ use crate::changeset::{
 };
 use crate::wallet::persister::WalletPersister;
 use crate::BlockTime;
+use dash_sdk::platform::dpns_usernames::convert_to_homograph_safe_chars;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
@@ -296,25 +297,45 @@ impl ManagedIdentity {
         }
     }
 
-    /// Append a contested DPNS label this identity is contending for.
+    /// Append a contested DPNS label (normalized, as a contest is known) this identity is
+    /// contending for, and drop the name from [`Self::dpns_names`] as
+    /// [`Self::set_contested_dpns_names`] does. No changeset when neither list changes.
     pub fn add_contested_dpns_name(&mut self, label: String, persister: &WalletPersister) {
-        if self.contested_dpns_names.contains(&label) {
+        let added = !self.contested_dpns_names.contains(&label);
+        if added {
+            self.contested_dpns_names.push(label);
+        }
+        let dropped = self.drop_owned_names_in_a_contest();
+        if !added && !dropped {
             return;
         }
-        self.contested_dpns_names.push(label);
         let cs = self.snapshot_changeset();
         if let Err(e) = persister.store(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
 
-    /// Replace the contested-name list wholesale.
+    /// Replace the contested-name list wholesale, and drop every name in it from
+    /// [`Self::dpns_names`]: nobody owns a name while its contest runs, so a label there is one
+    /// an earlier wallet stored when it registered the name, not one the identity owns. Both
+    /// lists go in one changeset.
     pub fn set_contested_dpns_names(&mut self, labels: Vec<String>, persister: &WalletPersister) {
         self.contested_dpns_names = labels;
+        self.drop_owned_names_in_a_contest();
         let cs = self.snapshot_changeset();
         if let Err(e) = persister.store(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
+    }
+
+    /// Remove from [`Self::dpns_names`] every name whose normalized label is in
+    /// [`Self::contested_dpns_names`]; whether any was removed.
+    fn drop_owned_names_in_a_contest(&mut self) -> bool {
+        let before = self.dpns_names.len();
+        let contested = &self.contested_dpns_names;
+        self.dpns_names
+            .retain(|name| !contested.contains(&convert_to_homograph_safe_chars(&name.label)));
+        self.dpns_names.len() != before
     }
 
     /// Fold an identity fetched from Platform, at `block_time` (its proof's

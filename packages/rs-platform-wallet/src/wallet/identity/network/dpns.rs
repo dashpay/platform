@@ -281,8 +281,9 @@ impl IdentityWallet {
 
     /// Record the name `identity_id` just registered with `registration`. A registration that
     /// joined a contest makes the identity a contender, not the owner: the contest's label joins
-    /// `ManagedIdentity.contested_dpns_names`, and [`Self::sync_dpns_names`] adds the name once
-    /// the contest awards it to the identity. Any other registration is owned at once, and
+    /// `ManagedIdentity.contested_dpns_names` (and the name leaves `dpns_names`, where an earlier
+    /// wallet stored it), and [`Self::sync_dpns_names`] adds the name once the contest awards it
+    /// to the identity. Any other registration is owned at once, and
     /// `name` joins `ManagedIdentity.dpns_names`. Either way an identity changeset is queued.
     async fn record_registered_dpns_name(
         &self,
@@ -395,7 +396,8 @@ impl IdentityWallet {
     /// Fetch the list of DPNS contests `identity_id` is currently contending for (still in the
     /// voting period, not resolved) and replace the local
     /// [`ManagedIdentity.contested_dpns_names`](crate::wallet::identity::ManagedIdentity) list
-    /// wholesale with the canonical set.
+    /// wholesale with the canonical set. A name in it leaves `ManagedIdentity.dpns_names`: nobody
+    /// owns a name while its contest runs.
     pub async fn sync_contested_dpns_names(
         &self,
         identity_id: &Identifier,

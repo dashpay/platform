@@ -196,9 +196,13 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
 }
 
 /// What `register_name_with_external_signer` records once `label`'s registration is confirmed,
-/// with the registration prepared against the latest DPNS contract: the identity's owned and
-/// contested labels, and those of the last identity snapshot handed to the persister.
-async fn recorded_after_registering(label: &str) -> [(Vec<String>, Vec<String>); 2] {
+/// with the registration prepared against the latest DPNS contract, for an identity already
+/// holding `owned`: the identity's owned and contested labels, and those of the last identity
+/// snapshot handed to the persister.
+async fn recorded_after_registering(
+    label: &str,
+    owned: &[&str],
+) -> [(Vec<String>, Vec<String>); 2] {
     use super::super::signing_key::tests::wallet_with_signing_keys_on;
     use crate::test_support::persisters::RecordingPersister;
 
@@ -213,6 +217,21 @@ async fn recorded_after_registering(label: &str) -> [(Vec<String>, Vec<String>);
         .prepare_dpns_name_registration(label, owner)
         .await
         .unwrap();
+    {
+        let mut wm = identity.core.wallet_manager.write().await;
+        wm.get_wallet_info_mut(&identity.core.wallet_id)
+            .unwrap()
+            .identity_manager
+            .managed_identity_mut(&owner)
+            .unwrap()
+            .dpns_names = owned
+            .iter()
+            .map(|label| DpnsNameInfo {
+                label: label.to_string(),
+                acquired_at: Some(1),
+            })
+            .collect();
+    }
     persister.clear_stored();
 
     identity
@@ -247,15 +266,26 @@ async fn recorded_after_registering(label: &str) -> [(Vec<String>, Vec<String>);
 
 /// A contested name the identity has joined is not owned until the contest awards it, so the
 /// wallet lists it as a contest (by its normalized label, as a contest sync does) and the
-/// snapshot the SDKs store owned-name rows from does not carry it.
+/// snapshot the SDKs store owned-name rows from does not carry it, nor the name's row an
+/// earlier wallet stored as owned (`BOB`).
 #[tokio::test]
 async fn should_record_a_contested_registration_as_a_contest_and_not_as_owned() {
-    for (held_or_stored, (owned, contested)) in ["held", "stored"]
-        .into_iter()
-        .zip(recorded_after_registering("Bob").await)
-    {
-        assert_eq!(owned, Vec::<String>::new(), "{held_or_stored}");
-        assert_eq!(contested, vec!["b0b".to_string()], "{held_or_stored}");
+    for already_owned in [&["Keeper7"][..], &["Keeper7", "BOB"]] {
+        for (held_or_stored, (owned, contested)) in ["held", "stored"]
+            .into_iter()
+            .zip(recorded_after_registering("Bob", already_owned).await)
+        {
+            assert_eq!(
+                owned,
+                vec!["Keeper7".to_string()],
+                "{held_or_stored} {already_owned:?}"
+            );
+            assert_eq!(
+                contested,
+                vec!["b0b".to_string()],
+                "{held_or_stored} {already_owned:?}"
+            );
+        }
     }
 }
 
@@ -263,7 +293,7 @@ async fn should_record_a_contested_registration_as_a_contest_and_not_as_owned() 
 async fn should_record_an_uncontested_registration_as_owned() {
     for (held_or_stored, (owned, contested)) in ["held", "stored"]
         .into_iter()
-        .zip(recorded_after_registering("abc2025").await)
+        .zip(recorded_after_registering("abc2025", &[]).await)
     {
         assert_eq!(owned, vec!["abc2025".to_string()], "{held_or_stored}");
         assert_eq!(contested, Vec::<String>::new(), "{held_or_stored}");
