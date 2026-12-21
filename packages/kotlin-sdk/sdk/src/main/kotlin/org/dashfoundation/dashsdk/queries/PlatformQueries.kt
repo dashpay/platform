@@ -42,7 +42,10 @@ class Identities internal constructor(private val sdk: Sdk) {
             ?.toLongOrNull()
     }
 
-    /** Fetch an identity's public keys (JSON object keyed by key id), or null if absent. */
+    /**
+     * Fetch an identity's public keys, as a JSON object keyed by key id; `{}` for an identity
+     * Platform does not hold.
+     */
     suspend fun fetchPublicKeys(identityId: String): String? = sdk.queryGate.op {
         mapNativeErrors { QueriesNative.identityFetchPublicKeys(sdk.handle, identityId) }
     }

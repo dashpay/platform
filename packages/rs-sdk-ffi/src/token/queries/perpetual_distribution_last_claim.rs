@@ -190,6 +190,7 @@ mod tests {
 
         assert!(result.error.is_null(), "the call must succeed");
         assert_eq!(result.data_type, DashSDKResultDataType::String);
+        assert!(!result.data.is_null(), "a present claim has data");
         let json = unsafe { CStr::from_ptr(result.data as *const c_char) }
             .to_string_lossy()
             .into_owned();

@@ -1,6 +1,7 @@
 //! An identity Platform proves absent is an answer, not an error: the reads of
-//! its keys, balance, nonce, contract nonce and balance and revision return no
-//! data and no error, which the JNI layer hands Kotlin as `null`.
+//! its balance, nonce, contract nonce and balance and revision return no data
+//! and no error, which the JNI layer hands Kotlin as `null`. The keys read
+//! passes on the empty key map `fetch_many` gives for it: `{}`.
 
 use super::balance::dash_sdk_identity_fetch_balance;
 use super::balance_and_revision::dash_sdk_identity_fetch_balance_and_revision;
@@ -183,7 +184,7 @@ fn should_return_the_balance_and_revision_of_a_present_identity_as_json() {
 }
 
 #[test]
-fn should_return_no_data_and_no_error_for_the_keys_of_an_absent_identity() {
+fn should_return_an_empty_object_for_the_keys_of_an_absent_identity() {
     let mut wrapper = Box::new(SDKWrapper::new_mock());
     // The FFI entry point blocks on its own runtime, so this one must be gone first.
     let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
@@ -201,7 +202,8 @@ fn should_return_no_data_and_no_error_for_the_keys_of_an_absent_identity() {
     drop(setup_runtime);
     let handle = Box::into_raw(wrapper) as *mut SDKHandle;
     let id = base58(IDENTITY);
-    unsafe { assert_absent(dash_sdk_identity_fetch_public_keys(handle, id.as_ptr())) };
+    let json = unsafe { string_of(dash_sdk_identity_fetch_public_keys(handle, id.as_ptr())) };
+    assert_eq!(json, "{}");
     destroy_mock_sdk_handle(handle);
 }
 

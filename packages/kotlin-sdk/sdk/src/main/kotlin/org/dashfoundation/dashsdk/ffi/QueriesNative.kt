@@ -242,7 +242,7 @@ internal object QueriesNative {
 
     // ── Identity: keys, revision, by-pubkey-hash, batch balances ──────────
 
-    /** Identity public keys as a JSON object keyed by key id, or null if absent. */
+    /** Identity public keys as a JSON object keyed by key id; `{}` for an absent identity. */
     external fun identityFetchPublicKeys(sdk: Long, identityId: String): String?
 
     /**

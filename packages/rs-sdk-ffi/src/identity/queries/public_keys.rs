@@ -22,9 +22,9 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 /// - `identity_id`: Base58-encoded identity ID
 ///
 /// # Returns
-/// A JSON object of the identity's public keys keyed by key id, or no data
-/// and no error (a null string) when Platform proves the identity absent, as
-/// `dash_sdk_identity_fetch` answers for it.
+/// A JSON object of the identity's public keys keyed by key id. An identity
+/// Platform does not hold gives `{}`: `fetch_many` answers a proof of no keys
+/// with an empty map, and this function passes that answer on unchanged.
 #[no_mangle]
 pub unsafe extern "C" fn dash_sdk_identity_fetch_public_keys(
     sdk_handle: *const SDKHandle,
@@ -54,25 +54,19 @@ pub unsafe extern "C" fn dash_sdk_identity_fetch_public_keys(
         }
     };
 
-    let result: Result<Option<String>, FFIError> = wrapper.runtime.block_on(async {
+    let result = wrapper.runtime.block_on(async {
+        // Fetch identity public keys using FetchMany trait
         let public_keys = IdentityPublicKey::fetch_many(&wrapper.sdk, id)
             .await
             .map_err(FFIError::from)?;
 
-        // The proof verifier reads a proof of no keys as no such identity (an
-        // identity always holds at least one key), and `fetch_many` turns that
-        // into an empty map: hand it back as the absence it is.
-        if public_keys.is_empty() {
-            return Ok(None);
-        }
-
+        // Serialize to JSON
         serde_json::to_string(&public_keys)
-            .map(Some)
             .map_err(|e| FFIError::InternalError(format!("Failed to serialize keys: {}", e)))
     });
 
     match result {
-        Ok(Some(json_str)) => {
+        Ok(json_str) => {
             let c_str = match CString::new(json_str) {
                 Ok(s) => s,
                 Err(e) => {
@@ -83,8 +77,6 @@ pub unsafe extern "C" fn dash_sdk_identity_fetch_public_keys(
             };
             DashSDKResult::success_string(c_str.into_raw())
         }
-        // A proved absence is an answer, not an error.
-        Ok(None) => DashSDKResult::success_string(std::ptr::null_mut()),
         Err(e) => DashSDKResult::error(e.into()),
     }
 }

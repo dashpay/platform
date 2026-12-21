@@ -1030,8 +1030,7 @@ export function revealIdentityPrivateKey(
 
 /**
  * The identity's public keys, as the SDK's JSON text (an object keyed by key
- * id); `null` on Android when Platform has no such identity (iOS rejects with
- * the SDK's not-found error).
+ * id); `{}` on both platforms when Platform has no such identity.
  *
  * iOS: `SDK.identityGetKeys(identityId:)`. Android: `Sdk.identities.fetchPublicKeys(identityId)`.
  */
