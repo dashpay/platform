@@ -166,7 +166,8 @@ pub enum PendingOperationStoreStatusFFI {
     File = 1,
     /// In the host's storage, through the callbacks the manager was created
     /// with. A callback that fails refuses what needed it with
-    /// `ErrorPendingOperationStore`, and nothing of it is sent.
+    /// `ErrorPendingOperationStore`: a new request is not sent, and for an
+    /// operation sent earlier it decides nothing.
     Host = 2,
 }
 
@@ -241,7 +242,8 @@ pub unsafe extern "C" fn platform_wallet_pending_operations_free(
 /// it, and what it reserved is free again.
 ///
 /// **This is not a cancel.** The operation may already have executed, and it
-/// may still execute later. Giving up does not make asking for the same
+/// may still execute later; a send of its bytes that had already started
+/// when it was given up on may still go out. Giving up does not make asking for the same
 /// thing again safe: a new spend from the same Platform addresses competes
 /// with the old one only while the old one has not executed, and one from
 /// other inputs never does, so both can execute. The user checks the

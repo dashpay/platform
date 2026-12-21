@@ -208,7 +208,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// **This is not a cancel.** The operation's signed bytes were handed to
     /// the network, or may have been: it may already have executed, and it
-    /// may still execute later. Giving up does **not** make asking for the
+    /// may still execute later; a send of its bytes that had already
+    /// started when it was given up on may still go out. Giving up does
+    /// **not** make asking for the
     /// same thing again safe. A new spend from the same Platform addresses
     /// signs the nonces the old one signed only while the old one has not
     /// executed, and then at most one of the two executes; once the old one
@@ -267,6 +269,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
 /// Whether the resume loop can run on the runtime this is called from: it is
 /// a registry worker, which needs a multi-thread Tokio runtime.
-pub(super) fn resume_loop_can_run() -> bool {
+fn resume_loop_can_run() -> bool {
     Handle::try_current().is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
 }

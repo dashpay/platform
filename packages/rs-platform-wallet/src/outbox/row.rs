@@ -465,8 +465,9 @@ pub(crate) struct HostOutboxStore {
 ///
 /// The host stores and returns rows and decides nothing about them
 /// ([`OperationRowStore`] states what it must guarantee). A call the host
-/// fails refuses the operation that needed it, with nothing of it sent;
-/// nothing is kept in memory in the host's place.
+/// fails refuses what needed it: a new request is not sent, and for an
+/// operation sent earlier it decides nothing. Nothing is kept in memory in
+/// the host's place.
 pub fn host_outbox_store(rows: Arc<dyn OperationRowStore>) -> Arc<dyn OutboxStore> {
     Arc::new(HostOutboxStore::new(rows))
 }

@@ -24,12 +24,12 @@ use tempfile::TempDir;
 use super::{attempt, dispatched, gate, probe, stored, storing_probe, transition, ScriptedStore};
 use crate::broadcast_outcome::test_sdks::sdk_refusing_connections;
 use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
+use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
 use crate::manager::WalletWorker;
 use crate::outbox::crash_point::{Stage, CRASH_AT_VARIABLE, CRASH_LOG_PREFIX};
 use crate::outbox::kind::Attribution;
 use crate::outbox::policy::ResumePolicy;
-use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState};
+use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState, OperationSummary};
 use crate::outbox::resolve::{OutcomeSource, ResolveError};
 use crate::outbox::row::{host_outbox_store, HostOutboxStore, MemoryRows};
 use crate::outbox::store::OutboxStoreError;
@@ -439,6 +439,37 @@ async fn should_send_nothing_for_a_wallet_removed_since_the_operation_was_found_
     assert_eq!(record.rebroadcasts, 0);
     assert_eq!(record.last_attempt_at, Some(SENT_AT));
     assert!(!store.calls().contains(&"note_rebroadcast"));
+}
+
+struct PanickingHandler;
+
+impl EventHandler for PanickingHandler {}
+
+impl PlatformEventHandler for PanickingHandler {
+    fn on_pending_operation_resolved(&self, _operation: &PendingOperationInfo) {
+        panic!("host handler failed");
+    }
+}
+
+/// A closed operation is announced once, from the resume loop's thread: a
+/// handler that panics must cost neither the other handlers the event nor
+/// the loop its thread.
+#[test]
+fn should_keep_telling_the_other_handlers_past_one_that_panics() {
+    let store = InMemoryOutboxStore::new();
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+    let closed = PendingOperationInfo::of(&OperationSummary::of(&stored(&store, id)), &POLICY);
+    let heard = Arc::new(ClosedEvents::default());
+    let handlers = PlatformEventManager::new(vec![
+        Arc::new(PanickingHandler) as Arc<dyn PlatformEventHandler>,
+        Arc::clone(&heard) as Arc<dyn PlatformEventHandler>,
+    ]);
+
+    handlers.on_pending_operation_resolved(&closed);
+
+    let seen = heard.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].id, id.0);
 }
 
 /// A record this build cannot read is announced from the store's listing,
