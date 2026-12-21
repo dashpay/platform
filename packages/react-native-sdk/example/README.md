@@ -150,10 +150,18 @@ session's `identityId`.
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
 bridge as plain text. The `createWallet` and `unlockWalletWithMnemonic` fields
-mask it (single line, `secureTextEntry`, no autofill) and are cleared once the
-call succeeds; a failed call keeps it, to try again. `generateMnemonic` fills
-`createWallet`'s field with the phrase it returns, and masks its own output
-until `reveal` is pressed.
+mask it (single line, no autofill) and are cleared once the call succeeds; a
+failed call keeps it, to try again. `generateMnemonic` fills `createWallet`'s
+field with the phrase it returns, and masks its own output until `reveal` is
+pressed. On Android a masked field is a password field (`secureTextEntry`).
+On iOS the app masks it instead: the native field holds only bullets, whether
+the text was typed or filled in by the app, and its accessibility value is
+those bullets. iOS takes a secure field for a password, opens its strong
+password sheet on focus, and once that sheet is dismissed can show the field's
+text in clear (`src/masking.ts`). Unlike a secure field, an iOS masked field
+does not keep third-party keyboards out: such a keyboard receives what is
+typed. Type secrets with the system keyboard, and use disposable test
+mnemonics and keys only.
 
 `createWallet`'s `mnemonicStorage` choice is left out, `stored` or
 `hostHeld`. A `hostHeld` wallet has no stored mnemonic: after the app is
