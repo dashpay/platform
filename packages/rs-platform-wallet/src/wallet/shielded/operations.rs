@@ -54,6 +54,7 @@ use dash_sdk::platform::transition::broadcast::{
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::identity_create_from_shielded_pool::identity_create_from_shielded_pool_transition_at;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
+use dash_sdk::platform::transition::put_identity::whole_identity_from_created_keys;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::address_funds::{
@@ -73,7 +74,7 @@ use dpp::identity::identity_nonce::{
 };
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, PartialIdentity};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{AddressNonce, Identifier, IdentityNonce};
 use dpp::shielded::builder::{
@@ -2996,29 +2997,14 @@ async fn await_identity_create(
             identity
         }
         // From protocol version 16 the proof holds the keys the create names, not the
-        // identity's whole key set, and this wait does not prove that this create executed:
-        // the identity is read whole, so that a key an update added since is kept. When it
-        // cannot be read, it is built from what the proof holds: the balance, the revision
-        // and the keys the create names, which are the submitted ones.
+        // identity's whole key set: the identity is read whole, so that a key an update added
+        // since is kept.
         StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
             created,
             _nullifiers,
         ) => match fetch_identity_with_retries(reader, created.id).await {
             Some(identity) => identity,
-            None => {
-                warn!(
-                    derived_id = %identity_id,
-                    "IdentityCreateFromShieldedPool: the created identity could not be read \
-                     whole; keeping the balance, the revision and the keys the proof holds"
-                );
-                IdentityV0 {
-                    id: created.id,
-                    public_keys: created.loaded_public_keys,
-                    balance: created.balance.unwrap_or_default(),
-                    revision: created.revision.unwrap_or_default(),
-                }
-                .into()
-            }
+            None => created_identity_without_a_read(identity_id, created).map_err(unconfirmed)?,
         },
         other => {
             warn!(
@@ -3037,6 +3023,45 @@ async fn await_identity_create(
     };
 
     Ok((identity.id(), identity))
+}
+
+/// The identity a shielded create's proof of the keys it names stands for when the identity
+/// could not be read whole: the keys, balance and revision the proof holds, at revision 0, where
+/// no update has added a key ([`whole_identity_from_created_keys`]). At a later revision a key
+/// may have been added that the proof does not show, so the create is reported unconfirmed, the
+/// way an unread result is, rather than saved without that key.
+///
+/// The wait that returned the proof does not prove this create executed. Another create of the
+/// same identity spends the same notes, so only this wallet could have signed one, and the
+/// identity holds the keys it named.
+fn created_identity_without_a_read(
+    identity_id: Identifier,
+    created: PartialIdentity,
+) -> Result<Identity, String> {
+    match whole_identity_from_created_keys(created) {
+        Ok(identity) => {
+            warn!(
+                derived_id = %identity_id,
+                "IdentityCreateFromShieldedPool: the created identity could not be read whole; \
+                 at revision 0 the keys the proof holds are all it has"
+            );
+            Ok(identity)
+        }
+        Err(created) => {
+            warn!(
+                derived_id = %identity_id,
+                revision = ?created.revision,
+                "IdentityCreateFromShieldedPool: the created identity could not be read whole, \
+                 and an update may have added keys its proof does not show; reporting it \
+                 unconfirmed"
+            );
+            Err(format!(
+                "its result was proved, but identity {} is at revision {:?} and could not be \
+                 read whole, so keys an update added since may be missing",
+                created.id, created.revision
+            ))
+        }
+    }
 }
 
 const IDENTITY_CREATE_FETCH_RETRIES: usize = 4;

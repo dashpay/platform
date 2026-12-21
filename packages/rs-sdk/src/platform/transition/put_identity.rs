@@ -311,38 +311,50 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
     }
 }
 
-/// The whole identity a strict wait for an identity create proved.
+/// The whole identity the keys a create named are, when they are its whole key set.
 ///
 /// From protocol version 16 the proof of a create holds the keys the create names, with the
 /// identity's balance and revision, and not the identity's whole key set
 /// ([`StateTransitionProofResult::VerifiedCreatedIdentity`] and its siblings): an update may
 /// have added keys since, which the proof says nothing of. Only an update adds keys to an
-/// identity, and every update raises its revision, so at revision 0 those keys are all it holds
-/// and the identity is built from them. At a later revision the identity is fetched, proved, so
-/// that a caller keeping it does not lose a key added since.
+/// identity, and every update raises its revision, so at revision 0, with a balance and no key
+/// reported missing, those keys are all it holds and the identity is built from them. Anything
+/// else is handed back, for the caller to read the identity whole.
 ///
 /// The created keys must come from a wait that proved the create executed (a strict wait, whose
 /// receipt proves it from protocol version 16): the proof alone does not tell this create from
 /// another of the same identity.
-pub async fn identity_from_created_keys(
-    sdk: &Sdk,
+pub fn whole_identity_from_created_keys(
     created: PartialIdentity,
-) -> Result<Identity, Error> {
-    let identity_id = created.id;
+) -> Result<Identity, PartialIdentity> {
     match (created.balance, created.revision) {
-        (Some(balance), Some(0)) => Ok(IdentityV0 {
-            id: identity_id,
+        (Some(balance), Some(0)) if created.not_found_public_keys.is_empty() => Ok(IdentityV0 {
+            id: created.id,
             public_keys: created.loaded_public_keys,
             balance,
             revision: 0,
         }
         .into()),
-        _ => Identity::fetch(sdk, identity_id).await?.ok_or_else(|| {
-            Error::InvalidProvedResponse(format!(
-                "identity {identity_id} was proved created but is proved absent now"
-            ))
-        }),
+        _ => Err(created),
     }
+}
+
+/// The whole identity a strict wait for an identity create proved: built from the keys the
+/// create named when they are its whole key set ([`whole_identity_from_created_keys`]), and
+/// otherwise fetched, proved, so that a caller keeping it does not lose a key added since.
+pub async fn identity_from_created_keys(
+    sdk: &Sdk,
+    created: PartialIdentity,
+) -> Result<Identity, Error> {
+    let identity_id = match whole_identity_from_created_keys(created) {
+        Ok(identity) => return Ok(identity),
+        Err(created) => created.id,
+    };
+    Identity::fetch(sdk, identity_id).await?.ok_or_else(|| {
+        Error::InvalidProvedResponse(format!(
+            "identity {identity_id} was proved created but is proved absent now"
+        ))
+    })
 }
 
 /// After an identity create's broadcast, wait for its result — the step both
@@ -717,6 +729,50 @@ mod tests {
         assert_eq!(built.public_keys(), identity.public_keys());
         assert_eq!(built.balance(), identity.balance());
         assert_eq!(built.revision(), 0);
+    }
+
+    /// Keys reported missing, or no balance, mean the created keys are not a whole identity at
+    /// revision 0 either: nothing is built from them.
+    #[test]
+    fn should_build_a_whole_identity_only_from_complete_created_keys_at_revision_0() {
+        let (identity, created) = created_keys(0);
+        assert_eq!(
+            whole_identity_from_created_keys(created.clone())
+                .map(|built| built.public_keys().clone()),
+            Ok(identity.public_keys().clone())
+        );
+
+        let mut missing_key = created.clone();
+        missing_key.not_found_public_keys.insert(7);
+        let mut no_balance = created.clone();
+        no_balance.balance = None;
+        let mut updated = created;
+        updated.revision = Some(1);
+        for incomplete in [missing_key, no_balance, updated] {
+            assert_eq!(
+                whole_identity_from_created_keys(incomplete.clone()),
+                Err(incomplete)
+            );
+        }
+    }
+
+    /// Keys reported missing at revision 0 take the proved read, as a later revision does.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_read_the_whole_identity_when_a_created_key_is_reported_missing() {
+        let mut sdk = Sdk::new_mock();
+        let (_, mut created) = created_keys(0);
+        created.not_found_public_keys.insert(7);
+        let mut whole = Identity::random_identity(3, Some(33), PlatformVersion::latest()).unwrap();
+        whole.set_id(created.id);
+        sdk.mock()
+            .expect_fetch::<Identity, _>(created.id, Some(whole.clone()))
+            .await
+            .unwrap();
+
+        let read = identity_from_created_keys(&sdk, created).await.unwrap();
+
+        assert_eq!(read, whole);
     }
 
     /// At a later revision an update may have added a key the proof of the create does not

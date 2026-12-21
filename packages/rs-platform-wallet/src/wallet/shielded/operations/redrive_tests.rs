@@ -3412,3 +3412,95 @@ async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
         ShieldedActivityStatus::Failed
     );
 }
+
+/// From protocol version 16 the proof of a shielded identity create holds the keys it names,
+/// not the identity's whole key set. When the identity then cannot be read whole, it is built
+/// from what the proof holds only at revision 0, where no update has added a key; at a later
+/// revision the create is reported unconfirmed rather than saved without a key an update added.
+#[tokio::test(start_paused = true)]
+async fn should_keep_a_created_identity_from_its_proved_keys_only_at_revision_0() {
+    use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+        wait_for_state_transition_result_response_v1::Result as WaitResult,
+        WaitForStateTransitionResultResponseV1,
+    };
+    use dash_sdk::dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+    use dpp::state_transition::proof_result::StateTransitionProofOutcome;
+
+    let transition = identity_create_spending(&[spend_note()]);
+    let node: dash_sdk::sdk::Address = ENDPOINT.parse().unwrap();
+    let keys = Identity::random_identity(2, Some(41), PlatformVersion::latest())
+        .unwrap()
+        .public_keys()
+        .clone();
+    for revision in [0, 1] {
+        let mut sdk = fixtures::latest_sdk();
+        let mut addresses = sdk.address_list().clone();
+        addresses.add(ENDPOINT.parse().unwrap());
+        // The identity cannot be read whole: every read answers that it is absent
+        sdk.mock()
+            .expect_fetch(Identifier::from(CREATED_IDENTITY), None::<Identity>)
+            .await
+            .unwrap();
+        let created = PartialIdentity {
+            id: Identifier::from(CREATED_IDENTITY),
+            loaded_public_keys: keys.clone(),
+            balance: Some(990_000),
+            revision: Some(revision),
+            not_found_public_keys: Default::default(),
+        };
+        let answer = WaitForStateTransitionResultResponseV1 {
+            result: Some(WaitResult::Proof(Proof::default())),
+            metadata: Some(ResponseMetadata {
+                height: 42,
+                protocol_version: PlatformVersion::latest().protocol_version,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        sdk.mock()
+            .expect_batch_wait(
+                &transition,
+                answer.into(),
+                Some(StateTransitionProofOutcome::affected_state(
+                    StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+                        created,
+                        vec![(DUMMY_NULLIFIER.to_vec(), true)],
+                    ),
+                )),
+            )
+            .await
+            .unwrap();
+
+        let result = await_identity_create(
+            &Arc::new(sdk.clone()),
+            Some(&node),
+            &transition,
+            Identifier::from(CREATED_IDENTITY),
+            BTreeMap::new(),
+        )
+        .await;
+
+        if revision == 0 {
+            let Ok((identity_id, identity)) = result else {
+                panic!("the proved keys are all it holds at revision 0");
+            };
+            assert_eq!(identity_id, Identifier::from(CREATED_IDENTITY));
+            assert_eq!(identity.public_keys(), &keys);
+            assert_eq!(identity.balance(), 990_000);
+            assert_eq!(identity.revision(), 0);
+        } else {
+            let Err(failure) = result else {
+                panic!("an update may have added a key the proof lacks");
+            };
+            // Reported by the read's fallback, not by a wait that failed
+            assert_matches!(
+                &failure.error,
+                PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, reason }
+                    if *identity_id == Identifier::from(CREATED_IDENTITY)
+                        && reason.contains("revision Some(1)"),
+                "{:?}",
+                failure.error
+            );
+        }
+    }
+}
