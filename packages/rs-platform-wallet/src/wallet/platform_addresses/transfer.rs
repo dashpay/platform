@@ -17,6 +17,7 @@ use crate::error::promote_address_nonce_error_or_sdk;
 use crate::wallet::identity::network::NoStoredKeyAddressSigner;
 use crate::wallet::PlatformAddressWallet;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
+use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::transfer_address_funds::TransferAddressFunds;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
@@ -229,27 +230,25 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<PlatformAddressChangeSet> {
-        if max_fee_credits.is_none() {
+        let Some(max_fee_credits) = max_fee_credits else {
             return self
-                .transfer_checked(
+                .transfer_with_no_fee_limit(
                     account_index,
                     input_selection,
                     outputs,
                     fee_strategy,
-                    None,
                     platform_version,
                     address_signer,
                 )
                 .await;
-        }
+        };
         let address_signer = NoStoredKeyAddressSigner::new(address_signer);
-        self.transfer_checked(
+        self.transfer_held_to(
             account_index,
             input_selection,
             outputs,
             fee_strategy,
             max_fee_credits,
-            None,
             &address_signer,
         )
         .await
@@ -262,77 +261,29 @@ impl PlatformAddressWallet {
         })
     }
 
-    /// The transfer, with `max_fee_credits` held where it is given.
-    #[allow(clippy::too_many_arguments)]
-    async fn transfer_checked<S: Signer<PlatformAddress> + Send + Sync>(
+    /// The transfer with no limit on its fee.
+    async fn transfer_with_no_fee_limit<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         account_index: u32,
         input_selection: InputSelection,
         outputs: BTreeMap<PlatformAddress, Credits>,
         fee_strategy: AddressFundsFeeStrategy,
-        max_fee_credits: Option<Credits>,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<PlatformAddressChangeSet> {
-        if outputs.is_empty() {
-            return Err(PlatformWalletError::AddressOperation(
-                "Transfer requires at least one output address".to_string(),
-            ));
-        }
-
-        // Refused before anything is asked or built: a node of a network without the address
-        // type refuses even the nonce lookup of such an input. Inputs picked automatically are
-        // held to the same answer where they are picked.
-        if names_a_p2pqkh_address(&input_selection, &outputs) {
-            self.require_p2pqkh_addresses_active(
-                "the transfer names a P2PQKH address and was not built",
-            )
+        self.require_transfer_can_be_asked(&input_selection, &outputs)
             .await?;
-        }
 
         let (address_infos, proof_height) = match input_selection {
             InputSelection::Explicit(inputs) => {
-                if inputs.is_empty() {
-                    return Err(PlatformWalletError::AddressOperation(
-                        "Transfer requires at least one input address".to_string(),
-                    ));
-                }
                 self.ensure_no_pending_spend(inputs.keys())?;
-                if max_fee_credits.is_some() {
-                    let version = self.version_after_reading(inputs.keys()).await?;
-                    refuse_fee_above_limit(
-                        self.fee_reserve_of_named_inputs(
-                            &inputs,
-                            &outputs,
-                            &fee_strategy,
-                            version,
-                        )?,
-                        max_fee_credits,
-                    )?;
-                }
                 self.sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await
                     .map_err(promote_address_nonce_error_or_sdk)?
             }
             InputSelection::ExplicitWithNonces(inputs) => {
-                if inputs.is_empty() {
-                    return Err(PlatformWalletError::AddressOperation(
-                        "Transfer requires at least one input address".to_string(),
-                    ));
-                }
                 self.ensure_no_pending_spend(inputs.keys())?;
-                if max_fee_credits.is_some() {
-                    let taken = inputs
-                        .iter()
-                        .map(|(address, (_, credits))| (*address, *credits))
-                        .collect();
-                    let version = self.version_after_reading(inputs.keys()).await?;
-                    refuse_fee_above_limit(
-                        self.fee_reserve_of_named_inputs(&taken, &outputs, &fee_strategy, version)?,
-                        max_fee_credits,
-                    )?;
-                }
                 self.sdk
                     .transfer_address_funds_with_nonce(
                         inputs,
@@ -359,7 +310,6 @@ impl PlatformAddressWallet {
                     )
                     .await?;
                 self.ensure_no_pending_spend(plan.inputs.keys())?;
-                refuse_fee_above_limit(plan.fee_reserve, max_fee_credits)?;
                 self.sdk
                     .transfer_address_funds(
                         plan.inputs,
@@ -378,17 +328,147 @@ impl PlatformAddressWallet {
             .await)
     }
 
-    /// The protocol version the SDK holds once `addresses` were looked up on Platform: the proved
-    /// answer brings an SDK that tracks the network up to the network's version, the one the
-    /// transfer is then built under.
-    async fn version_after_reading<'a>(
+    /// The transfer, refused where it would keep more than `max_fee_credits` for its fee.
+    ///
+    /// The fee is compared at the protocol version the transfer is built under. The SDK learns
+    /// the network's version from the answers it reads, so the wallet reads the nonces of the
+    /// inputs itself, compares the fee at the version the SDK holds then, and hands the SDK the
+    /// nonces: nothing is read between the comparison and the build.
+    async fn transfer_held_to<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
-        addresses: impl Iterator<Item = &'a PlatformAddress>,
-    ) -> WalletResult<&PlatformVersion> {
-        let addresses: BTreeSet<PlatformAddress> = addresses.copied().collect();
-        let _: dash_sdk::query_types::AddressInfos =
-            AddressInfo::fetch_many(self.sdk.as_ref(), addresses).await?;
-        Ok(self.sdk.version())
+        account_index: u32,
+        input_selection: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Credits,
+        address_signer: &S,
+    ) -> WalletResult<PlatformAddressChangeSet> {
+        self.require_transfer_can_be_asked(&input_selection, &outputs)
+            .await?;
+
+        let inputs = match input_selection {
+            InputSelection::Explicit(inputs) => {
+                self.ensure_no_pending_spend(inputs.keys())?;
+                let with_nonces = self.with_next_nonces(&inputs).await?;
+                refuse_fee_above_limit(
+                    self.fee_reserve_of_named_inputs(
+                        &inputs,
+                        &outputs,
+                        &fee_strategy,
+                        self.sdk.version(),
+                    )?,
+                    Some(max_fee_credits),
+                )?;
+                with_nonces
+            }
+            InputSelection::ExplicitWithNonces(inputs) => {
+                self.ensure_no_pending_spend(inputs.keys())?;
+                let taken: BTreeMap<PlatformAddress, Credits> = inputs
+                    .iter()
+                    .map(|(address, (_, credits))| (*address, *credits))
+                    .collect();
+                // Read for the network's version alone: the nonces are the caller's.
+                self.with_next_nonces(&taken).await?;
+                refuse_fee_above_limit(
+                    self.fee_reserve_of_named_inputs(
+                        &taken,
+                        &outputs,
+                        &fee_strategy,
+                        self.sdk.version(),
+                    )?,
+                    Some(max_fee_credits),
+                )?;
+                inputs
+            }
+            InputSelection::AutoForAmount(_) => {
+                return Err(amount_selection_is_withdrawal_only());
+            }
+            InputSelection::Auto => {
+                require_auto_fee_strategy(&fee_strategy)?;
+                let plan = self
+                    .plan_transfer(account_index, &outputs, &fee_strategy, address_signer, None)
+                    .await?;
+                let planned_at = self.sdk.version().protocol_version;
+                self.ensure_no_pending_spend(plan.inputs.keys())?;
+                refuse_fee_above_limit(plan.fee_reserve, Some(max_fee_credits))?;
+                let with_nonces = self.with_next_nonces(&plan.inputs).await?;
+                let built_at = self.sdk.version().protocol_version;
+                if built_at != planned_at {
+                    return Err(PlatformWalletError::AddressOperation(format!(
+                        "the network moved from protocol version {planned_at} to {built_at} \
+                         while the transfer was planned, so its fee is not the one that was \
+                         compared with the limit; nothing was sent. Send it again."
+                    ))
+                    .before_dispatch());
+                }
+                with_nonces
+            }
+        };
+
+        let (address_infos, proof_height) = self
+            .sdk
+            .transfer_address_funds_with_nonce(inputs, outputs, fee_strategy, address_signer, None)
+            .await
+            .map_err(promote_address_nonce_error_or_sdk)?;
+        Ok(self
+            .reconcile_address_infos(&address_infos, proof_height, "address transfer")
+            .await)
+    }
+
+    /// What every transfer is held to before anything is asked of the network or built.
+    async fn require_transfer_can_be_asked(
+        &self,
+        input_selection: &InputSelection,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+    ) -> WalletResult<()> {
+        if outputs.is_empty() {
+            return Err(PlatformWalletError::AddressOperation(
+                "Transfer requires at least one output address".to_string(),
+            ));
+        }
+        let names_no_input = match input_selection {
+            InputSelection::Explicit(inputs) => inputs.is_empty(),
+            InputSelection::ExplicitWithNonces(inputs) => inputs.is_empty(),
+            InputSelection::Auto | InputSelection::AutoForAmount(_) => false,
+        };
+        if names_no_input {
+            return Err(PlatformWalletError::AddressOperation(
+                "Transfer requires at least one input address".to_string(),
+            ));
+        }
+        // Refused before anything is asked or built: a node of a network without the address
+        // type refuses even the nonce lookup of such an input. Inputs picked automatically are
+        // held to the same answer where they are picked.
+        if names_a_p2pqkh_address(input_selection, outputs) {
+            self.require_p2pqkh_addresses_active(
+                "the transfer names a P2PQKH address and was not built",
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// `inputs` with the nonce each is spent with next, read from Platform. The proved answer
+    /// also brings an SDK that tracks the network up to the network's version. A failure here
+    /// is before anything was signed.
+    async fn with_next_nonces(
+        &self,
+        inputs: &BTreeMap<PlatformAddress, Credits>,
+    ) -> WalletResult<BTreeMap<PlatformAddress, (AddressNonce, Credits)>> {
+        fetch_inputs_with_nonce(self.sdk.as_ref(), inputs)
+            .await
+            .map_err(|error| promote_address_nonce_error_or_sdk(error).before_dispatch())?
+            .into_iter()
+            .map(|(address, (nonce, credits))| {
+                let next = nonce.checked_add(1).ok_or_else(|| {
+                    PlatformWalletError::AddressOperation(format!(
+                        "address {address} has no nonce left to spend with"
+                    ))
+                    .before_dispatch()
+                })?;
+                Ok((address, (next, credits)))
+            })
+            .collect()
     }
 
     /// Transfer credits with an address-keyed fee strategy and an optional

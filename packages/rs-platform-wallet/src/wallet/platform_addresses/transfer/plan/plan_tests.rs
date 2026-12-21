@@ -38,6 +38,19 @@ fn ml_dsa_65(candidates: &AutoSelectCandidates) -> BTreeMap<PlatformAddress, Key
         .collect()
 }
 
+/// The most output 0 can carry, with the selection itself asked.
+fn most_sendable(
+    candidates: &AutoSelectCandidates,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    key_types: &BTreeMap<PlatformAddress, KeyType>,
+    version: &PlatformVersion,
+) -> Credits {
+    max_sendable(candidates, outputs, |raised| {
+        plan_auto_transfer(candidates.clone(), raised, fee_strategy, key_types, version).is_ok()
+    })
+}
+
 /// The last version whose transfers pay `P2pkh` addresses, and the latest, whose transfers pay
 /// `P2pqkh` ones and are charged the archive fee.
 fn classical() -> &'static PlatformVersion {
@@ -142,7 +155,7 @@ fn should_find_the_most_the_transfer_accepts() {
         let held: Credits = candidates.iter().map(|(_, balance)| *balance).sum();
         for strategy in [&DEDUCT, &REDUCE] {
             let outputs = BTreeMap::from([(recipient, DASH)]);
-            let most = max_sendable(&candidates, &outputs, strategy, &key_types, version);
+            let most = most_sendable(&candidates, &outputs, strategy, &key_types, version);
             let plan_of = |amount| {
                 plan_auto_transfer(
                     candidates.clone(),
@@ -170,7 +183,7 @@ fn should_find_the_most_the_transfer_accepts() {
 fn should_find_the_most_the_first_output_carries_beside_the_others() {
     let candidates = vec![(p2pkh(1), 3 * DASH), (p2pkh(2), 2 * DASH)];
     let outputs = BTreeMap::from([(p2pkh(0xE0), DASH / 2), (p2pkh(0xE1), DASH)]);
-    let most = max_sendable(
+    let most = most_sendable(
         &candidates,
         &outputs,
         &DEDUCT,
@@ -190,7 +203,7 @@ fn should_find_nothing_to_send_from_an_account_that_cannot_pay_the_fee() {
     let candidates = vec![(p2pkh(1), 1_000_000)];
     let outputs = BTreeMap::from([(p2pkh(0xEE), 500_000)]);
     assert_eq!(
-        max_sendable(
+        most_sendable(
             &candidates,
             &outputs,
             &DEDUCT,
@@ -200,7 +213,7 @@ fn should_find_nothing_to_send_from_an_account_that_cannot_pay_the_fee() {
         0
     );
     assert_eq!(
-        max_sendable(&vec![], &outputs, &DEDUCT, &BTreeMap::new(), classical()),
+        most_sendable(&vec![], &outputs, &DEDUCT, &BTreeMap::new(), classical()),
         0
     );
 }
@@ -229,8 +242,63 @@ fn should_find_the_most_where_small_amounts_are_refused_too() {
     .unwrap_err();
 
     assert_eq!(
-        max_sendable(&candidates, &below_the_fee, &REDUCE, &key_types, latest),
+        most_sendable(&candidates, &below_the_fee, &REDUCE, &key_types, latest),
         held
+    );
+}
+
+/// One address can pay for a small transfer where a second input, and its fee, cannot be
+/// afforded: the most is what the one address sends, not nothing.
+#[test]
+fn should_find_the_most_one_input_sends_where_more_inputs_cost_too_much() {
+    let latest = PlatformVersion::latest();
+    let rich = vec![(p2pqkh(1), DASH)];
+    let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
+    let fee = plan_auto_transfer(rich.clone(), &outputs, &REDUCE, &ml_dsa_65(&rich), latest)
+        .unwrap()
+        .fee_reserve;
+    // One address that covers the fee of a single input, and fifteen that hold a little.
+    let mut candidates = vec![(p2pqkh(1), fee + fee / 10)];
+    candidates.extend((2..17).map(|byte| (p2pqkh(byte), fee / 5)));
+    let key_types = ml_dsa_65(&candidates);
+
+    for strategy in [&REDUCE, &DEDUCT] {
+        let most = most_sendable(&candidates, &outputs, strategy, &key_types, latest);
+        assert!(most > 0, "{strategy:?}");
+        let sends = |amount| {
+            let raised = BTreeMap::from([(p2pqkh(0xEE), amount)]);
+            plan_auto_transfer(candidates.clone(), &raised, strategy, &key_types, latest)
+        };
+        assert_eq!(sends(most).unwrap().inputs.len(), 1, "{strategy:?}");
+        sends(most + 1).unwrap_err();
+    }
+}
+
+/// A recipient of a type the version does not have yet is refused, as the node refuses it.
+#[test]
+fn should_refuse_to_plan_an_address_type_the_version_does_not_have() {
+    let candidates = vec![(p2pkh(1), 3 * DASH)];
+    let outputs = BTreeMap::from([(PlatformAddress::P2pqsh([0xEE; 32]), DASH)]);
+
+    let refusal = plan_auto_transfer(
+        candidates.clone(),
+        &outputs,
+        &DEDUCT,
+        &BTreeMap::new(),
+        classical(),
+    )
+    .unwrap_err();
+
+    assert!(refusal.to_string().contains("address type"), "{refusal}");
+    assert_eq!(
+        most_sendable(
+            &candidates,
+            &outputs,
+            &DEDUCT,
+            &BTreeMap::new(),
+            classical()
+        ),
+        0
     );
 }
 
@@ -260,7 +328,7 @@ fn should_refuse_to_plan_outputs_the_network_refuses() {
         "{refusal}"
     );
     assert_eq!(
-        max_sendable(
+        most_sendable(
             &candidates,
             &BTreeMap::from([(p2pkh(0xEE), DASH)]),
             &DEDUCT,

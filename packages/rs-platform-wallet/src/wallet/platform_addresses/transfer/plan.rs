@@ -88,27 +88,32 @@ impl PlatformAddressWallet {
         let (candidates, p2pqkh_key_types, platform_version) = self
             .auto_select_candidates(account_index, outputs, address_signer, None)
             .await?;
+        // The transfer is refused before it is signed while a pending operation holds one of
+        // its inputs, so the preflight offers no such plan, as the plan or as the most.
+        let not_held = |plan: TransferPlan| {
+            self.ensure_no_pending_spend(plan.inputs.keys())?;
+            Ok(plan)
+        };
         Ok(TransferPreflight {
-            max_sendable: max_sendable(
-                &candidates,
-                outputs,
-                fee_strategy,
-                &p2pqkh_key_types,
-                platform_version,
-            ),
-            // The transfer is refused before it is signed while a pending operation holds one
-            // of its inputs, so the preflight does not offer it.
+            max_sendable: max_sendable(&candidates, outputs, |raised| {
+                plan_auto_transfer(
+                    candidates.clone(),
+                    raised,
+                    fee_strategy,
+                    &p2pqkh_key_types,
+                    platform_version,
+                )
+                .and_then(not_held)
+                .is_ok()
+            }),
             plan: plan_auto_transfer(
-                candidates,
+                candidates.clone(),
                 outputs,
                 fee_strategy,
                 &p2pqkh_key_types,
                 platform_version,
             )
-            .and_then(|plan| {
-                self.ensure_no_pending_spend(plan.inputs.keys())?;
-                Ok(plan)
-            }),
+            .and_then(not_held),
         })
     }
 
@@ -295,31 +300,45 @@ fn require_valid_structure(
     .map_err(|e| {
         PlatformWalletError::AddressOperation(format!("the transfer cannot be built: {e}"))
     })?;
-    match transition
+    if let Some(refusal) = transition
         .validate_structure(platform_version)
         .errors
         .into_iter()
         .next()
     {
-        Some(refusal) => Err(PlatformWalletError::AddressOperation(format!(
+        return Err(PlatformWalletError::AddressOperation(format!(
             "the network would refuse the transfer: {refusal}"
-        ))),
-        None => Ok(()),
+        )));
     }
+    // An address type the version does not have yet is refused by the node before the
+    // structure is looked at.
+    let active = transition.active_version_range();
+    if !active.contains(&platform_version.protocol_version) {
+        return Err(PlatformWalletError::AddressOperation(format!(
+            "the network would refuse the transfer: it names an address type that exists from \
+             protocol version {}, and the network runs {}",
+            active.start(),
+            platform_version.protocol_version
+        )));
+    }
+    Ok(())
 }
 
-/// The largest amount found that output 0 can carry with the other outputs as given: the
+/// The largest amount found that output 0 can carry with the other outputs as given.
+/// `accepts` says whether the transfer of the outputs it is handed can be planned: the
 /// selection is asked, so that no amount is promised that the transfer would then refuse.
 ///
-/// The amounts a transfer accepts have a floor as well as a ceiling (an output below the
-/// minimum, or under `[ReduceOutput(0)]` below the fee, is refused), so the search starts at
-/// the ceiling and steps down to an accepted amount before it narrows.
+/// The amounts a transfer accepts are not one range. Each further input raises the fee, and
+/// an output below the minimum, or under `[ReduceOutput(0)]` below the fee, is refused: an
+/// amount one input pays for can be accepted where a larger one, which needs a second input
+/// and its fee, is not. So the amounts are searched in stretches, one for each number of
+/// inputs with the largest balances first, from the stretch that sends most downwards; within
+/// a stretch the top is tried first, then the largest accepted amount below it is narrowed
+/// down. Every answer was accepted by `accepts`; 0 when no stretch has one.
 fn max_sendable(
     candidates: &AutoSelectCandidates,
     outputs: &BTreeMap<PlatformAddress, Credits>,
-    fee_strategy: &[AddressFundsFeeStrategyStep],
-    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
-    platform_version: &PlatformVersion,
+    accepts: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> bool,
 ) -> Credits {
     let Some((first, first_amount)) = outputs.iter().next() else {
         return 0;
@@ -328,39 +347,44 @@ fn max_sendable(
     let accepts = |amount: Credits| {
         let mut raised = outputs.clone();
         raised.insert(*first, amount);
-        plan_auto_transfer(
-            candidates.clone(),
-            &raised,
-            fee_strategy,
-            p2pqkh_key_types,
-            platform_version,
-        )
-        .is_ok()
+        accepts(&raised)
     };
-    // No transfer spends more than the candidates hold.
-    let mut refused = saturating_sum_credits(candidates.iter().map(|(_, balance)| *balance))
-        .saturating_sub(others)
-        .saturating_add(1);
-    let mut accepted = 0;
-    let mut step = 1;
-    while step < refused {
-        let amount = refused - step;
-        if accepts(amount) {
-            accepted = amount;
-            break;
-        }
-        refused = amount;
-        step = step.saturating_mul(2);
-    }
-    while refused - accepted > 1 {
-        let amount = accepted + (refused - accepted) / 2;
-        if accepts(amount) {
-            accepted = amount;
+    let mut balances: Vec<Credits> = candidates.iter().map(|(_, balance)| *balance).collect();
+    balances.sort_unstable_by(|a, b| b.cmp(a));
+    // What the largest balances hold together, less the other outputs: no transfer from that
+    // many inputs sends more through output 0.
+    let mut ceilings: Vec<Credits> = balances
+        .iter()
+        .scan(0, |held: &mut Credits, balance| {
+            *held = held.saturating_add(*balance);
+            Some(held.saturating_sub(others))
+        })
+        .collect();
+    ceilings.dedup();
+    for (stretch, ceiling) in ceilings.iter().copied().enumerate().rev() {
+        let floor = if stretch == 0 {
+            0
         } else {
-            refused = amount;
+            ceilings[stretch - 1]
+        };
+        if accepts(ceiling) {
+            return ceiling;
+        }
+        // The largest accepted amount in (floor, ceiling), if the stretch has one.
+        let (mut below, mut refused) = (floor, ceiling);
+        while refused - below > 1 {
+            let amount = below + (refused - below) / 2;
+            if accepts(amount) {
+                below = amount;
+            } else {
+                refused = amount;
+            }
+        }
+        if below > floor {
+            return below;
         }
     }
-    accepted
+    0
 }
 
 #[cfg(test)]
