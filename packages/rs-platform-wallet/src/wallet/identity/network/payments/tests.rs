@@ -2399,7 +2399,11 @@ async fn a_cold_start_with_persisted_accounts_and_record_leaves_the_cursor_at_th
         assert!(
             crate::wallet::identity::network::dashpay_view::DashPayView::<
                 SpvBroadcaster,
-            >::collect_account_build_candidates(info, &owner)
+            >::collect_account_build_candidates(
+                wm.get_wallet(&wallet_id).expect("wallet"),
+                info,
+                &owner,
+            )
             .is_empty(),
             "both accounts persisted: the contact pass has nothing to build"
         );
@@ -2569,7 +2573,11 @@ async fn late_discovered_contacts_rewind_once_and_a_mid_climb_kill_resumes_from_
         assert!(
             crate::wallet::identity::network::dashpay_view::DashPayView::<
                 SpvBroadcaster,
-            >::collect_account_build_candidates(info, &owner)
+            >::collect_account_build_candidates(
+                wm.get_wallet(&wallet_id).expect("wallet"),
+                info,
+                &owner,
+            )
             .is_empty()
         );
         assert!(info.dashpay_backfill.is_pending(1_400_000));
@@ -3694,6 +3702,141 @@ async fn competing_outbound_registrations_are_serialized_under_the_write_guard()
         .filter(|(_, cs)| !cs.account_registrations.is_empty())
         .count();
     assert_eq!(account_rounds, 1);
+}
+
+/// A broken channel's registration that passed its early absence check
+/// re-checks both account maps under the write guard: an account restored
+/// meanwhile in either one is kept, and no account, pool or flag is written.
+#[tokio::test]
+async fn a_broken_registration_keeps_an_account_restored_after_its_early_check() {
+    broken_registration_racing_a_restore(true).await;
+    broken_registration_racing_a_restore(false).await;
+}
+
+/// [`a_broken_registration_keeps_an_account_restored_after_its_early_check`],
+/// restoring the account in the immutable map or, otherwise, in the managed one.
+async fn broken_registration_racing_a_restore(immutable: bool) {
+    use crate::wallet::identity::network::contacts::{
+        registration_rendezvous, ExternalAccountRegistration,
+    };
+    use key_wallet::account::AccountType;
+    use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+
+    let (manager, persister, wallet_id) = make_wallet().await;
+    let owner = Identifier::from([0xAA; 32]);
+    // A contact no other test registers, so the rendezvous holds only this one.
+    let contact = Identifier::from([0x7D; 32]);
+    let shared_key = [0x55u8; 32];
+    let payload = encrypted_contact_xpub(&owner, &contact, &shared_key);
+    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+    let iw = wallet.identity();
+    {
+        let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
+        let mut wm = iw.core.wallet_manager.write().await;
+        let managed = wm.get_wallet_info_mut(&wallet_id).expect("info");
+        managed
+            .identity_manager
+            .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
+            .expect("add owner");
+        let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0);
+        let incoming = ContactRequest::new(contact, owner, 0, 0, 7, payload.clone(), 100, 0);
+        let mut established = EstablishedContact::new(contact, outgoing, incoming);
+        established.payment_channel_broken = true;
+        managed
+            .identity_manager
+            .managed_identity_mut(&owner)
+            .expect("managed")
+            .apply_established_contact(established);
+    }
+    persister.stores.lock().unwrap().clear();
+
+    registration_rendezvous::install(contact, 2);
+    let registration = {
+        let iw = iw.clone();
+        tokio::spawn(async move {
+            iw.dashpay()
+                .register_external_contact_account(
+                    &owner,
+                    &bare_identity(contact.to_buffer()),
+                    &payload,
+                    zeroize::Zeroizing::new(shared_key),
+                )
+                .await
+                .expect("register")
+        })
+    };
+    // The registration reaches the rendezvous first; arriving last, this
+    // task passes it without yielding and restores the account first.
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    registration_rendezvous::wait(&contact).await;
+    let account_type = AccountType::DashpayExternalAccount {
+        index: ChildIndex::ZERO,
+        user_identity_id: owner.to_buffer(),
+        friend_identity_id: contact.to_buffer(),
+    };
+    let restored = ExtendedPubKey::from_priv(
+        &ExtendedPrivKey::new_master(Network::Testnet, &[42; 32]).expect("key"),
+    );
+    {
+        let mut wm = manager.wallet_manager.write().await;
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).expect("wallet");
+        if immutable {
+            wallet
+                .add_account(account_type, Some(restored))
+                .expect("restored account");
+        } else {
+            let account = key_wallet::Account::new(None, account_type, restored, Network::Testnet)
+                .expect("account");
+            info.core_wallet
+                .accounts
+                .insert_funds_bearing_account(
+                    key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account)
+                        .expect("pool"),
+                )
+                .expect("restored pool");
+        }
+    }
+    let outcome = registration.await.expect("registration");
+    registration_rendezvous::remove(&contact);
+
+    assert_eq!(outcome, ExternalAccountRegistration::AlreadyExisted);
+    assert!(
+        persister.stores.lock().unwrap().is_empty(),
+        "immutable {immutable}: nothing is written"
+    );
+    let wm = manager.wallet_manager.read().await;
+    let info = wm.get_wallet_info(&wallet_id).expect("info");
+    let key = DashpayAccountKey {
+        index: ChildIndex::ZERO,
+        user_identity_id: owner.to_buffer(),
+        friend_identity_id: contact.to_buffer(),
+    };
+    let kept = wm
+        .get_wallet(&wallet_id)
+        .expect("wallet")
+        .accounts
+        .dashpay_external_accounts
+        .get(&key)
+        .map(|account| account.account_xpub);
+    assert_eq!(kept, immutable.then_some(restored), "immutable {immutable}");
+    assert_eq!(
+        info.core_wallet
+            .accounts
+            .dashpay_external_accounts
+            .contains_key(&key),
+        !immutable,
+        "immutable {immutable}: no pool is inserted beside a restored account"
+    );
+    let established = &info
+        .identity_manager
+        .managed_identity(&owner)
+        .expect("owner")
+        .dashpay()
+        .established_contacts()[&contact];
+    assert!(established.payment_channel_broken);
+    assert_eq!(established.external_account_reference, None);
 }
 
 #[tokio::test]
@@ -6692,12 +6835,28 @@ async fn wallet_with_contact_awaiting_its_account(
 
 #[tokio::test]
 async fn should_store_the_shielded_address_in_the_round_that_stores_the_account() {
+    address_round_beside_a_channel(false).await;
+    address_round_beside_a_channel(true).await;
+}
+
+async fn address_round_beside_a_channel(broken: bool) {
     let shared = [0x55u8; 32];
     let address = orchard_address(7);
     let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
     let (manager, persister, wallet_id, owner, contact, payload) =
         wallet_with_contact_awaiting_its_account(&shared, field.to_vec()).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
+    wallet
+        .identity()
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .get_wallet_info_mut(&wallet_id)
+        .and_then(|info| info.identity_manager.managed_identity_mut(&owner))
+        .and_then(|managed| managed.established_contact_mut(&contact))
+        .expect("established")
+        .payment_channel_broken = broken;
 
     persister.stores.lock().unwrap().clear();
     let registration = wallet
@@ -6725,10 +6884,20 @@ async fn should_store_the_shielded_address_in_the_round_that_stores_the_account(
             .and_then(|contacts| contacts.established.values().next())
             .unwrap();
         assert_eq!(stored.contact_shielded_address, Some(address));
+        assert!(!stored.payment_channel_broken, "broken {broken}");
     }
     assert_eq!(
         stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
         Some(address)
+    );
+    let wm = manager.wallet_manager.read().await;
+    assert!(
+        !wm.get_wallet_info(&wallet_id)
+            .and_then(|info| info.identity_manager.managed_identity(&owner))
+            .and_then(|managed| managed.established_contact(&contact))
+            .expect("established")
+            .payment_channel_broken,
+        "broken {broken}: the flag is cleared in memory too"
     );
 }
 
@@ -6960,7 +7129,7 @@ async fn drain_processes_out_of_wallet_identity_queue() {
 }
 
 #[tokio::test]
-async fn unaccepted_recipient_purpose_never_fetches_and_stays_recoverable() {
+async fn absent_recipient_key_never_fetches_and_stays_recoverable() {
     use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
     use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 
@@ -6969,7 +7138,7 @@ async fn unaccepted_recipient_purpose_never_fetches_and_stays_recoverable() {
 
     let our_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 0,
-        purpose: Purpose::VOTING,
+        purpose: Purpose::DECRYPTION,
         security_level: SecurityLevel::HIGH,
         contract_bounds: None,
         key_type: KeyType::ECDSA_SECP256K1,
@@ -7032,7 +7201,7 @@ async fn unaccepted_recipient_purpose_never_fetches_and_stays_recoverable() {
                 contact_id: contact,
                 op: PendingContactCryptoOp::RegisterExternal {
                     encrypted_public_key: vec![7u8; 96],
-                    our_decryption_key_index: 0,
+                    our_decryption_key_index: 1,
                     contact_encryption_key_index: 0,
                 },
                 enqueued_at_ms: 0,
@@ -7047,7 +7216,7 @@ async fn unaccepted_recipient_purpose_never_fetches_and_stays_recoverable() {
             .await;
         assert_eq!(
             drained, 0,
-            "pass {pass}: a purpose-rejected entry must stay queued, not be cleared"
+            "pass {pass}: a retryable entry must stay queued, not be cleared"
         );
     }
 

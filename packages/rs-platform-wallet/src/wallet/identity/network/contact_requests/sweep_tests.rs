@@ -500,10 +500,10 @@ fn established_contact_missing_external_account_is_a_build_candidate() {
     let our = 1u8;
     let contact = 2u8;
     let our_id = identifier(our);
-    let (_wallet, info) = info_with_established_contact(our, contact);
+    let (wallet, info) = info_with_established_contact(our, contact);
 
     let candidates =
-        DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&info, &our_id);
+        DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&wallet, &info, &our_id);
 
     assert_eq!(candidates.len(), 1);
     let c = &candidates[0];
@@ -516,22 +516,66 @@ fn established_contact_missing_external_account_is_a_build_candidate() {
 
 #[test]
 fn should_recover_missing_receiving_account_for_broken_payment_channel() {
-    let our = 1u8;
-    let contact = 2u8;
-    let our_id = identifier(our);
-    let contact_id = identifier(contact);
-    let (_wallet, mut info) = info_with_established_contact(our, contact);
+    use key_wallet::account::AccountType;
+    use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+    let our_id = identifier(1);
+    let contact_id = identifier(2);
+    let account_type = AccountType::DashpayExternalAccount {
+        index: ChildIndex::ZERO,
+        user_identity_id: our_id.to_buffer(),
+        friend_identity_id: contact_id.to_buffer(),
+    };
+    let xpub = ExtendedPubKey::from_priv(
+        &ExtendedPrivKey::new_master(Network::Testnet, &[42; 32]).expect("master key"),
+    );
+    for (immutable, managed) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut wallet, mut info) = info_with_established_contact(1, 2);
+        if immutable {
+            wallet
+                .add_account(account_type, Some(xpub))
+                .expect("account");
+        }
+        if managed {
+            let account = key_wallet::Account::new(None, account_type, xpub, Network::Testnet)
+                .expect("account");
+            info.core_wallet
+                .accounts
+                .insert_funds_bearing_account(
+                    key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account)
+                        .expect("pool"),
+                )
+                .expect("managed account");
+        }
+        info.managed_mut(&our_id)
+            .established_contact_mut(&contact_id)
+            .unwrap()
+            .payment_channel_broken = true;
 
-    info.managed_mut(&our_id)
-        .established_contact_mut(&contact_id)
-        .unwrap()
-        .payment_channel_broken = true;
+        let candidates = DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+            &wallet, &info, &our_id,
+        );
+        assert_eq!(
+            candidates.len(),
+            1,
+            "receiving recovery must remain available"
+        );
+        assert_eq!(
+            candidates[0].external.is_some(),
+            !immutable && !managed,
+            "immutable {immutable}, managed {managed}: the stored request is retried only \
+             while neither map holds the account"
+        );
 
-    let candidates =
-        DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&info, &our_id);
-    assert_eq!(candidates.len(), 1);
-    assert_eq!(candidates[0].contact_id, contact_id);
-    assert!(candidates[0].external.is_none());
+        info.managed_mut(&our_id)
+            .note_broken_channel_requeued(contact_id);
+        let candidates = DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+            &wallet, &info, &our_id,
+        );
+        assert!(
+            candidates[0].external.is_none(),
+            "a broken channel already queued this launch must not be retried"
+        );
+    }
 }
 
 #[test]

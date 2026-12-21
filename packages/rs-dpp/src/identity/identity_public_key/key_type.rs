@@ -298,6 +298,30 @@ impl KeyType {
         }
     }
 
+    /// Can a key of this type sign an identity-signed state transition?
+    ///
+    /// Mirrors the `SUPPORTED_KEY_TYPES` set drive-abci checks in
+    /// `validate_state_transition_identity_signed`; `StateTransition::sign` refuses the other
+    /// types. Keep the two in step.
+    pub fn can_sign_state_transitions(&self) -> bool {
+        match self {
+            KeyType::ECDSA_SECP256K1 => true,
+            KeyType::BLS12_381 => true,
+            KeyType::ECDSA_HASH160 => true,
+            KeyType::BIP13_SCRIPT_HASH => false,
+            KeyType::EDDSA_25519_HASH160 => false,
+            KeyType::ML_DSA_65 => true,
+            KeyType::ML_KEM_768 => false,
+            KeyType::ML_KEM_1024 => false,
+            KeyType::SLH_DSA_SHA2_128S => true,
+            KeyType::ML_DSA_65_HASH256 => true,
+            KeyType::ECDSA_P384 => true,
+            KeyType::ML_DSA_65_ECDSA_P384 => true,
+            KeyType::ML_DSA_44 => true,
+            KeyType::ML_KEM_768_ECDH_P384 => false,
+        }
+    }
+
     /// Can this key type be understood as an address on the Core chain?
     pub fn is_core_address_key_type(&self) -> bool {
         match self {

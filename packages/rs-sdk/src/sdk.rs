@@ -3875,6 +3875,9 @@ mod nonce_give_back_tests {
     ///   window recovery covers.
     /// * `platform/transition/vote.rs`, twice: masternode votes, kept on their own path, which
     ///   refreshes the nonce when a send fails.
+    /// * `platform/transition/update_identity.rs`, once: the public
+    ///   `Sdk::identity_update_nonce`, `Sdk::get_identity_nonce` for callers outside the SDK's
+    ///   builders behind the DIP-11 disable check.
     ///
     /// A builder added later that reads the cache directly fails this test: route it through
     /// the helpers, or add it here with its reason.
@@ -3933,6 +3936,7 @@ mod nonce_give_back_tests {
         assert_eq!(
             readers,
             BTreeMap::from([
+                ("platform/transition/update_identity.rs".to_string(), 1),
                 ("platform/transition/vote.rs".to_string(), 2),
                 ("sdk.rs".to_string(), 2),
             ])

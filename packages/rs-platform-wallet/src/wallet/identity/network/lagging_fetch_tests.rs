@@ -71,6 +71,7 @@ fn identity_at_revision_1() -> Identity {
     identity.add_public_key(key(0, SecurityLevel::MASTER));
     identity.add_public_key(key(1, SecurityLevel::HIGH));
     identity.add_public_key(key(2, SecurityLevel::CRITICAL));
+    identity.add_public_key(key(5, SecurityLevel::CRITICAL));
     identity.set_revision(1);
     identity.set_balance(BALANCE_BEFORE);
     identity
@@ -506,11 +507,11 @@ async fn should_authorize_an_update_with_a_master_key_added_elsewhere() {
     let wallet = wallet.identity();
 
     let signer = RecordingSigner::for_keys(&[4]);
-    update_until_broadcast(wallet, vec![], vec![1], &signer).await;
+    update_until_broadcast(wallet, vec![], vec![2], &signer).await;
 
     let (signing_key, signed) = signer.authorization();
     assert_eq!(signing_key, 4);
-    assert_eq!(signed, signable_update(3, &[], &[1]));
+    assert_eq!(signed, signable_update(3, &[], &[2]));
 }
 
 type MadeSignature = (u32, Vec<u8>, Vec<u8>);
@@ -587,7 +588,7 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
-            vec![1],
+            vec![2],
             &signer,
             None,
         )
@@ -599,7 +600,7 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
     let signed = signer.signed.lock().unwrap().clone();
     let (signing_key, signed_bytes, signature) = signed.last().unwrap();
     assert_eq!(*signing_key, 4);
-    assert_eq!(*signed_bytes, signable_update(3, &[], &[1]));
+    assert_eq!(*signed_bytes, signable_update(3, &[], &[2]));
     assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_SIZE);
     ml_dsa_65::verify_data_signature(signed_bytes, signature, ml_dsa_master.data().as_slice())
         .unwrap();
@@ -811,7 +812,7 @@ async fn should_send_an_update_once_signed_with_the_next_master_key() {
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
-            vec![1],
+            vec![2],
             &signer,
             None,
         )
@@ -858,7 +859,7 @@ async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
         .update_identity_with_external_signer(
             &Identifier::default(),
             vec![],
-            vec![1],
+            vec![2],
             &signer,
             None,
         )

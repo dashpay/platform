@@ -1,11 +1,28 @@
 //! Pre-send validation for DashPay contact requests.
 
-use dash_sdk::platform::dashpay::{
-    recipient_key_purpose_is_acceptable_on_receive, sender_key_purpose_is_acceptable_on_receive,
-};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, KeyType};
+use std::fmt;
+
+/// The side of a contact request a key index refers to, as named in
+/// validation messages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContactRequestKeySide {
+    /// The identity that sent the request (`senderKeyIndex`).
+    Sender,
+    /// The identity the request is addressed to (`recipientKeyIndex`).
+    Recipient,
+}
+
+impl fmt::Display for ContactRequestKeySide {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Sender => "Sender",
+            Self::Recipient => "Recipient",
+        })
+    }
+}
 
 /// Result of validating a contact request before it is sent.
 #[derive(Debug, Clone)]
@@ -16,21 +33,9 @@ pub struct ContactRequestValidation {
     pub errors: Vec<String>,
     /// Non-fatal warnings the caller may want to surface.
     pub warnings: Vec<String>,
-    /// `true` when a key-PURPOSE mismatch was seen (e.g. a legacy 2024 doc
-    /// referencing an AUTHENTICATION key).
-    ///
-    /// This classification is load-bearing for the sync sweep / accept paths:
-    /// a purpose mismatch must NOT mark the payment channel
-    /// **permanently** broken — on-chain history demonstrably contains
-    /// nonconforming-but-honest documents, and our acceptance policy (not the
-    /// immutable request) is what might change. A purpose-only failure is a
-    /// non-permanent skip (log + retry next sweep); a key-TYPE / missing-key /
-    /// disabled-key failure stays permanent.
-    pub purpose_mismatch: bool,
-    /// `true` when at least one *non-purpose* hard error was recorded (missing key, wrong key type,
-    /// disabled key). Distinguishes "purpose mismatch is the sole cause" (downgradable to a skip)
-    /// from "purpose mismatch plus a genuinely permanent fault" (must stay permanent). See
-    /// [`is_purpose_only`](Self::is_purpose_only).
+    /// `true` when at least one permanent error was recorded (a wrong key
+    /// type, or a disabled key on the send path). See
+    /// [`is_permanent`](Self::is_permanent).
     pub hard_error: bool,
 }
 
@@ -40,7 +45,6 @@ impl Default for ContactRequestValidation {
             is_valid: true,
             errors: Vec::new(),
             warnings: Vec::new(),
-            purpose_mismatch: false,
             hard_error: false,
         }
     }
@@ -52,8 +56,8 @@ impl ContactRequestValidation {
         Self::default()
     }
 
-    /// Add a hard (non-purpose) error: sets `is_valid = false` AND flags `hard_error` so a
-    /// co-occurring purpose mismatch can't downgrade this genuinely-permanent fault to a skip.
+    /// Add a hard (permanent) error: sets `is_valid = false` AND flags
+    /// `hard_error`.
     pub fn add_error(&mut self, error: String) {
         self.errors.push(error);
         self.is_valid = false;
@@ -67,25 +71,9 @@ impl ContactRequestValidation {
         self.is_valid = false;
     }
 
-    /// Add a key-PURPOSE error: sets `is_valid = false` AND flags `purpose_mismatch` so callers can
-    /// downgrade a *purpose-only* failure to a non-permanent skip rather than a permanent
-    /// broken-channel mark. Does NOT set `hard_error`.
-    pub fn add_purpose_error(&mut self, error: String) {
-        self.errors.push(error);
-        self.is_valid = false;
-        self.purpose_mismatch = true;
-    }
-
     /// Add a non-fatal warning.
     pub fn add_warning(&mut self, warning: String) {
         self.warnings.push(warning);
-    }
-
-    /// Whether the *sole* cause of invalidity is a key-purpose mismatch — the only case that may be
-    /// downgraded to a non-permanent skip. A purpose mismatch that co-occurs with a hard error
-    /// (disabled / wrong-type key) is NOT purpose-only and must stay permanent.
-    pub fn is_purpose_only(&self) -> bool {
-        self.purpose_mismatch && !self.hard_error
     }
 
     /// Whether this failure can never resolve on its own — the only kind that
@@ -101,9 +89,6 @@ impl ContactRequestValidation {
         if !other.is_valid {
             self.is_valid = false;
         }
-        if other.purpose_mismatch {
-            self.purpose_mismatch = true;
-        }
         if other.hard_error {
             self.hard_error = true;
         }
@@ -112,11 +97,16 @@ impl ContactRequestValidation {
 
 /// Validate a contact request against the verified on-chain envelope.
 ///
-/// Consensus enforces neither purpose nor boundedness on `senderKeyIndex` / `recipientKeyIndex`,
-/// and a `contactRequest` document is immutable — so this validator is *liberal on receive* by
-/// necessity. Rejecting a document is not a retry, it is a permanent sentence on a contact
-/// relationship the user cannot renegotiate. What it keeps strict is what actually carries weight:
-/// the ECDSA key-*type* gate (ECDH needs the full secp256k1 key) and the disabled-key check.
+/// Consensus enforces neither purpose nor boundedness on `senderKeyIndex` /
+/// `recipientKeyIndex`, and a `contactRequest` document is immutable — so this
+/// validator is *liberal on receive* by necessity. Rejecting a document is not
+/// a retry, it is a permanent sentence on a contact relationship the user
+/// cannot renegotiate. What it keeps strict is what actually carries weight:
+/// the ECDSA key-*type* gate (ECDH needs the full secp256k1 key). A key
+/// disabled since the request was sent is only a warning: DIP-11 keeps
+/// disabled keys usable for verification, and DIP-15's "valid key" rule
+/// binds the sender when minting, which
+/// `dash_sdk::Sdk::create_contact_request` enforces for our own requests.
 ///
 /// Three live cohorts are known:
 /// - **Newest** — bound `ENCRYPTION(sender)` / `DECRYPTION(recipient)`, our
@@ -137,27 +127,18 @@ impl ContactRequestValidation {
 /// **Sender key:**
 /// - Key at `sender_key_index` exists on the sender identity.
 /// - Key type is `ECDSA_SECP256K1` (required for ECDH).
-/// - Key purpose is `ENCRYPTION` or `AUTHENTICATION` (bound or unbound) —
-///   anything else is flagged as a `purpose_mismatch` (non-permanent).
-/// - Key is not disabled.
+/// - A disabled key is a warning.
 ///
 /// **Recipient key (our key):**
 /// - Key at `recipient_key_index` exists on the recipient identity.
 /// - Key type is compatible (`ECDSA_SECP256K1` or `ECDSA_HASH160`).
-/// - Key purpose is `DECRYPTION`, `ENCRYPTION`, `AUTHENTICATION` or
-///   `TRANSFER` — the node-operational purposes (`SYSTEM`, `VOTING`,
-///   `OWNER`) are flagged as a `purpose_mismatch`.
-/// - Key is not disabled.
+/// - A disabled key is a warning.
 ///
-/// The accepted sets live in `dash_sdk::platform::dashpay` as
-/// `*_key_purpose_is_acceptable_on_receive`, deliberately separate from the
-/// stricter `recipient_key_purpose_is_valid` that governs the requests we
-/// *mint*: accepting history is not the same decision as choosing a key for a
-/// new document, and only the latter can still practice key separation.
-///
-/// A failure whose *only* cause is a purpose mismatch sets
-/// [`ContactRequestValidation::purpose_mismatch`], signalling callers to skip
-/// (and retry) rather than permanently break the channel.
+/// Key purpose is not checked: DIP-15 constrains these keys by type only, and
+/// ECDH is defined over the secp256k1 keypair whatever its purpose. Purpose
+/// policy belongs to the requests we *mint*
+/// (`dash_sdk::platform::dashpay::recipient_key_purpose_is_valid` and the
+/// own-key selector), where key separation can still be practiced.
 pub fn validate_contact_request(
     sender_identity: &Identity,
     sender_key_index: u32,
@@ -182,32 +163,28 @@ pub(crate) fn validate_sender_key(
         Some(key) => {
             if key.key_type() != KeyType::ECDSA_SECP256K1 {
                 validation.add_error(format!(
-                    "Sender key {} has type {:?}, but ECDSA_SECP256K1 is required for ECDH",
+                    "{} key {} has type {:?}, but ECDSA_SECP256K1 is required for ECDH",
+                    ContactRequestKeySide::Sender,
                     sender_key_index,
                     key.key_type(),
                 ));
             }
 
-            if !sender_key_purpose_is_acceptable_on_receive(key.purpose()) {
-                validation.add_purpose_error(format!(
-                    "Sender key {} has purpose {:?}, but ENCRYPTION or AUTHENTICATION is \
-                     required for contact requests",
-                    sender_key_index,
-                    key.purpose(),
-                ));
-            }
-
-            // Must not be disabled.
+            // Disabled since the request was sent: still usable (DIP-11).
             if let Some(disabled_at) = key.disabled_at() {
-                validation.add_error(format!(
-                    "Sender key {} is disabled (at timestamp {})",
-                    sender_key_index, disabled_at,
+                validation.add_warning(format!(
+                    "{} key {} is disabled (at timestamp {}); accepted, as the request \
+                     named it before",
+                    ContactRequestKeySide::Sender,
+                    sender_key_index,
+                    disabled_at,
                 ));
             }
         }
         None => {
             validation.add_absent_key_error(format!(
-                "Sender key index {} not found on identity {}",
+                "{} key index {} not found on identity {}",
+                ContactRequestKeySide::Sender,
                 sender_key_index,
                 sender_identity.id(),
             ));
@@ -229,51 +206,38 @@ pub(crate) fn validate_recipient_key(
                 KeyType::ECDSA_SECP256K1 => {}
                 KeyType::ECDSA_HASH160 => {
                     validation.add_warning(format!(
-                        "Recipient key {} is ECDSA_HASH160; full public key is needed for ECDH — \
+                        "{} key {} is ECDSA_HASH160; full public key is needed for ECDH — \
                          ensure the full key is available",
+                        ContactRequestKeySide::Recipient,
                         recipient_key_index,
                     ));
                 }
                 other => {
                     validation.add_error(format!(
-                        "Recipient key {} has type {:?}, which is not compatible with ECDH",
-                        recipient_key_index, other,
+                        "{} key {} has type {:?}, which is not compatible with ECDH",
+                        ContactRequestKeySide::Recipient,
+                        recipient_key_index,
+                        other,
                     ));
                 }
             }
 
-            // Four honest cohorts reach this point: the newest references our
-            // DECRYPTION key, the mobile population our ENCRYPTION key, and
-            // the legacy Android/dashj population our AUTHENTICATION (key ids
-            // 0-2) or TRANSFER (key id 3) key. Purpose is not a security
-            // boundary here — ECDH is defined over the secp256k1 keypair and
-            // DIP-9 indexes the identity-key tree by type and id, never by
-            // purpose — so the type and disabled-key gates around this block
-            // are what actually protect the derivation. The node-operational
-            // purposes (SYSTEM/VOTING/OWNER) stay out — nothing on chain
-            // references them for DashPay — and remain a non-permanent purpose
-            // mismatch: skip and retry, never break the channel, so a later
-            // evidence-driven widening can still pick those contacts up.
-            if !recipient_key_purpose_is_acceptable_on_receive(key.purpose()) {
-                validation.add_purpose_error(format!(
-                    "Recipient key {} has purpose {:?}, which is not accepted for contact \
-                     requests",
-                    recipient_key_index,
-                    key.purpose(),
-                ));
-            }
-
-            // Must not be disabled.
+            // Disabled since the request was sent: we still derive its
+            // scalar, so the request stays usable (DIP-11).
             if let Some(disabled_at) = key.disabled_at() {
-                validation.add_error(format!(
-                    "Recipient key {} is disabled (at timestamp {})",
-                    recipient_key_index, disabled_at,
+                validation.add_warning(format!(
+                    "{} key {} is disabled (at timestamp {}); accepted, as the request \
+                     named it before",
+                    ContactRequestKeySide::Recipient,
+                    recipient_key_index,
+                    disabled_at,
                 ));
             }
         }
         None => {
             validation.add_absent_key_error(format!(
-                "Recipient key index {} not found on identity {}",
+                "{} key index {} not found on identity {}",
+                ContactRequestKeySide::Recipient,
                 recipient_key_index,
                 recipient_identity.id(),
             ));

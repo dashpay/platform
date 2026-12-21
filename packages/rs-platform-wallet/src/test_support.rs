@@ -1262,6 +1262,18 @@ where
     .await
 }
 
+/// [`test_platform_wallet_manager`] over a caller-built mock SDK, for tests that
+/// set mock expectations (an identity nonce, say) before the manager takes it.
+#[cfg(test)]
+pub(crate) async fn test_platform_wallet_manager_with_sdk(
+    sdk: dash_sdk::Sdk,
+) -> (
+    Arc<crate::PlatformWalletManager<NoopTestPersister>>,
+    WalletId,
+) {
+    test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await
+}
+
 /// [`test_platform_wallet_manager_with`] on a caller-built SDK, for tests whose behaviour
 /// depends on the protocol version the SDK builds at.
 pub async fn test_platform_wallet_manager_on<P>(

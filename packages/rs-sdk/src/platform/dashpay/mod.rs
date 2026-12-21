@@ -13,11 +13,9 @@ mod private_contact_request_v2;
 mod profile;
 
 pub use contact_request::{
-    dashpay_contact_requests_carry_shielded_address,
-    recipient_key_purpose_is_acceptable_on_receive, recipient_key_purpose_is_valid,
-    sender_key_purpose_is_acceptable_on_receive, ContactRequestInput, ContactRequestResult,
-    EcdhProvider, PreparedContactRequest, RecipientIdentity, SendContactRequestInput,
-    SendContactRequestResult, SignedContactRequest,
+    dashpay_contact_requests_carry_shielded_address, recipient_key_purpose_is_valid,
+    ContactRequestInput, ContactRequestResult, EcdhProvider, PreparedContactRequest,
+    RecipientIdentity, SendContactRequestInput, SendContactRequestResult, SignedContactRequest,
 };
 pub use contact_request_queries::{ContactRequestDocuments, ResumableContactRequests};
 pub use invitation::{

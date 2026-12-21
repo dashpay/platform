@@ -94,8 +94,8 @@ pub enum ExternalAccountRegistration {
     /// The account was decrypted and (re)built from the supplied encrypted
     /// xpub by this call.
     Built,
-    /// An account row already existed for the `(index, user, friend)` key;
-    /// nothing was decrypted or replaced.
+    /// The immutable or the managed account map already held the
+    /// `(index, user, friend)` key; nothing was written or replaced.
     AlreadyExisted,
     /// The contact's live incoming request no longer carries the supplied
     /// encrypted xpub — a rotation landed after the caller read it. Nothing
@@ -357,11 +357,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 user_identity_id: our_identity_id.to_buffer(),
                 friend_identity_id: contact_identity_id.to_buffer(),
             };
-            if info
-                .core_wallet
-                .accounts
-                .dashpay_external_accounts
-                .contains_key(&key)
+            if wm
+                .get_wallet(&self.core.wallet_id)
+                .is_some_and(|wallet| wallet.accounts.dashpay_external_accounts.contains_key(&key))
+                || info
+                    .core_wallet
+                    .accounts
+                    .dashpay_external_accounts
+                    .contains_key(&key)
             {
                 return Ok(ExternalAccountRegistration::AlreadyExisted);
             }
@@ -454,11 +457,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             user_identity_id: our_identity_id.to_buffer(),
             friend_identity_id: contact_identity_id.to_buffer(),
         };
-        if info
-            .core_wallet
-            .accounts
-            .dashpay_external_accounts
-            .contains_key(&key)
+        if wallet.accounts.dashpay_external_accounts.contains_key(&key)
+            || info
+                .core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .contains_key(&key)
         {
             return Ok(ExternalAccountRegistration::AlreadyExisted);
         }
@@ -490,19 +494,25 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 );
                 return Ok(ExternalAccountRegistration::Superseded);
             }
+            // The round also clears a broken flag, on any backend: the account
+            // it stores repairs the channel, and a flag stored apart from it
+            // could fail to reach disk, leaving a stored account the sweep
+            // never revisits beside a channel still broken.
             Some(contact) => {
                 let mut bound = contact.clone();
                 if binds_marker {
                     bound.external_account_reference =
                         Some(contact.incoming_request.account_reference);
                 }
+                bound.payment_channel_broken = false;
                 if let Some(read) = shielded_address.filter(|read| {
                     contact.incoming_request.encrypted_shielded_address == read.field
                 }) {
                     bound.contact_shielded_address = read.address;
                 }
                 (bound.external_account_reference != contact.external_account_reference
-                    || bound.contact_shielded_address != contact.contact_shielded_address)
+                    || bound.contact_shielded_address != contact.contact_shielded_address
+                    || bound.payment_channel_broken != contact.payment_channel_broken)
                     .then_some(bound)
             }
             None => None,
@@ -557,6 +567,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .and_then(|managed| managed.established_contact_mut(&contact_identity_id))
             {
                 contact.external_account_reference = bound.external_account_reference;
+                contact.payment_channel_broken = false;
                 contact.contact_shielded_address = bound.contact_shielded_address;
             }
         }

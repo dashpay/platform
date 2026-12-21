@@ -76,7 +76,11 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
   });
 
   describe('identityUpdate()', () => {
-    it('should add a new public key to identity', async () => {
+    // The temporary HIGH key the add test adds and the disable test disables. The seeded HIGH
+    // key, which does not expire, stays enabled and stands in for it.
+    let temporaryHighKeyId: number | undefined;
+
+    it('should add public keys to identity', async () => {
       // Wait for previous operations to be fully processed
       await new Promise((resolve) => { setTimeout(resolve, 2000); });
 
@@ -102,24 +106,34 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       const newPrivateKey = sdk.PrivateKey.fromHex(newKeyPair.privateKeyHex, 'testnet');
       signer.addKey(newPrivateKey);
 
-      // Create a new public key to add. From protocol version 16 a secp256k1
-      // AUTHENTICATION key may be added only as a temporary key: one that expires
-      // within 14 days of the block that adds it and has a budget of at most
-      // 10 Dash. So the key expires in a week and may spend 1 Dash.
-      const newPublicKeyInCreation = new sdk.IdentityPublicKeyInCreation({
-        keyId: 0, // will be overwritten by SDK to next available
-        purpose: 'AUTHENTICATION',
-        securityLevel: 'MEDIUM', // MEDIUM so it can be disabled later if needed
-        keyType: 'ECDSA_SECP256K1',
-        isReadOnly: false,
-        data: newPublicKeyData,
-        totalBudget: BigInt(100_000_000_000),
-        expiresAt: BigInt(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      });
+      // A temporary HIGH key for the disable test.
+      const temporaryKeyPair = sdk.WasmSdk.generateKeyPair('testnet');
+      signer.addKey(sdk.PrivateKey.fromHex(temporaryKeyPair.privateKeyHex, 'testnet'));
+      const temporaryPublicKeyData = Uint8Array.from(
+        temporaryKeyPair.publicKey.match(/.{2}/g).map((byte: string) => parseInt(byte, 16)),
+      );
+      // From protocol version 16 a secp256k1 AUTHENTICATION key may be added only as a
+      // temporary key: one that expires within 14 days of the block that adds it and has a
+      // budget of at most 10 Dash. So the keys expire in a week and may spend 1 Dash each.
+      const publicKeysToAdd = [
+        { data: newPublicKeyData, securityLevel: 'MEDIUM' },
+        { data: temporaryPublicKeyData, securityLevel: 'HIGH' },
+      ].map(({ data, securityLevel }) => (
+        new sdk.IdentityPublicKeyInCreation({
+          keyId: 0, // will be overwritten by SDK to next available
+          purpose: 'AUTHENTICATION',
+          securityLevel,
+          keyType: 'ECDSA_SECP256K1',
+          isReadOnly: false,
+          data,
+          totalBudget: BigInt(100_000_000_000),
+          expiresAt: BigInt(Date.now() + 7 * 24 * 60 * 60 * 1000),
+        })
+      ));
 
       await client.identityUpdate({
         identity,
-        addPublicKeys: [newPublicKeyInCreation],
+        addPublicKeys: publicKeysToAdd,
         signer,
       });
 
@@ -129,7 +143,14 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       // Verify the update by fetching the identity again
       const updatedIdentity = await client.getIdentity(testData.identityId);
       const publicKeysAfter = updatedIdentity.publicKeys;
-      expect(publicKeysAfter.length).to.equal(keyCountBefore + 1);
+      expect(publicKeysAfter.length).to.equal(keyCountBefore + 2);
+
+      const idsBefore = new Set(publicKeysBefore.map((key) => key.keyId));
+      const addedHighKeys = publicKeysAfter.filter(
+        (key) => !idsBefore.has(key.keyId) && key.securityLevel === 'HIGH',
+      );
+      expect(addedHighKeys).to.have.lengthOf(1);
+      temporaryHighKeyId = addedHighKeys[0].keyId;
     });
 
     it('should disable a public key on identity', async () => {
@@ -140,14 +161,19 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       const identity = await client.getIdentity(testData.identityId);
       expect(identity).to.exist();
 
-      // Find a key that can be disabled (MEDIUM or lower security level, not master)
+      // The temporary HIGH key the previous test added, and the seeded HIGH key that stands
+      // in for it: enabled and without an expiry, as the SDK judges without a clock.
       const { publicKeys } = identity;
-      const keyToDisable = publicKeys.find(
-        (key) => key.securityLevel === 'MEDIUM' && key.purpose === 'AUTHENTICATION',
-      );
-
-      // Requires a MEDIUM key from previous test
+      const keyToDisable = publicKeys.find((key) => key.keyId === temporaryHighKeyId);
       expect(keyToDisable).to.exist();
+      const seededHighKey = publicKeys.find(
+        (key) => key.keyId !== temporaryHighKeyId
+          && key.securityLevel === 'HIGH'
+          && key.purpose === 'AUTHENTICATION'
+          && key.expiresAt === undefined
+          && key.disabledAt === undefined,
+      );
+      expect(seededHighKey).to.exist();
 
       const keyIdToDisable = keyToDisable.keyId;
 
@@ -168,6 +194,9 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       // The key should still exist but have a disabledAt timestamp
       expect(disabledKey).to.exist();
       expect(disabledKey.disabledAt).to.exist();
+      const standIn = updatedIdentity.publicKeys
+        .find((key) => key.keyId === seededHighKey.keyId);
+      expect(standIn.disabledAt).to.equal(undefined);
     });
   });
 

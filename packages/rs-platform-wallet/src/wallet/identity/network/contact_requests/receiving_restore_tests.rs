@@ -174,6 +174,10 @@ async fn assert_receiving_recovery(state: RestoreState) {
             ..
         }
     );
+    // The mock answers no contact identity fetch, so this external
+    // operation stays queued through the drain below. A stored account
+    // keeps a broken channel from being queued again.
+    let rechecks_broken_channel = channel_broken && !has_external;
     {
         let mut wm = iw.core.wallet_manager.write().await;
         let (core_wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
@@ -244,7 +248,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
             usize::from(matches!(state, RestoreState::SentOnly))
         );
         let queue = &managed.dashpay().pending_contact_crypto;
-        assert_eq!(queue.len(), 1);
+        assert_eq!(queue.len(), 1 + usize::from(rechecks_broken_channel));
         assert_matches!(queue[0].op, PendingContactCryptoOp::RegisterReceiving);
         assert!(info
             .core_wallet
@@ -258,7 +262,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
             .iter()
             .flat_map(|cs| &cs.pending_contact_crypto_added)
             .collect();
-        assert_eq!(queued.len(), 1);
+        assert_eq!(queued.len(), 1 + usize::from(rechecks_broken_channel));
         assert_matches!(queued[0].op, PendingContactCryptoOp::RegisterReceiving);
     }
     let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
@@ -290,7 +294,10 @@ async fn assert_receiving_recovery(state: RestoreState) {
         usize::from(has_external)
     );
     let managed = info.managed(&owner);
-    assert!(managed.dashpay().pending_contact_crypto.is_empty());
+    assert_eq!(
+        managed.dashpay().pending_contact_crypto.len(),
+        usize::from(rechecks_broken_channel)
+    );
     if let Some(contact) = managed.dashpay().established_contacts().get(&contact) {
         assert_eq!(contact.payment_channel_broken, channel_broken);
     }
@@ -303,6 +310,11 @@ async fn assert_receiving_recovery(state: RestoreState) {
         1
     );
     assert!(
-        DashPayView::<SpvBroadcaster>::collect_account_build_candidates(info, &owner).is_empty()
+        DashPayView::<SpvBroadcaster>::collect_account_build_candidates(
+            wm.get_wallet(&wallet_id).expect("wallet"),
+            info,
+            &owner,
+        )
+        .is_empty()
     );
 }

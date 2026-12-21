@@ -1863,7 +1863,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         tear_down_stale_external_accounts(wallet, info, &identity_id, rotated);
                         candidates.push((
                             identity_id,
-                            Self::collect_account_build_candidates(info, &identity_id),
+                            Self::collect_account_build_candidates(wallet, info, &identity_id),
                         ));
                     }
                 }

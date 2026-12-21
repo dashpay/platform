@@ -31,6 +31,7 @@ pub fn from_dpp_err(pe: ProtocolError) -> JsValue {
             DataContractNotPresentNotConsensusErrorWasm::new(err.data_contract_id()).into()
         }
         ProtocolError::ValueError(value_error) => PlatformValueErrorWasm::from(value_error).into(),
+        ProtocolError::LastAuthenticationKey(e) => JsError::new(&e.to_string()).into(),
         // A signer handed a private key that is not the identity key's: dpp refuses it before
         // signing. An Error, so the caller gets a message and a stack, not a bare string.
         ProtocolError::InvalidSignaturePublicKeyError(_) => JsError::new(

@@ -515,6 +515,22 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         ),
         (E::Sdk(sdk_generic()), MaybeSent),
         (
+            E::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(
+                "other protocol error".into(),
+            ))),
+            MaybeSent,
+        ),
+        (
+            E::Sdk(dash_sdk::Error::Protocol(
+                dpp::identity::key_disable_rule::LastAuthenticationKeyError {
+                    key_id: 1,
+                    security_level: dpp::identity::SecurityLevel::CRITICAL,
+                }
+                .into(),
+            )),
+            NotSent,
+        ),
+        (
             E::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
                 sdk_generic(),
             ))),
@@ -534,6 +550,18 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
                 network: 14,
                 pinned: false,
                 cause: None,
+            }),
+            NotSent,
+        ),
+        (
+            E::Sdk(dash_sdk::Error::ContactRequestIdentityNotFound(id())),
+            NotSent,
+        ),
+        (
+            E::Sdk(dash_sdk::Error::ContactRequestKeyNotValid {
+                identity_id: id(),
+                key_id: 1,
+                disabled_at: Some(2),
             }),
             NotSent,
         ),

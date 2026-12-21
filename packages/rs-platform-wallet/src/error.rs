@@ -2566,6 +2566,10 @@ pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool)
 pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
     match error {
         dash_sdk::Error::ProtocolVersionNotActive { .. } => PaymentDelivery::NotSent,
+        // These requests are refused before signing.
+        dash_sdk::Error::ContactRequestIdentityNotFound(_)
+        | dash_sdk::Error::Protocol(dpp::ProtocolError::LastAuthenticationKey(_))
+        | dash_sdk::Error::ContactRequestKeyNotValid { .. } => PaymentDelivery::NotSent,
         dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(s))
             if s.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX) =>
         {

@@ -31,6 +31,7 @@ use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{ContactChangeSet, SentContactRequestKey};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::crypto::validation::validate_contact_request;
 pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
@@ -636,6 +637,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await?;
 
+        // Preparation refreshes the sender again. Cover that snapshot before
+        // signing: newly added scan keys may reveal a private relationship.
+        let store_read =
+            Box::pin(self.read_private_store_before_deciding(sender_identity_id, crypto)).await?;
+        {
+            let wm = self.core.wallet_manager.read().await;
+            let managed = self
+                .current_wallet_info(&wm)?
+                .identity_manager
+                .managed_identity(sender_identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
+            private_pair_refusal(
+                managed,
+                &self.persister,
+                sender_identity_id,
+                recipient_identity_id,
+            )?;
+            if (store_read && !managed.dashpay().private_contact_requests_read())
+                || managed.identity.public_keys() != sender_identity.public_keys()
+            {
+                return Err(PlatformWalletError::PrivateContactStoreNotRead(
+                    *sender_identity_id,
+                ));
+            }
+        }
+
         match self
             .find_sent_contact_request(sender_identity_id, recipient_identity_id, account_reference)
             .await
@@ -1166,6 +1193,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         C: ContactCryptoProvider + Sync,
     {
+        // A cache behind the chain can still show an encryption key another
+        // device disabled, and the request would hand the payment xpub to
+        // whoever holds it; a failed refresh stops the send before anything
+        // is derived. Holds no wallet-manager lock across its fetch.
+        self.refresh_identity(sender_identity_id).await?;
         let (sender_identity, identity_index) = {
             let info = self.core.read_info().await?;
             let managed = info
@@ -1195,7 +1227,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let recipient_key_index = select_recipient_key_index(&recipient_identity)?;
 
-        let validation = crate::wallet::identity::crypto::validation::validate_contact_request(
+        let validation = validate_contact_request(
             &sender_identity,
             sender_key_index,
             &recipient_identity,
@@ -1478,7 +1510,7 @@ fn select_recipient_key_index(recipient_identity: &Identity) -> WalletResult<u32
     // Skip disabled (revoked) keys: encrypting the DIP-15 compact xpub to a
     // key whose private half may be compromised would hand the contact's
     // payment xpub to whoever holds the revoked key. `disabled_at().is_none()`
-    // mirrors the validator's disabled-key gate.
+    // mirrors the disabled-key refusal of `Sdk::create_contact_request`.
     let mut eligible: Vec<(&u32, &dpp::identity::IdentityPublicKey)> = recipient_identity
         .public_keys()
         .iter()
@@ -1830,7 +1862,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
                 tear_down_stale_external_accounts(wallet, info, &identity_id, rotated_contacts);
 
-                Self::collect_account_build_candidates(info, &identity_id)
+                Self::collect_account_build_candidates(wallet, info, &identity_id)
             };
 
             for candidate in candidates {
@@ -2013,6 +2045,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 
     pub(super) fn collect_account_build_candidates(
+        wallet: &key_wallet::wallet::Wallet,
         info: &crate::wallet::platform_wallet::PlatformWalletInfo,
         identity_id: &Identifier,
     ) -> Vec<AccountBuildCandidate> {
@@ -2058,7 +2091,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .dashpay_external_accounts
                 .contains_key(&key);
             // A broken outbound channel must not prevent receiving recovery.
-            let external = if has_external || contact.payment_channel_broken {
+            // Its stored request is queued again once per launch while no
+            // account is stored: the drain may accept it now (a key disabled
+            // since it was sent, which an earlier version refused).
+            let skip_external = if contact.payment_channel_broken {
+                has_external
+                    || wallet.accounts.dashpay_external_accounts.contains_key(&key)
+                    || managed.dashpay().broken_channel_requeued(contact_id)
+            } else {
+                has_external
+            };
+            let external = if skip_external {
                 None
             } else {
                 let incoming = &contact.incoming_request;
@@ -2147,9 +2190,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let mut wm = self.core.wallet_manager.write().await;
-        let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
+        let Ok((wallet, info)) = self.current_wallet_and_info_mut(&mut wm) else {
             return;
         };
+        let key = key_wallet::account::account_collection::DashpayAccountKey {
+            index: ChildIndex::ZERO,
+            user_identity_id: identity_id.to_buffer(),
+            friend_identity_id: candidate.contact_id.to_buffer(),
+        };
+        let account_stored = wallet.accounts.dashpay_external_accounts.contains_key(&key)
+            || info
+                .core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .contains_key(&key);
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
             tracing::warn!(
                 identity = %identity_id, contact = %candidate.contact_id,
@@ -2157,6 +2211,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             );
             return;
         };
+        // Re-check the external build here: an account may have been stored
+        // (and a broken flag cleared), or a broken channel's retry queued,
+        // since the candidate was collected.
+        if candidate.external.is_some() {
+            let broken = managed
+                .dashpay()
+                .established_contacts()
+                .get(&candidate.contact_id)
+                .is_some_and(|contact| contact.payment_channel_broken);
+            if account_stored
+                || (broken
+                    && managed
+                        .dashpay()
+                        .broken_channel_requeued(&candidate.contact_id))
+            {
+                entries.retain(|entry| entry.op == PendingContactCryptoOp::RegisterReceiving);
+            } else if broken {
+                managed.note_broken_channel_requeued(candidate.contact_id);
+            }
+        }
         for entry in &entries {
             upsert_pending_contact_crypto(
                 managed.dashpay_pending_contact_crypto_mut(),
@@ -2278,7 +2352,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let mut cleared: Vec<PendingContactCryptoKey> = Vec::new();
-        let mut policy_blocked: std::collections::BTreeMap<String, usize> =
+        let mut retry_blocked: std::collections::BTreeMap<String, usize> =
             std::collections::BTreeMap::new();
         let mut flushed: usize = 0;
         let mut drained_total: usize = 0;
@@ -2408,13 +2482,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             .apply_drain_validation_failure(
                                 entry,
                                 recipient_validation,
-                                &mut policy_blocked,
+                                &mut retry_blocked,
                             )
                             .await
                         {
                             cleared.push(entry.key());
                         }
                         continue;
+                    }
+                    for warning in &recipient_validation.warnings {
+                        tracing::warn!(owner = %entry.owner_identity_id, contact = %entry.contact_id, warning, "drain: contact request accepted with a key warning");
                     }
 
                     let contact_identity = {
@@ -2461,12 +2538,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         );
                     if !validation.is_valid {
                         if self
-                            .apply_drain_validation_failure(entry, validation, &mut policy_blocked)
+                            .apply_drain_validation_failure(entry, validation, &mut retry_blocked)
                             .await
                         {
                             cleared.push(entry.key());
                         }
                         continue;
+                    }
+                    for warning in &validation.warnings {
+                        tracing::warn!(owner = %entry.owner_identity_id, contact = %entry.contact_id, warning, "drain: contact request accepted with a key warning");
                     }
 
                     let peer = match contact_identity
@@ -2650,13 +2730,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .flush_drained_contact_crypto(&entries, &cleared[flushed..])
             .await;
 
-        if !policy_blocked.is_empty() {
-            let blocked: usize = policy_blocked.values().sum();
+        if !retry_blocked.is_empty() {
+            let blocked: usize = retry_blocked.values().sum();
             tracing::warn!(
                 entries = blocked,
-                reasons = ?policy_blocked,
-                "drain: contact requests left queued by the key-purpose policy \
-                 (not marking broken; they retry when the policy changes)"
+                reasons = ?retry_blocked,
+                "drain: contact requests left queued on a retryable key-index failure \
+                 (not marking broken; they retry every sweep)"
             );
         }
         tracing::info!(
@@ -2673,16 +2753,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         entry: &crate::changeset::PendingContactCrypto,
         validation: crate::wallet::identity::crypto::validation::ContactRequestValidation,
-        policy_blocked: &mut std::collections::BTreeMap<String, usize>,
+        retry_blocked: &mut std::collections::BTreeMap<String, usize>,
     ) -> bool {
         if !validation.is_permanent() {
             tracing::debug!(
                 owner = %entry.owner_identity_id, contact = %entry.contact_id,
                 errors = ?validation.errors,
-                "drain: contact request key-purpose mismatch; leaving queued (not marking broken)"
+                "drain: contact request names a key not found yet; leaving queued (not marking broken)"
             );
             for reason in validation.errors {
-                *policy_blocked.entry(reason).or_default() += 1;
+                *retry_blocked.entry(reason).or_default() += 1;
             }
             return false;
         }
@@ -3580,6 +3660,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 "Contact request failed key-index validation: {:?}",
                 validation.errors
             )));
+        }
+        for warning in &validation.warnings {
+            tracing::warn!(owner = %our_identity_id, contact = %contact_id, warning, "accept: contact request accepted with a key warning");
         }
 
         let our_dec_path = IdentityWallet::<B>::identity_auth_derivation_path(
