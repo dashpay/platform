@@ -272,14 +272,6 @@ fn master_key() -> IdentityPublicKey {
     })
 }
 
-/// A key policy that lets [`master_key`] alone through, so a test reaches the checks after it.
-fn master_only_policy() -> crate::CreationKeyPolicy {
-    crate::CreationKeyPolicy {
-        allow_missing_levels: vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
-        ..Default::default()
-    }
-}
-
 fn assert_holds(error: &PlatformWalletError, out_point: OutPoint) {
     assert_eq!(
         error.payment_delivery(),
@@ -311,7 +303,7 @@ async fn should_hold_the_lock_when_a_resumed_registration_fails_at_platform() {
             resume(out_point),
             0,
             classical_keys_at(&wallet, 0),
-            master_only_policy(),
+            CreationKeyPolicy::default(),
             &KeylessSigner,
             &signer,
             test_wallet_seed(),
@@ -350,7 +342,7 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
             resume(out_point),
             0,
             classical_keys_at(&wallet, 0),
-            master_only_policy(),
+            CreationKeyPolicy::default(),
             &KeylessSigner,
             &signer,
             test_wallet_seed(),
