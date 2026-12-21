@@ -101,7 +101,8 @@ public enum DashModelContainer {
             PersistentDashpayPaymentAddresses.self,
             PersistentPlatformP2pqkhAddress.self,
             PersistentPendingOperation.self,
-            PersistentPendingOperationGate.self
+            PersistentPendingOperationGate.self,
+            PersistentTransactionAccounting.self
         ]
     }
 

@@ -1205,7 +1205,7 @@ struct TransactionStorageListView: View {
     /// id directly. Case-insensitive substring; empty disables the
     /// filter entirely.
     @State private var searchText: String = ""
-    /// Direction filter. `PersistentTransaction.direction` carries the
+    /// Direction filter. `WalletTransaction.direction` carries the
     /// four values exposed by `TransactionDirection` on the Rust side
     /// (`Incoming`/`Outgoing`/`Internal`/`CoinJoin`); `.all` keeps
     /// everything.
@@ -1237,31 +1237,25 @@ struct TransactionStorageListView: View {
         "Asset Unlock Transaction",
     ]
 
-    /// Records whose at-least-one TXO points at a wallet on the
-    /// active network. The base set the search/direction/type
-    /// filters then narrow further. Counts on the title row are
-    /// against this set, not `records`, so they reflect the
-    /// network-scoped universe rather than the cross-network store.
-    private var networkScopedRecords: [PersistentTransaction] {
+    /// Display a wallet-specific row for each participant on this network.
+    private var networkScopedRecords: [WalletTransaction] {
         let ids = walletIdsOnNetwork
-        return records.filter { tx in
-            for txo in tx.outputs where ids.contains(txo.walletId) { return true }
-            for txo in tx.inputs where ids.contains(txo.walletId) { return true }
-            return false
+        return records.flatMap { record in
+            ids.compactMap { WalletTransaction(record: record, walletId: $0) }
         }
     }
 
-    private var filteredRecords: [PersistentTransaction] {
+    private var filteredRecords: [WalletTransaction] {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let needle = trimmed.lowercased()
-        return networkScopedRecords.filter { record in
+        return networkScopedRecords.filter { transaction in
             // Direction.
             switch directionFilter {
             case .all: break
-            case .incoming where record.direction != 0: return false
-            case .outgoing where record.direction != 1: return false
-            case .internalTx where record.direction != 2: return false
-            case .coinjoin where record.direction != 3: return false
+            case .incoming where transaction.direction != CoreDirectionCode.incoming: return false
+            case .outgoing where transaction.direction != CoreDirectionCode.outgoing: return false
+            case .internalTx where transaction.direction != CoreDirectionCode.internalTransfer: return false
+            case .coinjoin where transaction.direction != CoreDirectionCode.coinJoin: return false
             default: break
             }
             // Type. Treat the legacy `"Standard"` placeholder (the
@@ -1269,13 +1263,13 @@ struct TransactionStorageListView: View {
             // as equivalent to `"Classic Transaction"` so users
             // searching for classic txs still see those rows.
             if let want = typeFilter {
-                let actual = record.transactionType
+                let actual = transaction.record.transactionType
                 let normalized = actual == "Standard" ? "Classic Transaction" : actual
                 if normalized != want { return false }
             }
             // Search needle.
             if !needle.isEmpty {
-                if !record.txidHex.lowercased().contains(needle) { return false }
+                if !transaction.record.txidHex.lowercased().contains(needle) { return false }
             }
             return true
         }
@@ -1331,8 +1325,8 @@ struct TransactionStorageListView: View {
                     )
                 }
             }
-            ForEach(visible) { record in
-                transactionRow(record)
+            ForEach(visible) { transaction in
+                transactionRow(transaction)
             }
         }
         .navigationTitle(
@@ -1364,23 +1358,24 @@ struct TransactionStorageListView: View {
     /// read as "Asset Lock" rather than the structurally-correct-but-
     /// misleading "Internal" label.
     @ViewBuilder
-    private func transactionRow(_ record: PersistentTransaction) -> some View {
-        NavigationLink(destination: TransactionStorageDetailView(record: record)) {
+    private func transactionRow(_ transaction: WalletTransaction) -> some View {
+        NavigationLink(destination: TransactionStorageDetailView(record: transaction.record)) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.txidHex)
+                Text(transaction.record.txidHex)
                     .font(.system(.caption, design: .monospaced))
                     .lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 8) {
-                    Text(record.displayDirection).font(.caption)
+                    Text(transaction.displayDirection).font(.caption)
+                    Text(transaction.walletId.prefix(4).map { String(format: "%02x", $0) }.joined()).font(.caption2)
                     // Only surface the type label when it isn't the
                     // default Classic — saves a line on the most-common
                     // row shape. Asset-lock rows also get the badge so
                     // the visual stays consistent if the user filters
                     // away the Identity Funding section header.
                     let normalizedType =
-                        record.transactionType == "Standard"
+                        transaction.record.transactionType == "Standard"
                             ? "Classic Transaction"
-                            : record.transactionType
+                            : transaction.record.transactionType
                     if normalizedType != "Classic Transaction" {
                         Text(displayName(forType: normalizedType))
                             .font(.caption2)
@@ -1391,9 +1386,9 @@ struct TransactionStorageListView: View {
                             .clipShape(Capsule())
                     }
                     Spacer()
-                    Text(record.formattedAmount)
+                    Text(transaction.formattedAmount)
                         .font(.caption)
-                        .foregroundColor(record.netAmount >= 0 ? .green : .red)
+                        .foregroundColor(TransactionDirectionStyle.color(for: transaction.direction))
                 }
             }
         }
@@ -1847,6 +1842,53 @@ struct TxoStorageListView: View {
             case .all: return "All"
             case .unspent: return "Unspent"
             case .spent: return "Spent"
+            }
+        }
+    }
+}
+
+// MARK: - PersistentTransactionAccounting
+
+/// Every per-wallet accounting row `rs-platform-wallet` emitted, newest
+/// first: one per `(walletId, txid)`, so a transaction shared by two local
+/// wallets appears twice.
+struct TransactionAccountingStorageListView: View {
+    let network: Network
+    @Query(sort: [SortDescriptor(\PersistentTransactionAccounting.lastUpdated, order: .reverse)])
+    private var records: [PersistentTransactionAccounting]
+
+    @Query private var allWallets: [PersistentWallet]
+
+    private var scopedRecords: [PersistentTransactionAccounting] {
+        let ids = Set(allWallets.lazy
+            .filter { $0.networkRaw == network.rawValue }
+            .map(\.walletId))
+        return records.filter { ids.contains($0.walletId) }
+    }
+
+    var body: some View {
+        let visible = scopedRecords
+        List(visible) { record in
+            NavigationLink(destination: TransactionAccountingStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.txid.reversed().map { String(format: "%02x", $0) }.joined())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    HStack(spacing: 8) {
+                        Text(WalletTransaction.format(duffs: record.netAmount))
+                            .font(.caption2)
+                        Spacer()
+                        Text(record.walletId.prefix(4).map { String(format: "%02x", $0) }.joined())
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Transaction Accounting (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Accounting Rows", systemImage: "plusminus.circle")
             }
         }
     }

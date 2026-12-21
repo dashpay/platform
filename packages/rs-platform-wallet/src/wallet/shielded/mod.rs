@@ -13,6 +13,8 @@ mod balance_emitter_tests;
 mod balance_tests;
 #[cfg(test)]
 mod cancelled_scan_tests;
+#[cfg(test)]
+mod cleared_tree_rescan_tests;
 pub(crate) mod contact_address;
 #[cfg(test)]
 mod contact_address_tests;
