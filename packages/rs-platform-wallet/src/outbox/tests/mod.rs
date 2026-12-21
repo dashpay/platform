@@ -77,6 +77,7 @@ impl OutboxStore for ScriptedStore {
     }
 
     fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        self.call("summaries")?;
         self.inner.summaries(wallet_id)
     }
 

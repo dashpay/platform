@@ -335,20 +335,32 @@ impl Outbox {
         let at = now();
         // What the record becomes, worked out before the store is asked, so
         // that telling the observer needs no read after the change. A record
-        // this build cannot read is read back from its plain values instead.
+        // this build cannot read is taken from the store's listing, which
+        // describes it by its plain values, and closed on those.
         let closed = {
             let _changing = self.changing();
             let before = match self.store.get(id) {
-                Ok(record) => record,
-                Err(OutboxStoreError::Unreadable(_)) => None,
+                Ok(record) => record
+                    .and_then(|mut record| record.abandon(at).ok().map(|()| record))
+                    .map(|record| OperationSummary::of(&record)),
+                Err(OutboxStoreError::Unreadable(_)) => self
+                    .store
+                    .summaries(wallet_id)?
+                    .into_iter()
+                    .find(|summary| summary.id == id && summary.open)
+                    .map(|summary| OperationSummary {
+                        state: Some(OperationState::Abandoned),
+                        open: false,
+                        closed_at: Some(at),
+                        ..summary
+                    }),
                 Err(error) => return Err(error),
             };
             self.store.abandon(wallet_id, id, at)?;
-            before.and_then(|mut record| record.abandon(at).ok().map(|()| record))
+            before
         };
-        match closed {
-            Some(record) => self.announce(&OperationSummary::of(&record)),
-            None => self.announce_stored(wallet_id, id),
+        if let (Some(summary), Some(observer)) = (closed, &self.observer) {
+            observer(&PendingOperationInfo::of(&summary, &ResumePolicy::DEFAULT));
         }
         Ok(())
     }
@@ -381,26 +393,6 @@ impl Outbox {
     fn announce(&self, summary: &OperationSummary) {
         if let Some(observer) = &self.observer {
             observer(&PendingOperationInfo::of(summary, &ResumePolicy::DEFAULT));
-        }
-    }
-
-    /// Tell the observer of the closed operation `id` as the store lists
-    /// it: for a record this build cannot read, which only the listing
-    /// describes.
-    fn announce_stored(&self, wallet_id: WalletId, id: OperationId) {
-        if self.observer.is_none() {
-            return;
-        }
-        match self.store.summaries(wallet_id) {
-            Ok(all) => {
-                if let Some(summary) = all.iter().find(|summary| summary.id == id) {
-                    self.announce(summary);
-                }
-            }
-            Err(error) => {
-                tracing::warn!(operation = %id, %error,
-                    "a closed pending operation could not be read to announce it");
-            }
         }
     }
 
