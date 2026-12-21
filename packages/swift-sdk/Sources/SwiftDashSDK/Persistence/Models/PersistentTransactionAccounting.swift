@@ -2,18 +2,20 @@ import Foundation
 import SwiftData
 
 /// One transaction's Core accounting for ONE wallet, exactly as
-/// `rs-platform-wallet` emitted it (`TransactionAccountingFFI`, through
-/// `on_persist_transaction_accounting_fn`).
+/// `rs-platform-wallet` computed it (`TransactionAccountingFFI`): live
+/// through `on_persist_transaction_accounting_fn`, or for history stored
+/// before it by the load-time backfill
+/// (`platform_wallet_compute_history_accounting`), which only fills
+/// missing rows.
 ///
 /// A transaction shared by several local wallets has one row per wallet,
 /// so each wallet shows its own side of it. A missing row means "not yet
 /// accounted, will be filled", never "accounted as zero": a payload-only
-/// provider transaction, a stored row the load-time backfill has not
-/// reached, or one whose wallet-signed input Rust cannot resolve yet (its
-/// funding transaction is unavailable). Rust writes the row once it can,
-/// at a later backfill or a live update, and never writes a guessed one.
-/// Pure storage: nothing on the Swift side derives, corrects or vetoes
-/// these values.
+/// provider transaction, a stored row the backfill has not reached, or one
+/// whose wallet-signed input Rust cannot resolve yet (its funding
+/// transaction is unavailable). Rust supplies the row once it can, at a
+/// later backfill or a live update, and never a guessed one. Pure storage:
+/// nothing on the Swift side derives, corrects or vetoes these values.
 @Model
 public final class PersistentTransactionAccounting {
     #Unique<PersistentTransactionAccounting>([\.walletId, \.txid])

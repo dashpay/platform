@@ -31,17 +31,18 @@ V7 adds the `PersistentTransactionAccounting` entity and the
 `PersistentWallet.transactionAccountingBackfilled` attribute (default `false`)
 through its lightweight V6 → V7 migration. Each accounting row, one per
 `(walletId, txid)`, holds the net amount, direction and fee `rs-platform-wallet`
-emitted for that wallet. Migrated stores start with no rows; at the first load
-of each wallet Rust reads back the wallet's transactions that lack a row
-(`on_load_core_history_for_accounting_fn`), fetches any funding transaction it
-needs through `on_get_core_tx_record_fn`, and writes the rows
-(`on_persist_transaction_accounting_fn`) and the marker
-(`on_persist_core_history_accounted_fn`) in one round. A transaction whose
-wallet-signed input Rust cannot resolve yet gets no row, and the round then
-writes no marker, so the next load reads the transactions still without a
-row again. A missing row means "not yet accounted", never zero. Once the
-marker is set, later loads skip the read. Deleting a wallet deletes its rows;
-deleting a transaction cascades to them.
+emitted for that wallet (`on_persist_transaction_accounting_fn`). Migrated
+stores start with no rows; at each wallet's load, the persistence handler
+hands Rust the wallet's stored transactions that lack a row, with the
+wallet's other stored transactions as their funding set
+(`platform_wallet_compute_history_accounting`), and inserts the returned
+rows only where the wallet still has none, so a live row written meanwhile is
+kept. A transaction whose wallet-signed input Rust cannot resolve gets no
+row, and the pass is then incomplete: the marker is set only after a complete
+pass, so the next load tries the transactions still without a row again. A
+missing row means "not yet accounted", never zero. Once the marker is set,
+later loads skip the backfill. Deleting a wallet deletes its rows; deleting a
+transaction cascades to them.
 
 The route decision is logged as `store_migration_route` with the validated
 `source_version`, `source_checksum` and one of `new-store`,

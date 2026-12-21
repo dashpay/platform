@@ -390,6 +390,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Confined to `serialQueue` like all other mutable handler state.
     private var deferredBackfills: [(walletId: Data, items: [KeychainManager.IdentityPrivateKeyMetadata])] = []
 
+    /// Accounting-backfill writes that arrived while a round was open, for
+    /// the same reason as `deferredBackfills`; drained by `endChangeset`.
+    private var deferredAccountingBackfills:
+        [(walletId: Data, rows: [TransactionAccountingFFI], complete: Bool)] = []
+
     /// DashPay payment rows the persister callback could not stage
     /// because the owner `PersistentIdentity` row wasn't resolvable
     /// mid-round. Normally the owner is visible — the identities
@@ -3728,15 +3733,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             extensionCallbacks.on_load_wallet_p2pqkh_addresses_free_fn =
                 loadWalletP2pqkhAddressesFreeCallback
         }
-        // Per-wallet transaction accounting exactly as Rust computes it:
-        // after each round's changeset, and once per wallet at load for
-        // stored rows that have none yet (Rust reads them back, computes,
-        // and writes the rows plus the completion marker in one round).
+        // Per-wallet transaction accounting exactly as Rust computes it,
+        // after each round's changeset. Rows for history stored before it
+        // come from `backfillTransactionAccounting` at load.
         extensionCallbacks.on_persist_transaction_accounting_fn = persistTransactionAccountingCallback
-        extensionCallbacks.on_load_core_history_for_accounting_fn = loadCoreHistoryForAccountingCallback
-        extensionCallbacks.on_load_core_history_for_accounting_free_fn =
-            loadCoreHistoryForAccountingFreeCallback
-        extensionCallbacks.on_persist_core_history_accounted_fn = persistCoreHistoryAccountedCallback
         return extensionCallbacks
     }
 
@@ -3917,6 +3917,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 self.inChangeset = false
                 self.drainDeferredIdentityRowDeletes(walletId: walletId, committed: committed)
                 self.drainDeferredBackfills()
+                self.drainDeferredAccountingBackfills()
             }
             if success {
                 // Stage payment groups parked on a mid-round missing owner
@@ -10354,13 +10355,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
-    /// Upsert one wallet's Rust-emitted accounting rows, keyed by
-    /// `(walletId, txid)`. Always fired inside a round (a sync round, or the
-    /// load-time backfill's own), so they stage with it and commit at
+    /// Upsert one wallet's live Rust-emitted accounting rows, keyed by
+    /// `(walletId, txid)`: a live row is newer than anything stored. Always
+    /// fired inside a sync round, so they stage with it and commit at
     /// `endChangeset`. Returns `false` to fail the round, like the other
-    /// per-kind callbacks, including when a transaction row cannot be read:
-    /// read as a miss, the backfill would record completion over a row it
-    /// never wrote.
+    /// per-kind callbacks, including when a transaction row cannot be read.
     func persistTransactionAccounting(
         walletId: Data,
         rows: UnsafePointer<TransactionAccountingFFI>?,
@@ -10391,88 +10390,175 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
-    /// Record that Rust's accounting backfill has evaluated this wallet's
-    /// history (`on_persist_core_history_accounted_fn`). Fired in the
-    /// backfill's round after its rows, so both commit or neither does.
-    func persistCoreHistoryAccounted(walletId: Data) -> Bool {
-        onQueue {
-            switch roundWalletLookup(walletId: walletId, callback: "core_history_accounted") {
-            case .failed: return false
-            case .absent: return true
-            case .found(let wallet):
-                wallet.transactionAccountingBackfilled = true
-                return true
-            }
-        }
-    }
-
     private func upsertTransactionAccounting(walletId: Data, row: TransactionAccountingFFI) throws {
         // Rust only accounts for transactions it also persisted; a row this
         // store lacks has nothing to attach to. A failed read throws.
         guard let transaction = try fetchTransactionRow(txid: hashData(row.txid), prefetching: [])
         else { return }
-        let fee: UInt64? = row.has_fee ? row.fee : nil
         if let existing = transaction.accounting(for: walletId) {
             existing.netAmount = row.net_amount
             existing.direction = row.direction
-            existing.fee = fee
+            existing.fee = row.has_fee ? row.fee : nil
             existing.lastUpdated = Date()
         } else {
-            let accounting = PersistentTransactionAccounting(
-                walletId: walletId,
-                txid: transaction.txid,
-                netAmount: row.net_amount,
-                direction: row.direction,
-                fee: fee,
-                transaction: nil
-            )
-            backgroundContext.insert(accounting)
-            transaction.walletAccounting.append(accounting)
+            insertTransactionAccounting(walletId: walletId, row: row, into: transaction)
         }
     }
 
-    /// Rust's accounting-backfill read. `backfilled` once the wallet's
-    /// marker is set (or the wallet row is gone): one indexed fetch, no
-    /// history scan. Otherwise the wallet's stored transactions lacking its
-    /// accounting row, gathered from the wallet's own relationships and
-    /// `walletId`-indexed rows rather than the whole store. Rust fetches any
-    /// funding transaction it needs itself, so a transaction missed here
-    /// only stays without a row.
-    func loadCoreHistoryForAccounting(
-        walletId: Data
-    ) -> (backfilled: Bool, rows: UnsafePointer<CoreHistoryTransactionFFI>?, count: Int, errored: Bool) {
-        onQueue {
-            let unaccounted: [PersistentTransaction]
-            do {
-                guard let wallet = try fetchWalletRecord(walletId: walletId),
-                      !wallet.transactionAccountingBackfilled else {
-                    return (true, nil, 0, false)
+    private func insertTransactionAccounting(
+        walletId: Data,
+        row: TransactionAccountingFFI,
+        into transaction: PersistentTransaction
+    ) {
+        let accounting = PersistentTransactionAccounting(
+            walletId: walletId,
+            txid: transaction.txid,
+            netAmount: row.net_amount,
+            direction: row.direction,
+            fee: row.has_fee ? row.fee : nil,
+            transaction: nil
+        )
+        backgroundContext.insert(accounting)
+        transaction.walletAccounting.append(accounting)
+    }
+
+    // MARK: - Transaction accounting backfill
+
+    /// Give `walletId`'s stored transactions that have no accounting row one,
+    /// computed by Rust (`compute`, over the wallet's restored handle), for
+    /// history stored before per-wallet accounting existed. Runs once per
+    /// wallet per load until a complete pass sets
+    /// `PersistentWallet.transactionAccountingBackfilled`.
+    ///
+    /// Never call it from inside `serialQueue`: `compute` waits for the Rust
+    /// wallet manager, so it runs between the read and the write, outside
+    /// the queue. Display-only: every failure is logged and leaves the
+    /// wallet for the next load.
+    func backfillTransactionAccounting(
+        walletId: Data,
+        compute: (_ unaccounted: [Data], _ funding: [Data]) throws -> WalletHistoryAccounting.Result
+    ) {
+        let history: (unaccounted: [Data], funding: [Data])?
+        do {
+            history = try historyForAccounting(walletId: walletId)
+        } catch {
+            SDKLogger.event(
+                "persistence_accounting_backfill_read_failed", category: .persistence,
+                severity: .error,
+                fields: ["wallet_reference": .reference(walletId)], error: error
+            )
+            return
+        }
+        guard let history else { return }
+        guard !history.unaccounted.isEmpty else {
+            storeBackfilledAccounting(walletId: walletId, rows: [], complete: true)
+            return
+        }
+        let computed: WalletHistoryAccounting.Result
+        do {
+            computed = try compute(history.unaccounted, history.funding)
+        } catch {
+            SDKLogger.event(
+                "persistence_accounting_backfill_compute_failed", category: .persistence,
+                severity: .warning,
+                fields: ["wallet_reference": .reference(walletId)], error: error
+            )
+            return
+        }
+        storeBackfilledAccounting(walletId: walletId, rows: computed.rows, complete: computed.complete)
+    }
+
+    /// The bodies of the wallet's stored transactions: those without its
+    /// accounting row, and the rest, which resolve the coins the first ones
+    /// spend. `nil` once the wallet's backfill is done or its row is gone. A
+    /// failed fetch throws: read as an empty history, it would let the
+    /// backfill record completion over rows it never wrote. Stub rows (no
+    /// bytes yet) are left out: their record brings its live row when it
+    /// lands.
+    func historyForAccounting(walletId: Data) throws -> (unaccounted: [Data], funding: [Data])? {
+        try onQueue {
+            guard let wallet = try fetchWalletRecord(walletId: walletId),
+                  !wallet.transactionAccountingBackfilled else {
+                return nil
+            }
+            var unaccounted: [Data] = []
+            var funding: [Data] = []
+            for transaction in try walletTransactions(wallet: wallet) where !transaction.transactionData.isEmpty {
+                if transaction.accounting(for: walletId) == nil {
+                    unaccounted.append(transaction.transactionData)
+                } else {
+                    funding.append(transaction.transactionData)
                 }
-                unaccounted = try walletTransactions(wallet: wallet)
-                    .filter { $0.accounting(for: walletId) == nil }
-            } catch {
-                SDKLogger.event(
-                    "persistence_core_history_load_failed", category: .persistence, severity: .error,
-                    fields: ["wallet_reference": .reference(walletId)], error: error
-                )
-                return (false, nil, 0, true)
             }
-            guard !unaccounted.isEmpty else { return (false, nil, 0, false) }
-            let allocation = CoreHistoryLoadAllocation()
-            let buf = UnsafeMutablePointer<CoreHistoryTransactionFFI>.allocate(capacity: unaccounted.count)
-            allocation.entries = buf
-            for (index, transaction) in unaccounted.enumerated() {
-                let body = transaction.transactionData
-                let bytes = UnsafeMutablePointer<UInt8>.allocate(capacity: max(body.count, 1))
-                body.copyBytes(to: bytes, count: body.count)
-                allocation.buffers.append(bytes)
-                buf[index] = CoreHistoryTransactionFFI(
-                    tx_bytes: UnsafePointer(bytes),
-                    tx_bytes_len: UInt(body.count)
-                )
+            return (unaccounted, funding)
+        }
+    }
+
+    /// Insert the backfilled `rows` where the wallet still has no row, and
+    /// set the wallet's backfill marker when `complete`, in one save. A row
+    /// the wallet already has is never touched: a live row may have landed
+    /// while these were computed, and it is newer. The check is explicit
+    /// because SwiftData resolves an insert that collides with
+    /// `#Unique([walletId, txid])` by updating the stored row. Parked while
+    /// a round is open, since saving then would commit the round's staged
+    /// writes early; `endChangeset` drains it.
+    func storeBackfilledAccounting(walletId: Data, rows: [TransactionAccountingFFI], complete: Bool) {
+        onQueue {
+            if inChangeset {
+                deferredAccountingBackfills.append((walletId: walletId, rows: rows, complete: complete))
+                return
             }
-            coreHistoryLoadAllocations[UnsafeRawPointer(buf)] = allocation
-            return (false, UnsafePointer(buf), unaccounted.count, false)
+            applyBackfilledAccounting(walletId: walletId, rows: rows, complete: complete)
+        }
+    }
+
+    /// Must run on `serialQueue` with `inChangeset` clear.
+    private func applyBackfilledAccounting(
+        walletId: Data,
+        rows: [TransactionAccountingFFI],
+        complete: Bool
+    ) {
+        var inserted = 0
+        do {
+            guard let wallet = try fetchWalletRecord(walletId: walletId) else { return }
+            for row in rows {
+                guard let transaction = try fetchTransactionRow(txid: hashData(row.txid), prefetching: []),
+                      transaction.accounting(for: walletId) == nil
+                else { continue }
+                insertTransactionAccounting(walletId: walletId, row: row, into: transaction)
+                inserted += 1
+            }
+            if complete {
+                wallet.transactionAccountingBackfilled = true
+            }
+            try backgroundContext.save()
+        } catch {
+            backgroundContext.rollback()
+            SDKLogger.event(
+                "persistence_accounting_backfill_write_failed", category: .persistence,
+                severity: .error,
+                fields: ["wallet_reference": .reference(walletId)], error: error
+            )
+            return
+        }
+        SDKLogger.event(
+            "persistence_accounting_backfill_stored", category: .persistence,
+            fields: [
+                "complete": .boolean(complete),
+                "inserted_count": .integer(Int64(inserted)),
+                "wallet_reference": .reference(walletId),
+            ]
+        )
+    }
+
+    /// Run the accounting backfills parked while a round was open. Must be
+    /// called on `serialQueue` with `inChangeset` already cleared.
+    private func drainDeferredAccountingBackfills() {
+        guard !inChangeset, !deferredAccountingBackfills.isEmpty else { return }
+        let pending = deferredAccountingBackfills
+        deferredAccountingBackfills.removeAll()
+        for request in pending {
+            applyBackfilledAccounting(walletId: request.walletId, rows: request.rows, complete: request.complete)
         }
     }
 
@@ -10512,28 +10598,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         return Array(byTxid.values)
     }
 
-    /// Release a loan handed out by `loadCoreHistoryForAccounting`.
-    func loadCoreHistoryForAccountingFree(rows: UnsafeRawPointer?) {
-        onQueue {
-            guard let rows,
-                  let allocation = coreHistoryLoadAllocations.removeValue(forKey: rows) else { return }
-            allocation.release()
-        }
-    }
-
     /// Outstanding tracked-masternode load allocations keyed by the
     /// entries pointer we handed to Rust.
     private var trackedMasternodeLoadAllocations:
         [UnsafeRawPointer: TrackedMasternodeLoadAllocation] = [:]
-
-    /// Outstanding unaccounted-history loans handed to Rust for the
-    /// accounting backfill, keyed by the rows pointer.
-    private var coreHistoryLoadAllocations: [UnsafeRawPointer: CoreHistoryLoadAllocation] = [:]
-
-    /// Loans Rust has not returned yet; zero between backfills.
-    var outstandingCoreHistoryLoanCount: Int {
-        onQueue { coreHistoryLoadAllocations.count }
-    }
 
     /// Human-readable name for a persisted account, mirroring the
     /// top-level `AccountTypeTagFFI` discriminant plus — for tag 0
@@ -10610,9 +10678,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// hash that would round-trip back to Rust as a real block id),
     /// or when the row has no `transactionData` (the FFI write path
     /// always populates it, so a missing one signals a corrupt row
-    /// the Rust side can't decode anyway). Throws when the fetch
-    /// itself fails: that is not a miss, and Rust's accounting
-    /// backfill must not read it as one.
+    /// the Rust side can't decode anyway).
     ///
     /// The wallet-id is currently unused (`txid` is globally
     /// unique), but is accepted to match the Rust trait signature
@@ -10620,13 +10686,13 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     func coreTxRecord(
         walletId: Data,
         txid: Data
-    ) throws -> (context: UInt32, blockHeight: UInt32, blockHash: Data, blockTimestamp: UInt32, transactionData: Data)? {
+    ) -> (context: UInt32, blockHeight: UInt32, blockHash: Data, blockTimestamp: UInt32, transactionData: Data)? {
         _ = walletId
-        return try onQueue {
+        return onQueue {
             let descriptor = FetchDescriptor<PersistentTransaction>(
                 predicate: #Predicate { $0.txid == txid }
             )
-            guard let row = try backgroundContext.fetch(descriptor).first else {
+            guard let row = try? backgroundContext.fetch(descriptor).first else {
                 return nil
             }
             // The Rust side decodes `transactionData` into a
@@ -10798,23 +10864,6 @@ private final class TrackedMasternodeLoadAllocation {
         entries?.deallocate()
         entries = nil
         count = 0
-    }
-}
-
-/// Owned allocations behind one `loadCoreHistoryForAccounting` answer: the
-/// entries buffer plus each copied transaction body. Released by
-/// `loadCoreHistoryForAccountingFree`.
-private final class CoreHistoryLoadAllocation {
-    var entries: UnsafeMutablePointer<CoreHistoryTransactionFFI>?
-    var buffers: [UnsafeMutablePointer<UInt8>] = []
-
-    func release() {
-        for buffer in buffers {
-            buffer.deallocate()
-        }
-        buffers.removeAll()
-        entries?.deallocate()
-        entries = nil
     }
 }
 
@@ -12762,11 +12811,9 @@ private func loadShieldedViewingKeysFreeCallback(
 ///   the three block fields when context is 2 or 3, plus the tx
 ///   bytes pointer + length) on a hit; returns `0`.
 /// - Sets `*outFound = false` on a miss; returns `0`.
-/// - Returns `1` when the SwiftData fetch fails. Rust's
-///   `get_core_tx_record` still reads that as a miss (the asset-lock
-///   and DashPay callers retry); the accounting backfill's strict
-///   read fails its round instead of reading a wallet input as
-///   foreign.
+/// - Returns `0` even on Swift-side errors (treated as miss); the
+///   Rust side's `record_or_persister` helper logs and falls
+///   through to the caller's existing not-found / poll path.
 private func getCoreTxRecordCallback(
     context: UnsafeMutableRawPointer?,
     walletIdPtr: UnsafePointer<UInt8>?,
@@ -12795,17 +12842,7 @@ private func getCoreTxRecordCallback(
     let walletId = Data(bytes: walletIdPtr, count: 32)
     let txid = Data(bytes: txidPtr, count: 32)
 
-    let found: (context: UInt32, blockHeight: UInt32, blockHash: Data, blockTimestamp: UInt32, transactionData: Data)?
-    do {
-        found = try handler.coreTxRecord(walletId: walletId, txid: txid)
-    } catch {
-        SDKLogger.event(
-            "persistence_core_tx_record_read_failed", category: .persistence, severity: .error,
-            fields: ["wallet_reference": .reference(walletId)], error: error
-        )
-        return 1
-    }
-    guard let row = found else {
+    guard let row = handler.coreTxRecord(walletId: walletId, txid: txid) else {
         // Miss — outFound already set to false above.
         return 0
     }
@@ -13528,50 +13565,6 @@ private func persistTransactionAccountingCallback(
     return handler.persistTransactionAccounting(
         walletId: Data(bytes: walletIdPtr, count: 32), rows: rows, count: count
     ) ? 0 : 1
-}
-
-/// C shim for `on_load_core_history_for_accounting_fn`. Hands Rust a loaned
-/// array released by the free shim below.
-private func loadCoreHistoryForAccountingCallback(
-    context: UnsafeMutableRawPointer?,
-    walletIdPtr: UnsafePointer<UInt8>?,
-    outBackfilled: UnsafeMutablePointer<Bool>?,
-    outRows: UnsafeMutablePointer<UnsafePointer<CoreHistoryTransactionFFI>?>?,
-    outCount: UnsafeMutablePointer<UInt>?
-) -> Int32 {
-    guard let context, let walletIdPtr, let outBackfilled, let outRows, let outCount else { return 1 }
-    outBackfilled.pointee = false
-    outRows.pointee = nil
-    outCount.pointee = 0
-    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
-    let (backfilled, rows, count, errored) = handler.loadCoreHistoryForAccounting(
-        walletId: Data(bytes: walletIdPtr, count: 32)
-    )
-    outBackfilled.pointee = backfilled
-    outRows.pointee = rows
-    outCount.pointee = UInt(count)
-    return errored ? 1 : 0
-}
-
-/// C shim for `on_persist_core_history_accounted_fn`.
-private func persistCoreHistoryAccountedCallback(
-    context: UnsafeMutableRawPointer?,
-    walletIdPtr: UnsafePointer<UInt8>?
-) -> Int32 {
-    guard let context, let walletIdPtr else { return 1 }
-    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
-    return handler.persistCoreHistoryAccounted(walletId: Data(bytes: walletIdPtr, count: 32)) ? 0 : 1
-}
-
-/// C shim for `on_load_core_history_for_accounting_free_fn`.
-private func loadCoreHistoryForAccountingFreeCallback(
-    context: UnsafeMutableRawPointer?,
-    rows: UnsafePointer<CoreHistoryTransactionFFI>?,
-    _ count: UInt
-) {
-    guard let context else { return }
-    let handler = Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(context).takeUnretainedValue()
-    handler.loadCoreHistoryForAccountingFree(rows: rows.map(UnsafeRawPointer.init))
 }
 
 private func persistAssetLockOperationIdCallback(

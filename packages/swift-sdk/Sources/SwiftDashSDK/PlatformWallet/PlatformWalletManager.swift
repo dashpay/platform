@@ -2159,6 +2159,8 @@ public class PlatformWalletManager: ObservableObject {
                     handle: walletHandle, walletId: walletId, manager: self)
                 restored.append(managedWallet)
                 self.wallets[walletId] = managedWallet
+                Self.backfillTransactionAccounting(
+                    walletId: walletId, walletHandle: walletHandle, handler: persistenceHandler)
 
                 // Seedless unlock of the just-restored external-signable
                 // (watch-only) wallet — shared with the async overload's
@@ -2199,6 +2201,20 @@ public class PlatformWalletManager: ObservableObject {
         )
 
         return restored
+    }
+
+    /// Give the restored wallet's stored transactions that predate per-wallet
+    /// accounting their rows, once (see
+    /// `PlatformWalletPersistenceHandler.backfillTransactionAccounting`).
+    private nonisolated static func backfillTransactionAccounting(
+        walletId: Data,
+        walletHandle: Handle,
+        handler: PlatformWalletPersistenceHandler
+    ) {
+        handler.backfillTransactionAccounting(walletId: walletId) { unaccounted, funding in
+            try WalletHistoryAccounting.compute(
+                walletHandle: walletHandle, unaccounted: unaccounted, funding: funding)
+        }
     }
 
     /// What the off-main half of the async [`loadFromPersistor()`] hands
@@ -2284,6 +2300,10 @@ public class PlatformWalletManager: ObservableObject {
                 continue
             }
             lookups.append(.restored(walletId: walletId, walletHandle: lookup.walletHandle))
+            if let handler {
+                backfillTransactionAccounting(
+                    walletId: walletId, walletHandle: lookup.walletHandle, handler: handler)
+            }
         }
 
         let restoredCount = lookups.reduce(into: 0) { count, entry in

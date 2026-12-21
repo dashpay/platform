@@ -118,10 +118,11 @@ public final class PersistentWallet {
     /// column, or never verified) means the full check runs at the next
     /// unlock.
     public var seedBindingVerifiedMarker: String?
-    /// Set once Rust's load-time accounting backfill has evaluated this
-    /// wallet's stored transactions (`on_persist_core_history_accounted_fn`).
-    /// Opaque to Swift: it only stops the history from being offered again.
-    /// `false` for rows predating the column, so they are backfilled once.
+    /// Set once the load-time accounting backfill has given every stored
+    /// transaction of this wallet its row, as Rust reported complete
+    /// (`platform_wallet_compute_history_accounting`). Later loads skip the
+    /// backfill. `false` for rows predating the column, so they are
+    /// backfilled at the next load.
     public var transactionAccountingBackfilled: Bool = false
     /// Record timestamps.
     public var createdAt: Date
