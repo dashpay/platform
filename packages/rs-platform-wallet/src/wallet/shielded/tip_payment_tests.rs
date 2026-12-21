@@ -34,16 +34,17 @@ use super::{
     activity_recorder::visible_output_cmxs,
     keys::AccountViewingKeys,
     note_selection::{ShieldedSpendAmount, ShieldedSpendKind},
-    operations::shielded_actions,
+    operations::{arm_tip_redrive_before_broadcast, shielded_actions},
     prover::CachedOrchardProver,
     shielded_identity_account_index,
-    store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId},
+    store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId, TipStage},
     tip_payment::{
         ensure_expected_identity, ensure_recipient_unchanged, parse_shielded_tip_amount,
         pays_unresolved, recipient_change, resolve_recipient, tip_name_on_file,
         tip_recipient_label, unresolved_transfer_recipients, ShieldedIdentityBalance,
-        ShieldedTipRecipient, ShieldedTipRecipientChange, ShieldedTipSource,
+        ShieldedTipRecipient, ShieldedTipRecipientChange, ShieldedTipSource, TipNameOnFile,
     },
+    tip_recipients::payer_key,
     viewing_key_bind_tests::{
         add_identity_at_slot, coordinator_at, platform_wallet_with, seed_master_key, temp_dir,
         tip_race_fixture, tip_race_fixture_at, CapturingPersistence, BIND_SEED,
@@ -55,6 +56,9 @@ use crate::PaymentDelivery;
 type OrchardNoteEncryption = grovedb_commitment_tree::OrchardNoteEncryption<DashMemo>;
 
 const WALLET: [u8; 32] = [7; 32];
+
+/// The payer of the tips that do not say: account 0.
+const PAYER: ShieldedTipSource = ShieldedTipSource::Account(0);
 
 fn keys_of(seed_byte: u8, account: u32) -> AccountViewingKeys {
     fixtures::orchard_keys(&[seed_byte; 64], account).viewing_keys()
@@ -274,28 +278,38 @@ fn should_count_an_unresolved_payment_to_the_address_last_confirmed_for_the_name
     let unresolved = BTreeSet::from([[4u8; 43]]);
     let (old, new) = (recipient(1, [4; 43]), recipient(1, [5; 43]));
     let other = recipient(1, [6; 43]);
-    assert!(pays_unresolved(&unresolved, &old, None, None));
-    assert!(!pays_unresolved(&unresolved, &new, None, None));
-    assert!(pays_unresolved(&unresolved, &new, Some(&old), None));
-    assert!(pays_unresolved(&unresolved, &new, Some(&other), Some(&old)));
-    assert!(pays_unresolved(&unresolved, &new, None, Some(&old)));
+    assert!(pays_unresolved(&unresolved, &old, None, &[]));
+    assert!(!pays_unresolved(&unresolved, &new, None, &[]));
+    assert!(pays_unresolved(&unresolved, &new, Some(&old), &[]));
+    assert!(pays_unresolved(
+        &unresolved,
+        &new,
+        Some(&other),
+        &[other.clone(), old.clone()]
+    ));
+    assert!(pays_unresolved(
+        &unresolved,
+        &new,
+        None,
+        std::slice::from_ref(&old)
+    ));
     assert!(!pays_unresolved(
         &unresolved,
         &new,
         Some(&other),
-        Some(&other)
+        std::slice::from_ref(&other)
     ));
     assert!(!pays_unresolved(
         &BTreeSet::new(),
         &new,
         Some(&old),
-        Some(&old)
+        std::slice::from_ref(&old)
     ));
 }
 
-/// A review and a send read the name through one call: a recipient staged by
-/// a send that did not settle holds back a tip while a payment to it is
-/// unresolved, but it is never the baseline a review compares against.
+/// A review and a send read the name through one call: a recipient staged with
+/// a record that may still execute holds back a tip, but it is never the
+/// baseline a review compares against.
 #[test]
 fn should_hold_on_a_staged_recipient_but_compare_with_the_confirmed_one() {
     let (mut store, _path) = store_at("tip_name_on_file");
@@ -308,38 +322,44 @@ fn should_hold_on_a_staged_recipient_but_compare_with_the_confirmed_one() {
     store
         .confirm_tip_recipient(
             WALLET,
+            &payer_key(PAYER),
             "a11ce",
             &(confirmed.identity_id.to_buffer(), confirmed.address),
         )
         .expect("confirm");
-    store
-        .stage_tip_recipient(
-            WALLET,
-            "a11ce",
-            &(staged.identity_id.to_buffer(), staged.address),
-        )
-        .expect("stage");
-
-    // No payment to the staged address: nothing holds, and the baseline is
-    // the confirmed recipient.
+    let on_file = |store: &FileBackedShieldedStore, label| {
+        tip_name_on_file(store, WALLET, &payer_key(PAYER), label, &keys, &current).unwrap()
+    };
     assert_eq!(
-        tip_name_on_file(&store, WALLET, "a11ce", &keys, &current).unwrap(),
-        (Some(confirmed.clone()), false)
+        on_file(&store, "a11ce"),
+        TipNameOnFile {
+            previous: Some(confirmed.clone()),
+            unresolved: false,
+            maybe_paid: None,
+        }
     );
 
     let record = transfer_paying(
         &payer,
         PaymentAddress::from_raw_address_bytes(&staged.address).unwrap(),
     );
-    arm_spend(&mut store, id, record);
+    arm_tip(&mut store, id, record, &tip_stage(PAYER, "a11ce", &staged));
     assert_eq!(
-        tip_name_on_file(&store, WALLET, "a11ce", &keys, &current).unwrap(),
-        (Some(confirmed), true),
-        "held by the staged address, compared with the confirmed one"
+        on_file(&store, "a11ce"),
+        TipNameOnFile {
+            previous: Some(confirmed),
+            unresolved: true,
+            maybe_paid: None,
+        },
+        "held by the staged tip, compared with the confirmed one"
     );
     assert_eq!(
-        tip_name_on_file(&store, WALLET, "b0b", &keys, &current).unwrap(),
-        (None, false),
+        on_file(&store, "b0b"),
+        TipNameOnFile {
+            previous: None,
+            unresolved: false,
+            maybe_paid: None,
+        },
         "another name"
     );
 }
@@ -620,118 +640,63 @@ fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_walle
     let (mut store, path) = store_at("tip_confirmed_recipients");
     let (first, second) = (([1u8; 32], [4u8; 43]), ([2u8; 32], [5u8; 43]));
     assert_eq!(
-        store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
+        store
+            .confirmed_tip_recipient(WALLET, &payer_key(PAYER), "a11ce")
+            .unwrap(),
         None
     );
     store
-        .confirm_tip_recipient(WALLET, "a11ce", &first)
+        .confirm_tip_recipient(WALLET, &payer_key(PAYER), "a11ce", &first)
         .unwrap();
     store
-        .confirm_tip_recipient([9; 32], "a11ce", &second)
+        .confirm_tip_recipient([9; 32], &payer_key(PAYER), "a11ce", &second)
         .unwrap();
     assert_eq!(
-        store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
+        store
+            .confirmed_tip_recipient(WALLET, &payer_key(PAYER), "a11ce")
+            .unwrap(),
         Some(first)
     );
-    assert_eq!(store.confirmed_tip_recipient(WALLET, "b0b").unwrap(), None);
+    assert_eq!(
+        store
+            .confirmed_tip_recipient(WALLET, &payer_key(PAYER), "b0b")
+            .unwrap(),
+        None
+    );
 
     store
-        .confirm_tip_recipient(WALLET, "a11ce", &second)
+        .confirm_tip_recipient(WALLET, &payer_key(PAYER), "a11ce", &second)
         .unwrap();
     drop(store);
     let mut store = fixtures::open_store(&path);
     assert_eq!(
-        store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
+        store
+            .confirmed_tip_recipient(WALLET, &payer_key(PAYER), "a11ce")
+            .unwrap(),
         Some(second)
     );
 
     store.purge_all_subwallets().unwrap();
     store.reset_commitment_tree().unwrap();
     assert_eq!(
-        store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
+        store
+            .confirmed_tip_recipient(WALLET, &payer_key(PAYER), "a11ce")
+            .unwrap(),
         Some(second)
     );
 
     store.purge_wallet(WALLET).unwrap();
     assert_eq!(
-        store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
+        store
+            .confirmed_tip_recipient(WALLET, &payer_key(PAYER), "a11ce")
+            .unwrap(),
         None
     );
     assert_eq!(
-        store.confirmed_tip_recipient([9; 32], "a11ce").unwrap(),
+        store
+            .confirmed_tip_recipient([9; 32], &payer_key(PAYER), "a11ce")
+            .unwrap(),
         Some(second)
-    );
-}
-
-/// A send stages its recipient and settles it: staged rows are kept per
-/// wallet and name, across a restart and a shielded Clear, and go with the
-/// wallet. Confirming drops the name's staged row in the same write;
-/// unstaging leaves the confirmed recipient as it was.
-#[test]
-fn should_stage_then_confirm_or_drop_a_tip_recipient() {
-    let (mut store, path) = store_at("tip_staged_recipients");
-    let (before, paid) = (([1u8; 32], [4u8; 43]), ([2u8; 32], [5u8; 43]));
-    store
-        .confirm_tip_recipient(WALLET, "a11ce", &before)
-        .expect("confirm");
-    store
-        .stage_tip_recipient(WALLET, "a11ce", &paid)
-        .expect("stage");
-    store
-        .stage_tip_recipient([9; 32], "a11ce", &paid)
-        .expect("stage for another wallet");
-    drop(store);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-    assert_eq!(
-        store.staged_tip_recipient(WALLET, "a11ce").unwrap(),
-        Some(paid)
-    );
-    assert_eq!(
-        store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
-        Some(before),
-        "staging leaves the confirmed recipient"
-    );
-
-    // Sent nothing: the staged row goes, the confirmed one stays.
-    store
-        .unstage_tip_recipient(WALLET, "a11ce")
-        .expect("unstage");
-    assert_eq!(store.staged_tip_recipient(WALLET, "a11ce").unwrap(), None);
-    assert_eq!(
-        store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
-        Some(before)
-    );
-
-    // May have left: confirmed, and the staged row goes with the same write.
-    store
-        .stage_tip_recipient(WALLET, "a11ce", &paid)
-        .expect("stage again");
-    store
-        .confirm_tip_recipient(WALLET, "a11ce", &paid)
-        .expect("confirm the staged");
-    assert_eq!(store.staged_tip_recipient(WALLET, "a11ce").unwrap(), None);
-    assert_eq!(
-        store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
-        Some(paid)
-    );
-
-    // What a shielded Clear purges keeps a staged row.
-    store
-        .stage_tip_recipient(WALLET, "b0b", &paid)
-        .expect("stage another name");
-    store.purge_all_subwallets().expect("purge subwallets");
-    store.reset_commitment_tree().expect("reset tree");
-    assert_eq!(
-        store.staged_tip_recipient(WALLET, "b0b").unwrap(),
-        Some(paid)
-    );
-
-    store.purge_wallet(WALLET).expect("purge wallet");
-    assert_eq!(store.staged_tip_recipient(WALLET, "b0b").unwrap(), None);
-    assert_eq!(
-        store.staged_tip_recipient([9; 32], "a11ce").unwrap(),
-        Some(paid),
-        "another wallet's staged row stays"
     );
 }
 
@@ -944,7 +909,7 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
             .store()
             .read()
             .await
-            .confirmed_tip_recipient(wallet.wallet_id(), "b0b")
+            .confirmed_tip_recipient(wallet.wallet_id(), &payer_key(PAYER), "b0b")
             .unwrap(),
         None
     );
@@ -1043,7 +1008,7 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
             .store()
             .read()
             .await
-            .confirmed_tip_recipient(wallet.wallet_id(), "me")
+            .confirmed_tip_recipient(wallet.wallet_id(), &payer_key(PAYER), "me")
             .unwrap(),
         None
     );
@@ -1080,7 +1045,9 @@ async fn should_refuse_a_review_and_a_balance_on_a_coordinator_the_wallet_is_not
         .unwrap();
     let other = coordinator_at(&temp_dir("tip_other_coordinator_second"));
     assert_matches!(
-        wallet.review_shielded_tip(&other, "alice", None).await,
+        wallet
+            .review_shielded_tip(&other, PAYER, "alice", None)
+            .await,
         Err(PlatformWalletError::ShieldedNotBound)
     );
     assert_matches!(
@@ -1472,6 +1439,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
         .await
         .confirm_tip_recipient(
             wallet.wallet_id(),
+            &payer_key(PAYER),
             "a11ce",
             &(paid.identity_id.to_buffer(), paid.address),
         )
@@ -1497,7 +1465,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
             .store()
             .read()
             .await
-            .confirmed_tip_recipient(wallet.wallet_id(), "a11ce")
+            .confirmed_tip_recipient(wallet.wallet_id(), &payer_key(PAYER), "a11ce")
             .unwrap(),
         Some((paid.identity_id.to_buffer(), paid.address))
     );
@@ -1528,11 +1496,14 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
             .store()
             .read()
             .await
-            .confirmed_tip_recipient(wallet.wallet_id(), "b0b")
+            .confirmed_tip_recipient(wallet.wallet_id(), &payer_key(PAYER), "b0b")
             .unwrap(),
         None
     );
-    assert_eq!(staged_on_file(&coordinator, &wallet, "b0b").await, None);
+    assert_eq!(
+        staged_on_file(&coordinator, &wallet, PAYER, "b0b").await,
+        vec![]
+    );
 }
 
 #[tokio::test]
@@ -1959,35 +1930,46 @@ async fn should_send_a_max_plan_for_the_exact_amount_it_names() {
     assert_eq!(account_state(&coordinator, payer).await, before);
 }
 
-/// The recipient a send staged for `label` and did not settle.
+/// The recipients `source` staged for `label` and not decided yet, each with
+/// whether its record is on file.
 async fn staged_on_file(
     coordinator: &Arc<super::NetworkShieldedCoordinator>,
     wallet: &crate::wallet::platform_wallet::PlatformWallet,
+    source: ShieldedTipSource,
     label: &str,
-) -> Option<ShieldedTipRecipient> {
+) -> Vec<(ShieldedTipRecipient, bool)> {
     coordinator
         .store()
         .read()
         .await
-        .staged_tip_recipient(wallet.wallet_id(), label)
+        .staged_tip_recipients(wallet.wallet_id(), &payer_key(source), label)
         .unwrap()
-        .map(|(identity_id, address)| ShieldedTipRecipient {
-            identity_id: Identifier::from(identity_id),
-            address,
+        .into_iter()
+        .map(|((identity_id, address), on_file)| {
+            (
+                ShieldedTipRecipient {
+                    identity_id: Identifier::from(identity_id),
+                    address,
+                },
+                on_file,
+            )
         })
+        .collect()
 }
 
-/// The recipient on file for `label`, as a review compares against it.
+/// The recipient `source` has on file for `label`, as a review compares
+/// against it.
 async fn on_file(
     coordinator: &Arc<super::NetworkShieldedCoordinator>,
     wallet: &crate::wallet::platform_wallet::PlatformWallet,
+    source: ShieldedTipSource,
     label: &str,
 ) -> Option<ShieldedTipRecipient> {
     coordinator
         .store()
         .read()
         .await
-        .confirmed_tip_recipient(wallet.wallet_id(), label)
+        .confirmed_tip_recipient(wallet.wallet_id(), &payer_key(source), label)
         .unwrap()
         .map(|(identity_id, address)| ShieldedTipRecipient {
             identity_id: Identifier::from(identity_id),
@@ -2020,6 +2002,7 @@ async fn should_leave_the_recipient_on_file_as_it_was_after_a_plan_refusal() {
         .await
         .confirm_tip_recipient(
             wallet.wallet_id(),
+            &payer_key(PAYER),
             "a11ce",
             &(earlier.identity_id.to_buffer(), earlier.address),
         )
@@ -2050,16 +2033,19 @@ async fn should_leave_the_recipient_on_file_as_it_was_after_a_plan_refusal() {
         .await;
         assert_plan_refused(&result);
         assert_eq!(
-            on_file(&coordinator, &wallet, label).await,
+            on_file(&coordinator, &wallet, PAYER, label).await,
             before.clone(),
             "{label}"
         );
         assert_eq!(
-            recipient_change(on_file(&coordinator, &wallet, label).await, &paid),
+            recipient_change(on_file(&coordinator, &wallet, PAYER, label).await, &paid),
             review,
             "{label}"
         );
-        assert_eq!(staged_on_file(&coordinator, &wallet, label).await, None);
+        assert_eq!(
+            staged_on_file(&coordinator, &wallet, PAYER, label).await,
+            vec![]
+        );
     }
 }
 
@@ -2099,17 +2085,25 @@ async fn should_report_the_paying_account_before_a_plan_that_no_longer_holds() {
             "plan {plan:?}: {error:?}"
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-        assert_eq!(on_file(&coordinator, &wallet, label).await, None, "{label}");
-        assert_eq!(staged_on_file(&coordinator, &wallet, label).await, None);
+        assert_eq!(
+            on_file(&coordinator, &wallet, gone, label).await,
+            None,
+            "{label}"
+        );
+        assert_eq!(
+            staged_on_file(&coordinator, &wallet, gone, label).await,
+            vec![]
+        );
         assert_eq!(account_state(&coordinator, payer).await, before);
     }
 }
 
-/// A plan that holds and a tip that then fails after the claim is settled
-/// by what the failure says was sent, as the tip without a plan is: a
-/// failure that may have left the wallet (the recorded-anchor fetch, classed
-/// possibly sent) confirms the recipient; the source check under the claim
-/// sent nothing and leaves the name without one.
+/// A plan that holds and a tip that then fails after the claim records no
+/// recipient when the failure came before the transfer's record was saved,
+/// as the tip without a plan does: nothing was broadcast, whether the failure
+/// is classed possibly sent (the recorded-anchor fetch) or not sent (the
+/// source check under the claim), so the name keeps no recipient and nothing
+/// is staged.
 #[tokio::test]
 async fn should_settle_the_record_by_what_a_holding_plan_sent_after_the_claim() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tip_plan_keeps_record").await;
@@ -2156,18 +2150,21 @@ async fn should_settle_the_record_by_what_a_holding_plan_sent_after_the_claim() 
             "{error:?}"
         );
         let expected = match label {
-            "a11ce" => (PaymentDelivery::MaybeSent, Some(paid.clone())),
+            "a11ce" => (PaymentDelivery::MaybeSent, None),
             _ => (PaymentDelivery::NotSent, None),
         };
         assert_eq!(
             (
                 error.payment_delivery(),
-                on_file(&coordinator, &wallet, label).await
+                on_file(&coordinator, &wallet, source, label).await
             ),
             expected,
             "{label}: {error:?}"
         );
-        assert_eq!(staged_on_file(&coordinator, &wallet, label).await, None);
+        assert_eq!(
+            staged_on_file(&coordinator, &wallet, source, label).await,
+            vec![]
+        );
     }
 }
 
@@ -2302,7 +2299,7 @@ async fn should_refuse_as_the_tip_without_a_plan_does() {
             outcomes.push((
                 std::mem::discriminant(error.dispatched_source()),
                 error.payment_delivery(),
-                on_file(&coordinator, &wallet, &label).await,
+                on_file(&coordinator, &wallet, source, &label).await,
                 format!("{error:?}"),
             ));
         }
@@ -2318,141 +2315,567 @@ async fn should_refuse_as_the_tip_without_a_plan_does() {
     }
 }
 
-/// The settle confirms a recipient whose payment may have left the wallet:
-/// sent, possibly sent, or holding an asset lock. A result that sent
-/// nothing drops the staged row and leaves the confirmed one.
-#[tokio::test]
-async fn should_settle_a_staged_recipient_by_the_payment_delivery() {
-    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_settle_delivery").await;
-    let before = recipient(1, [4; 43]);
-    let paid = recipient(2, [5; 43]);
-    let staged = (paid.identity_id.to_buffer(), paid.address);
-    let dispatched = |held_lock| PlatformWalletError::PaymentAlreadyDispatched {
-        held_lock,
-        source: Box::new(PlatformWalletError::ShieldedTipPending),
-    };
-    let lock = dashcore::OutPoint::default();
-    let cases: [(
-        &str,
-        Result<(), PlatformWalletError>,
-        Option<ShieldedTipRecipient>,
-    ); 4] = [
-        ("sent", Ok(()), Some(paid.clone())),
-        ("maybe sent", Err(dispatched(None)), Some(paid.clone())),
-        ("lock held", Err(dispatched(Some(lock))), Some(paid.clone())),
-        (
-            "not sent",
-            Err(PlatformWalletError::ShieldedTipPending),
-            Some(before.clone()),
-        ),
-    ];
-    for (case, result, expected) in cases {
-        {
-            let mut store = coordinator.store().write().await;
-            store
-                .confirm_tip_recipient(
-                    wallet.wallet_id(),
-                    "a11ce",
-                    &(before.identity_id.to_buffer(), before.address),
-                )
-                .expect("confirmed before");
-            store
-                .stage_tip_recipient(wallet.wallet_id(), "a11ce", &staged)
-                .expect("staged");
-        }
-        wallet
-            .settle_tip_recipient(&coordinator, "a11ce", &staged, &result)
-            .await;
-        assert_eq!(
-            on_file(&coordinator, &wallet, "a11ce").await,
-            expected,
-            "{case}"
-        );
-        assert_eq!(
-            staged_on_file(&coordinator, &wallet, "a11ce").await,
-            None,
-            "{case}"
-        );
+/// The recipient a send stages for `label` from `source`, as the store keeps it.
+fn tip_stage(source: ShieldedTipSource, label: &str, paid: &ShieldedTipRecipient) -> TipStage {
+    TipStage {
+        payer: payer_key(source),
+        label: label.to_owned(),
+        recipient: (paid.identity_id.to_buffer(), paid.address),
     }
 }
 
-/// A settle whose write fails changes nothing it was not asked to: the
-/// confirm is one transaction, so a failed confirm leaves the confirmed
-/// recipient from before the call, and a failed unstage never touches it.
-#[tokio::test]
-async fn should_leave_the_confirmed_recipient_when_a_settle_write_fails() {
-    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_settle_write_fails").await;
+/// Save `record`'s notes held for it, then the record with `stage` staged.
+fn arm_tip(
+    store: &mut FileBackedShieldedStore,
+    id: SubwalletId,
+    record: PendingRedrive,
+    stage: &TipStage,
+) {
+    for nullifier in &record.nullifiers {
+        store.save_note(id, &input_note(*nullifier)).unwrap();
+        store.mark_pending(id, nullifier).unwrap();
+    }
+    store.arm_tip_redrive(id, record, stage).unwrap();
+}
+
+/// The recipients `source` staged for `label`, each with whether its record is
+/// on file.
+fn staged_in(
+    store: &FileBackedShieldedStore,
+    source: ShieldedTipSource,
+    label: &str,
+) -> Vec<(ShieldedTipRecipient, bool)> {
+    store
+        .staged_tip_recipients(WALLET, &payer_key(source), label)
+        .unwrap()
+        .into_iter()
+        .map(|((identity_id, address), on_file)| {
+            (
+                ShieldedTipRecipient {
+                    identity_id: Identifier::from(identity_id),
+                    address,
+                },
+                on_file,
+            )
+        })
+        .collect()
+}
+
+/// The recipient `source` confirmed for `label`.
+fn confirmed_in(
+    store: &FileBackedShieldedStore,
+    source: ShieldedTipSource,
+    label: &str,
+) -> Option<ShieldedTipRecipient> {
+    store
+        .confirmed_tip_recipient(WALLET, &payer_key(source), label)
+        .unwrap()
+        .map(|(identity_id, address)| ShieldedTipRecipient {
+            identity_id: Identifier::from(identity_id),
+            address,
+        })
+}
+
+/// How a test decides a saved spend.
+type DecideSpend = fn(&mut FileBackedShieldedStore, SubwalletId, &PendingRedrive);
+
+/// A tip's recipient is decided with its record, in the same write, by
+/// whatever decides the record. A scan that finds the notes spent after a
+/// restart (the process stopped after the record was saved) confirms it, and
+/// so does a confirmation seen on chain; a pruned anchor, a delivery refused
+/// before dispatch and a note spent by another transfer drop it and leave the
+/// confirmed recipient as it was.
+#[test]
+fn should_decide_a_staged_recipient_with_its_record() {
+    let (mut store, path) = store_at("tip_decided_with_record");
+    let id = SubwalletId::new(WALLET, 0);
     let before = recipient(1, [4; 43]);
     let paid = recipient(2, [5; 43]);
-    let staged = (paid.identity_id.to_buffer(), paid.address);
-    coordinator
-        .store()
-        .write()
-        .await
+    let stage = tip_stage(PAYER, "a11ce", &paid);
+    store
         .confirm_tip_recipient(
-            wallet.wallet_id(),
+            WALLET,
+            &payer_key(PAYER),
             "a11ce",
             &(before.identity_id.to_buffer(), before.address),
         )
-        .expect("confirmed before");
-    // Every write that touches the staged table now fails.
+        .unwrap();
+
+    // Executed, seen by a scan after a restart.
+    let record = transfer_record(1, vec![output_to(keys_of(3, 0).default_address, None)]);
+    let nullifier = record.nullifiers[0];
+    arm_tip(&mut store, id, record, &stage);
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(
+        staged_in(&store, PAYER, "a11ce"),
+        vec![(paid.clone(), true)]
+    );
+    assert_eq!(confirmed_in(&store, PAYER, "a11ce"), Some(before.clone()));
+    store.save_note(id, &input_note(nullifier)).unwrap();
+    assert!(store.mark_spent(id, &nullifier).unwrap());
+    assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![]);
+    assert_eq!(confirmed_in(&store, PAYER, "a11ce"), Some(paid.clone()));
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(confirmed_in(&store, PAYER, "a11ce"), Some(paid.clone()));
+
+    // Proven unable to execute: the staged row goes, the confirmed one stays.
+    let other = recipient(3, [6; 43]);
+    let other_stage = tip_stage(PAYER, "a11ce", &other);
+    let cases: [(&str, DecideSpend); 3] = [
+        ("anchor pruned", |store, id, record| {
+            assert!(store.clear_pending(id, &record.nullifiers[0]).unwrap());
+        }),
+        ("never delivered", |store, id, record| {
+            assert!(store
+                .retire_undelivered_spend(id, &record.activity_id, &[])
+                .unwrap());
+        }),
+        ("spent elsewhere", |store, id, record| {
+            store
+                .clear_unexecuted_redrive(id, &record.activity_id)
+                .unwrap();
+        }),
+    ];
+    for (activity, (case, decide)) in (2u8..).zip(cases) {
+        let record = transfer_record(
+            activity,
+            vec![output_to(keys_of(activity + 10, 0).default_address, None)],
+        );
+        arm_tip(&mut store, id, record.clone(), &other_stage);
+        assert_eq!(
+            staged_in(&store, PAYER, "a11ce"),
+            vec![(other.clone(), true)],
+            "{case}"
+        );
+        decide(&mut store, id, &record);
+        assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![], "{case}");
+        assert_eq!(
+            confirmed_in(&store, PAYER, "a11ce"),
+            Some(paid.clone()),
+            "{case}"
+        );
+        drop(store);
+        store = fixtures::open_store(&path);
+        assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![], "{case}");
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![], "{case}");
+    }
+
+    // Seen on chain: confirmed.
+    let record = transfer_record(9, vec![output_to(keys_of(19, 0).default_address, None)]);
+    arm_tip(&mut store, id, record.clone(), &other_stage);
+    store.clear_redrive(id, &record.activity_id).unwrap();
+    assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![]);
+    assert_eq!(confirmed_in(&store, PAYER, "a11ce"), Some(other));
+}
+
+/// A staged recipient whose record is gone without being decided (a shielded
+/// Clear, a bind that dropped its account) stays, read as possibly paid, until
+/// the wallet is removed.
+#[test]
+fn should_keep_a_staged_recipient_whose_record_is_gone_as_possibly_paid() {
+    let (mut store, path) = store_at("tip_orphan_staged");
+    let paid = recipient(2, [5; 43]);
+    let (cleared, dropped) = (SubwalletId::new(WALLET, 0), SubwalletId::new(WALLET, 1));
+    for (id, label, activity) in [(cleared, "a11ce", 1u8), (dropped, "b0b", 2u8)] {
+        let record = transfer_record(
+            activity,
+            vec![output_to(keys_of(activity, 0).default_address, None)],
+        );
+        arm_tip(&mut store, id, record, &tip_stage(PAYER, label, &paid));
+    }
+    store.purge_subwallet(dropped).unwrap();
+    assert_eq!(staged_in(&store, PAYER, "b0b"), vec![(paid.clone(), false)]);
+    assert_eq!(
+        staged_in(&store, PAYER, "a11ce"),
+        vec![(paid.clone(), true)]
+    );
+    store.purge_all_subwallets().unwrap();
+    store.reset_commitment_tree().unwrap();
+    drop(store);
+    let mut store = fixtures::open_store(&path);
+    for label in ["a11ce", "b0b"] {
+        assert_eq!(
+            staged_in(&store, PAYER, label),
+            vec![(paid.clone(), false)],
+            "{label}"
+        );
+        assert_eq!(confirmed_in(&store, PAYER, label), None, "{label}");
+    }
+    store.purge_wallet(WALLET).unwrap();
+    assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![]);
+}
+
+/// Holds and baselines are kept per paying identity: one identity's confirmed,
+/// staged or possibly paid tip to a name is nothing to another identity's tip
+/// to the same name.
+#[test]
+fn should_keep_each_paying_identitys_tips_to_a_name_apart() {
+    let (mut store, _path) = store_at("tip_per_identity");
+    let id = SubwalletId::new(WALLET, 0);
+    let payer = keys_of(1, 0);
+    let keys = BTreeMap::from([(0, payer.clone())]);
+    let (first, second) = (
+        ShieldedTipSource::Identity(identifier(0x0A)),
+        ShieldedTipSource::Identity(identifier(0x0B)),
+    );
+    let confirmed = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let staged = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
+    let current = recipient(2, keys_of(5, 0).default_address.to_raw_address_bytes());
+    store
+        .confirm_tip_recipient(
+            WALLET,
+            &payer_key(first),
+            "a11ce",
+            &(confirmed.identity_id.to_buffer(), confirmed.address),
+        )
+        .unwrap();
+    arm_tip(
+        &mut store,
+        id,
+        transfer_paying(
+            &payer,
+            PaymentAddress::from_raw_address_bytes(&staged.address).unwrap(),
+        ),
+        &tip_stage(first, "a11ce", &staged),
+    );
+
+    let on_file = |store: &FileBackedShieldedStore, source| {
+        let on_file =
+            tip_name_on_file(store, WALLET, &payer_key(source), "a11ce", &keys, &current).unwrap();
+        (on_file.change(&current), on_file.unresolved)
+    };
+    assert_eq!(
+        on_file(&store, first),
+        (
+            ShieldedTipRecipientChange::Changed {
+                previous: confirmed.clone()
+            },
+            true
+        )
+    );
+    assert_eq!(
+        on_file(&store, second),
+        (ShieldedTipRecipientChange::New, false)
+    );
+    assert_eq!(
+        on_file(&store, ShieldedTipSource::Account(0)),
+        (ShieldedTipRecipientChange::New, false)
+    );
+
+    store.purge_all_subwallets().unwrap();
+    assert_eq!(
+        on_file(&store, first),
+        (
+            ShieldedTipRecipientChange::MaybePaid {
+                recipient: staged.clone()
+            },
+            false
+        )
+    );
+    assert_eq!(
+        on_file(&store, second),
+        (ShieldedTipRecipientChange::New, false)
+    );
+}
+
+/// A review reports a tip whose record is gone undecided as possibly paid,
+/// whatever the name pays now and whatever was confirmed before, and holds
+/// nothing back: the user decides whether to tip again.
+#[tokio::test]
+async fn should_review_a_staged_recipient_without_a_record_as_possibly_paid() {
+    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_review_maybe_paid").await;
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    let confirmed = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
+    let paid = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
+    {
+        let mut store = coordinator.store().write().await;
+        store
+            .confirm_tip_recipient(
+                wallet.wallet_id(),
+                &payer_key(PAYER),
+                "a11ce",
+                &(confirmed.identity_id.to_buffer(), confirmed.address),
+            )
+            .unwrap();
+        for label in ["a11ce", "b0b"] {
+            store
+                .arm_tip_redrive(
+                    shielded,
+                    transfer_record(
+                        label.len() as u8,
+                        vec![output_to(
+                            keys_of(label.len() as u8 + 10, 0).default_address,
+                            None,
+                        )],
+                    ),
+                    &tip_stage(PAYER, label, &paid),
+                )
+                .unwrap();
+        }
+        // A shielded Clear purges the records, not the staged rows.
+        store.purge_all_subwallets().unwrap();
+    }
+    for label in ["a11ce", "b0b"] {
+        for current in [paid.clone(), confirmed.clone()] {
+            let review = wallet
+                .review_resolved_shielded_tip(&coordinator, PAYER, label, current)
+                .await
+                .expect("review");
+            assert_eq!(
+                review.change,
+                ShieldedTipRecipientChange::MaybePaid {
+                    recipient: paid.clone()
+                },
+                "{label}"
+            );
+            assert!(!review.unresolved, "{label}");
+        }
+    }
+    let review = wallet
+        .review_resolved_shielded_tip(
+            &coordinator,
+            ShieldedTipSource::Account(1),
+            "a11ce",
+            paid.clone(),
+        )
+        .await
+        .expect("review");
+    assert_eq!(
+        review.change,
+        ShieldedTipRecipientChange::New,
+        "another payer"
+    );
+}
+
+/// A sent tip confirms its recipient once more after the store decided it, so
+/// a success is never returned with the recipient still staged; a failure is
+/// returned as it is and leaves the rows to the record.
+#[tokio::test]
+async fn should_confirm_a_sent_tip_and_leave_a_failed_one_to_its_record() {
+    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_settle_result").await;
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    let before = recipient(1, [4; 43]);
+    let paid = recipient(2, [5; 43]);
+    let stage = tip_stage(PAYER, "a11ce", &paid);
+    {
+        let mut store = coordinator.store().write().await;
+        store
+            .confirm_tip_recipient(
+                wallet.wallet_id(),
+                &stage.payer,
+                "a11ce",
+                &(before.identity_id.to_buffer(), before.address),
+            )
+            .unwrap();
+        store
+            .arm_tip_redrive(
+                shielded,
+                transfer_record(1, vec![output_to(keys_of(4, 0).default_address, None)]),
+                &stage,
+            )
+            .unwrap();
+    }
+    let refused = wallet
+        .settle_tip_recipient(
+            &coordinator,
+            &stage,
+            Err(PlatformWalletError::ShieldedSpendUnconfirmed {
+                operation: "transfer",
+                reason: "no answer".to_string(),
+            }),
+        )
+        .await;
+    assert_matches!(
+        refused,
+        Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
+    );
+    assert_eq!(
+        on_file(&coordinator, &wallet, PAYER, "a11ce").await,
+        Some(before)
+    );
+    assert_eq!(
+        staged_on_file(&coordinator, &wallet, PAYER, "a11ce").await,
+        vec![(paid.clone(), true)]
+    );
+
+    wallet
+        .settle_tip_recipient(&coordinator, &stage, Ok(()))
+        .await
+        .expect("confirmed");
+    assert_eq!(
+        on_file(&coordinator, &wallet, PAYER, "a11ce").await,
+        Some(paid)
+    );
+    assert_eq!(
+        staged_on_file(&coordinator, &wallet, PAYER, "a11ce").await,
+        vec![]
+    );
+}
+
+/// A tip that executed but whose recipient could not be written (the write
+/// that executed its record failed, and so did the confirmation after it)
+/// is not reported as a success, and a review then does not show the name as
+/// new and free to pay: the record behind the staged row still holds it.
+#[tokio::test]
+async fn should_not_review_a_sent_tip_as_new_when_its_settle_write_fails() {
+    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_settle_write_fails").await;
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    let paid = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
+    let stage = tip_stage(PAYER, "a11ce", &paid);
+    let payer_keys = wallet
+        .shielded_keys
+        .read()
+        .await
+        .as_ref()
+        .and_then(|keys| keys.get(&0).cloned())
+        .expect("account 0 is bound");
+    let record = transfer_paying(
+        &payer_keys,
+        PaymentAddress::from_raw_address_bytes(&paid.address).unwrap(),
+    );
+    let nullifier = record.nullifiers[0];
+    arm_tip(
+        &mut *coordinator.store().write().await,
+        shielded,
+        record,
+        &stage,
+    );
     let path = coordinator.store().read().await.path().to_path_buf();
     rusqlite::Connection::open(&path)
         .expect("open the store file")
-        .execute("DROP TABLE shielded_tip_staged_recipients", [])
-        .expect("drop the staged table");
+        .execute_batch(
+            "CREATE TRIGGER keep_record BEFORE DELETE ON shielded_pending_spends \
+             BEGIN SELECT RAISE(ABORT, 'record kept'); END; \
+             CREATE TRIGGER refuse_confirm BEFORE INSERT ON shielded_tip_recipients \
+             BEGIN SELECT RAISE(ABORT, 'confirm refused'); END;",
+        )
+        .expect("fail the record's delete and the confirmation");
 
-    for result in [Ok(()), Err(PlatformWalletError::ShieldedTipPending)] {
-        wallet
-            .settle_tip_recipient(&coordinator, "a11ce", &staged, &result)
-            .await;
-        assert_eq!(
-            on_file(&coordinator, &wallet, "a11ce").await,
-            Some(before.clone()),
-            "{result:?}"
-        );
-    }
+    // The transfer executed: its notes are marked spent, which fails to write.
+    assert!(coordinator
+        .store()
+        .write()
+        .await
+        .mark_spent(shielded, &nullifier)
+        .unwrap());
+    let error = wallet
+        .settle_tip_recipient(&coordinator, &stage, Ok(()))
+        .await
+        .expect_err("a sent tip whose recipient is not recorded is not a success");
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::MaybeSent,
+        "{error:?}"
+    );
+
+    let review = wallet
+        .review_resolved_shielded_tip(&coordinator, PAYER, "a11ce", paid.clone())
+        .await
+        .expect("review");
+    assert!(
+        review.unresolved,
+        "held by the record behind the staged row: {review:?}"
+    );
 }
 
-/// A store written before the staged table existed opens with it, empty,
-/// and a staged row that does not read back fails the read rather than
-/// reading as no payment.
+/// An unreleased build's tip tables (keyed by wallet and name, staged rows not
+/// tied to a record) are replaced, empty, when the store opens.
 #[test]
-fn should_add_the_staged_table_to_an_older_store_and_fail_on_a_row_that_does_not_read() {
-    let (store, path) = store_at("tip_staged_upgrade");
+fn should_replace_the_tip_tables_of_an_unreleased_layout() {
+    let (store, path) = store_at("tip_tables_upgrade");
     drop(store);
     rusqlite::Connection::open(&path)
         .expect("open the store file")
-        .execute("DROP TABLE shielded_tip_staged_recipients", [])
-        .expect("as an older store");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-    assert_eq!(store.staged_tip_recipient(WALLET, "a11ce").unwrap(), None);
-    store
-        .stage_tip_recipient(WALLET, "a11ce", &([1; 32], [4; 43]))
-        .expect("stage on the upgraded store");
-    drop(store);
+        .execute_batch(
+            "DROP TABLE shielded_tip_recipients; DROP TABLE shielded_tip_staged_recipients; \
+             CREATE TABLE shielded_tip_recipients (wallet_id BLOB NOT NULL, label TEXT NOT NULL, \
+               identity_id BLOB NOT NULL, address BLOB NOT NULL, PRIMARY KEY (wallet_id, label)); \
+             CREATE TABLE shielded_tip_staged_recipients (wallet_id BLOB NOT NULL, \
+               label TEXT NOT NULL, identity_id BLOB NOT NULL, address BLOB NOT NULL, \
+               PRIMARY KEY (wallet_id, label)); \
+             INSERT INTO shielded_tip_staged_recipients VALUES (x'07', 'a11ce', x'01', x'02');",
+        )
+        .expect("as an unreleased store");
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![]);
+    let paid = recipient(2, [5; 43]);
+    arm_tip(
+        &mut store,
+        SubwalletId::new(WALLET, 0),
+        transfer_record(1, vec![output_to(keys_of(4, 0).default_address, None)]),
+        &tip_stage(PAYER, "a11ce", &paid),
+    );
+    assert_eq!(staged_in(&store, PAYER, "a11ce"), vec![(paid, true)]);
+}
 
+/// A tip whose recipient cannot be staged saves no record, so nothing is
+/// broadcast: the record and the staged row are one write. The refusal is the
+/// store's.
+#[tokio::test]
+async fn should_save_no_record_when_the_recipient_cannot_be_staged() {
+    let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_stage_fails").await;
+    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
+    let paid = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
+    let path = coordinator.store().read().await.path().to_path_buf();
     rusqlite::Connection::open(&path)
         .expect("open the store file")
         .execute(
-            "UPDATE shielded_tip_staged_recipients SET address = x'0102'",
+            "CREATE TRIGGER refuse_stage BEFORE INSERT ON shielded_tip_staged_recipients \
+             BEGIN SELECT RAISE(ABORT, 'stage refused'); END",
             [],
         )
-        .expect("damage the row");
-    let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-    assert!(matches!(
-        store.staged_tip_recipient(WALLET, "a11ce"),
-        Err(super::file_store::FileShieldedStoreError::RecoveryCorrupted { .. })
-    ));
+        .expect("refuse every stage");
+    let record = transfer_record(1, vec![output_to(keys_of(4, 0).default_address, None)]);
+    let transition = StateTransition::deserialize_from_bytes_trusted(&record.st_bytes).unwrap();
+
+    let error = arm_tip_redrive_before_broadcast(
+        coordinator.store(),
+        shielded,
+        record.activity_id,
+        record.nullifiers.clone(),
+        &transition,
+        &tip_stage(PAYER, "a11ce", &paid),
+    )
+    .await
+    .expect_err("refused");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::ShieldedStoreError(_)
+        ),
+        "refused at the record's write: {error:?}"
+    );
+    let store = coordinator.store().read().await;
+    assert_eq!(store.pending_redrives(shielded).unwrap(), vec![]);
+    assert!(FileBackedShieldedStore::open_file_view(&path, 100)
+        .unwrap()
+        .pending_redrives(shielded)
+        .unwrap()
+        .is_empty());
+    assert_eq!(staged_in_wallet(&store, &wallet, "a11ce"), vec![]);
 }
 
-/// A send that stopped before it settled (the process killed between its
-/// record and its settle) leaves its recipient staged and its payment
-/// unresolved. The name's profile then moves to a third address: a tip to
-/// it, with or without a plan, is refused while that payment may land,
-/// though neither the current nor the confirmed address is the one it pays.
-/// Once no payment to the staged address is unresolved, the staged row
-/// holds nothing back, and a send that sends nothing drops it.
+/// [`staged_in`] for `wallet`'s own id.
+fn staged_in_wallet(
+    store: &FileBackedShieldedStore,
+    wallet: &crate::wallet::platform_wallet::PlatformWallet,
+    label: &str,
+) -> Vec<([u8; 32], [u8; 43])> {
+    store
+        .staged_tip_recipients(wallet.wallet_id(), &payer_key(PAYER), label)
+        .unwrap()
+        .into_iter()
+        .map(|(staged, _)| staged)
+        .collect()
+}
+
+/// A tip whose earlier payment to the name may still execute is held back:
+/// its record is on file, so a tip to the name is refused, with or without a
+/// plan, though neither the current nor the confirmed address is the one it
+/// pays. Once the record is proven unable to execute, the staged row goes
+/// with it and holds nothing back.
 #[tokio::test]
 async fn should_hold_back_a_tip_while_a_payment_to_the_staged_recipient_is_unresolved() {
     let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_staged_guard").await;
@@ -2478,19 +2901,13 @@ async fn should_hold_back_a_tip_while_a_payment_to_the_staged_recipient_is_unres
         store
             .confirm_tip_recipient(
                 wallet.wallet_id(),
+                &payer_key(PAYER),
                 "a11ce",
                 &(confirmed.identity_id.to_buffer(), confirmed.address),
             )
             .expect("confirmed earlier");
         store
-            .stage_tip_recipient(
-                wallet.wallet_id(),
-                "a11ce",
-                &(staged.identity_id.to_buffer(), staged.address),
-            )
-            .expect("staged by the send that stopped");
-        store
-            .arm_redrive(shielded, record)
+            .arm_tip_redrive(shielded, record, &tip_stage(PAYER, "a11ce", &staged))
             .expect("its payment, unresolved");
     }
     let plan = [0xEE; 32];
@@ -2499,7 +2916,7 @@ async fn should_hold_back_a_tip_while_a_payment_to_the_staged_recipient_is_unres
             &wallet,
             &coordinator,
             &seed[..],
-            ShieldedTipSource::Account(0),
+            PAYER,
             0,
             "a11ce",
             &current,
@@ -2515,30 +2932,26 @@ async fn should_hold_back_a_tip_while_a_payment_to_the_staged_recipient_is_unres
             "plan {plan:?}: {result:?}"
         );
         assert_eq!(
-            on_file(&coordinator, &wallet, "a11ce").await,
+            on_file(&coordinator, &wallet, PAYER, "a11ce").await,
             Some(confirmed.clone())
         );
         assert_eq!(
-            staged_on_file(&coordinator, &wallet, "a11ce").await,
-            Some(staged.clone()),
-            "a refusal before staging leaves the earlier staged row"
+            staged_on_file(&coordinator, &wallet, PAYER, "a11ce").await,
+            vec![(staged.clone(), true)]
         );
     }
 
-    // The payment resolved: nothing is unresolved, so the stale staged row
-    // holds nothing back. This send pays nothing (its plan does not fit)
-    // and drops the staged row, leaving the confirmed recipient.
     coordinator
         .store()
         .write()
         .await
-        .clear_redrive(shielded, &activity_id)
-        .expect("the payment resolved");
+        .clear_unexecuted_redrive(shielded, &activity_id)
+        .expect("the payment cannot execute");
     let result = send_resolved_with(
         &wallet,
         &coordinator,
         &seed[..],
-        ShieldedTipSource::Account(0),
+        PAYER,
         0,
         "a11ce",
         &current,
@@ -2548,15 +2961,18 @@ async fn should_hold_back_a_tip_while_a_payment_to_the_staged_recipient_is_unres
     .await;
     assert_plan_refused(&result);
     assert_eq!(
-        on_file(&coordinator, &wallet, "a11ce").await,
+        on_file(&coordinator, &wallet, PAYER, "a11ce").await,
         Some(confirmed)
     );
-    assert_eq!(staged_on_file(&coordinator, &wallet, "a11ce").await, None);
+    assert_eq!(
+        staged_on_file(&coordinator, &wallet, PAYER, "a11ce").await,
+        vec![]
+    );
 }
 
 /// A review reads the name through the same read as a send: it compares with the confirmed
-/// recipient, never the staged one, and reports a payment to the staged address as unresolved
-/// while it may land.
+/// recipient, never the staged one, while the staged tip's record may still execute, and holds
+/// the name meanwhile. Once the record executes, the staged recipient is the confirmed one.
 #[tokio::test]
 async fn should_review_against_the_confirmed_recipient_and_hold_on_the_staged_one() {
     let (wallet, _seed, _id, coordinator) = tip_race_fixture("tip_review_staged").await;
@@ -2581,24 +2997,18 @@ async fn should_review_against_the_confirmed_recipient_and_hold_on_the_staged_on
         store
             .confirm_tip_recipient(
                 wallet.wallet_id(),
+                &payer_key(PAYER),
                 "a11ce",
                 &(confirmed.identity_id.to_buffer(), confirmed.address),
             )
             .expect("confirmed earlier");
         store
-            .stage_tip_recipient(
-                wallet.wallet_id(),
-                "a11ce",
-                &(staged.identity_id.to_buffer(), staged.address),
-            )
-            .expect("staged by a send that stopped");
-        store
-            .arm_redrive(shielded, record)
+            .arm_tip_redrive(shielded, record, &tip_stage(PAYER, "a11ce", &staged))
             .expect("its payment, unresolved");
     }
 
     let review = wallet
-        .review_resolved_shielded_tip(&coordinator, "a11ce", current.clone())
+        .review_resolved_shielded_tip(&coordinator, PAYER, "a11ce", current.clone())
         .await
         .expect("review");
     assert_eq!(
@@ -2609,111 +3019,21 @@ async fn should_review_against_the_confirmed_recipient_and_hold_on_the_staged_on
     );
     assert!(review.unresolved, "a payment to the staged address holds");
 
-    // A first tip whose send stopped: the name has a staged row and no confirmed one, so the
-    // review shows it as new, and the payment to the staged address still holds.
-    coordinator
-        .store()
-        .write()
-        .await
-        .stage_tip_recipient(
-            wallet.wallet_id(),
-            "b0b",
-            &(staged.identity_id.to_buffer(), staged.address),
-        )
-        .expect("staged by a first send that stopped");
-    let review = wallet
-        .review_resolved_shielded_tip(&coordinator, "b0b", current.clone())
-        .await
-        .expect("review");
-    assert_eq!(review.change, ShieldedTipRecipientChange::New);
-    assert!(review.unresolved, "a payment to the staged address holds");
-
     coordinator
         .store()
         .write()
         .await
         .clear_redrive(shielded, &activity_id)
-        .expect("the payment resolved");
+        .expect("the payment executed");
     let review = wallet
-        .review_resolved_shielded_tip(&coordinator, "a11ce", current)
+        .review_resolved_shielded_tip(&coordinator, PAYER, "a11ce", current)
         .await
         .expect("review");
     assert_eq!(
         review.change,
-        ShieldedTipRecipientChange::Changed {
-            previous: confirmed
-        }
+        ShieldedTipRecipientChange::Changed { previous: staged }
     );
     assert!(!review.unresolved);
-}
-
-/// A send whose recipient cannot be staged sends nothing: the stage is the last step before the
-/// transfer, so its failure is a refusal before any note is claimed, and the confirmed recipient
-/// stays as it was.
-#[tokio::test]
-async fn should_send_nothing_when_the_recipient_cannot_be_staged() {
-    let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_stage_fails").await;
-    let shielded = SubwalletId::new(wallet.wallet_id(), 0);
-    save_tip_note(&coordinator, shielded, 5, BIG_NOTE).await;
-    let before = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
-    let paid = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
-    coordinator
-        .store()
-        .write()
-        .await
-        .confirm_tip_recipient(
-            wallet.wallet_id(),
-            "a11ce",
-            &(before.identity_id.to_buffer(), before.address),
-        )
-        .expect("confirmed before");
-    // The staged table still reads; only a write to it fails.
-    let path = coordinator.store().read().await.path().to_path_buf();
-    rusqlite::Connection::open(&path)
-        .expect("open the store file")
-        .execute(
-            "CREATE TRIGGER refuse_stage BEFORE INSERT ON shielded_tip_staged_recipients \
-             BEGIN SELECT RAISE(ABORT, 'stage refused'); END",
-            [],
-        )
-        .expect("refuse every stage");
-
-    let untouched = account_state(&coordinator, shielded).await;
-    let plan = [0xEE; 32];
-    for plan in [None, Some(&plan)] {
-        let result = send_resolved_with(
-            &wallet,
-            &coordinator,
-            &seed[..],
-            ShieldedTipSource::Account(0),
-            0,
-            "a11ce",
-            &paid,
-            1_000,
-            plan,
-        )
-        .await;
-        let error = result.expect_err("refused");
-        assert_eq!(
-            error.payment_delivery(),
-            PaymentDelivery::NotSent,
-            "{error:?}"
-        );
-        assert!(
-            error.to_string().contains("stage tip recipient"),
-            "refused at the stage, before the plan: {error:?}"
-        );
-        assert_eq!(staged_on_file(&coordinator, &wallet, "a11ce").await, None);
-        assert_eq!(
-            account_state(&coordinator, shielded).await,
-            untouched,
-            "no note reserved and no record saved"
-        );
-        assert_eq!(
-            on_file(&coordinator, &wallet, "a11ce").await,
-            Some(before.clone())
-        );
-    }
 }
 
 /// A staged row that does not read back blocks the name rather than reading as no payment: a
@@ -2724,16 +3044,18 @@ async fn should_fail_closed_on_a_staged_recipient_that_does_not_read() {
     let shielded = SubwalletId::new(wallet.wallet_id(), 0);
     save_tip_note(&coordinator, shielded, 5, BIG_NOTE).await;
     let paid = recipient(2, keys_of(4, 0).default_address.to_raw_address_bytes());
-    coordinator
-        .store()
-        .write()
-        .await
-        .stage_tip_recipient(
-            wallet.wallet_id(),
-            "a11ce",
-            &(paid.identity_id.to_buffer(), paid.address),
-        )
-        .expect("staged");
+    {
+        let mut store = coordinator.store().write().await;
+        store
+            .arm_tip_redrive(
+                shielded,
+                transfer_record(1, vec![output_to(keys_of(4, 0).default_address, None)]),
+                &tip_stage(PAYER, "a11ce", &paid),
+            )
+            .expect("staged");
+        // Only the staged row is under test: the record goes undecided.
+        store.purge_all_subwallets().expect("purge the record");
+    }
     let path = coordinator.store().read().await.path().to_path_buf();
     rusqlite::Connection::open(&path)
         .expect("open the store file")
@@ -2744,7 +3066,7 @@ async fn should_fail_closed_on_a_staged_recipient_that_does_not_read() {
         .expect("damage the row");
 
     let review = wallet
-        .review_resolved_shielded_tip(&coordinator, "a11ce", paid.clone())
+        .review_resolved_shielded_tip(&coordinator, PAYER, "a11ce", paid.clone())
         .await;
     assert!(
         matches!(
@@ -2757,7 +3079,7 @@ async fn should_fail_closed_on_a_staged_recipient_that_does_not_read() {
         &wallet,
         &coordinator,
         &seed[..],
-        ShieldedTipSource::Account(0),
+        PAYER,
         0,
         "a11ce",
         &paid,
@@ -2778,7 +3100,7 @@ async fn should_fail_closed_on_a_staged_recipient_that_does_not_read() {
         PaymentDelivery::NotSent,
         "{error:?}"
     );
-    assert_eq!(on_file(&coordinator, &wallet, "a11ce").await, None);
+    assert_eq!(on_file(&coordinator, &wallet, PAYER, "a11ce").await, None);
 }
 
 /// The refusals before the name is looked up, and a lookup that fails, are
@@ -2900,8 +3222,11 @@ async fn should_refuse_a_version_the_transfer_is_not_active_at_before_the_plan()
             "plan {plan:?}: {error:?}"
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-        assert_eq!(on_file(&coordinator, &wallet, label).await, None);
-        assert_eq!(staged_on_file(&coordinator, &wallet, label).await, None);
+        assert_eq!(on_file(&coordinator, &wallet, PAYER, label).await, None);
+        assert_eq!(
+            staged_on_file(&coordinator, &wallet, PAYER, label).await,
+            vec![]
+        );
         assert_eq!(account_state(&coordinator, payer).await, before);
         outcomes.push((
             std::mem::discriminant(error.dispatched_source()),
@@ -2953,8 +3278,11 @@ async fn should_refuse_a_network_version_the_sdk_cannot_price_before_the_plan() 
             "plan {plan:?}: {error:?}"
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-        assert_eq!(on_file(&coordinator, &wallet, label).await, None);
-        assert_eq!(staged_on_file(&coordinator, &wallet, label).await, None);
+        assert_eq!(on_file(&coordinator, &wallet, PAYER, label).await, None);
+        assert_eq!(
+            staged_on_file(&coordinator, &wallet, PAYER, label).await,
+            vec![]
+        );
         assert_eq!(account_state(&coordinator, payer).await, before);
         outcomes.push((
             std::mem::discriminant(error.dispatched_source()),

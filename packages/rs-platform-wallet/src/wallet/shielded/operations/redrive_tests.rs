@@ -1865,6 +1865,7 @@ impl SpendPath {
                 &transition,
                 "transfer",
                 SpendResultWait::ExecutionProved,
+                None,
             )
             .await
             .map(|_| ()),
@@ -2042,6 +2043,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         &transition,
         "transfer",
         None,
+        None,
         || Ok(()),
         || {
             let durable = FileBackedShieldedStore::open_file_view(&path, 100).unwrap();
@@ -2135,6 +2137,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
             &mut spend.reservation,
             &transition,
             "transfer",
+            None,
             None,
             || Ok(()),
             || async {
@@ -3335,6 +3338,7 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
         &mut reservation,
         &transition,
         "transfer",
+        None,
         Some(context),
         || Err(moved),
         || async {

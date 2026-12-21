@@ -16,7 +16,7 @@ use super::note_selection::{
 };
 use super::store::{
     PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, ShieldedNote, ShieldedStore,
-    SpendContext, SubwalletId,
+    SpendContext, SubwalletId, TipStage,
 };
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
@@ -1579,6 +1579,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
             &state_transition,
             "identity top up from shielded pool",
             SpendResultWait::AffectedState,
+            None,
         )
         .await
     }
@@ -1898,6 +1899,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             &state_transition,
             TOKEN_PURCHASE_OPERATION,
             None,
+            None,
             || Ok(()),
             || {
                 broadcast_shielded_spend_classified(
@@ -2039,6 +2041,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
         &mut reservation,
         &state_transition,
         TOKEN_PURCHASE_OPERATION,
+        None,
         None,
         || Ok(()),
         move || std::future::ready(outcome),
@@ -2581,6 +2584,7 @@ where
             &state_transition,
             operation,
             None,
+            None,
             || Ok(()),
             || {
                 broadcast_shielded_spend_classified(
@@ -3032,6 +3036,7 @@ where
             selected_notes.iter().map(|note| note.nullifier).collect(),
             &state_transition,
             "private document create from shielded pool",
+            None,
             private_contact,
             Some(payment_started),
             anchor_height,
@@ -3584,6 +3589,7 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
             &state_transition,
             "unshield",
             SpendResultWait::ExecutionProved,
+            None,
         )
         .await
     }
@@ -3726,6 +3732,7 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
         prover,
         expected_plan,
         || async { Ok(()) },
+        None,
     )
     .await
 }
@@ -3733,6 +3740,9 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
 /// A plan that no longer holds is refused at the reservation, before any note is claimed;
 /// `once_claimed` then runs all the same, and its refusal is returned instead, so the plan is the
 /// last check either way.
+///
+/// `tip`, for a transfer that pays a tip, is staged with the transfer's record
+/// ([`ShieldedStore::arm_tip_redrive`]), and decided with it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -3748,6 +3758,7 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
+    tip: Option<&TipStage>,
 ) -> Result<(), PlatformWalletError>
 where
     S: ShieldedStore,
@@ -3900,6 +3911,7 @@ where
             &state_transition,
             "transfer",
             SpendResultWait::ExecutionProved,
+            tip,
         )
         .await
     }
@@ -4141,6 +4153,7 @@ pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
             &state_transition,
             "withdraw",
             SpendResultWait::ExecutionProved,
+            None,
         )
         .await
     }
@@ -4484,6 +4497,7 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
         reservation,
         st,
         IDENTITY_CREATE_OPERATION,
+        None,
         Some(SpendContext::capture(
             sdk,
             ShieldedFeeKind::IdentityCreate {
@@ -6025,6 +6039,9 @@ struct ProvedSpend {
 /// silent does the anchor-prune release backstop take over. Saved before the
 /// first dispatch, it also covers a process that exits during the dispatches
 /// or the result wait: a restart restores the notes' reservation from it.
+///
+/// `tip`, for a shielded transfer that pays a tip, is staged with the record
+/// ([`ShieldedStore::arm_tip_redrive`]).
 #[allow(clippy::too_many_arguments)]
 async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -6039,6 +6056,7 @@ async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
     state_transition: &StateTransition,
     operation: &'static str,
     wait: SpendResultWait,
+    tip: Option<&TipStage>,
 ) -> Result<ProvedSpend, SpendFailure> {
     let (proof, metadata) = save_spend_then_broadcast(
         store,
@@ -6050,6 +6068,7 @@ async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
         reservation,
         state_transition,
         operation,
+        tip,
         Some(dispatch_check.spend_context()),
         || dispatch_check.ensure_holds(),
         || {
@@ -6081,6 +6100,9 @@ async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
 /// the caller releases them ([`settle_failed_spend`]), and so does a spend
 /// dropped while a save waits for the store.
 ///
+/// A tip's recipient (`tip`) is staged with the record, in the same write
+/// ([`ShieldedStore::arm_tip_redrive`]).
+///
 /// The record carries `context`, when the spend has one, so that a recovery broadcast of it
 /// ([`redrive_pending_spends`]) holds to the same check: it is dispatchable by recovery from
 /// the moment it is saved, before `still_dispatchable` has run, and after a restart.
@@ -6105,6 +6127,7 @@ async fn save_spend_then_broadcast<S, R, B, Fut, T>(
     reservation: &mut NoteReservation<S>,
     state_transition: &StateTransition,
     operation: &'static str,
+    tip: Option<&TipStage>,
     context: Option<SpendContext>,
     still_dispatchable: R,
     broadcast: B,
@@ -6124,6 +6147,7 @@ where
         notes.iter().map(|note| note.nullifier).collect(),
         state_transition,
         operation,
+        tip,
         None,
         None,
         anchor_height,
@@ -6274,9 +6298,38 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
         nullifiers,
         state_transition,
         operation,
+        None,
         private_contact,
         payment_started,
         anchor_recorded_at,
+        None,
+    )
+    .await
+}
+
+/// [`arm_redrive_with_context`] for a shielded transfer `state_transition` of
+/// `id` paying the tip `tip`, keyed by `activity_id`.
+#[cfg(test)]
+pub(crate) async fn arm_tip_redrive_before_broadcast<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    id: SubwalletId,
+    activity_id: [u8; 32],
+    nullifiers: Vec<[u8; 32]>,
+    state_transition: &StateTransition,
+    tip: &TipStage,
+) -> Result<(), PlatformWalletError> {
+    arm_redrive_with_context(
+        store,
+        id,
+        Some(activity_id),
+        [0; 32],
+        nullifiers,
+        state_transition,
+        "transfer",
+        Some(tip),
+        None,
+        None,
+        0,
         None,
     )
     .await
@@ -6290,6 +6343,8 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
 /// paying for one is a private document create (type 29), and the private
 /// payment journal keeps a record of each entry it appends, read from the
 /// transition, in the same durable write ([`ShieldedStore::arm_private_contact_payment`]).
+/// A transfer paying a tip stages its recipient `tip` in that write instead
+/// ([`ShieldedStore::arm_tip_redrive`]).
 /// A spend whose record cannot be saved, or whose entries do not read, is
 /// refused before anything is broadcast, as the unknown outcome could then
 /// not be recovered. `payment_started`, when given, is marked right after
@@ -6307,6 +6362,7 @@ async fn arm_redrive_with_context<S: ShieldedStore>(
     nullifiers: Vec<[u8; 32]>,
     state_transition: &StateTransition,
     operation: &'static str,
+    tip: Option<&TipStage>,
     private_contact: Option<PrivateContactPayment>,
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
@@ -6350,8 +6406,8 @@ async fn arm_redrive_with_context<S: ShieldedStore>(
         anchor_height: Some(anchor_recorded_at),
     };
     let mut store = store.write().await;
-    match journal {
-        Some((payment, entries)) => store.arm_private_contact_payment(
+    match (journal, tip) {
+        (Some((payment, entries)), None) => store.arm_private_contact_payment(
             id,
             redrive,
             payment,
@@ -6359,7 +6415,14 @@ async fn arm_redrive_with_context<S: ShieldedStore>(
             anchor_recorded_at,
             payment_started.and_then(PaymentStarted::store_position),
         ),
-        None => store.arm_redrive(id, redrive),
+        (None, Some(tip)) => store.arm_tip_redrive(id, redrive, tip),
+        (None, None) => store.arm_redrive(id, redrive),
+        (Some(_), Some(_)) => {
+            return Err(PlatformWalletError::ShieldedBuildError(format!(
+                "{operation}: a spend pays a private contact request or a tip, not both, so it \
+                 is not broadcast"
+            )))
+        }
     }
     .map_err(|e| {
         PlatformWalletError::ShieldedStoreError(format!(
