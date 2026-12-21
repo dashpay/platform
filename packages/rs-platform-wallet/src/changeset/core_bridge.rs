@@ -360,10 +360,11 @@ async fn project_event_into_batch(
 /// cache is also refreshed where no event follows (an outpoint locked or
 /// unlocked, a transaction the wallet checks itself, a restored snapshot), so
 /// a change made there never reaches a stored row. Reading the wallet once the
-/// batch is drained gives the balance after every event in it; when the drain
-/// stopped at [`ADAPTER_STORE_BATCH_LIMIT`] it can also hold the effect of an
-/// event still in the channel, which the next round stores together with a
-/// newer read.
+/// batch is drained gives the balance after every event in it. It can also hold
+/// the effect of an event emitted after the drain last looked at the channel:
+/// certainly when the drain stopped at [`ADAPTER_STORE_BATCH_LIMIT`], and
+/// possibly otherwise, since the manager can emit while this task waits for its
+/// locks. That event is already queued, and its round stores a newer read.
 async fn snapshot_account_balances(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     batch: &mut BTreeMap<WalletId, WalletBatch>,
