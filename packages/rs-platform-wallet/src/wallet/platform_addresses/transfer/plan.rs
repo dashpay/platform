@@ -1,0 +1,275 @@
+//! What a transfer spends and keeps for its fee, worked out before anything is signed.
+
+use std::collections::BTreeMap;
+
+use dpp::address_funds::{AddressFundsFeeStrategyStep, PlatformAddress};
+use dpp::fee::Credits;
+use dpp::identity::signer::Signer;
+use dpp::identity::KeyType;
+use dpp::version::PlatformVersion;
+
+use super::{
+    names_a_p2pqkh_address, select_auto_inputs_within_limits, selected_transfer_size,
+    transfer_size_with_full_witnesses, AutoSelectCandidates, InputSelection,
+};
+use crate::wallet::platform_addresses::admission_reserve::transfer_admission_reserve;
+use crate::wallet::platform_addresses::archive_reserve::{archive_fee_of_size, ArchiveReserve};
+use crate::wallet::platform_addresses::saturating_sum_credits;
+use crate::wallet::PlatformAddressWallet;
+use crate::PlatformWalletError;
+
+/// The inputs [`PlatformAddressWallet::transfer`] chooses with [`InputSelection::Auto`], and what
+/// it keeps for the fee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferPlan {
+    /// Each chosen input address, and the credits taken from it. They add up to the outputs.
+    pub inputs: BTreeMap<PlatformAddress, Credits>,
+    /// The most the transfer can be charged, the archive fee included. Under
+    /// `[DeductFromInput(0)]` input 0 keeps this much beside the credits taken from it; under
+    /// `[ReduceOutput(0)]` output 0 holds at least this much, and receives what the fee leaves
+    /// of it. The network admits the transfer on this figure and charges no more than it.
+    pub fee_reserve: Credits,
+}
+
+/// What [`PlatformAddressWallet::preflight_transfer`] found.
+#[derive(Debug)]
+pub struct TransferPreflight {
+    /// The plan of the transfer of the outputs as given, or why it cannot be made.
+    pub plan: Result<TransferPlan, PlatformWalletError>,
+    /// The largest amount found that output 0 (the lowest address) can carry, with the other
+    /// outputs as given: with one output, the most that can be sent to it. Under
+    /// `[DeductFromInput(0)]` the recipient receives all of it; under `[ReduceOutput(0)]` the fee
+    /// comes out of it. 0 when the account can fund no transfer to these outputs.
+    pub max_sendable: Credits,
+}
+
+impl PlatformAddressWallet {
+    /// What [`Self::transfer`] with [`InputSelection::Auto`], these `outputs`, `fee_strategy`
+    /// and `address_signer` would spend and keep for its fee, and the most it could send,
+    /// without signing or sending anything. The balances are read from Platform, as the transfer
+    /// reads them.
+    ///
+    /// A transfer the account cannot fund is not an error here: it is the `plan` of the answer,
+    /// beside the most that could be sent.
+    ///
+    /// # Errors
+    /// Those that keep the transfer from being planned at all: no outputs, a fee strategy
+    /// [`InputSelection::Auto`] does not take, a `P2pqkh` output on a network without the
+    /// address type, no account, no address to spend from, or balances that could not be read.
+    pub async fn preflight_transfer<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: &[AddressFundsFeeStrategyStep],
+        address_signer: &S,
+    ) -> Result<TransferPreflight, PlatformWalletError> {
+        if outputs.is_empty() {
+            return Err(PlatformWalletError::AddressOperation(
+                "Transfer requires at least one output address".to_string(),
+            ));
+        }
+        require_auto_fee_strategy(fee_strategy)?;
+        if names_a_p2pqkh_address(&InputSelection::Auto, outputs) {
+            self.require_p2pqkh_addresses_active(
+                "the transfer names a P2PQKH address and was not planned",
+            )
+            .await?;
+        }
+        let (candidates, p2pqkh_key_types, platform_version) = self
+            .auto_select_candidates(account_index, outputs, address_signer, None)
+            .await?;
+        Ok(TransferPreflight {
+            max_sendable: max_sendable(
+                &candidates,
+                outputs,
+                fee_strategy,
+                &p2pqkh_key_types,
+                platform_version,
+            ),
+            plan: plan_auto_transfer(
+                candidates,
+                outputs,
+                fee_strategy,
+                &p2pqkh_key_types,
+                platform_version,
+            ),
+        })
+    }
+
+    /// The plan of a transfer whose inputs the wallet chooses.
+    pub(super) async fn plan_transfer<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: &[AddressFundsFeeStrategyStep],
+        address_signer: &S,
+        explicit_version: Option<&PlatformVersion>,
+    ) -> Result<TransferPlan, PlatformWalletError> {
+        let (candidates, p2pqkh_key_types, platform_version) = self
+            .auto_select_candidates(account_index, outputs, address_signer, explicit_version)
+            .await?;
+        plan_auto_transfer(
+            candidates,
+            outputs,
+            fee_strategy,
+            &p2pqkh_key_types,
+            platform_version,
+        )
+    }
+
+    /// What a transfer from inputs the caller named keeps for its fee, for a caller that gave a
+    /// limit. A `P2pqkh` input is counted with its public key in the witness, as the wallet's own
+    /// signer writes it.
+    pub(super) fn fee_reserve_of_named_inputs(
+        &self,
+        inputs: &BTreeMap<PlatformAddress, Credits>,
+        outputs: &BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: &[AddressFundsFeeStrategyStep],
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, PlatformWalletError> {
+        let p2pqkh_key_types: BTreeMap<PlatformAddress, KeyType> = self
+            .p2pqkh_book()
+            .records()
+            .map(|record| (record.address(), record.slot.branch.key_type))
+            .collect();
+        let size = transfer_size_with_full_witnesses(
+            inputs,
+            outputs,
+            fee_strategy,
+            &p2pqkh_key_types,
+            platform_version,
+        )?
+        .ok_or_else(|| {
+            PlatformWalletError::InvalidParameter(
+                "a fee limit cannot be held for an input whose witness the wallet does not \
+                 know the size of: name inputs the wallet holds, or give no limit"
+                    .to_string(),
+            )
+        })?;
+        Ok(
+            transfer_admission_reserve(inputs.keys(), outputs.keys(), platform_version)
+                .saturating_add(archive_fee_of_size(size as u64, platform_version)),
+        )
+    }
+}
+
+/// The fee strategies [`InputSelection::Auto`] takes.
+pub(super) fn require_auto_fee_strategy(
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+) -> Result<(), PlatformWalletError> {
+    if matches!(
+        fee_strategy,
+        [AddressFundsFeeStrategyStep::DeductFromInput(0)]
+            | [AddressFundsFeeStrategyStep::ReduceOutput(0)]
+    ) {
+        return Ok(());
+    }
+    Err(PlatformWalletError::AddressOperation(
+        "InputSelection::Auto supports fee_strategy = [DeductFromInput(0)] \
+         or [ReduceOutput(0)]; for other strategies use InputSelection::Explicit"
+            .to_string(),
+    ))
+}
+
+/// Refuses a transfer or withdrawal that would keep `fee` for its fee where the caller agreed to
+/// `limit` at most. Nothing was signed.
+pub(crate) fn refuse_fee_above_limit(
+    fee: Credits,
+    limit: Option<Credits>,
+) -> Result<(), PlatformWalletError> {
+    match limit {
+        Some(max_fee_credits) if fee > max_fee_credits => {
+            Err(PlatformWalletError::AddressFeeAboveLimit {
+                fee_credits: fee,
+                max_fee_credits,
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The inputs chosen among `candidates` (address and balance) for `outputs`, and what the row
+/// that pays the fee keeps for it: the figure the selection itself was held to.
+pub(super) fn plan_auto_transfer(
+    candidates: AutoSelectCandidates,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+) -> Result<TransferPlan, PlatformWalletError> {
+    let archive_reserve = ArchiveReserve::new(
+        &candidates,
+        |selected| {
+            selected_transfer_size(
+                selected,
+                outputs,
+                fee_strategy,
+                p2pqkh_key_types,
+                platform_version,
+            )
+        },
+        platform_version,
+    )?;
+    let inputs = select_auto_inputs_within_limits(
+        candidates.clone(),
+        outputs,
+        saturating_sum_credits(outputs.values().copied()),
+        fee_strategy,
+        p2pqkh_key_types,
+        platform_version,
+    )?;
+    let chosen: AutoSelectCandidates = candidates
+        .into_iter()
+        .filter(|(address, _)| inputs.contains_key(address))
+        .collect();
+    let fee_reserve = transfer_admission_reserve(inputs.keys(), outputs.keys(), platform_version)
+        .saturating_add(archive_reserve.for_inputs(&chosen));
+    Ok(TransferPlan {
+        inputs,
+        fee_reserve,
+    })
+}
+
+/// The largest amount found that output 0 can carry with the other outputs as given: the
+/// selection is asked, so that no amount is promised that the transfer would then refuse.
+fn max_sendable(
+    candidates: &AutoSelectCandidates,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+) -> Credits {
+    let Some((first, first_amount)) = outputs.iter().next() else {
+        return 0;
+    };
+    let others = saturating_sum_credits(outputs.values().copied()).saturating_sub(*first_amount);
+    let accepts = |amount: Credits| {
+        let mut raised = outputs.clone();
+        raised.insert(*first, amount);
+        plan_auto_transfer(
+            candidates.clone(),
+            &raised,
+            fee_strategy,
+            p2pqkh_key_types,
+            platform_version,
+        )
+        .is_ok()
+    };
+    // No transfer spends more than the candidates hold.
+    let mut refused = saturating_sum_credits(candidates.iter().map(|(_, balance)| *balance))
+        .saturating_sub(others)
+        .saturating_add(1);
+    let mut accepted = 0;
+    while refused - accepted > 1 {
+        let amount = accepted + (refused - accepted) / 2;
+        if accepts(amount) {
+            accepted = amount;
+        } else {
+            refused = amount;
+        }
+    }
+    accepted
+}
+
+#[cfg(test)]
+mod plan_tests;

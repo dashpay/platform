@@ -27,6 +27,12 @@ use super::{
     address_lookup_batches, checked_sum_credits, saturating_sum_credits, P2pqkhAddressBook,
 };
 
+mod plan;
+
+pub(crate) use plan::refuse_fee_above_limit;
+use plan::require_auto_fee_strategy;
+pub use plan::{TransferPlan, TransferPreflight};
+
 /// Address-keyed step in a fee strategy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FeeStrategyStepByAddress {
@@ -186,6 +192,41 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> WalletResult<PlatformAddressChangeSet> {
+        self.transfer_within_fee_limit(
+            account_index,
+            input_selection,
+            outputs,
+            fee_strategy,
+            None,
+            platform_version,
+            address_signer,
+        )
+        .await
+    }
+
+    /// [`Self::transfer`], refused when it would keep more for its fee than the caller agreed
+    /// to: `max_fee_credits` is the highest [`TransferPlan::fee_reserve`] the transfer may have,
+    /// the figure [`Self::preflight_transfer`] showed. `None` sets no limit.
+    ///
+    /// The limit is checked once the inputs are known and before anything is signed, so a
+    /// transfer whose inputs or protocol version changed since the fee was shown (credits
+    /// arrived on a `P2pqkh` address, the network began charging the archive fee) is refused
+    /// with [`PlatformWalletError::AddressFeeAboveLimit`] and sends nothing.
+    ///
+    /// With inputs the caller named, the figure is worked out at the protocol version this SDK
+    /// last saw; with [`InputSelection::Auto`], at the version it holds once the balances were
+    /// looked up.
+    #[allow(clippy::too_many_arguments)] // `transfer` and the limit
+    pub async fn transfer_within_fee_limit<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        account_index: u32,
+        input_selection: InputSelection,
+        outputs: BTreeMap<PlatformAddress, Credits>,
+        fee_strategy: AddressFundsFeeStrategy,
+        max_fee_credits: Option<Credits>,
+        platform_version: Option<&PlatformVersion>,
+        address_signer: &S,
+    ) -> WalletResult<PlatformAddressChangeSet> {
         if outputs.is_empty() {
             return Err(PlatformWalletError::AddressOperation(
                 "Transfer requires at least one output address".to_string(),
@@ -210,6 +251,17 @@ impl PlatformAddressWallet {
                     ));
                 }
                 self.ensure_no_pending_spend(inputs.keys())?;
+                if max_fee_credits.is_some() {
+                    refuse_fee_above_limit(
+                        self.fee_reserve_of_named_inputs(
+                            &inputs,
+                            &outputs,
+                            &fee_strategy,
+                            platform_version.unwrap_or_else(|| self.sdk.version()),
+                        )?,
+                        max_fee_credits,
+                    )?;
+                }
                 self.sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await
@@ -222,6 +274,21 @@ impl PlatformAddressWallet {
                     ));
                 }
                 self.ensure_no_pending_spend(inputs.keys())?;
+                if max_fee_credits.is_some() {
+                    let taken = inputs
+                        .iter()
+                        .map(|(address, (_, credits))| (*address, *credits))
+                        .collect();
+                    refuse_fee_above_limit(
+                        self.fee_reserve_of_named_inputs(
+                            &taken,
+                            &outputs,
+                            &fee_strategy,
+                            platform_version.unwrap_or_else(|| self.sdk.version()),
+                        )?,
+                        max_fee_credits,
+                    )?;
+                }
                 self.sdk
                     .transfer_address_funds_with_nonce(
                         inputs,
@@ -237,19 +304,9 @@ impl PlatformAddressWallet {
                 return Err(amount_selection_is_withdrawal_only());
             }
             InputSelection::Auto => {
-                if !matches!(
-                    fee_strategy.as_slice(),
-                    [AddressFundsFeeStrategyStep::DeductFromInput(0)]
-                        | [AddressFundsFeeStrategyStep::ReduceOutput(0)]
-                ) {
-                    return Err(PlatformWalletError::AddressOperation(
-                        "InputSelection::Auto supports fee_strategy = [DeductFromInput(0)] \
-                         or [ReduceOutput(0)]; for other strategies use InputSelection::Explicit"
-                            .to_string(),
-                    ));
-                }
-                let inputs = self
-                    .auto_select_inputs(
+                require_auto_fee_strategy(&fee_strategy)?;
+                let plan = self
+                    .plan_transfer(
                         account_index,
                         &outputs,
                         &fee_strategy,
@@ -257,9 +314,16 @@ impl PlatformAddressWallet {
                         platform_version,
                     )
                     .await?;
-                self.ensure_no_pending_spend(inputs.keys())?;
+                self.ensure_no_pending_spend(plan.inputs.keys())?;
+                refuse_fee_above_limit(plan.fee_reserve, max_fee_credits)?;
                 self.sdk
-                    .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
+                    .transfer_address_funds(
+                        plan.inputs,
+                        outputs,
+                        fee_strategy,
+                        address_signer,
+                        None,
+                    )
                     .await
                     .map_err(promote_address_nonce_error_or_sdk)?
             }
@@ -449,6 +513,7 @@ impl PlatformAddressWallet {
         .await
     }
 
+    #[cfg(test)]
     async fn auto_select_inputs<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
@@ -549,14 +614,11 @@ impl PlatformAddressWallet {
             .spendable_candidate_addresses(account_index, address_signer, explicit_version)
             .await?;
 
-        let platform_version = explicit_version.unwrap_or_else(|| self.sdk.version());
-        let min_input_amount = platform_version
-            .dpp
-            .state_transitions
-            .address_funds
-            .min_input_amount;
-
-        let lookup_limit = platform_version.drive_abci.query.max_returned_elements as usize;
+        let lookup_limit = explicit_version
+            .unwrap_or_else(|| self.sdk.version())
+            .drive_abci
+            .query
+            .max_returned_elements as usize;
         let mut address_balances: Vec<(PlatformAddress, Credits)> = Vec::new();
         for batch in address_lookup_batches(candidate_addresses, lookup_limit) {
             let on_chain: dash_sdk::query_types::AddressInfos =
@@ -567,6 +629,14 @@ impl PlatformAddressWallet {
                     .map(|(address, info)| (address, info.map(|i| i.balance).unwrap_or(0))),
             );
         }
+        // Read after the lookup, which brings an SDK that tracks the network up to the network's
+        // version: the fee is worked out at the version the transfer is sent under.
+        let platform_version = explicit_version.unwrap_or_else(|| self.sdk.version());
+        let min_input_amount = platform_version
+            .dpp
+            .state_transitions
+            .address_funds
+            .min_input_amount;
         let candidates = build_auto_select_candidates(
             address_balances.iter().copied(),
             outputs,
