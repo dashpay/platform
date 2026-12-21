@@ -108,11 +108,12 @@ pub enum ShieldedTipRecipientChange {
         previous: ShieldedTipRecipient,
     },
     /// An earlier tip to the name from this payer may have been paid to
-    /// `recipient`, and the wallet can no longer tell whether it was: its
-    /// saved transfer is gone without its outcome being known. Show the user
-    /// that the earlier tip may have gone, compared with whom the name pays
-    /// now, and send again only on the user's confirmation. Nothing is sent
-    /// again automatically.
+    /// `recipient`, the recipient the name pays now, and the wallet can no
+    /// longer tell whether it was: its saved transfer is gone without its
+    /// outcome being known. Show the user that the earlier tip may have gone,
+    /// and send again only on the user's confirmation. Nothing is sent again
+    /// automatically. When the name now pays another recipient, the review is
+    /// [`Changed`](Self::Changed) with the maybe-paid one as `previous`.
     MaybePaid {
         /// The recipient the earlier tip paid, as it was staged for the name.
         recipient: ShieldedTipRecipient,
@@ -256,13 +257,20 @@ pub(super) struct TipNameOnFile {
 }
 
 impl TipNameOnFile {
-    /// How `current` compares with what is on file: an earlier tip that may
-    /// have been paid comes first, as the user must see it before paying
-    /// again.
+    /// How `current` compares with what is on file. An earlier tip that may
+    /// have been paid is the baseline, as the user must see it before paying
+    /// again: to the same recipient it is
+    /// [`MaybePaid`](ShieldedTipRecipientChange::MaybePaid); to another one the
+    /// name changed since, [`Changed`](ShieldedTipRecipientChange::Changed)
+    /// with that recipient as the previous one, so a changed recipient is never
+    /// hidden.
     pub(super) fn change(&self, current: &ShieldedTipRecipient) -> ShieldedTipRecipientChange {
         match &self.maybe_paid {
-            Some(recipient) => ShieldedTipRecipientChange::MaybePaid {
+            Some(recipient) if recipient == current => ShieldedTipRecipientChange::MaybePaid {
                 recipient: recipient.clone(),
+            },
+            Some(recipient) => ShieldedTipRecipientChange::Changed {
+                previous: recipient.clone(),
             },
             None => recipient_change(self.previous.clone(), current),
         }

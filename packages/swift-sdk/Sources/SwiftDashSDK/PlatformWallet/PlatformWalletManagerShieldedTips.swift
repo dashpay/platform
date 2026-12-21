@@ -32,10 +32,11 @@ public enum ShieldedTipRecipientChange: Sendable, Equatable {
     /// another address. `previous` is the recipient last confirmed.
     case changed(previous: ShieldedTipRecipient)
     /// An earlier tip to the name from this payer may have been paid to
-    /// `recipient`, and the wallet can no longer tell whether it was (its
-    /// saved transfer is gone without its outcome being known). Show that the
-    /// earlier tip may have gone, and send again only on the user's
-    /// confirmation.
+    /// `recipient`, the recipient the name pays now, and the wallet can no
+    /// longer tell whether it was (its saved transfer is gone without its
+    /// outcome being known). Show that the earlier tip may have gone, and send
+    /// again only on the user's confirmation. When the name now pays another
+    /// recipient the change is `.changed(previous:)` from it instead.
     case maybePaid(recipient: ShieldedTipRecipient)
 }
 

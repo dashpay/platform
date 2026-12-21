@@ -75,10 +75,12 @@ sealed interface ShieldedTipRecipientChange {
     data class Changed(val previous: ShieldedTipRecipient) : ShieldedTipRecipientChange
 
     /**
-     * An earlier tip to the name from this payer may have been paid, and the
-     * wallet can no longer tell whether it was (its saved transfer is gone
-     * without its outcome being known). Show that the earlier tip may have
-     * gone, and send again only on the user's confirmation.
+     * An earlier tip to the name from this payer may have been paid to the
+     * recipient the name pays now, and the wallet can no longer tell whether
+     * it was (its saved transfer is gone without its outcome being known).
+     * Show that the earlier tip may have gone, and send again only on the
+     * user's confirmation. When the name now pays another recipient the
+     * change is [Changed] from it instead.
      *
      * @param recipient the recipient the earlier tip paid.
      */

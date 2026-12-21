@@ -1109,6 +1109,9 @@ where
         );
     }
 
+    // Before the notes' spend, which would delete these records undecided.
+    clear_executed_spends(&mut *store, &executed);
+
     // Scan-based spend detection. Now that THIS pass's receipts are
     // persisted (above), replay every scanned action's nullifier
     // against each subwallet — see [`apply_scanned_nullifier_spends`]
@@ -1132,7 +1135,6 @@ where
         covered_height,
         &mut changeset,
     );
-    confirm_tips_of_executed_spends(&mut *store, &executed);
 
     // Advance every subwallet's watermark to the same global
     // tree position so the next sync resumes coherently across
@@ -1447,20 +1449,22 @@ fn spends_executed(
         .collect()
 }
 
-/// Confirm the tip recipient staged with each spend whose own transition
-/// executed ([`spends_executed`]). The notes' spend dropped the records
-/// without deciding them; this decides them by activity id. A failure is
-/// logged: the staged row stays, read as possibly paid.
-fn confirm_tips_of_executed_spends<S: ShieldedStore>(
+/// Resolve each saved spend whose own transition executed
+/// ([`spends_executed`]) as executed, before its notes are marked spent: its
+/// record is deleted and a tip staged with it confirmed in one write
+/// ([`ShieldedStore::clear_redrive`]). The notes' spend would delete the
+/// record without deciding the tip. A failure is logged: the notes' spend
+/// then deletes the record, and the tip reads as possibly paid.
+fn clear_executed_spends<S: ShieldedStore>(
     store: &mut S,
     executed: &BTreeSet<(SubwalletId, [u8; 32])>,
 ) {
     for (id, activity_id) in executed {
-        if let Err(e) = store.confirm_tip_of_executed_spend(*id, activity_id) {
+        if let Err(e) = store.clear_redrive(*id, activity_id) {
             warn!(
                 activity_id = %hex::encode(activity_id),
                 error = %e,
-                "the tip of a spend seen executed was not confirmed; it reads as possibly paid"
+                "a spend seen executed was not resolved with its tip; the tip reads as possibly paid"
             );
         }
     }
