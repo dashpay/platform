@@ -111,8 +111,9 @@ another type.
 
 Withdrawal `transform_into_action` generation 2 charges for the key read.
 When a refusal after that read is included in a block and the identity can
-pay, it pays the processing fee and its nonce advances. The transformer adds
-the network threshold-signing fee only after it resolves the output script.
+pay, it pays the processing and archive fees and its nonce advances. The
+transformer adds the network threshold-signing fee only after it resolves the
+output script.
 An owner over the key limit can set a payout to a key address in Core,
 withdraw with its TRANSFER key and an explicit output script, and restore
 the original payout afterwards.

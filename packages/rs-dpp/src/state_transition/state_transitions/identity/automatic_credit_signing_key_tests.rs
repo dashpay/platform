@@ -63,6 +63,7 @@ impl Signer<IdentityPublicKey> for RecordingSigner {
     }
 }
 
+/// A signer that holds only the given keys and records which keys it was asked to sign with.
 #[derive(Debug)]
 struct SelectiveSigner {
     holds: BTreeSet<KeyID>,
