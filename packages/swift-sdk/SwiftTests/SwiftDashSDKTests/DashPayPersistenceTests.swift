@@ -1531,6 +1531,30 @@ final class DashPayPaymentPersistenceTests: XCTestCase {
         XCTAssertEqual(rows.first?.memo, "parked")
     }
 
+    /// The changeset-end C shim answers a commit that failed with nonzero, so
+    /// Rust reports the round failed; a rollback answers `0` (it always
+    /// completes), so Rust keeps the failing callback's own classification.
+    func testEndCallbackAnswersNonzeroOnlyForAFailedCommit() throws {
+        let walletId = Data(repeating: 0xAA, count: 32)
+        let ghostOwner = Data(repeating: 0x55, count: 32)
+        let callbacks = handler.makeCallbacks()
+        let endFn = try XCTUnwrap(callbacks.on_changeset_end_fn)
+        try walletId.withUnsafeBytes { raw in
+            let wid = try XCTUnwrap(raw.bindMemory(to: UInt8.self).baseAddress)
+            for success in [true, false] {
+                handler.beginChangeset(walletId: walletId)
+                handler.persistDashpayPayments(
+                    walletId: walletId,
+                    entriesByOwner: [ghostOwner: [makePayment(memo: "orphaned")]]
+                )
+                XCTAssertEqual(endFn(callbacks.context, wid, success), success ? 1 : 0)
+                XCTAssertEqual(try fetchPaymentRows().count, 0)
+            }
+            handler.beginChangeset(walletId: walletId)
+            XCTAssertEqual(endFn(callbacks.context, wid, true), 0)
+        }
+    }
+
     /// A payments batch whose owner identity never appears — neither
     /// pre-existing nor staged by the round — must FAIL the round:
     /// `endChangeset` rolls back and reports failure to Rust (which

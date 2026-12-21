@@ -31,6 +31,7 @@ mod address_input_declaration;
 mod address_witness;
 mod asset_lock_signature;
 mod batch_shielded_bundle;
+mod check_tx;
 mod execution_input;
 mod identity_signature;
 mod proof_of_possession;
@@ -38,6 +39,7 @@ mod shielded_bundle;
 mod split_authorization;
 mod split_shielded_bundle;
 mod state_transition_authorization;
+mod witness_omitted;
 
 #[cfg(test)]
 mod address_witness_and_proof_tests;
@@ -46,7 +48,7 @@ pub(in crate::execution::validation::state_transition) mod batch_shielded_bundle
 #[cfg(test)]
 mod shielded_bundle_tests;
 #[cfg(test)]
-pub(in crate::execution::validation::state_transition) mod split_authorization_tests;
+pub(in crate::execution) mod split_authorization_tests;
 #[cfg(test)]
 mod split_shielded_bundle_tests;
 #[cfg(test)]
@@ -60,6 +62,7 @@ pub use asset_lock_signature::{
 };
 pub(crate) use batch_shielded_bundle::{batch_value_balance, BatchMemberAuthorization};
 pub use batch_shielded_bundle::{BatchBundleToCheck, BatchShieldedBundleAuthorization};
+pub(crate) use check_tx::{CheckTxAuthorization, ResolvedKeys};
 pub(crate) use dpp::state_transition::split_form::StateTransitionForm as TransitionForm;
 pub(crate) use execution_input::ExecutionInput;
 pub use identity_signature::IdentitySignatureAuthorization;
@@ -69,3 +72,4 @@ pub use split_authorization::SplitStateTransitionAuthorization;
 pub use split_authorization::SplitStateTransitionAuthorization as SplitShieldedBundleAuthorization;
 pub use split_shielded_bundle::SplitAuthorizationOutcome;
 pub use state_transition_authorization::StateTransitionAuthorization;
+pub(in crate::execution) use witness_omitted::WitnessOmitted;

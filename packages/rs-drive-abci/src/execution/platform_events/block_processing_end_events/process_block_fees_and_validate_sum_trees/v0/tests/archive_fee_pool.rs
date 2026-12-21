@@ -27,6 +27,8 @@ use drive::util::batch::{IdentityOperationType, SystemOperationType};
 use drive::util::test_helpers::test_utils::identities::create_test_identity;
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
+mod pv16_refunds;
+
 struct Chain {
     platform: TempPlatform<MockCoreRPCLike>,
     proposer: [u8; 32],
@@ -56,6 +58,23 @@ impl Chain {
     }
 
     fn block(&mut self, epoch: u16, fees: BlockFeesV0) -> ProcessedBlockFeesOutcome {
+        self.block_with_payment(epoch, |drive, tx, version| {
+            // Synthetic fees have no payer. Account for their net inflow exactly once,
+            // independently of the pools the real block-end batch will update.
+            let inflow = fees.processing_fee + fees.storage_fee + fees.archive_fee
+                - fees.refunds_per_epoch.values().sum::<u64>();
+            drive
+                .add_to_system_credits(inflow, Some(tx), version)
+                .unwrap();
+            fees
+        })
+    }
+
+    fn block_with_payment(
+        &mut self,
+        epoch: u16,
+        pay: impl FnOnce(&Drive, &Transaction, &PlatformVersion) -> BlockFeesV0,
+    ) -> ProcessedBlockFeesOutcome {
         let version = PlatformVersion::latest();
         self.height += 1;
         let (block, _, mut context) = helpers::block_execution_context(
@@ -69,13 +88,7 @@ impl Chain {
         context.set_block_platform_state((**self.platform.state.load()).clone());
         let drive = &self.platform.drive;
         let tx = drive.grove.start_transaction();
-        // Synthetic fees have no payer. Account for their net inflow exactly once,
-        // independently of the pools the real block-end batch will update.
-        let inflow = fees.processing_fee + fees.storage_fee + fees.archive_fee
-            - fees.refunds_per_epoch.values().sum::<u64>();
-        drive
-            .add_to_system_credits(inflow, Some(&tx), version)
-            .unwrap();
+        let fees = pay(drive, &tx, version);
         let outcome = self
             .platform
             .process_block_fees_and_validate_sum_trees(&context, fees.into(), &tx, version)

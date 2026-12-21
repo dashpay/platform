@@ -2,6 +2,7 @@
 //! abandon after the user has seen the exact fee.
 
 use crate::wallet::core::core_transaction_builder;
+use crate::WalletResult;
 use dashcore::Address;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
@@ -127,7 +128,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         memo: Option<String>,
         signer: &S,
         provider: &C,
-    ) -> Result<PreparedDashPayPayment<Bc>, PlatformWalletError>
+    ) -> WalletResult<PreparedDashPayPayment<Bc>>
     where
         Bc: TransactionBroadcaster + ?Sized,
         S: key_wallet::signer::Signer + Sync,
@@ -142,7 +143,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let _lifecycle = core.generation_payment_guard().await;
             if !core.is_current_generation().await {
                 return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.wallet_id,
+                    self.core.wallet_id,
                 )));
             }
             let _contact_gate = self.persister.lock_contact_payments().await;
@@ -187,7 +188,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn send_prepared_payment<Bc>(
         &self,
         prepared: PreparedDashPayPayment<Bc>,
-    ) -> Result<(dashcore::Txid, PaymentEntry, u64), PlatformWalletError>
+    ) -> WalletResult<(dashcore::Txid, PaymentEntry, u64)>
     where
         Bc: TransactionBroadcaster + ?Sized,
     {
@@ -209,7 +210,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         if !core.is_current_generation().await {
             core.abandon_transaction(&signed).await;
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
+                self.core.wallet_id,
             )));
         }
 
@@ -289,11 +290,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let entry = PaymentEntry::new_sent(to_contact_id, amount_duffs, memo);
         {
-            // Stored under the write guard, like every payment-record write:
-            // the record's changeset carries the identity's whole payment map,
-            // and a confirmation recorded right after the guard dropped would
-            // otherwise be overwritten on disk by this older snapshot.
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             // Bound to the funding generation like every other write here: a
             // wallet re-created meanwhile must not receive this payment.
             let recorded = match self
@@ -333,12 +330,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         prepared.core.abandon_transaction(&prepared.signed).await;
     }
 
-    fn ensure_same_wallet<Bc>(&self, core: &CoreWallet<Bc>) -> Result<(), PlatformWalletError>
+    fn ensure_same_wallet<Bc>(&self, core: &CoreWallet<Bc>) -> WalletResult<()>
     where
         Bc: TransactionBroadcaster + ?Sized,
     {
-        if core.wallet_id == self.wallet_id
-            && Arc::ptr_eq(&core.wallet_manager, &self.wallet_manager)
+        if core.wallet_id == self.core.wallet_id
+            && Arc::ptr_eq(&core.wallet_manager, &self.core.wallet_manager)
         {
             Ok(())
         } else {
@@ -353,18 +350,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         generation: &Arc<WalletGeneration>,
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
-    ) -> Result<(Address, Option<PlatformWalletChangeSet>), PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
+    ) -> WalletResult<(Address, Option<PlatformWalletChangeSet>)> {
+        let mut wm = self.core.wallet_manager.write().await;
         let found_paid = record_contact_addresses_paid_on_chain(
             &mut wm,
-            self.wallet_id,
+            self.core.wallet_id,
             Some(generation),
             from_identity_id,
             to_contact_id,
         )?;
         let (contact_xpub, external_account) = contact_external_account(
             &mut wm,
-            self.wallet_id,
+            self.core.wallet_id,
             Some(generation),
             from_identity_id,
             to_contact_id,
@@ -383,7 +380,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         to_contact_id: &Identifier,
         payment_address: &Address,
     ) -> Result<PlatformWalletChangeSet, ReserveRefusal> {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let info = self.generation_info_mut(&mut wm, generation)?;
         if reservation_expired(
             signed.reservation_height(),
@@ -475,7 +472,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         outcome: AddressOutcome,
     ) {
         let settled = {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             let Ok(info) = self.generation_info_mut(&mut wm, generation) else {
                 return;
             };
@@ -535,24 +532,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    /// Store `changeset` and answer `Ok` only once it is on disk
-    /// (`WalletPersister::store_durably`): at once on a backend that commits
-    /// a store inline, and otherwise after a flush that no other flush of the
-    /// wallet's records can have emptied. A failed flush is `PersisterFlush`
-    /// with the backend's own kind: the round may still be buffered and
-    /// commit at a later flush, so it is not proof that nothing was stored.
-    ///
-    /// A flush that succeeded is not trusted by itself: another flush may
-    /// have taken what the store buffered and failed for good, dropping it.
-    /// That is reported as the flush failure it is, `PersisterFlush` of kind
-    /// `Fatal`, the buffered round discarded. Another flush that is still in
-    /// progress, or that failed and put back what it took, leaves the round
-    /// buffered for a later flush: `PersisterFlush` of kind `Transient`, to
-    /// be tried again.
-    pub(super) fn store_durably(
-        &self,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PlatformWalletError> {
+    pub(super) fn store_durably(&self, changeset: PlatformWalletChangeSet) -> WalletResult<()> {
         self.persister
             .store_durably(changeset)
             .map_err(|not_durable| self.persister.classify_not_durable(not_durable))
@@ -562,10 +542,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         wm: &'w mut key_wallet_manager::WalletManager<PlatformWalletInfo>,
         generation: &Arc<WalletGeneration>,
-    ) -> Result<&'w mut PlatformWalletInfo, PlatformWalletError> {
-        wm.get_wallet_info_mut(&self.wallet_id)
+    ) -> WalletResult<&'w mut PlatformWalletInfo> {
+        wm.get_wallet_info_mut(&self.core.wallet_id)
             .filter(|info| Arc::ptr_eq(&info.generation, generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 }
 

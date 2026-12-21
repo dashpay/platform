@@ -1128,7 +1128,7 @@ async fn should_erase_with_the_next_key_the_signer_holds() {
     };
 
     let (wallet, contract) = erasing_wallet().await;
-    let mut sdk = (*wallet.identity().sdk).clone();
+    let mut sdk = (*wallet.identity().core.sdk).clone();
     sdk.mock()
         .expect_fetch(
             (Identifier::default(), contract.id()),

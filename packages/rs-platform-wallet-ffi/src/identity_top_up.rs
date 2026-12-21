@@ -58,8 +58,9 @@ mod submission_result_tests;
 
 /// What a host should know after an address top-up export panicked.
 const ADDRESS_TOP_UP_PANIC_GUIDANCE: &str = "The top-up may have been signed and broadcast \
-     and may still execute: do NOT submit it again. A later sync refreshes balances but \
-     does not confirm this top-up: the wallet keeps no record of it.";
+     and may still execute: do NOT submit it again. If it was sent, the wallet holds a \
+     record of it and looks for its outcome itself; until then a second top-up of this \
+     identity is refused.";
 
 /// [`catch_panic_to_code`] for the address top-up exports. A panic can strike
 /// in the identity lookup, the signing, after the broadcast or in the
@@ -116,10 +117,16 @@ fn catch_address_top_up_panic(
 /// proof that the signed top-up was left out of every mempool, so an
 /// address-nonce refusal is 20 too, and this export never returns
 /// `ErrorAddressNonceMismatch` (21). The host must not submit it again and
-/// keeps it pending. Nothing in the wallet holds its input addresses yet: a
-/// top-up submitted again reads a fresh nonce and is signed and broadcast,
-/// so once this one executed it is a second payment (a durable,
-/// execution-bound record of the pending top-up is dashpay/platform#4270).
+/// keeps it pending. The wallet keeps a record of it and looks for its
+/// outcome itself. While that record is open, a second top-up of this
+/// identity and any other spend from its input addresses are refused before
+/// they are signed (`ErrorUnknown`, classed as not sent, with the pending
+/// operation in the message). The record is closed when the outcome is
+/// proved, with one exception: when the input nonces are used up and nothing
+/// shows after 24 hours whether this top-up used them, it is closed with the
+/// outcome unknown and the hold ends. So check the identity's balance before
+/// paying again. The record lasts only as long as the manager unless the
+/// manager was given a pending operation store that keeps it.
 ///
 /// # Safety
 /// - `wallet_handle` must come from the platform-wallet handle registry.

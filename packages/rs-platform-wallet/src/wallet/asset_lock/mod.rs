@@ -25,8 +25,8 @@ pub(crate) mod sync;
 mod top_up_floor;
 pub mod tracked;
 
-pub use build::AssetLockBuiltObserver;
 pub(crate) use build::HeldLifecycleGate;
+pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
 pub use sync::recovery::AssetLockCatchUpReport;

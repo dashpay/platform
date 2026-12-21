@@ -172,16 +172,36 @@ unsafe extern "C" fn tramp_error(context: *mut c_void, error_msg: *const c_char)
     });
 }
 
-// ── on_platform_address_sync_completed ────────────────────────────────
+// ── on_platform_address_sync_pass_completed (versioned extension) ────
+
+/// Descriptor of `NativeWalletEventBridge.onPlatformAddressSyncCompleted`:
+/// one wallet's result of a pass, with the pass's id last.
+const PLATFORM_ADDRESS_SYNC_WALLET_RESULT_DESCRIPTOR: &str = "([BZJJJJJJLjava/lang/String;J)V";
+
+/// Descriptor of `NativeWalletEventBridge.onPlatformAddressSyncPassCompleted`:
+/// `(syncUnixSeconds, walletCount, passId)`.
+const PLATFORM_ADDRESS_SYNC_PASS_COMPLETED_DESCRIPTOR: &str = "(JIJ)V";
 
 /// One flat call per wallet result, then a boundary call marking the pass
-/// with its unix timestamp + the total wallet count.
-unsafe extern "C" fn tramp_platform_address_sync_completed(
+/// with its unix timestamp, the total wallet count and the pass id. Wired to
+/// the extension slot that carries the pass id; the legacy slot without it
+/// stays unwired (see [`build_event_vtable`]), so Rust delivers each pass
+/// once.
+///
+/// The manager numbers its passes from 1 and a pass id past `Long.MAX_VALUE`
+/// would take longer than any device runs; should one arrive, the pass is
+/// not delivered rather than delivered under another id.
+unsafe extern "C" fn tramp_platform_address_sync_pass_completed(
     context: *mut c_void,
     results: *const PlatformAddressSyncWalletResultFFI,
     count: usize,
     sync_unix_seconds: u64,
+    pass_id: u64,
 ) {
+    let Ok(pass_id) = i64::try_from(pass_id) else {
+        log::error!("platform address sync pass id {pass_id} does not fit a Kotlin Long; pass not delivered");
+        return;
+    };
     with_bridge(context, |env, bridge| {
         for r in slice_or_empty(results, count) {
             env.with_local_frame(16, |env| -> Result<(), jni::errors::Error> {
@@ -190,7 +210,7 @@ unsafe extern "C" fn tramp_platform_address_sync_completed(
                 env.call_method(
                     bridge,
                     "onPlatformAddressSyncCompleted",
-                    "([BZJJJJJJLjava/lang/String;)V",
+                    PLATFORM_ADDRESS_SYNC_WALLET_RESULT_DESCRIPTOR,
                     &[
                         (&wid).into(),
                         JValue::Bool(r.success as u8),
@@ -201,6 +221,7 @@ unsafe extern "C" fn tramp_platform_address_sync_completed(
                         JValue::Long(r.new_sync_timestamp as i64),
                         JValue::Long(r.last_known_recent_block as i64),
                         (&err).into(),
+                        JValue::Long(pass_id),
                     ],
                 )?;
                 Ok(())
@@ -209,10 +230,11 @@ unsafe extern "C" fn tramp_platform_address_sync_completed(
         env.call_method(
             bridge,
             "onPlatformAddressSyncPassCompleted",
-            "(JI)V",
+            PLATFORM_ADDRESS_SYNC_PASS_COMPLETED_DESCRIPTOR,
             &[
                 JValue::Long(sync_unix_seconds as i64),
                 JValue::Int(count as i32),
+                JValue::Long(pass_id),
             ],
         )?;
         Ok(())
@@ -477,18 +499,21 @@ fn shielded_balance_account_longs(accounts: &[ShieldedBalanceAccountFFI]) -> Vec
 // ── Vtable ────────────────────────────────────────────────────────────
 
 /// Build the full event vtable pointing at `context` (a boxed
-/// [`KotlinEventCtx`]). Every slot is wired: the two ABI-simple event /
-/// error slots, plus the platform-address completion and shielded progress
-/// slots that marshal their payload arrays into per-entry flat calls on the
-/// Kotlin bridge. DPNS and shielded completion live in
-/// [`build_event_extension`]: the legacy by-value vtable never grows, and its
-/// shielded result carries no result code.
+/// [`KotlinEventCtx`]): the two ABI-simple event / error slots, plus the
+/// shielded progress slot that marshals its payload array into per-entry flat
+/// calls on the Kotlin bridge. DPNS completion, the platform-address pass
+/// (which carries a pass id the legacy slot lacks) and shielded completion
+/// live in [`build_event_extension`]: the legacy by-value vtable never grows,
+/// and its shielded result carries no result code.
 pub(crate) fn build_event_vtable(context: *mut c_void) -> EventHandlerCallbacks {
     EventHandlerCallbacks {
         context,
         on_wallet_event_fn: Some(tramp_wallet_event),
         on_error_fn: Some(tramp_error),
-        on_platform_address_sync_completed_fn: Some(tramp_platform_address_sync_completed),
+        // Platform address sync passes arrive through the extension slot,
+        // which carries the pass id; wiring this one too would deliver each
+        // pass twice.
+        on_platform_address_sync_completed_fn: None,
         on_shielded_sync_completed_fn: None,
         on_shielded_sync_progress_fn: Some(tramp_shielded_sync_progress),
         on_shielded_tree_progress_fn: Some(tramp_shielded_tree_progress),
@@ -503,6 +528,9 @@ pub(crate) fn build_event_extension() -> EventHandlerCallbacksExtension {
     EventHandlerCallbacksExtension {
         on_dpns_marketplace_sync_completed_fn: Some(tramp_dpns_marketplace_sync_completed),
         on_shielded_balance_changed_fn: Some(tramp_shielded_balance_changed),
+        on_platform_address_sync_pass_completed_fn: Some(
+            tramp_platform_address_sync_pass_completed,
+        ),
         on_shielded_sync_outcomes_fn: Some(tramp_shielded_sync_outcomes),
         ..EventHandlerCallbacksExtension::default()
     }
@@ -572,6 +600,27 @@ mod shielded_balance_tests {
         assert_eq!(kotlin_scan_index(true, i64::MAX as u64 + 1), (false, 0));
         // An index that is not set stays not set, whatever the field holds.
         assert_eq!(kotlin_scan_index(false, 42), (false, 0));
+    }
+
+    #[test]
+    fn should_call_the_platform_address_bridge_with_the_pass_id_kotlin_declares() {
+        // byte[] walletId, boolean success, six longs, String error, long passId.
+        assert_eq!(
+            PLATFORM_ADDRESS_SYNC_WALLET_RESULT_DESCRIPTOR,
+            "([BZJJJJJJLjava/lang/String;J)V"
+        );
+        // long syncUnixSeconds, int walletCount, long passId.
+        assert_eq!(PLATFORM_ADDRESS_SYNC_PASS_COMPLETED_DESCRIPTOR, "(JIJ)V");
+    }
+
+    #[test]
+    fn should_deliver_platform_address_passes_through_the_extension_slot_only() {
+        let vtable = build_event_vtable(std::ptr::null_mut());
+        assert!(vtable.on_platform_address_sync_completed_fn.is_none());
+        let extension = build_event_extension();
+        assert!(extension
+            .on_platform_address_sync_pass_completed_fn
+            .is_some());
     }
 
     #[test]

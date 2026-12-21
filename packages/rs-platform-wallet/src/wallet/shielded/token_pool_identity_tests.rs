@@ -540,7 +540,8 @@ fn should_reuse_the_nonce_of_a_deposit_that_may_still_execute() {
     let open = BTreeMap::from([(7, None)]);
 
     for proven in [Some(6), None] {
-        let verdict = judge_open_deposits(&open, Some(1_000), proven, PROOF_HEIGHT);
+        let verdict =
+            judge_open_deposits(&open, &BTreeSet::new(), Some(1_000), proven, PROOF_HEIGHT);
         assert_eq!(verdict.nonce, Some(DepositNonce::Reuse(7)));
         assert!(verdict.settled.is_empty() && verdict.newly_consumed.is_empty());
     }
@@ -548,30 +549,60 @@ fn should_reuse_the_nonce_of_a_deposit_that_may_still_execute() {
 
 #[test]
 fn should_wait_for_the_scan_to_cover_the_height_a_nonce_was_used_at() {
-    let first_seen = judge_open_deposits(&BTreeMap::from([(7, None)]), Some(499), Some(7), 500);
+    let first_seen = judge_open_deposits(
+        &BTreeMap::from([(7, None)]),
+        &BTreeSet::new(),
+        Some(499),
+        Some(7),
+        500,
+    );
     assert_eq!(first_seen.nonce, None);
     assert_eq!(first_seen.newly_consumed, vec![7]);
     assert!(first_seen.settled.is_empty());
 
-    let unscanned = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), None, Some(9), 900);
+    let unscanned = judge_open_deposits(
+        &BTreeMap::from([(7, Some(500))]),
+        &BTreeSet::new(),
+        None,
+        Some(9),
+        900,
+    );
     assert_eq!(unscanned.nonce, None);
     assert!(unscanned.newly_consumed.is_empty() && unscanned.settled.is_empty());
 }
 
 #[test]
 fn should_not_reuse_a_nonce_already_kept_as_used_when_an_older_proof_shows_it_free() {
-    let behind = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(499), Some(6), 499);
+    let behind = judge_open_deposits(
+        &BTreeMap::from([(7, Some(500))]),
+        &BTreeSet::new(),
+        Some(499),
+        Some(6),
+        499,
+    );
     assert_eq!(behind.nonce, None);
     assert!(behind.settled.is_empty() && behind.newly_consumed.is_empty());
 
-    let covered = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(500), Some(6), 499);
+    let covered = judge_open_deposits(
+        &BTreeMap::from([(7, Some(500))]),
+        &BTreeSet::new(),
+        Some(500),
+        Some(6),
+        499,
+    );
     assert_eq!(covered.settled, vec![7]);
     assert_eq!(covered.nonce, Some(DepositNonce::Fresh));
 }
 
 #[test]
 fn should_settle_a_used_nonce_once_the_scan_covers_its_height() {
-    let verdict = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(500), Some(9), 900);
+    let verdict = judge_open_deposits(
+        &BTreeMap::from([(7, Some(500))]),
+        &BTreeSet::new(),
+        Some(500),
+        Some(9),
+        900,
+    );
 
     assert_eq!(verdict.settled, vec![7]);
     assert_eq!(verdict.nonce, Some(DepositNonce::Fresh));
@@ -581,7 +612,7 @@ fn should_settle_a_used_nonce_once_the_scan_covers_its_height() {
 fn should_refuse_while_more_than_one_nonce_is_open() {
     let open = BTreeMap::from([(7, None), (8, None)]);
 
-    let verdict = judge_open_deposits(&open, Some(1_000), Some(6), PROOF_HEIGHT);
+    let verdict = judge_open_deposits(&open, &BTreeSet::new(), Some(1_000), Some(6), PROOF_HEIGHT);
 
     assert_eq!(verdict.nonce, None);
 }
@@ -641,6 +672,79 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
         .unwrap();
     assert_eq!(nonce, 8);
     assert!(recorded_nonces(&store, depositor).await.is_empty());
+}
+
+/// A batch of `identity` that reserved `first..=last` of the token's contract, signed and
+/// kept, in the given state.
+fn batch_holding(
+    first: IdentityNonce,
+    last: IdentityNonce,
+    state: crate::wallet::identity::network::PendingBatchState,
+) -> crate::wallet::identity::network::PendingBatch {
+    use crate::wallet::identity::network::{PendingBatch, PendingBatchAttempt, ReservedNonces};
+    PendingBatch {
+        protocol_version: None,
+        intent_id: [0xB7; 32],
+        wallet_id: WALLET,
+        identity_id: Identifier::from(IDENTITY),
+        attempts: vec![PendingBatchAttempt {
+            id: [0xB7; 32],
+            transaction: vec![1],
+            witness: None,
+        }],
+        first_contract: Identifier::from(CONTRACT),
+        nonces: vec![ReservedNonces {
+            contract_id: Identifier::from(CONTRACT),
+            first,
+            last,
+        }],
+        notes_spent_elsewhere: vec![],
+        state,
+    }
+}
+
+#[tokio::test]
+async fn should_not_reuse_the_nonce_of_a_deposit_inside_an_unresolved_batch() {
+    use crate::wallet::identity::network::PendingBatchState;
+    let version = PlatformVersion::latest();
+    let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap();
+    let depositor = depositor();
+    let store = TestTables::new();
+    // A batch reserved nonces 6 and 7 and carries a shield at 7. It was sent, and nothing
+    // proves what became of it.
+    let mut batch = batch_holding(6, 7, PendingBatchState::Unresolved);
+    on(&store, |conn| {
+        record_batch_deposits(
+            conn,
+            WALLET,
+            Identifier::from(IDENTITY),
+            &StateTransition::Batch(shield_batch([0xA1; 32], 7)),
+        )?;
+        super::super::pending_batches::store(conn, &batch)
+    })
+    .await;
+
+    // The proved window shows 7 unused, so a standalone deposit could reuse it, and the
+    // batch could then never execute. While the batch is unresolved its nonce is not given
+    // away: the deposit waits.
+    let unused = sdk_with(version, Some(token_contract(true)), Some(floor), Some(5)).await;
+    let error = refused_deposit(&unused, &store).await;
+    assert_matches!(
+        error,
+        PlatformWalletError::ShieldedIdentityDebitPending { identity_id } if identity_id == IDENTITY
+    );
+    assert_eq!(recorded_nonces(&store, depositor).await, vec![7]);
+
+    // Once a proof resolves the batch, its recorded deposit is judged as any other.
+    batch.record_first_nonce_consumed();
+    on(&store, |conn| {
+        super::super::pending_batches::store(conn, &batch)
+    })
+    .await;
+    let nonce = prepare_deposit(&unused, &store, &depositor, 0, any_pool_token)
+        .await
+        .unwrap();
+    assert_eq!(nonce, 7);
 }
 
 #[tokio::test]

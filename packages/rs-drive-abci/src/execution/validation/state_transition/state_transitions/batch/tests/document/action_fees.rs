@@ -6,14 +6,19 @@
 //! sum of all credits changes by the gas alone.
 
 use super::gas_sponsorship::gas_sponsorship_tests::{
-    balance_of, credits_in_trees_of, process_alone, total_fee, Sponsorship,
-    GAS_SPONSOR_INSUFFICIENT_BALANCE, IDENTITY_INSUFFICIENT_BALANCE,
+    balance_of, credits_in_trees_of, process_alone, process_batch_pair, signed_pair, total_fee,
+    Sponsorship, GAS_SPONSOR_INSUFFICIENT_BALANCE, IDENTITY_INSUFFICIENT_BALANCE,
 };
 use super::*;
 
 mod action_fee_tests {
     use super::*;
-    use crate::execution::check_tx::CheckTxLevel::Recheck;
+    use crate::execution::validation::state_transition::tests::setup_identity_without_adding_it;
+    use dpp::identity::accessors::IdentitySettersV0;
+    use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
+    use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::{
+        check_tx::check, version as batch_version,
+    };
     use crate::test::helpers::state_mutation_guard::assert_check_tx_valid_at_all_levels;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult::{
         PaidConsensusError, SuccessfulExecution, UnpaidConsensusError,
@@ -22,6 +27,7 @@ mod action_fee_tests {
     use dpp::block::epoch::Epoch;
     use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::basic::BasicError;
+    use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::accessors::v1::DataContractV1Getters;
@@ -38,6 +44,7 @@ mod action_fee_tests {
     use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef};
     use dpp::data_contract::DataContract;
     use dpp::document::Document;
+    use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::platform_value::{platform_value, Value};
@@ -1438,6 +1445,237 @@ mod action_fee_tests {
             .expect("expected to commit the card for sale");
         card.bump_revision();
         (setup, card)
+    }
+
+    #[tokio::test]
+    async fn should_process_batch_only_while_the_signer_and_key_cover_both_purchases() {
+        let v = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let mut contract = json_document_to_contract(
+            "tests/supporting_files/contract/crypto-card-game/crypto-card-game-direct-purchase-documents-mutable.json",
+            true, v,
+        ).unwrap();
+        let action = CARD_PRICE + 50_000_000;
+        declare_action_fees(
+            &mut contract,
+            "card",
+            platform_value!({
+                "pricing": "fixed", "purchase": {"owner": action},
+            }),
+            false,
+        );
+        platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                v,
+            )
+            .unwrap();
+        let card = contract.document_type_for_name("card").unwrap();
+        let (seller, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(1));
+        let mut cards = Vec::new();
+        let mut rng = StdRng::seed_from_u64(431);
+        let tx = platform.drive.grove.start_transaction();
+        for nonce in [1, 3] {
+            let entropy = Bytes32::random_with_rng(&mut rng);
+            let mut doc = card
+                .random_document_with_identifier_and_entropy(
+                    &mut rng,
+                    seller.id(),
+                    entropy,
+                    DocumentFieldFillType::DoNotFillIfNotRequired,
+                    DocumentFieldFillSize::AnyDocumentFillSize,
+                    v,
+                )
+                .unwrap();
+            doc.set_id_for_creation(card, &entropy.0, nonce, v).unwrap();
+            doc.set("attack", (nonce as u32).into());
+            doc.set("defense", 7.into());
+            let creation = BatchTransition::new_document_creation_transition_from_document(
+                doc.clone(),
+                card,
+                entropy.0,
+                &key,
+                nonce,
+                0,
+                None,
+                &signer,
+                v,
+                agreeing_to(card, DocumentTransitionActionType::Create),
+            )
+            .await
+            .unwrap();
+            doc.bump_revision();
+            let price = BatchTransition::new_document_update_price_transition_from_document(
+                doc.clone(),
+                card,
+                CARD_PRICE,
+                &key,
+                nonce + 1,
+                0,
+                None,
+                &signer,
+                v,
+                agreeing_to(card, DocumentTransitionActionType::UpdatePrice),
+            )
+            .await
+            .unwrap();
+            for st in [creation, price] {
+                assert_matches!(
+                    process_alone(&platform, &st, &BlockInfo::default(), &tx, v),
+                    SuccessfulExecution { .. }
+                );
+            }
+            doc.bump_revision();
+            cards.push(doc);
+        }
+        platform
+            .drive
+            .grove
+            .commit_transaction(tx)
+            .unwrap()
+            .unwrap();
+        // Both prices fit the floor. One price plus its action fee fits alone,
+        // but both action fees together exceed the constrained balance or key.
+        let short = 2 * CARD_PRICE + action;
+        let full = 3 * CARD_PRICE + 2 * action;
+        let principal_and_processing = 2 * CARD_PRICE
+            + 2 * v
+                .fee_version
+                .state_transition_min_fees
+                .document_batch_sub_transition;
+        let mut requirement = None;
+        // The exact floor depends on the serialized size of the signed purchase pair.
+        for (seed, balance, budget, code) in [
+            (411, Some(short), full, Some(IDENTITY_INSUFFICIENT_BALANCE)),
+            (414, None, full, Some(IDENTITY_INSUFFICIENT_BALANCE)),
+            (
+                412,
+                Some(full),
+                short,
+                Some(IDENTITY_PUBLIC_KEY_BUDGET_EXCEEDED),
+            ),
+            (413, Some(full), full, None),
+        ] {
+            let (mut buyer, signer, key) = setup_identity_without_adding_it(seed, 0);
+            buyer.add_public_key(key.clone().with_limits(Some(budget), None));
+            let mut purchases = Vec::new();
+            for (index, doc) in cards.iter().enumerate() {
+                purchases.push(
+                    BatchTransition::new_document_purchase_transition_from_document(
+                        doc.clone(),
+                        card,
+                        buyer.id(),
+                        CARD_PRICE,
+                        &key,
+                        index as u64 + 1,
+                        0,
+                        None,
+                        &signer,
+                        v,
+                        agreeing_to(card, DocumentTransitionActionType::Purchase),
+                    )
+                    .await
+                    .unwrap(),
+                );
+            }
+            let batch = signed_pair(purchases.remove(0), purchases.remove(0), &signer, &key).await;
+            let raw = batch.serialize_to_bytes().unwrap();
+            let floor = principal_and_processing
+                + archive_fee(ArchiveBytes::legacy(raw.len() as u64), v).unwrap();
+            let balance = balance.unwrap_or(floor);
+            buyer.set_balance(balance);
+            platform
+                .drive
+                .add_new_identity(buyer.clone(), false, &BlockInfo::default(), true, None, v)
+                .unwrap();
+            for level in [FirstTimeCheck, Recheck] {
+                let result = check(&platform, &raw, &[], level, &batch_version()).unwrap();
+                assert_eq!(
+                    result.errors.first().map(ErrorWithCode::code),
+                    code,
+                    "{result:?}"
+                );
+                if let [ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(
+                    error,
+                ))] = result.errors.as_slice()
+                {
+                    // Even when one action fee alone is out of reach, report
+                    // the same price for retrying the entire batch.
+                    assert_eq!(error.balance, balance);
+                    assert!(
+                        error.required_balance > 2 * (CARD_PRICE + action),
+                        "{error:?}"
+                    );
+                    assert_eq!(
+                        *requirement.get_or_insert(error.required_balance),
+                        error.required_balance
+                    );
+                }
+                assert_eq!(
+                    result.data.unwrap().item_index,
+                    code.map(|_| u32::from(balance != floor))
+                );
+            }
+            let tx = platform.drive.grove.start_transaction();
+            let before = balance_of(&platform, &seller, &tx, v);
+            let result = process_batch_pair(&platform, &batch, &tx);
+            if balance == floor {
+                assert!(
+                    matches!(&result, UnpaidConsensusError(error) if error.code() == IDENTITY_INSUFFICIENT_BALANCE),
+                    "{result:?}"
+                );
+            } else if let Some(code) = code {
+                let PaidConsensusError {
+                    item_index: Some(1),
+                    error,
+                    actual_fees,
+                    ..
+                } = &result
+                else {
+                    panic!("{result:?}")
+                };
+                assert_eq!(error.code(), code);
+                assert_eq!(balance_of(&platform, &seller, &tx, v), before);
+                assert_eq!(
+                    balance_of(&platform, &buyer, &tx, v),
+                    balance - actual_fees.total_base_fee()
+                );
+            } else {
+                let SuccessfulExecution { fee_result, .. } = &result else {
+                    panic!("{result:?}");
+                };
+                let refund = fee_result
+                    .fee_refunds
+                    .calculate_refunds_amount_for_identity(seller.id())
+                    .unwrap_or_default();
+                assert_eq!(
+                    balance_of(&platform, &seller, &tx, v),
+                    before + 2 * CARD_PRICE + refund
+                );
+                let charge = 2 * (CARD_PRICE + action) + fee_result.total_base_fee();
+                assert_eq!(balance_of(&platform, &buyer, &tx, v), balance - charge);
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_key_remaining_budget(
+                            buyer.id().to_buffer(),
+                            key.id(),
+                            Some(&tx),
+                            v
+                        )
+                        .unwrap(),
+                    Some(budget - charge)
+                );
+            }
+        }
     }
 
     /// The user's purchase of `card`, asking `requested` for the gas

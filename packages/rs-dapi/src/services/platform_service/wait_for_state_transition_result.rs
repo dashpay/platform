@@ -34,9 +34,9 @@ use dapi_grpc::platform::v0::{
 };
 use dapi_grpc::tonic::{Code, Request, Response, Status};
 use dpp::prelude::Identifier;
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
+use dpp::version::PlatformVersion;
 use drive_proof_verifier::state_transition_may_have_merged_proof;
 use std::collections::hash_map::RandomState;
 use std::fmt::Display;
@@ -66,6 +66,18 @@ impl PlatformServiceImpl {
         &self,
         request: Request<WaitForStateTransitionResultRequest>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
+        // Neither /tx nor the WebSocket event carries a header. Only a successful
+        // execution reaches the decoder, so use the newest supported split codec
+        // here. Drive applies the active rules when it serves the proof.
+        self.wait_for_result(request, PlatformVersion::latest())
+            .await
+    }
+
+    async fn wait_for_result(
+        &self,
+        request: Request<WaitForStateTransitionResultRequest>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
         // Optional calls to Drive and Tenderdash end by this instant, so that the answer leaves before the
         // ingress layer cuts the call off. The wait itself keeps its own timeout: a call cut
         // off there ends with the transport's DEADLINE_EXCEEDED, which clients retry.
@@ -82,6 +94,7 @@ impl PlatformServiceImpl {
                     prove: v0.prove,
                     request_user_balance: v0.request_user_balance,
                     prove_state_before_block: v0.prove && v0.prove_state_before_block,
+                    platform_version,
                 },
             ),
             Some(wait_for_state_transition_result_request::Version::V1(v1)) => (
@@ -91,6 +104,7 @@ impl PlatformServiceImpl {
                     prove: v1.prove,
                     request_user_balance: v1.request_user_balance,
                     prove_state_before_block: v1.prove && v1.prove_state_before_block,
+                    platform_version,
                 },
             ),
             None => {
@@ -306,7 +320,7 @@ impl PlatformServiceImpl {
         &self,
         event: TransactionEvent,
         requested_hash: &[u8],
-        options: WaitOptions,
+        options: WaitOptions<'_>,
         deadline: Instant,
     ) -> DAPIResult<Response<WaitForStateTransitionResultResponse>> {
         let height = event.height;
@@ -421,7 +435,7 @@ impl PlatformServiceImpl {
     async fn build_success_response(
         &self,
         tx_bytes: TransactionBytes,
-        options: WaitOptions,
+        options: WaitOptions<'_>,
         executed_at_height: u64,
         deadline: Option<Instant>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, DapiError> {
@@ -439,7 +453,8 @@ impl PlatformServiceImpl {
                 }
             };
 
-            let is_multi_item = match classify_multi_item_batch(&tx_bytes) {
+            let is_multi_item = match classify_multi_item_batch(&tx_bytes, options.platform_version)
+            {
                 Ok(is_multi_item) => is_multi_item,
                 Err(error) => {
                     debug!(
@@ -491,7 +506,7 @@ impl PlatformServiceImpl {
 
         if options.request_user_balance
             && let TransactionBytes::Present(tx_bytes) = tx_bytes
-            && let Some(owner_id) = transition_owner_id(&tx_bytes)
+            && let Some(owner_id) = transition_owner_id(&tx_bytes, options.platform_version)
             && let Some((owner_balance, metadata)) =
                 self.fetch_identity_balance_unproved(owner_id).await
         {
@@ -723,7 +738,7 @@ pub(super) fn wait_response_version(
 
 /// What a wait asked for.
 #[derive(Clone, Copy, Debug)]
-struct WaitOptions {
+struct WaitOptions<'a> {
     /// Response wire version matching the request.
     version: WaitResponseVersion,
     /// A proof of the transition's keys.
@@ -732,6 +747,8 @@ struct WaitOptions {
     request_user_balance: bool,
     /// With a proof, the state before the transition's block too.
     prove_state_before_block: bool,
+    /// Supported codec for already executed split transactions.
+    platform_version: &'a PlatformVersion,
 }
 
 fn error_to_wait_response(
@@ -1030,9 +1047,11 @@ fn build_wait_receipt(
 /// deserialized as a state transition.
 fn classify_multi_item_batch(
     state_transition_bytes: &[u8],
+    platform_version: &PlatformVersion,
 ) -> Result<bool, Box<dpp::ProtocolError>> {
-    let transition = StateTransition::deserialize_from_bytes_untrusted(state_transition_bytes)
-        .map_err(Box::new)?;
+    let transition =
+        StateTransition::deserialize_committed_for_proof(state_transition_bytes, platform_version)
+            .map_err(Box::new)?;
     Ok(state_transition_may_have_merged_proof(&transition))
 }
 
@@ -1155,8 +1174,11 @@ fn execution_proof_around_block(
 /// The identity that owns a state transition: the one whose credit balance a
 /// wait that asks for the user's balance reports back. `None` for a transition
 /// without an owner and for bytes that do not decode.
-fn transition_owner_id(state_transition_bytes: &[u8]) -> Option<Identifier> {
-    StateTransition::deserialize_from_bytes_untrusted(state_transition_bytes)
+fn transition_owner_id(
+    state_transition_bytes: &[u8],
+    platform_version: &PlatformVersion,
+) -> Option<Identifier> {
+    StateTransition::deserialize_committed_for_proof(state_transition_bytes, platform_version)
         .ok()?
         .owner_id()
 }
@@ -1218,7 +1240,7 @@ mod tests {
     mod drive_calls {
         use super::super::{
             EXECUTION_PROOF_CALL_TIMEOUT, ExecutionProofRegistration, StateBeforeBlock,
-            WaitOptions, WaitResponseVersion, classify_multi_item_batch,
+            SuccessWithOwnerBalance, WaitOptions, WaitResponseVersion, classify_multi_item_batch,
         };
         use super::event_wait::{Lookup, LookupTenderdash};
         use crate::clients::drive_client::{DriveChannel, DriveClient};
@@ -1238,6 +1260,7 @@ mod tests {
         use crate::services::streaming_service::StreamingEvent;
         use base64::Engine;
         use base64::prelude::BASE64_STANDARD as STANDARD;
+        use dapi_grpc::Message;
         use dapi_grpc::drive::v0::drive_internal_server::{DriveInternal, DriveInternalServer};
         use dapi_grpc::drive::v0::get_state_transition_execution_proof_response::StateAtBlock;
         use dapi_grpc::drive::v0::{
@@ -1246,6 +1269,9 @@ mod tests {
             RegisterStateTransitionExecutionProofResponse,
             UnregisterStateTransitionExecutionProofRequest,
             UnregisterStateTransitionExecutionProofResponse,
+        };
+        use dapi_grpc::platform::v0::get_identity_balance_response::{
+            GetIdentityBalanceResponseV0, get_identity_balance_response_v0::Result as BalanceResult,
         };
         use dapi_grpc::platform::v0::platform_server::Platform;
         use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
@@ -1258,14 +1284,20 @@ mod tests {
             wait_for_state_transition_result_response_v1::Result as WaitV1Result,
         };
         use dapi_grpc::platform::v0::{
+            GetIdentityBalanceRequest, GetIdentityBalanceResponse, get_identity_balance_request,
+            get_identity_balance_response,
+        };
+        use dapi_grpc::platform::v0::{
             Proof, ResponseMetadata, WaitForStateTransitionResultRequest,
             WaitForStateTransitionResultResponse,
         };
+        use dapi_grpc::tonic::codegen::http::{HeaderMap, HeaderValue, Response as HttpResponse};
         use dapi_grpc::tonic::transport::Server;
         use dapi_grpc::tonic::{Code, Request, Response, Status};
         use dpp::platform_value::platform_value;
         use dpp::serialization::PlatformSerializable;
         use dpp::state_transition::StateTransition;
+        use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
         use dpp::state_transition::split_form::RawStateTransition;
         use dpp::util::hash::hash_single;
         use dpp::version::{FeatureVersionBounds, PlatformVersion};
@@ -1541,6 +1573,7 @@ mod tests {
                     .build_success_response(
                         TransactionBytes::Present(tx.to_vec()),
                         WaitOptions {
+                            platform_version: PlatformVersion::latest(),
                             version: WaitResponseVersion::V0,
                             prove: true,
                             request_user_balance: false,
@@ -2163,6 +2196,230 @@ mod tests {
                     },
                 )),
             })
+        }
+
+        fn split_version() -> PlatformVersion {
+            let mut version = PlatformVersion::latest().clone();
+            version.consensus.segregated_witness_active = true;
+            let serialization = &mut version.dpp.state_transition_serialization_versions;
+            serialization.split_form = Some(FeatureVersionBounds {
+                min_version: 0,
+                max_version: 0,
+                default_current_version: 0,
+            });
+            version
+        }
+
+        fn split_tx(multi: bool) -> Vec<u8> {
+            let mut transition = if multi {
+                multi_item_batch()
+            } else {
+                StateTransition::IdentityUpdate(
+                    IdentityUpdateTransitionV0 {
+                        identity_id: [7; 32].into(),
+                        disable_public_keys: vec![2],
+                        ..Default::default()
+                    }
+                    .into(),
+                )
+            };
+            transition.set_signature(vec![7; 65].into());
+            RawStateTransition::split(&transition, None, &split_version())
+                .unwrap()
+                .transaction
+        }
+
+        async fn wait_for_split(
+            fixture: &mut Fixture,
+            tx: &[u8],
+            streamed: bool,
+            version: WaitResponseVersion,
+            prove: bool,
+        ) -> WaitResponseProtoVersion {
+            let hash = hash_single(tx);
+            let lookup = if streamed {
+                Lookup::Missing
+            } else {
+                indexed(tx, EXECUTED_HEIGHT, 0, "")
+            };
+            let tenderdash =
+                LookupTenderdash::answering_in_turn(vec![lookup, Lookup::Missing]).await;
+            tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+            let request = match version {
+                WaitResponseVersion::V0 => wait_v0_request(hash, prove),
+                WaitResponseVersion::V1 => {
+                    let mut request = wait_v1_request(hash, prove, false);
+                    let Some(WaitRequestVersion::V1(v1)) = request.get_mut().version.as_mut()
+                    else {
+                        unreachable!()
+                    };
+                    v1.request_user_balance = true;
+                    request
+                }
+            };
+            let deliver = async {
+                if streamed {
+                    tenderdash.await_first_lookup().await;
+                    let event = TransactionEvent {
+                        hash: hex::encode_upper(hash),
+                        height: EXECUTED_HEIGHT,
+                        result: TransactionResult::Success,
+                        tx: TransactionBytes::Present(tx.to_vec()),
+                    };
+                    fixture
+                        .service
+                        .subscriber_manager
+                        .notify(StreamingEvent::PlatformTx { event })
+                        .await;
+                }
+            };
+            // Use the same split rules for constructing the transaction and reading it.
+            let version = split_version();
+            let (answer, ()) =
+                tokio::join!(fixture.service.wait_for_result(request, &version), deliver);
+            answer.unwrap().into_inner().version.unwrap()
+        }
+
+        #[tokio::test]
+        async fn should_prove_committed_split_v0() {
+            for streamed in [false, true] {
+                let mut fixture = Fixture::new(Registration::Take);
+                let tx = split_tx(false);
+                let WaitResponseProtoVersion::V0(wait) =
+                    wait_for_split(&mut fixture, &tx, streamed, WaitResponseVersion::V0, true)
+                        .await
+                else {
+                    panic!("expected V0")
+                };
+                assert_eq!(
+                    wait.result,
+                    Some(WaitResult::Proof(proof_of(CURRENT_HEIGHT)))
+                );
+                assert_eq!(wait.metadata, Some(metadata_at(CURRENT_HEIGHT)));
+                assert_eq!(fixture.calls(), vec![Call::GetProofs(tx)]);
+
+                let WaitResponseProtoVersion::V0(wait) = wait_for_split(
+                    &mut fixture,
+                    &split_tx(true),
+                    streamed,
+                    WaitResponseVersion::V0,
+                    true,
+                )
+                .await
+                else {
+                    panic!("expected V0")
+                };
+                assert!(
+                    matches!(wait.result, Some(WaitResult::Error(err)) if err.code == Code::FailedPrecondition as u32)
+                );
+                assert_eq!(fixture.calls().len(), 1);
+            }
+        }
+
+        #[tokio::test]
+        async fn should_prove_committed_split_v1() {
+            for streamed in [false, true] {
+                for multi in [false, true] {
+                    let mut fixture = Fixture::new(Registration::Take);
+                    let tx = split_tx(multi);
+                    let WaitResponseProtoVersion::V1(wait) =
+                        wait_for_split(&mut fixture, &tx, streamed, WaitResponseVersion::V1, true)
+                            .await
+                    else {
+                        panic!("expected V1")
+                    };
+                    assert_eq!(
+                        wait.result,
+                        Some(WaitV1Result::Proof(proof_of(CURRENT_HEIGHT)))
+                    );
+                    assert_eq!(wait.metadata, Some(metadata_at(CURRENT_HEIGHT)));
+                    assert_eq!(fixture.calls(), vec![Call::GetProofs(tx)]);
+                }
+            }
+        }
+
+        // The balance RPC is on Drive's public Platform service, outside DriveInternal.
+        fn balance_fixture() -> Fixture {
+            let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+            let server = tokio::spawn(async move {
+                let mut connection = h2::server::handshake(server_io).await.unwrap();
+                while let Some(request) = connection.accept().await {
+                    let (request, mut response) = request.unwrap();
+                    assert!(request.uri().path().ends_with("/getIdentityBalance"));
+                    let mut body = request.into_body();
+                    tokio::spawn(async move {
+                        let mut bytes = Vec::new();
+                        while let Some(data) = body.data().await {
+                            bytes.extend_from_slice(&data.unwrap());
+                        }
+                        let request = GetIdentityBalanceRequest::decode(&bytes[5..]).unwrap();
+                        let Some(get_identity_balance_request::Version::V0(request)) =
+                            request.version
+                        else {
+                            panic!("expected V0 balance request")
+                        };
+                        assert_eq!(request.id, vec![7; 32]);
+                        assert!(!request.prove);
+                        let reply = GetIdentityBalanceResponse {
+                            version: Some(get_identity_balance_response::Version::V0(
+                                GetIdentityBalanceResponseV0 {
+                                    result: Some(BalanceResult::Balance(123)),
+                                    metadata: Some(metadata_at(CURRENT_HEIGHT)),
+                                },
+                            )),
+                        };
+                        let headers = HttpResponse::builder()
+                            .header("content-type", "application/grpc")
+                            .body(())
+                            .unwrap();
+                        let mut stream = response.send_response(headers, false).unwrap();
+                        let mut frame = vec![0];
+                        frame.extend_from_slice(&(reply.encoded_len() as u32).to_be_bytes());
+                        reply.encode(&mut frame).unwrap();
+                        stream.send_data(frame.into(), false).unwrap();
+                        let mut trailers = HeaderMap::new();
+                        trailers.insert("grpc-status", HeaderValue::from_static("0"));
+                        stream.send_trailers(trailers).unwrap();
+                    });
+                }
+            });
+            let traced: DriveChannel = ServiceBuilder::new()
+                .layer(TraceLayer::new_for_http())
+                .service(channel(client_io, "http://drive.in-memory"));
+            Fixture {
+                service: PlatformServiceImpl::with_test_drive(DriveClient::from_test_channel(
+                    traced,
+                )),
+                calls: Default::default(),
+                server,
+            }
+        }
+
+        #[tokio::test]
+        async fn should_return_the_committed_split_owner_balance_and_metadata() {
+            for streamed in [false, true] {
+                for multi in [false, true] {
+                    let mut fixture = balance_fixture();
+                    let WaitResponseProtoVersion::V1(wait) = wait_for_split(
+                        &mut fixture,
+                        &split_tx(multi),
+                        streamed,
+                        WaitResponseVersion::V1,
+                        false,
+                    )
+                    .await
+                    else {
+                        panic!("expected V1")
+                    };
+                    assert_eq!(wait.metadata, Some(metadata_at(CURRENT_HEIGHT)));
+                    assert_eq!(
+                        wait.result,
+                        Some(WaitV1Result::SuccessWithOwnerBalance(
+                            SuccessWithOwnerBalance { owner_balance: 123 }
+                        ))
+                    );
+                }
+            }
         }
 
         #[tokio::test]
@@ -2995,16 +3252,17 @@ mod tests {
             .expect("serialize V0 two-item batch");
 
             assert!(
-                !classify_multi_item_batch(&v0_two_item).expect("classify V0 two-item batch"),
+                !classify_multi_item_batch(&v0_two_item, PlatformVersion::latest())
+                    .expect("classify V0 two-item batch"),
                 "V0 batch with 2 items must not be classified as a Drive merged multi-item batch"
             );
             assert!(
-                classify_multi_item_batch(&multi_item_batch_bytes())
+                classify_multi_item_batch(&multi_item_batch_bytes(), PlatformVersion::latest())
                     .expect("classify V1 two-item batch"),
                 "V1 batch with 2 items must be classified as multi-item"
             );
             assert!(
-                !classify_multi_item_batch(&single_item_batch_bytes())
+                !classify_multi_item_batch(&single_item_batch_bytes(), PlatformVersion::latest())
                     .expect("classify V1 single-item batch"),
                 "V1 batch with 1 item must not be classified as multi-item"
             );
@@ -3242,14 +3500,7 @@ mod tests {
 
         #[tokio::test]
         async fn should_prove_the_split_form_transaction_leaf_without_a_state_proof() {
-            // Enable the split codec only for constructing the fixture.
-            let mut version = PlatformVersion::latest().clone();
-            let serialization = &mut version.dpp.state_transition_serialization_versions;
-            serialization.split_form = Some(FeatureVersionBounds {
-                min_version: 0,
-                max_version: 0,
-                default_current_version: 0,
-            });
+            let version = split_version();
             let mut transition = multi_item_batch();
             transition.set_signature(vec![7; 65].into());
             let raw = RawStateTransition::split(&transition, None, &version).unwrap();
@@ -3980,7 +4231,7 @@ mod tests {
     fn transition_owner_is_the_identity_whose_balance_is_reported() {
         let owner_id = Identifier::new([7u8; 32]);
         assert_eq!(
-            transition_owner_id(&document_batch_bytes(owner_id)),
+            transition_owner_id(&document_batch_bytes(owner_id), PlatformVersion::latest()),
             Some(owner_id)
         );
         let transfer = StateTransition::IdentityCreditTransfer(
@@ -3988,13 +4239,19 @@ mod tests {
         )
         .serialize_to_bytes()
         .expect("a transfer serializes");
-        assert_eq!(transition_owner_id(&transfer), Some(Identifier::default()));
+        assert_eq!(
+            transition_owner_id(&transfer, PlatformVersion::latest()),
+            Some(Identifier::default())
+        );
     }
 
     #[test]
     fn undecodable_bytes_report_no_owner() {
-        assert_eq!(transition_owner_id(&[0xff; 8]), None);
-        assert_eq!(transition_owner_id(&[]), None);
+        assert_eq!(
+            transition_owner_id(&[0xff; 8], PlatformVersion::latest()),
+            None
+        );
+        assert_eq!(transition_owner_id(&[], PlatformVersion::latest()), None);
     }
 
     #[test]
