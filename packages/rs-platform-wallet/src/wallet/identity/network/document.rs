@@ -2,7 +2,7 @@
 
 use super::signing_key::SignerRef;
 use super::signing_key::SigningAttempts;
-use super::signing_requirement::{DocumentSigningScope, SigningRequirement};
+use super::signing_requirement::{switches_for_check, DocumentSigningScope, SigningRequirement};
 use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -385,7 +385,11 @@ impl IdentityWallet {
                 document_type_name,
             },
         )
-        .check(&key, signer)
+        .check(
+            &key,
+            signer,
+            switches_for_check(&self.core.sdk, &key).await.as_ref(),
+        )
         .map_err(|e| PlatformWalletError::from(e).before_dispatch())?;
         Ok(key)
     }

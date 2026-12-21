@@ -129,7 +129,7 @@ fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
 const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
 const TYPES: [KeyType; 7] = WALLET_SIGNING_KEY_TYPES;
 
-fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
+pub(crate) fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
     key.set_key_type(KeyType::ECDSA_HASH160);
     key.set_data(BinaryData::new(vec![key.id() as u8; 20]));
     key

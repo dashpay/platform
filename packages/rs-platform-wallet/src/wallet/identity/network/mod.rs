@@ -92,7 +92,7 @@ pub use key_selection::{
     PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
 };
 mod signing_requirement;
-pub(crate) use signing_requirement::Selection;
+pub(crate) use signing_requirement::{switches_for_check, Selection};
 pub use signing_requirement::{DocumentSigningScope, SigningRequirement};
 mod withdrawal;
 pub(crate) use withdrawal::{select_owner_withdrawal_key, select_transfer_withdrawal_key};

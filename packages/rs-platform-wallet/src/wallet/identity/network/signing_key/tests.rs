@@ -548,7 +548,8 @@ fn should_sign_credit_operations_only_with_a_critical_key() {
             None,
             &signer,
             &credit(true),
-            &StoppedKeyTypes::none()
+            &StoppedKeyTypes::none(),
+            None
         )
         .unwrap()
         .id(),
@@ -561,6 +562,7 @@ fn should_sign_credit_operations_only_with_a_critical_key() {
             &signer,
             &credit(true),
             &StoppedKeyTypes::none(),
+            None,
         );
         assert_matches!(
             refusal.as_ref().err().and_then(signature_refusal_of),
@@ -598,7 +600,8 @@ fn should_pick_only_a_credit_key_of_a_type_platform_verifies() {
             None,
             &available(&[1, 2, 3]),
             &credit(false),
-            &StoppedKeyTypes::none()
+            &StoppedKeyTypes::none(),
+            None
         )
         .unwrap()
         .id(),
@@ -628,7 +631,8 @@ fn should_prefer_a_dip11_transfer_key_over_a_hash160_one() {
             None,
             &available(&[3, 4]),
             &credit(false),
-            &StoppedKeyTypes::none()
+            &StoppedKeyTypes::none(),
+            None
         )
         .unwrap()
         .id(),
@@ -643,7 +647,8 @@ fn should_prefer_a_dip11_transfer_key_over_a_hash160_one() {
             None,
             &available(&[3]),
             &credit(false),
-            &StoppedKeyTypes::none()
+            &StoppedKeyTypes::none(),
+            None
         )
         .unwrap()
         .id(),
@@ -661,6 +666,7 @@ fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
             &available(ids),
             &credit(false),
             &StoppedKeyTypes::none(),
+            None,
         )
         .unwrap()
         .id()
@@ -682,6 +688,7 @@ fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() 
             &available(&[3, 4]),
             &credit(false),
             &StoppedKeyTypes::none(),
+            None,
         )
         .unwrap()
         .id();
@@ -701,6 +708,7 @@ fn should_sign_a_credit_operation_with_a_key_of_a_type_no_emergency_switch_stops
             &available(ids),
             &credit(allow_owner),
             stopped,
+            None,
         )
         .unwrap()
         .id()
@@ -774,6 +782,7 @@ fn should_skip_disabled_transfer_keys_before_owner_fallback() {
             &available(ids),
             &credit(allow_owner),
             &StoppedKeyTypes::none(),
+            None,
         )
         .map(|k| k.id())
     };
@@ -971,6 +980,7 @@ fn should_distinguish_unavailable_credit_keys_from_missing_purposes() {
         &available(&[1, 2]),
         &credit(false),
         &StoppedKeyTypes::none(),
+        None,
     ));
     assert_unavailable(
         credit_signing_key(
@@ -979,6 +989,7 @@ fn should_distinguish_unavailable_credit_keys_from_missing_purposes() {
             &available(&[]),
             &credit(true),
             &StoppedKeyTypes::none(),
+            None,
         )
         .unwrap_err(),
     );
@@ -990,6 +1001,7 @@ fn should_distinguish_unavailable_credit_keys_from_missing_purposes() {
             &available(&[]),
             &credit(allow_owner),
             &StoppedKeyTypes::none(),
+            None,
         ));
     }
 }
@@ -1010,6 +1022,7 @@ fn should_not_substitute_an_explicit_credit_key() {
             &available(&[2]),
             &credit(true),
             &StoppedKeyTypes::none(),
+            None,
         )
         .unwrap_err(),
     );
@@ -1019,7 +1032,8 @@ fn should_not_substitute_an_explicit_credit_key() {
             Some(second),
             &available(&[1, 2]),
             &credit(false),
-            &StoppedKeyTypes::none()
+            &StoppedKeyTypes::none(),
+            None
         )
         .unwrap(),
         second
@@ -1058,6 +1072,7 @@ fn should_refuse_an_explicit_credit_key_platform_would_refuse() {
             &available(&[1, 2, 3]),
             &credit(allow_owner),
             &StoppedKeyTypes::none(),
+            None,
         )
         .map(|key| key.id())
     };
@@ -1551,6 +1566,21 @@ pub(crate) async fn sdk_stopping(key_type: KeyType) -> dash_sdk::Sdk {
     sdk.emergency_switch_snapshot().await.unwrap();
     assert_eq!(sdk.stopped_key_types(), StoppedKeyTypes::new([key_type]));
     sdk
+}
+
+/// The proved reads of the emergency switches `sdk` made.
+pub(crate) async fn switch_reads(sdk: &mut dash_sdk::Sdk) -> usize {
+    use dash_sdk::dapi_grpc::platform::v0::get_emergency_switches_request::{
+        self, GetEmergencySwitchesRequestV0,
+    };
+    use dash_sdk::dapi_grpc::platform::v0::GetEmergencySwitchesRequest;
+
+    let request = GetEmergencySwitchesRequest {
+        version: Some(get_emergency_switches_request::Version::V0(
+            GetEmergencySwitchesRequestV0 { prove: true },
+        )),
+    };
+    sdk.mock().request_count(&request).await
 }
 
 async fn wallet_with_identity_in<P>(

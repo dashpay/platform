@@ -4,6 +4,7 @@
 use crate::WalletResult;
 use std::sync::Arc;
 
+use dash_sdk::platform::emergency_switches::EmergencySwitchSnapshot;
 use dash_sdk::platform::tokens::builders::set_price::TokenChangeDirectPurchasePriceTransitionBuilder;
 use dash_sdk::platform::tokens::transitions::SetPriceResult;
 use dpp::data_contract::{DataContract, TokenContractPosition};
@@ -16,6 +17,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
+use super::super::switches_for_check;
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
@@ -41,12 +43,49 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         group_info: Option<GroupStateTransitionInfoStatus>,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<SetPriceResult, dash_sdk::Error> {
+        self.token_set_price_held_to(
+            data_contract,
+            token_position,
+            identity_id,
+            token_pricing_schedule,
+            signing_key,
+            signer,
+            public_note,
+            group_info,
+            options,
+            switches_for_check(&self.core.sdk, signing_key)
+                .await
+                .as_ref(),
+        )
+        .await
+    }
+
+    /// [`Self::token_set_price_with_signer`] with `signing_key` held to `switches`, `None` for a
+    /// key the wallet chose.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the operation's inputs and switches"
+    )]
+    async fn token_set_price_held_to<S: Signer<IdentityPublicKey>>(
+        &self,
+        data_contract: Arc<DataContract>,
+        token_position: TokenContractPosition,
+        identity_id: Identifier,
+        token_pricing_schedule: Option<TokenPricingSchedule>,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+        public_note: Option<String>,
+        group_info: Option<GroupStateTransitionInfoStatus>,
+        options: Option<StateTransitionCreationOptions>,
+        switches: Option<&EmergencySwitchSnapshot>,
+    ) -> Result<SetPriceResult, dash_sdk::Error> {
         check_token_signing_key(
             signing_key,
             signer,
             &data_contract,
             token_position,
             TokenTransitionActionType::SetPriceForDirectPurchase,
+            switches,
         )?;
 
         let mut builder = TokenChangeDirectPurchasePriceTransitionBuilder::new(
@@ -111,7 +150,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 },
                 |signing_key| async move {
                     let signer = &KeyCheckWitness::new(signer);
-                    self.token_set_price_with_signer(
+                    self.token_set_price_held_to(
                         Arc::clone(data_contract),
                         token_position,
                         identity_id,
@@ -120,6 +159,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         signer,
                         public_note.clone(),
                         *group_info,
+                        None,
                         None,
                     )
                     .await

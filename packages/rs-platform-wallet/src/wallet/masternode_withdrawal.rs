@@ -39,7 +39,8 @@ use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use crate::wallet::core::is_signable_funding_account;
 use crate::wallet::identity::network::{
-    select_owner_withdrawal_key, select_transfer_withdrawal_key, SigningRequirement,
+    select_owner_withdrawal_key, select_transfer_withdrawal_key, switches_for_check,
+    SigningRequirement,
 };
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
@@ -487,7 +488,11 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
             .as_ref()
             .map(|address| CoreScript::new(address.script_pubkey())),
     )
-    .check(&identity_key, &identity_signer)?;
+    .check(
+        &identity_key,
+        &identity_signer,
+        switches_for_check(sdk, &identity_key).await.as_ref(),
+    )?;
 
     let definitive = |e: dash_sdk::Error| {
         crate::error::preserve_signer_key_unavailable_or(

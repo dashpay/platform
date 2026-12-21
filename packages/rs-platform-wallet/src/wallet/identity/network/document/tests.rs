@@ -1023,7 +1023,11 @@ fn should_choose_only_levels_the_document_type_accepts() {
 #[test]
 fn should_refuse_an_explicit_document_key_platform_would_refuse() {
     let check = |key: &IdentityPublicKey| {
-        SigningRequirement::document(SecurityLevel::HIGH, scope()).check(key, &KeyFilter(|_| true))
+        SigningRequirement::document(SecurityLevel::HIGH, scope()).check(
+            key,
+            &KeyFilter(|_| true),
+            None,
+        )
     };
     check(&key(1, SecurityLevel::HIGH)).unwrap();
     assert!(check(&key(1, SecurityLevel::MEDIUM)).is_err());

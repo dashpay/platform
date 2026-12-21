@@ -17,7 +17,7 @@ use dash_sdk::platform::transition::transfer::{
 use crate::error::PlatformWalletError;
 
 use super::signing_key::{credit_signing_key, SigningAttempts};
-use super::signing_requirement::SigningRequirement;
+use super::signing_requirement::{switches_for_check, SigningRequirement};
 use super::*;
 
 impl IdentityWallet {
@@ -83,6 +83,10 @@ impl IdentityWallet {
     ) -> Result<(u64, u64), dash_sdk::Error> {
         let signer = &SigningAttempts::new(&signer);
         let stopped = &self.core.sdk.stopped_key_types();
+        let switches = &match signing_transfer_key_to_use {
+            Some(key) => switches_for_check(&self.core.sdk, key).await,
+            None => None,
+        };
         signer
             .sign_with_a_usable_key(
                 || {
@@ -93,6 +97,7 @@ impl IdentityWallet {
                             signer,
                             &SigningRequirement::credit_transfer(),
                             stopped,
+                            switches.as_ref(),
                         )
                         .cloned(),
                     )

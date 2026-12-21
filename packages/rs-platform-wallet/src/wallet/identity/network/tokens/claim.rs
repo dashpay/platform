@@ -3,12 +3,14 @@
 
 use std::sync::Arc;
 
+use dash_sdk::platform::emergency_switches::EmergencySwitchSnapshot;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 
+use super::super::switches_for_check;
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -31,6 +33,42 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
         >,
     ) -> Result<dash_sdk::platform::tokens::transitions::ClaimResult, dash_sdk::Error> {
+        self.token_claim_held_to(
+            data_contract,
+            token_position,
+            identity_id,
+            distribution_type,
+            signing_key,
+            signer,
+            public_note,
+            options,
+            switches_for_check(&self.core.sdk, signing_key)
+                .await
+                .as_ref(),
+        )
+        .await
+    }
+
+    /// [`Self::token_claim_with_signer`] with `signing_key` held to `switches`, `None` for a key
+    /// the wallet chose.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the operation's inputs and switches"
+    )]
+    async fn token_claim_held_to<S: Signer<IdentityPublicKey>>(
+        &self,
+        data_contract: Arc<DataContract>,
+        token_position: TokenContractPosition,
+        identity_id: Identifier,
+        distribution_type: dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+        public_note: Option<String>,
+        options: Option<
+            dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
+        >,
+        switches: Option<&EmergencySwitchSnapshot>,
+    ) -> Result<dash_sdk::platform::tokens::transitions::ClaimResult, dash_sdk::Error> {
         use dash_sdk::platform::tokens::builders::claim::TokenClaimTransitionBuilder;
 
         check_token_signing_key(
@@ -39,6 +77,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             &data_contract,
             token_position,
             TokenTransitionActionType::Claim,
+            switches,
         )?;
 
         let mut builder = TokenClaimTransitionBuilder::new(
@@ -93,7 +132,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 },
                 |signing_key| async move {
                     let signer = &KeyCheckWitness::new(signer);
-                    self.token_claim_with_signer(
+                    self.token_claim_held_to(
                         Arc::clone(data_contract),
                         token_position,
                         identity_id,
@@ -101,6 +140,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         &signing_key,
                         signer,
                         public_note.clone(),
+                        None,
                         None,
                     )
                     .await
