@@ -338,11 +338,16 @@ Handle `other` using its original tag or raw path, key or bytes. A singleton
 retains its ordinary proof under `result`. A `VerifiedTransactionReceipt`
 independently authenticates `blockHeight`, `code` and `gasUsed`. Merged execution is
 unresolved without it.
-Strict `broadcastAndWait` and `waitForResponse` accept a merged snapshot only
-with a verified receipt carrying code zero. A verified nonzero code proves a
-paid refusal. A V1 error without a receipt raises `ExecutionNotProved`.
-Check the original transaction before resubmitting. Use `waitForAffectedState`
-or `broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
+From protocol version 16 every wait uses V1, which carries a receipt when the
+node can supply one. Strict `broadcastAndWait` and `waitForResponse` accept a
+result whose proof only authenticates the affected state (a merged snapshot, a
+balance transfer, an identity create from protocol version 16, among others)
+only with a verified receipt carrying code zero. A verified nonzero code proves
+a paid refusal. A V1 error without a receipt raises `ExecutionNotProved`, except
+that `broadcastAndWait` still settles a batch's or a contract create's or
+update's refusal when a proved block shows it. Check the original transaction
+before resubmitting. Use `waitForAffectedState` or
+`broadcastAndWaitForAffectedState` to accept a verified snapshot alone.
 
 Both the local floor and a higher node reserve can produce a `BatchError`
 with kind `InsufficientBalance` and `required` and `found` credits. An app can
