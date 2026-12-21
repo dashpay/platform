@@ -58,7 +58,7 @@ class DataManager internal constructor(
             Category.DASHPAY -> c.countDashpayContactRequests()
             Category.CONTRACTS -> c.countDataContracts()
             Category.TOKENS -> c.countTokens()
-            Category.PLATFORM_ADDRESSES -> c.countPlatformAddresses()
+            Category.PLATFORM_ADDRESSES -> c.countPlatformAddressesWithPostQuantum()
             Category.SHIELDED -> c.countShieldedNotes()
             Category.ASSET_LOCKS -> c.countAssetLocks()
         }

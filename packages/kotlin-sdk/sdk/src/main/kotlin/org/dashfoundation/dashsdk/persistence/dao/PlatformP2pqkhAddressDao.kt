@@ -28,10 +28,6 @@ interface PlatformP2pqkhAddressDao {
     @Query("DELETE FROM platform_p2pqkh_addresses WHERE walletId = :walletId")
     suspend fun deleteByWallet(walletId: ByteArray)
 
-    /** The stored post-quantum addresses Platform proves hold credits (a known, non-zero balance). */
-    @Query("SELECT * FROM platform_p2pqkh_addresses WHERE balance IS NOT NULL AND balance != 0")
-    fun observeNonZeroBalances(): Flow<List<PlatformP2pqkhAddressEntity>>
-
     /** Every stored post-quantum address of every wallet ("Clear All Data"). */
     @Query("DELETE FROM platform_p2pqkh_addresses")
     suspend fun deleteAll()

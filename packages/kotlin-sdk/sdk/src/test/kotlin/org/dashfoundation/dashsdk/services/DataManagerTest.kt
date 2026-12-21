@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -105,9 +106,12 @@ class DataManagerTest {
             ),
         )
 
+        assertEquals(1L, manager.count(DataManager.Category.PLATFORM_ADDRESSES).first())
+
         manager.clearAll()
 
         assertTrue(db.platformP2pqkhAddressDao().byWallet(walletId).isEmpty())
+        assertEquals(0L, manager.count(DataManager.Category.PLATFORM_ADDRESSES).first())
     }
 
     /** The keys go first: a clear interrupted after them leaves rows to clear again. */

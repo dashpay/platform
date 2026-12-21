@@ -31,6 +31,25 @@ interface PlatformAddressDao {
     fun observeNonZeroBalances(): Flow<List<PlatformAddressEntity>>
 
     /**
+     * Credits proven at every stored classical address and every stored post-quantum (P2PQKH)
+     * address, read in one statement, so a write that moves credits between the two tables in
+     * one transaction is seen before or after, never half applied.
+     */
+    @Query(
+        "SELECT (SELECT COALESCE(SUM(balance), 0) FROM platform_addresses WHERE balance > 0) + " +
+            "(SELECT COALESCE(SUM(balance), 0) FROM platform_p2pqkh_addresses " +
+            "WHERE balance IS NOT NULL AND balance != 0)"
+    )
+    fun observeTotalBalanceWithPostQuantum(): Flow<Long>
+
+    /** The addresses of [observeTotalBalanceWithPostQuantum] that hold credits, counted in one read. */
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM platform_addresses WHERE balance > 0) + " +
+            "(SELECT COUNT(*) FROM platform_p2pqkh_addresses WHERE balance IS NOT NULL AND balance != 0)"
+    )
+    fun observeActiveAddressCountWithPostQuantum(): Flow<Int>
+
+    /**
      * Persister upsert key — the composite row identity `(walletId,
      * address)`. An address-only lookup could return another wallet's row
      * (same seed imported twice derives identical addresses) and the

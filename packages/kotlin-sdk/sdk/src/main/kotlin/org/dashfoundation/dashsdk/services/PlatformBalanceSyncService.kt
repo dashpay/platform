@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.syncStateScopeId
@@ -78,24 +77,18 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
      * post-quantum (P2PQKH) addresses a manager stores
      * (`storesP2pqkhAddresses`) beside the classical ones, as Rust's
      * `totalCredits` does; the two address families never share an address.
+     * One SQL read covers both tables, so a transfer between them that one
+     * persistence transaction writes is never seen half applied.
      */
     val totalPlatformBalance: Flow<Long> =
-        combine(
-            database.platformAddressDao().observeNonZeroBalances(),
-            database.platformP2pqkhAddressDao().observeNonZeroBalances(),
-        ) { classical, postQuantum ->
-            classical.sumOf { it.balance } + postQuantum.sumOf { it.balance ?: 0L }
-        }
+        database.platformAddressDao().observeTotalBalanceWithPostQuantum()
 
     /**
      * Count of addresses carrying a non-zero balance — Swift's
      * `activeAddressCount`. Counts the stored post-quantum addresses too.
      */
     val activeAddressCount: Flow<Int> =
-        combine(
-            database.platformAddressDao().observeNonZeroBalances(),
-            database.platformP2pqkhAddressDao().observeNonZeroBalances(),
-        ) { classical, postQuantum -> classical.size + postQuantum.size }
+        database.platformAddressDao().observeActiveAddressCountWithPostQuantum()
 
     private var manager: PlatformWalletManager? = null
     private var eventJob: Job? = null
