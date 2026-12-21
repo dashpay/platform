@@ -5558,6 +5558,10 @@ fn activity_status_tag(s: &ShieldedActivityStatus) -> u8 {
 }
 
 /// Decode the persisted status byte without treating an abandoned payment as failed.
+///
+/// A byte this build does not know (a status a later build wrote) loads as `Unknown`, never as
+/// `Pending`: the sync pass fails a Pending note spend nothing resolves, and must not overwrite a
+/// status it cannot read. A scan still confirms a live row whose outputs it sees.
 #[cfg(feature = "shielded")]
 fn activity_status_from_tag(tag: u8) -> ShieldedActivityStatus {
     match tag {
@@ -5568,9 +5572,10 @@ fn activity_status_from_tag(tag: u8) -> ShieldedActivityStatus {
         other => {
             tracing::warn!(
                 status = other,
-                "unknown shielded-activity status byte on load; folding to Pending so a scan can re-confirm it"
+                "unknown shielded-activity status byte on load; folding to Unknown so a scan can \
+                 re-confirm it and nothing fails it"
             );
-            ShieldedActivityStatus::Pending
+            ShieldedActivityStatus::Unknown
         }
     }
 }
@@ -5590,6 +5595,16 @@ mod activity_status_tests {
         ] {
             assert_eq!(activity_status_tag(&status), tag);
             assert_eq!(activity_status_from_tag(tag), status);
+        }
+    }
+
+    #[test]
+    fn should_load_a_status_byte_this_build_does_not_know_as_unknown_not_pending() {
+        for tag in [4, 9, u8::MAX] {
+            assert_eq!(
+                activity_status_from_tag(tag),
+                ShieldedActivityStatus::Unknown
+            );
         }
     }
 }
