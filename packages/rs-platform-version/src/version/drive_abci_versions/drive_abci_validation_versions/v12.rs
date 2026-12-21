@@ -95,6 +95,14 @@ use super::{
 ///   it sets the transfer's.
 /// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
 ///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
+/// - `validate_identity_public_keys_limits`, `Some(1)` rather than `Some(0)`: a temporary
+///   classical key, an ECDSA_SECP256K1 or ECDSA_P384 key that may be added only because it has
+///   an expiry, is refused when that expiry is more than
+///   `max_temporary_classical_key_lifetime_ms` after the time of the block that adds it.
+/// - the identity key limits update state validation and transformation, 1 rather than 0: a
+///   temporary classical key, as it will be stored after the update, must have a total budget
+///   of at most `max_temporary_classical_key_budget` and expire at most
+///   `max_temporary_classical_key_lifetime_ms` after the time of its block.
 /// - `validate_minimum_shielded_fee` 1 includes archive storage. The
 ///   `transform_into_action` generations for `unshield` 1, `identity_top_up_from_shielded_pool` 1,
 ///   `shielded_withdrawal` 2 and `shield_from_asset_lock` 3 reserve the same charge.
@@ -136,12 +144,26 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                         .state_transitions
                         .identity_create_from_shielded_pool_state_transition
                 },
+            common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
+                validate_identity_public_keys_limits: Some(1), // a temporary classical key expires at most 14 days after the block that adds it
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .common_validation_methods
+            },
             identity_update_state_transition: DriveAbciStateTransitionValidationVersion {
                 state: 2,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .identity_update_state_transition
             },
+            identity_key_limits_update_state_transition:
+                DriveAbciStateTransitionValidationVersion {
+                    state: 1,                 // holds a temporary classical key to its bounds
+                    transform_into_action: 1, // the same: the state validation is the transformation
+                    ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                        .state_transitions
+                        .identity_key_limits_update_state_transition
+                },
             masternode_vote_state_transition: DriveAbciStateTransitionValidationVersion {
                 transform_into_action: 2,
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
