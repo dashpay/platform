@@ -21,7 +21,7 @@ where
     ///
     /// # Arguments
     ///
-    /// * payout - The payout address for the owner.
+    /// * payout - The owner payout with its kind (`P2pkh` or `P2sh`).
     /// * key_id - The KeyID for the identity public key.
     /// * platform_version - The version of the platform to determine which method to delegate to.
     ///

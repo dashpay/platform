@@ -199,8 +199,8 @@ where
                 Identity::create_basic_identity(operator_identifier, platform_version)?;
             identity.add_public_keys(Self::get_operator_identity_keys(
                 pub_key_operator_change.clone(),
-                // This generation treats payouts as key hashes. The shipped dispatcher
-                // takes the same 20 bytes back out, so its inputs are unchanged.
+                // Inert for every protocol version selecting this generation: generation 0 of the
+                // key builder takes the 20 bytes back out.
                 new_payout_address.map(MasternodePayout::P2pkh),
                 new_platform_node_id,
                 platform_version,

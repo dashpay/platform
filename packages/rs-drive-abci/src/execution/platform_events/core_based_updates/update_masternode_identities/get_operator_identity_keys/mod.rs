@@ -22,7 +22,7 @@ where
     /// # Arguments
     ///
     /// * pub_key_operator - The public key operator.
-    /// * operator_payout - Optional operator payout address.
+    /// * operator_payout - Optional operator payout with its kind (`P2pkh` or `P2sh`).
     /// * platform_node_id - Optional platform node ID.
     /// * platform_version - The version of the platform to determine which method to delegate to.
     ///

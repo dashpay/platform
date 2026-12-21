@@ -17,7 +17,7 @@ pub(in crate::execution) mod execution_operation;
 /// A structure showing the storage and processing fees in a pool
 pub(in crate::execution) mod fees_in_pools;
 /// Changes to a masternode identity.
-pub mod masternode_key_changes;
+pub(in crate::execution) mod masternode_key_changes;
 /// The outcome of processing block fees
 pub(in crate::execution) mod processed_block_fees_outcome;
 /// Proposer payouts

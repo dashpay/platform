@@ -173,8 +173,9 @@ where
                         state_diff
                             .operator_payout_address
                             .as_ref()
-                            // This generation treats payouts as key hashes. The shipped dispatcher
-                            // takes the same 20 bytes back out, so its inputs are unchanged.
+                            // Inert for every protocol version selecting this generation: arms 0
+                            // and 1 of the update_operator_identity dispatcher take the 20 bytes
+                            // back out.
                             .map(|payout| {
                                 payout_hash(payout.as_ref()).map(MasternodePayout::P2pkh)
                             }),
@@ -266,8 +267,8 @@ where
                     "masternode owner identity key id exhausted",
                 ))?;
                 Some(Self::get_owner_identity_withdrawal_key(
-                    // This generation treats payouts as key hashes. The shipped dispatcher
-                    // takes the same 20 bytes back out, so its inputs are unchanged.
+                    // Inert for every protocol version selecting this generation: generation 0 of
+                    // the key builder takes the 20 bytes back out.
                     MasternodePayout::P2pkh(address),
                     key_id,
                     platform_version,

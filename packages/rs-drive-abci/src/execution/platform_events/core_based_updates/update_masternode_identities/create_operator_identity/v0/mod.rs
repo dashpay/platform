@@ -24,8 +24,8 @@ where
             masternode.state.pub_key_operator.clone(),
             // Inert for every protocol version selecting this generation: the 20 bytes of the
             // payout address are what Core's RPC client gave here before it gave the address.
-            // This generation treats payouts as key hashes. The shipped dispatcher
-            // takes the same 20 bytes back out, so its inputs are unchanged.
+            // Inert for every protocol version selecting this generation: generation 0 of the key
+            // builder takes the 20 bytes back out.
             payout_hash(masternode.state.operator_payout_address.as_ref())
                 .map(MasternodePayout::P2pkh),
             masternode.state.platform_node_id,

@@ -45,8 +45,8 @@ where
         match effective_payout_address(&masternode.state) {
             Some(payout_address) => identity.add_public_keys([
                 Self::get_owner_identity_withdrawal_key(
-                    // This generation treats payouts as key hashes. The shipped dispatcher
-                    // takes the same 20 bytes back out, so its inputs are unchanged.
+                    // Inert for every protocol version selecting this generation: generation 0 of
+                    // the key builder takes the 20 bytes back out.
                     MasternodePayout::P2pkh(payout_address),
                     0,
                     platform_version,

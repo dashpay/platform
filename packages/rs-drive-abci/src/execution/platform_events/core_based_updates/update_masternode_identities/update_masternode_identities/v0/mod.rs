@@ -143,8 +143,8 @@ where
                         state_diff
                             .operator_payout_address
                             .as_ref()
-                            // This generation treats payouts as key hashes. The shipped dispatcher
-                            // takes the same 20 bytes back out, so its inputs are unchanged.
+                            // Inert for every protocol version selecting this generation: arm 0 of
+                            // the update_operator_identity dispatcher takes the 20 bytes back out.
                             .map(|payout| {
                                 payout_hash(payout.as_ref()).map(MasternodePayout::P2pkh)
                             }),

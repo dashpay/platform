@@ -438,7 +438,7 @@ async fn should_restore_single_payout_authority_without_duplicate_keys() {
 }
 
 #[tokio::test]
-async fn should_revoke_p2pkh_authority_for_unsupported_or_inconsistent_payout_scripts() {
+async fn should_revoke_p2pkh_authority_when_the_script_pays_p2sh_or_a_different_key_hash() {
     let fixture = PayoutFixture::new();
     let transaction = fixture.platform.drive.grove.start_transaction();
     let address = fixture.original_key.public_key_hash().expect("payout hash");
