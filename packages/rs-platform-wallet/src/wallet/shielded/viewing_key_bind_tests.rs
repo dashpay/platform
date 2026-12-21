@@ -2165,8 +2165,8 @@ async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_addres
     let written = writing.await.unwrap();
     assert!(
         !matches!(
-            written,
-            Err(crate::PlatformWalletError::InvalidIdentityData(ref message))
+            written.as_ref().map_err(crate::PlatformWalletError::dispatched_source),
+            Err(crate::PlatformWalletError::InvalidIdentityData(message))
                 if message.contains("was not prepared")
         ),
         "the publication check passed with no Clear before it: {written:?}"
@@ -2212,10 +2212,11 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
         address
     );
     resume.send(()).unwrap();
-    let raced = writing.await.unwrap();
+    let raced = writing.await.unwrap().unwrap_err();
+    assert_eq!(raced.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_matches!(
-            raced,
-            Err(crate::PlatformWalletError::InvalidIdentityData(ref message))
+            raced.dispatched_source(),
+            crate::PlatformWalletError::InvalidIdentityData(message)
                 if message.contains("was prepared while this profile write was starting"));
 
     let (reached, resume) = super::tips::test_hooks::pause_after_publication_check(&wallet);
@@ -2261,9 +2262,10 @@ async fn should_refuse_a_profile_write_that_publishes_an_ordinary_account_addres
             )
             .await
             .unwrap_err();
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
         assert_matches!(
-                error,
-                crate::PlatformWalletError::InvalidIdentityData(ref message)
+                error.dispatched_source(),
+                crate::PlatformWalletError::InvalidIdentityData(message)
                     if message.contains("ordinary shielded accounts"));
     }
 }

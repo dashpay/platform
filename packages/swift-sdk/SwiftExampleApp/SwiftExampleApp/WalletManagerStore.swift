@@ -324,6 +324,9 @@ final class WalletManagerStore: ObservableObject {
             try manager.configure(
                 sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
             activationFailures[network] = nil
+            // Rust starts every manager with platform address streaming off; the app's choice
+            // applies before any sync coordinator starts the watch.
+            PlatformAddressStreamingPreference.apply(to: manager)
         } catch {
             // The replaced manager is gone for good. Drop it from the cache
             // so the next activation builds one instead of returning it,
@@ -435,6 +438,14 @@ final class WalletManagerStore: ObservableObject {
         guard let network = managers.first(where: { $0.value === manager })?.key else { return nil }
         configureShieldedStore(manager, network: network)
         return shieldedStoreFailures[network]
+    }
+
+    /// Set the stream-platform-addresses preference on every manager this store holds, after
+    /// the Sync tab's toggle changed it. A manager created later reads it in `activate`.
+    func applyStreamPlatformAddressesPreference() {
+        for manager in managers.values {
+            PlatformAddressStreamingPreference.apply(to: manager)
+        }
     }
 
     /// Manager for `network` if one has been activated this session;

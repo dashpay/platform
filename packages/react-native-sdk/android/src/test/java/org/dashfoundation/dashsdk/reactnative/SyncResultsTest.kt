@@ -257,8 +257,8 @@ class SyncResultsTest {
             revocationReason = 0,
             status = 0,
             txCount = 3,
-            collateralTxid = null,
-            collateralVout = 0,
+            collateralTxid = ByteArray(32) { it.toByte() },
+            collateralVout = 1,
             ownerKeyHash = ByteArray(20) { 0x78 },
             votingKeyHash = null,
             serviceAddress = "192.0.2.7:19999",
@@ -283,7 +283,10 @@ class SyncResultsTest {
         val row = SyncResults.masternode(node)
         assertEquals("12".repeat(32), row["proTxHash"])
         assertEquals(4_294_967_295.0, row["registrationHeight"])
-        assertNull(row["collateralTxid"])
+        // The collateral txid, stored in wire order, is written in display
+        // order; the proTxHash keeps the wire order the voting calls take.
+        assertEquals((31 downTo 0).joinToString("") { "%02x".format(it) }, row["collateralTxid"])
+        assertEquals(1.0, row["collateralVout"])
         assertEquals("78".repeat(20), row["ownerKeyHash"])
         assertEquals(1443.0, row["platformHTTPPort"])
         assertEquals("bc".repeat(20), row["platformNodeId"])

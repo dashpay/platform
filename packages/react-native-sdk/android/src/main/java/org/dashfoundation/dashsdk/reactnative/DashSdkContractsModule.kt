@@ -106,7 +106,7 @@ class DashSdkContractsModule(reactContext: ReactApplicationContext) : NativeDash
     ) = calls.run(promise) {
         val id = Marshal.present(contractId, "contractId")
         val given = ContractArgs.optional(options, "options")
-        // Left out: the SDK's own defaults, the Swift SDK's (limit 100, offset 0, start 0).
+        // Left out: the SDK's own defaults, the Swift SDK's (Platform's limit, offset 0, start 0).
         val limit = given?.optUInt("limit")
         val offset = given?.optUInt("offset")
         val startAtMs = given?.optULong("startAtMs")

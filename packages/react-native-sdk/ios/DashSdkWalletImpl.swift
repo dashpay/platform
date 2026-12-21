@@ -198,17 +198,20 @@ public final class DashSdkWalletImpl: NSObject, Sendable {
             let context = ModelContext(try DashSdkCalls.entry(input.manager).modelContainer)
             let rows = try context.fetch(FetchDescriptor<PersistentTxo>(
                 predicate: #Predicate { $0.walletId == walletBytes }))
-            return rows.map(DashSdkWalletMarshal.storedTxo)
+            return try rows.map(DashSdkWalletMarshal.storedTxo)
         }
     }
 
+    /// The `PersistentTransaction` row of each display-order txid, reversed
+    /// to the wire order the rows are keyed by. A txid without a row is left
+    /// out.
     @objc(storedTransactions:txids:resolve:reject:)
     public func storedTransactions(
         _ managerId: Any?, txids: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         guard let input = DashSdkCalls.read(reject, {
             (manager: try DashSdkArguments.string(managerId, "managerId"),
-             txids: try DashSdkWalletMarshal.hexList(txids, "txids"))
+             txids: try DashSdkWalletMarshal.txidList(txids, "txids"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let context = ModelContext(try DashSdkCalls.entry(input.manager).modelContainer)

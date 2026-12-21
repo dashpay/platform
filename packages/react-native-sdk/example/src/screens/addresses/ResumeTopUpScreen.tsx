@@ -1,7 +1,7 @@
 /**
  * Resume an address top-up from its tracked asset lock: the stored outpoint
- * (`<display-order txid>:<vout>`) becomes the wire-order txid and output
- * index the SDKs take, as the reference apps' `parseOutPoint` does, and the
+ * (`<display-order txid>:<vout>`) becomes the txid and output index the
+ * resume calls take, as the reference apps' `parseOutPoint` does, and the
  * recipient receives what the lock holds after the fee.
  */
 import React, { useState } from 'react';
@@ -44,7 +44,7 @@ export function ResumeTopUpScreen({ params }: ScreenProps) {
           onChangeText={setOutPointHex}
         />
         <Field
-          label="outPointTxid (wire order) and outPointVout"
+          label="outPointTxid and outPointVout"
           value={outPoint === null ? 'not an outpoint' : `${outPoint.txid} ${outPoint.vout}`}
           testID="resumeFundPlatformAddresses-outPoint"
         />

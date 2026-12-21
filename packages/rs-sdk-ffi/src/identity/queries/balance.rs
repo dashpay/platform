@@ -18,7 +18,9 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 /// - `identity_id`: Base58-encoded identity ID
 ///
 /// # Returns
-/// The balance of the identity as a string
+/// The balance of the identity as a decimal string, or no data and no error
+/// (a null string) when Platform proves the identity absent, as
+/// `dash_sdk_identity_fetch` answers for it.
 ///
 /// # Safety
 /// - `sdk_handle` and `identity_id` must be valid, non-null pointers.
@@ -53,18 +55,14 @@ pub unsafe extern "C" fn dash_sdk_identity_fetch_balance(
         }
     };
 
-    let result: Result<IdentityBalance, FFIError> = wrapper.runtime.block_on(async {
-        // Fetch identity balance using FetchUnproved trait
-        let balance = IdentityBalance::fetch(&wrapper.sdk, id)
+    let result: Result<Option<IdentityBalance>, FFIError> = wrapper.runtime.block_on(async {
+        IdentityBalance::fetch(&wrapper.sdk, id)
             .await
-            .map_err(FFIError::from)?
-            .ok_or_else(|| FFIError::InternalError("Identity balance not found".to_string()))?;
-
-        Ok(balance)
+            .map_err(FFIError::from)
     });
 
     match result {
-        Ok(balance) => {
+        Ok(Some(balance)) => {
             let balance_str = match CString::new(balance.to_string()) {
                 Ok(s) => s,
                 Err(e) => {
@@ -75,6 +73,8 @@ pub unsafe extern "C" fn dash_sdk_identity_fetch_balance(
             };
             DashSDKResult::success_string(balance_str.into_raw())
         }
+        // A proved absence is an answer, not an error.
+        Ok(None) => DashSDKResult::success_string(std::ptr::null_mut()),
         Err(e) => DashSDKResult::error(e.into()),
     }
 }

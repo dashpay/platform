@@ -1,13 +1,14 @@
 //! Wallet-level accounting of a Core transaction record: the ownership
-//! predicate ([`is_owned`]), the direction rule ([`wallet_direction`]) and
-//! the net formula ([`wallet_accounting`]). The live projection
-//! (`fold_same_txid_records`) and the SQLite repair
+//! predicate ([`is_owned`]), the direction rule ([`wallet_direction`]), the
+//! net formula ([`wallet_accounting`]) and the fee rule ([`wallet_fee`]).
+//! The live projection (`fold_same_txid_records`) and the SQLite repair
 //! (`platform-wallet-storage`'s `core_history`) both call them, so a row
 //! cannot change accounting when storage repairs it; they differ only on
 //! an `i64` overflow (live saturates, repair errors).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use dashcore::Transaction;
 use key_wallet::managed_account::transaction_record::{
     OutputRole, TransactionDirection, TransactionRecord,
 };
@@ -49,6 +50,49 @@ pub(crate) fn apply_wallet_accounting(record: &mut TransactionRecord) {
     let (net, direction) = wallet_accounting(record);
     record.net_amount = i64::try_from(net).unwrap_or(if net < 0 { i64::MIN } else { i64::MAX });
     record.direction = direction;
+    // key-wallet leaves every record's fee unset; hosts store this one.
+    record.fee = wallet_fee(record);
+}
+
+/// The fee `record`'s transaction paid, when the wallet funded every one of
+/// its inputs; `None` otherwise, because the wallet cannot know the value of
+/// an input it did not fund (a receipt, a CoinJoin mix, a payment another
+/// wallet co-funded).
+///
+/// Run it on the wallet-level record the live projection folds from every
+/// account's slice: one account's slice names only that account's inputs, so
+/// a payment funded from two accounts of the wallet has a fee only once
+/// folded.
+pub fn wallet_fee(record: &TransactionRecord) -> Option<u64> {
+    let inputs = record.transaction.input.len();
+    // One value per input index the wallet funded, so a repeated detail
+    // cannot stand in for an input it did not fund.
+    let funded: BTreeMap<u32, u64> = record
+        .input_details
+        .iter()
+        .filter(|detail| (detail.index as usize) < inputs)
+        .map(|detail| (detail.index, detail.value))
+        .collect();
+    let funded: Vec<u64> = funded.into_values().collect();
+    fee_of_wallet_funded(&record.transaction, &funded)
+}
+
+/// What `transaction`'s inputs bring in and its outputs (OP_RETURN burns
+/// included) do not pay out, given `funded`, the value of each input the
+/// wallet funded. `None` unless `funded` covers every input, or when the
+/// values do not add up (more paid out than brought in, or an overflow).
+fn fee_of_wallet_funded(transaction: &Transaction, funded: &[u64]) -> Option<u64> {
+    if funded.is_empty() || funded.len() != transaction.input.len() {
+        return None;
+    }
+    let brought_in = funded
+        .iter()
+        .try_fold(0u64, |sum, value| sum.checked_add(*value))?;
+    let paid_out = transaction
+        .output
+        .iter()
+        .try_fold(0u64, |sum, output| sum.checked_add(output.value))?;
+    brought_in.checked_sub(paid_out)
 }
 
 /// Wallet-level net amount and direction of `record`, from its details.
@@ -90,3 +134,6 @@ pub fn wallet_accounting(record: &TransactionRecord) -> (i128, TransactionDirect
 pub fn is_owned(role: OutputRole) -> bool {
     matches!(role, OutputRole::Received | OutputRole::Change)
 }
+
+#[cfg(test)]
+mod wallet_fee_tests;

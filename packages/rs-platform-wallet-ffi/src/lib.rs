@@ -95,6 +95,8 @@ pub mod provider_key_at_index;
 mod runtime;
 pub mod secp256k1_primitives;
 #[cfg(feature = "shielded")]
+pub mod shielded_activity;
+#[cfg(feature = "shielded")]
 pub mod shielded_persistence;
 #[cfg(feature = "shielded")]
 pub mod shielded_send;
@@ -114,6 +116,7 @@ pub mod shielded_wallet_drain;
 pub mod sign_with_identity_key_at_path;
 pub mod sign_with_mnemonic_resolver;
 pub mod spv;
+pub mod state_transition_watch;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 pub mod token_persistence;
@@ -211,6 +214,8 @@ pub use private_documents::*;
 pub use provider_key_at_index::*;
 pub use secp256k1_primitives::*;
 #[cfg(feature = "shielded")]
+pub use shielded_activity::*;
+#[cfg(feature = "shielded")]
 pub use shielded_send::*;
 #[cfg(feature = "shielded")]
 pub use shielded_sync::*;
@@ -228,6 +233,7 @@ pub use shielded_wallet_drain::*;
 pub use sign_with_identity_key_at_path::*;
 pub use sign_with_mnemonic_resolver::*;
 pub use spv::*;
+pub use state_transition_watch::*;
 pub use token_persistence::*;
 pub use tokens::*;
 pub use tx_decode::*;

@@ -8,22 +8,23 @@
  * testIDs: `shieldedRowDetail-title`, `shieldedRowDetail-output`.
  */
 import React from 'react';
-import { StyleSheet, Text } from 'react-native';
+import { StyleSheet } from 'react-native';
 import { Section } from '../../components/fields';
 import type { ScreenProps } from '../../navigation/types';
 import { monospace, usePalette } from '../../theme';
+import { IdText } from '../../components/identified';
 
 export function ShieldedRowDetailScreen({ params }: ScreenProps) {
   const palette = usePalette();
   return (
     <Section title={params.title ?? 'Row'} testID="shieldedRowDetail-title">
-      <Text
+      <IdText
         testID="shieldedRowDetail-output"
         selectable
         style={[styles.json, { color: palette.text, backgroundColor: palette.code }]}
       >
         {params.json ?? ''}
-      </Text>
+      </IdText>
     </Section>
   );
 }
