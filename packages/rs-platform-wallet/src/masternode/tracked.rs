@@ -82,35 +82,29 @@ impl PlatformKeySnapshot {
     }
 
     fn update_owner(&mut self, identity: &Identity) {
-        self.owner_key_hash = identity
-            .public_keys()
-            .values()
-            .rev()
-            .find(|key| {
-                key.purpose() == Purpose::OWNER
-                    && !key.is_disabled()
-                    && key.key_type() == KeyType::ECDSA_HASH160
-            })
-            .and_then(|key| key.data().as_slice().try_into().ok());
-        self.payout_key_hash = active_p2pkh_transfer_key_hash(identity);
+        self.owner_key_hash = enabled_key_hash(identity, Purpose::OWNER);
+        // An explicit output can be signed by a re-enabled key outside Drive's default
+        // payout window, so this need not be the key `drive_payout_script` reads.
+        self.payout_key_hash = enabled_key_hash(identity, Purpose::TRANSFER);
         self.payout_script = drive_payout_script(identity).map(|script| script.to_bytes());
         self.owner_identity_balance = Some(identity.balance());
     }
 
     fn update_operator(&mut self, identity: &Identity) {
-        self.operator_payout_key_hash = active_p2pkh_transfer_key_hash(identity);
+        self.operator_payout_key_hash = enabled_key_hash(identity, Purpose::TRANSFER);
     }
 }
 
-/// An explicit output can be signed by a re-enabled key outside Drive's default
-/// payout window. The identity map orders keys by numeric ID.
-fn active_p2pkh_transfer_key_hash(identity: &Identity) -> Option<[u8; 20]> {
+/// The hash of `identity`'s enabled `ECDSA_HASH160` key for `purpose`, the newest by key id
+/// (the key map's order) if several are. Drive disables a masternode identity's replaced keys
+/// instead of removing them, so a disabled key is stale.
+fn enabled_key_hash(identity: &Identity, purpose: Purpose) -> Option<[u8; 20]> {
     identity
         .public_keys()
         .values()
         .rev()
         .find(|key| {
-            key.purpose() == Purpose::TRANSFER
+            key.purpose() == purpose
                 && !key.is_disabled()
                 && key.key_type() == KeyType::ECDSA_HASH160
         })
@@ -152,9 +146,7 @@ impl TrackedMasternode {
         let reg = self.snapshot.registration.as_ref();
         let platform = self.snapshot.platform.as_ref();
         MasternodeKeyReference {
-            owner_key_hash: platform
-                .and_then(|p| p.owner_key_hash)
-                .or(reg.map(|r| r.owner_key_hash)),
+            owner_key_hash: self.current_owner_key_hash(),
             voting_key_id: list
                 .map(|l| l.voting_key_id)
                 .or(reg.map(|r| r.voting_key_hash)),
@@ -169,6 +161,18 @@ impl TrackedMasternode {
                 _ => reg.and_then(|r| p2pkh_script_hash(&r.payout_script)),
             },
             operator_payout_key_hash: platform.and_then(|p| p.operator_payout_key_hash),
+        }
+    }
+
+    /// The owner key: the owner identity's once it has been read, else the registered one.
+    fn current_owner_key_hash(&self) -> Option<[u8; 20]> {
+        match self.snapshot.platform.as_ref() {
+            Some(p) if p.owner_fetched() => p.owner_key_hash,
+            _ => self
+                .snapshot
+                .registration
+                .as_ref()
+                .map(|r| r.owner_key_hash),
         }
     }
 
@@ -214,9 +218,7 @@ impl TrackedMasternode {
             is_evonode: list
                 .map(|l| l.is_evonode)
                 .unwrap_or_else(|| reg.map(|r| r.is_evonode).unwrap_or(false)),
-            owner_key_hash: platform
-                .and_then(|p| p.owner_key_hash)
-                .or(reg.map(|r| r.owner_key_hash)),
+            owner_key_hash: self.current_owner_key_hash(),
             voting_key_hash: list
                 .map(|l| l.voting_key_id)
                 .or(reg.map(|r| r.voting_key_hash)),

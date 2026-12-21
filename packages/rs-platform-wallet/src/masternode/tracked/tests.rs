@@ -663,6 +663,56 @@ async fn should_refuse_a_tracked_owner_withdrawal_without_a_registered_payout() 
     }
 }
 
+fn owner_identity(id: u32, hash: [u8; 20], disabled: bool) -> Identity {
+    let mut identity = bare_identity(identifier(7));
+    identity.public_keys_mut().insert(
+        id,
+        IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::OWNER,
+            security_level: SecurityLevel::CRITICAL,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_HASH160,
+            read_only: true,
+            data: BinaryData::new(hash.to_vec()),
+            disabled_at: disabled.then_some(1),
+        }
+        .into(),
+    );
+    identity
+}
+
+/// Once the owner identity has been read, the owner key is its enabled OWNER
+/// key, with no fallback to the registered one; before that read, the
+/// registration's owner key is all there is.
+#[test]
+fn should_not_fall_back_to_the_registered_owner_key_once_the_owner_identity_was_read() {
+    let mut node = tracked();
+    node.snapshot.platform = None;
+    let registered = node
+        .snapshot
+        .registration
+        .as_ref()
+        .expect("fixture has a registration")
+        .owner_key_hash;
+    assert_eq!(node.key_reference().owner_key_hash, Some(registered));
+    assert_eq!(node.record(None).owner_key_hash, Some(registered));
+
+    let mut platform = PlatformKeySnapshot::default();
+    platform.update_owner(&owner_identity(1, registered, true));
+    node.snapshot.platform = Some(platform);
+    assert_eq!(node.key_reference().owner_key_hash, None);
+    assert_eq!(node.record(None).owner_key_hash, None);
+
+    node.snapshot
+        .platform
+        .as_mut()
+        .expect("set above")
+        .update_owner(&owner_identity(2, [0x22; 20], false));
+    assert_eq!(node.key_reference().owner_key_hash, Some([0x22; 20]));
+    assert_eq!(node.record(None).owner_key_hash, Some([0x22; 20]));
+}
+
 /// A refresh that could not read a list following the chain is no full
 /// refresh: `refreshed_at` keeps its last value although every other
 /// step succeeded. A manager whose SPV never started has no such list.
