@@ -71,13 +71,32 @@ jobs:
           ACTION: ${{ github.event.action }}
           # Set only when an `edited` event moved the pull request's base.
           PREVIOUS_BASE: ${{ github.event.changes.base.ref.from }}
+          TARGET_BASE: ${{ github.event.pull_request.base.ref }}
           BASE: ${{ github.ref_name }}
           DRY_RUN: ${{ inputs.dry_run || false }}
         shell: bash
         run: |
           set -euo pipefail
           if [[ ! -f packages/swift-sdk/scripts/schema_freeze_guard.py ]]; then
-            echo "packages/swift-sdk/scripts/schema_freeze_guard.py is absent on the target base branch; skipping."
+            prior_commit="$(git log --full-history -n 1 --format=%H -- packages/swift-sdk/scripts/schema_freeze_guard.py)"
+            if [[ -n "$prior_commit" ]]; then
+              echo "::error::packages/swift-sdk/scripts/schema_freeze_guard.py previously existed on this branch (${prior_commit}) and is now missing."
+              exit 1
+            fi
+            echo "packages/swift-sdk/scripts/schema_freeze_guard.py predates this base branch; skipping."
+            if [[ -n "$PR" && "$ACTION" != "closed" ]]; then
+              pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}")"
+              pr_state="$(jq -r '.state' <<<"$pr_json")"
+              pr_base="$(jq -r '.base.ref' <<<"$pr_json")"
+              head_sha="$(jq -r '.head.sha' <<<"$pr_json")"
+              if [[ "$pr_state" == "open" && "$pr_base" == "$TARGET_BASE" && "$head_sha" =~ ^[0-9a-f]{40}$ ]]; then
+                gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head_sha}" \
+                  -f state=success \
+                  -f context='Swift schema freeze guard' \
+                  -f description='Schema freeze guard predates target base branch' >/dev/null
+                echo "#${PR} ${head_sha:0:10} success: Schema freeze guard predates target base branch"
+              fi
+            fi
             exit 0
           fi
           if [[ -n "$PR" ]]; then
