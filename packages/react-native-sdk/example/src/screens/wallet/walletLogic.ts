@@ -138,12 +138,6 @@ export function sortTransactions(
   });
 }
 
-/** A txid as block explorers show it: the stored (wire order) bytes reversed. */
-export function displayTxid(wireHex: string): string {
-  const bytes = wireHex.match(/../g) ?? [];
-  return bytes.reverse().join('');
-}
-
 /** The names of `StoredTransaction.direction`. */
 export function directionName(direction: number): string {
   return (

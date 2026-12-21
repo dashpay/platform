@@ -564,12 +564,14 @@ public final class DashSdkPlatformImpl: NSObject, Sendable {
         }
     }
 
+    /// `PlatformWalletManager.instantSendLockTxids(for:)`, each wire-order
+    /// txid in display order (`DashSdkMarshal.displayHex`).
     @objc(instantSendLockTxids:walletId:resolve:reject:)
     public func instantSendLockTxids(
         _ managerId: Any?, walletId: Any?, resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
     ) {
         onWalletId(managerId, walletId, resolve, reject) { entry, walletId in
-            DashSdkMarshal.hexList(entry.manager.instantSendLockTxids(for: walletId))
+            entry.manager.instantSendLockTxids(for: walletId).map(DashSdkMarshal.displayHex)
         }
     }
 
