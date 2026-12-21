@@ -346,15 +346,17 @@ pub trait BroadcastStateTransition {
 
     /// Waits for the result of a submitted transition and verifies its proof STRICTLY:
     /// succeeds when the state proof or a verified success receipt establishes
-    /// that this specific transition executed. For the transition families whose proofs can
+    /// that this specific transition executed. The transition families whose proofs can
     /// only authenticate the affected state (balance top-ups, credit
     /// transfers and withdrawals, address funds movements, shields,
     /// no-history token operations, key limits updates, contract updates,
-    /// contract moderation and fee claims, and creates and deletes of
-    /// indexOnly documents), this returns
-    /// [`Error::ExecutionNotProved`] — use
-    /// [`wait_for_affected_state`](Self::wait_for_affected_state) for those
-    /// flows and treat the result as a height-pinned snapshot.
+    /// contract moderation and fee claims, creates and deletes of
+    /// indexOnly documents, batches of several items, and from protocol version 16
+    /// identity creates) depend on the receipt: from protocol version 16 every wait asks for
+    /// one, and a node includes it when it can. Without a verified success receipt this
+    /// returns [`Error::ExecutionNotProved`]. Use
+    /// [`wait_for_affected_state`](Self::wait_for_affected_state) when the affected state is
+    /// the intended result, and treat it as a height-pinned snapshot.
     async fn wait_for_response<T: TryFrom<StateTransitionProofResult> + Send>(
         &self,
         sdk: &Sdk,
@@ -654,17 +656,49 @@ impl TransitionSubmission<'_> {
         platform_version: &PlatformVersion,
     ) -> Result<StateTransitionWaitResult, Error> {
         let policy = WaitPolicy::new(require, platform_version);
-        match self.wait_verified(sdk, settings, policy).await {
-            Ok(wait) => Ok(wait),
-            // Only a verified paid refusal settles a failed strict V1 wait.
-            Err(error @ Error::StateTransitionBroadcastError(_))
-                if policy.v1 && require == ExecutionProved =>
-            {
-                Err(error)
+        // The wait hands back a refusal as the node reported it, with its receipt when the
+        // answer carried one, and the guarantee is applied here: a strict wait's refusal that
+        // came without a receipt can still be settled from its block.
+        let reported = WaitPolicy {
+            require: AffectedState,
+            ..policy
+        };
+        let refusal = match self
+            .wait_verified::<SendWaitError>(sdk, settings, reported)
+            .await
+        {
+            Ok(wait) => {
+                return match require {
+                    ExecutionProved => match wait.require_execution_proved() {
+                        Ok(wait) => Ok(wait),
+                        // Missing execution evidence leaves the submission unconfirmed.
+                        Err(error) => Err(self.wait_failure(sdk, settings, error).await),
+                    },
+                    AffectedState => Ok(wait),
+                };
             }
-            // Missing execution evidence leaves the submission unconfirmed.
-            Err(error) => Err(self.wait_failure(sdk, settings, error).await),
+            Err(SendWaitError::Failed(error)) => {
+                return Err(self.wait_failure(sdk, settings, error).await)
+            }
+            Err(SendWaitError::Refused(refusal)) => refusal,
+        };
+        if !(policy.v1 && require == ExecutionProved) {
+            return Err(self.wait_failure(sdk, settings, refusal.into()).await);
         }
+        // A strict V1 wait's refusal is settled by the receipt the answer carried
+        if refusal.receipt.is_some_and(|r| r.proved_included_paid()) {
+            return Err(refusal.into());
+        }
+        // Receipts are best effort: without one, a proved block that holds these bytes with
+        // the reported code settles the refusal as it settles a reported one
+        // ([`Self::wait_failure`]). Without that either, the execution is not proved.
+        let unproved = unproved_refusal(&refusal);
+        let settled = self.wait_failure(sdk, settings, refusal.into()).await;
+        Err(if settled.is_state_transition_result_unconfirmed() {
+            unproved.into_unconfirmed()
+        } else {
+            settled
+        })
     }
 
     /// [`wait_after_broadcast`] for this submission: a refusal the wait reports is settled as
@@ -993,6 +1027,34 @@ pub(super) async fn track_admission<T>(
             error
         }
     })
+}
+
+/// The error of a strict wait whose refusal no verified receipt proves: the code and the
+/// message are the node's word, not Platform's.
+fn unproved_refusal(refusal: &WaitRefusal) -> Error {
+    Error::ExecutionNotProved(format!(
+        "no verified refusal receipt for code {} (unverified node hint: {})",
+        refusal.error.code, refusal.error.message
+    ))
+}
+
+/// How a result wait after a send ended without a result: a refusal the node reported, with
+/// the receipt that proves it when the answer carried one, or any other error.
+enum SendWaitError {
+    Refused(WaitRefusal),
+    Failed(Error),
+}
+
+impl From<WaitRefusal> for SendWaitError {
+    fn from(refusal: WaitRefusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+impl From<Error> for SendWaitError {
+    fn from(error: Error) -> Self {
+        Self::Failed(error)
+    }
 }
 
 /// Whether a version 1 wait's error code is a gRPC status code, by which a node reports that it
@@ -1437,11 +1499,7 @@ impl TransitionSubmission<'_> {
                 if policy.require == ExecutionProved
                     && !refusal.receipt.is_some_and(|r| r.proved_included_paid())
                 {
-                    return Err(Error::ExecutionNotProved(format!(
-                        "no verified refusal receipt for code {} (unverified node hint: {})",
-                        refusal.error.code, refusal.error.message
-                    ))
-                    .into());
+                    return Err(unproved_refusal(&refusal).into());
                 }
                 return Err(refusal.into());
             }

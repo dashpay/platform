@@ -550,6 +550,56 @@ fn assert_execution_not_proved(error: &Error, combined: bool) -> &str {
     message
 }
 
+/// A strict wait after a send whose refusal came without a receipt still settles it from a
+/// proved block holding these bytes with the reported code, as a reported refusal is settled
+/// ([`TransitionSubmission::wait_failure`]): receipts are best effort, and the block proves the
+/// paid refusal as well. A block that holds them with another code settles nothing.
+#[test_case::test_case(10431, true; "the block proves the reported refusal")]
+#[test_case::test_case(10432, false; "the block holds another code")]
+#[tokio::test]
+async fn should_settle_a_strict_refusal_without_a_receipt_from_its_block(code: u32, settled: bool) {
+    let sdk = sdk(0).await;
+    let version = version();
+    let (key, signer) = signer();
+    let intent = two(u64::MAX)
+        .build_at(&sdk, &key, &signer, None, &version)
+        .await
+        .unwrap();
+    let attempt = &intent.attempts()[0];
+    let st = attempt.transition();
+    let request = st.broadcast_request_for_state_transition().unwrap();
+    sdk.mock_dapi()
+        .lock()
+        .await
+        .expect(&request, &Ok(response(BroadcastStateTransitionResponse {})))
+        .unwrap();
+    // The node reports the refusal without the receipt that would prove it
+    answer(&sdk, attempt, refusal(attempt, false)).await;
+    expect_inclusion_with_code(&sdk, attempt, code).await;
+
+    let error = st
+        .broadcast_and_wait::<StateTransitionProofResult>(&sdk, None)
+        .await
+        .unwrap_err();
+
+    if settled {
+        assert!(
+            matches!(&error, Error::StateTransitionBroadcastError(refusal) if refusal.code == 10431),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.consensus_error(),
+            Some(&BatchDocumentEraseError::new(1).into())
+        );
+    } else {
+        let message = assert_execution_not_proved(&error, true);
+        assert!(message.contains("unverified node hint: node hint"));
+    }
+    let dapi = sdk.mock_dapi().lock().await;
+    assert_eq!(dapi.request_count(&request), 1);
+    assert_eq!(dapi.request_count(&status_request(attempt)), 1);
+}
+
 #[test_case::test_case(true; "verified paid refusal")]
 #[test_case::test_case(false; "unverified node hint")]
 #[tokio::test]
@@ -1673,6 +1723,11 @@ fn status_request(attempt: &BatchAttempt) -> GetRecentStateTransitionStatusReque
 }
 
 async fn expect_inclusion(sdk: &Sdk, attempt: &BatchAttempt) {
+    expect_inclusion_with_code(sdk, attempt, 0).await
+}
+
+/// A node reports `attempt` committed at height 42, and the proved block holds it with `code`.
+async fn expect_inclusion_with_code(sdk: &Sdk, attempt: &BatchAttempt, code: u32) {
     let committed = GetRecentStateTransitionStatusResponse {
         version: Some(StatusResponseVersion::V0(
             GetRecentStateTransitionStatusResponseV0 {
@@ -1684,7 +1739,7 @@ async fn expect_inclusion(sdk: &Sdk, attempt: &BatchAttempt) {
             },
         )),
     };
-    let block = block_answer(42, &[(attempt.raw().transaction.clone(), 0, vec![], 5)]);
+    let block = block_answer(42, &[(attempt.raw().transaction.clone(), code, vec![], 5)]);
     let mut dapi = sdk.mock_dapi().lock().await;
     dapi.expect(&status_request(attempt), &Ok(response(committed)))
         .unwrap();
