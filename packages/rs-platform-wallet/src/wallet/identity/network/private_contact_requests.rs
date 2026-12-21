@@ -21,6 +21,7 @@ use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, Priva
 use dash_sdk::platform::private_document_scan::{
     PrivateDocumentPageHeights, MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES,
 };
+use dash_sdk::RequestSettings;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{RngCore, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -128,6 +129,18 @@ struct PrivateStorePass {
 }
 
 const POST_SEND_SYNC_PAGES: usize = MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES;
+
+/// The settings, over the SDK's, of a lookup of the recipient of a private contact request: the
+/// one before the request is sealed and paid for, and the one a read of the store makes for a
+/// request it shows sent. Each goes to a node outside the client's active set when the node is
+/// picked (`RequestSettings::outside_active_set`), which makes it less likely that a node taking
+/// the payment or the reads of the store also answers which identity the wallet looked up. It
+/// does not rule that out: with no other live node the lookup goes to the active set, and the
+/// set changes over time, so the node that answers may take those requests too.
+pub(super) const PRIVATE_RECIPIENT_LOOKUP: RequestSettings = RequestSettings {
+    outside_active_set: Some(true),
+    ..RequestSettings::default()
+};
 
 /// How many times, in all, a paid private request is read back from the store before it is
 /// reported pending, while the reads come from blocks before its payment's or fail in a way
@@ -1184,6 +1197,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 recipient_identity_id,
                 auto_accept_proof,
                 crypto,
+                Some(PRIVATE_RECIPIENT_LOOKUP),
             )
             .await?;
         let shielded_address = self
@@ -1774,10 +1788,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     match self
                         .core
                         .sdk
-                        .fetch_private_contact_request_identities(&BTreeMap::from([(
-                            recipient_id,
-                            height,
-                        )]))
+                        .fetch_private_contact_request_identities_with_settings(
+                            &BTreeMap::from([(recipient_id, height)]),
+                            Some(PRIVATE_RECIPIENT_LOOKUP),
+                        )
                         .await
                     {
                         Ok(fetched) => recipients.extend(fetched),
