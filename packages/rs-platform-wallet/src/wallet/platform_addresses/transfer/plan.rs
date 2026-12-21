@@ -53,9 +53,11 @@ impl PlatformAddressWallet {
     /// beside the most that could be sent.
     ///
     /// # Errors
-    /// Those that keep the transfer from being planned at all: no outputs, a fee strategy
-    /// [`InputSelection::Auto`] does not take, a `P2pqkh` output on a network without the
-    /// address type, no account, no address to spend from, or balances that could not be read.
+    /// Those that keep the transfer from being planned at all:
+    /// [`PlatformWalletError::InvalidParameter`] for no outputs or a fee strategy
+    /// [`InputSelection::Auto`] does not take, and otherwise a `P2pqkh` output on a network
+    /// without the address type, no account, no address to spend from, or balances that could
+    /// not be read.
     pub async fn preflight_transfer<S: Signer<PlatformAddress>>(
         &self,
         account_index: u32,
@@ -63,12 +65,17 @@ impl PlatformAddressWallet {
         fee_strategy: &[AddressFundsFeeStrategyStep],
         address_signer: &S,
     ) -> Result<TransferPreflight, PlatformWalletError> {
+        // A caller's mistake, where the other refusals are the account's state.
         if outputs.is_empty() {
-            return Err(PlatformWalletError::AddressOperation(
+            return Err(PlatformWalletError::InvalidParameter(
                 "Transfer requires at least one output address".to_string(),
             ));
         }
-        require_auto_fee_strategy(fee_strategy)?;
+        if !auto_selection_takes(fee_strategy) {
+            return Err(PlatformWalletError::InvalidParameter(
+                AUTO_FEE_STRATEGIES.to_string(),
+            ));
+        }
         if names_a_p2pqkh_address(&InputSelection::Auto, outputs) {
             self.require_p2pqkh_addresses_active(
                 "the transfer names a P2PQKH address and was not planned",
@@ -153,21 +160,28 @@ impl PlatformAddressWallet {
     }
 }
 
+const AUTO_FEE_STRATEGIES: &str = "InputSelection::Auto supports fee_strategy = \
+     [DeductFromInput(0)] or [ReduceOutput(0)]; for other strategies use \
+     InputSelection::Explicit";
+
+/// Whether [`InputSelection::Auto`] takes `fee_strategy`.
+fn auto_selection_takes(fee_strategy: &[AddressFundsFeeStrategyStep]) -> bool {
+    matches!(
+        fee_strategy,
+        [AddressFundsFeeStrategyStep::DeductFromInput(0)]
+            | [AddressFundsFeeStrategyStep::ReduceOutput(0)]
+    )
+}
+
 /// The fee strategies [`InputSelection::Auto`] takes.
 pub(super) fn require_auto_fee_strategy(
     fee_strategy: &[AddressFundsFeeStrategyStep],
 ) -> Result<(), PlatformWalletError> {
-    if matches!(
-        fee_strategy,
-        [AddressFundsFeeStrategyStep::DeductFromInput(0)]
-            | [AddressFundsFeeStrategyStep::ReduceOutput(0)]
-    ) {
+    if auto_selection_takes(fee_strategy) {
         return Ok(());
     }
     Err(PlatformWalletError::AddressOperation(
-        "InputSelection::Auto supports fee_strategy = [DeductFromInput(0)] \
-         or [ReduceOutput(0)]; for other strategies use InputSelection::Explicit"
-            .to_string(),
+        AUTO_FEE_STRATEGIES.to_string(),
     ))
 }
 

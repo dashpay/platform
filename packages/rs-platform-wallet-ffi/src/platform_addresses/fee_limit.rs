@@ -1,0 +1,345 @@
+//! FFI bindings for a transfer or withdrawal from Platform addresses held to
+//! the fee its user approved, and for the preflight that shows that fee for a
+//! transfer.
+
+use std::os::raw::c_char;
+
+use platform_wallet::panicked_payment_class;
+use platform_wallet::wallet::platform_addresses::{InputSelection, TransferPreflight};
+use platform_wallet::PlatformWalletError;
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
+
+use super::transfer::{transfer, TRANSFER_PANIC_GUIDANCE};
+use super::withdrawal::{
+    classify_preflight_error, withdraw_with_mnemonic_resolver, PreflightOutcome,
+};
+use crate::check_ptr;
+use crate::error::*;
+use crate::handle::*;
+use crate::platform_address_types::*;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
+use crate::{unwrap_option_or_return, unwrap_result_or_return};
+
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`], refused
+/// when it would keep more for its fee than `max_fee_credits`: the highest
+/// `fee_reserve` the transfer may have, the figure
+/// [`platform_address_wallet_preflight_transfer_with_p2pqkh`] showed.
+///
+/// The limit is checked once the inputs are known and before anything is
+/// signed. A transfer whose inputs or protocol version changed since the fee
+/// was shown (credits arrived on a P2PQKH address, the network began charging
+/// the archive fee) is refused with `ErrorAddressFeeAboveLimit` (116), whose
+/// message is `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`, and
+/// `payment_delivery` `NotSent`: nothing was signed or sent. The host shows
+/// the fee and sends again with it as the limit once the user accepts it.
+///
+/// With `Explicit` inputs the fee of the named inputs is held to the limit; a
+/// named P2PQKH input the wallet does not hold is refused with
+/// `ErrorInvalidParameter`, as its fee cannot be worked out.
+///
+/// Everything else, the handles and `out_changeset` included, is as on
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
+///
+/// # Safety
+/// As [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`].
+///
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`]: super::platform_address_wallet_transfer_typed_with_mnemonic_resolver
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver(
+    handle: Handle,
+    account_index: u32,
+    input_type: InputSelectionType,
+    explicit_inputs: *const PlatformAddressDestinationCreditFFI,
+    explicit_inputs_count: usize,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    max_fee_credits: u64,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_changeset);
+    *out_changeset = PlatformAddressChangeSetFFI::empty();
+    check_ptr!(mnemonic_resolver_handle);
+    let decode_inputs = || match input_type {
+        InputSelectionType::Auto => Ok(InputSelection::Auto),
+        InputSelectionType::Explicit => {
+            parse_typed_explicit_inputs(explicit_inputs, explicit_inputs_count)
+                .map(InputSelection::Explicit)
+                .map_err(PlatformWalletFFIResult::from)
+        }
+        InputSelectionType::ExplicitWithNonces => Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "this transfer fetches the nonces of its inputs: use Explicit or Auto",
+        )),
+    };
+    // `block_on_worker` re-raises a worker's panic here, inside the
+    // `extern "C"` frame, where it would abort the host.
+    catch_panic_to_code(
+        "platform address transfer",
+        PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        Some(panicked_payment_class()),
+        TRANSFER_PANIC_GUIDANCE,
+        || {
+            transfer(
+                handle,
+                account_index,
+                decode_inputs,
+                || {
+                    parse_destination_credits(outputs, outputs_count)
+                        .map_err(PlatformWalletFFIResult::from)
+                },
+                fee_strategy,
+                fee_strategy_count,
+                signer_address_handle,
+                Some(mnemonic_resolver_handle),
+                Some(max_fee_credits),
+                out_changeset,
+            )
+        },
+    )
+}
+
+/// Preflight the transfer
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`] makes
+/// with `Auto` to `outputs`, without signing or sending anything: how many
+/// addresses it would draw from, the fee it would keep, and the most it could
+/// send.
+///
+/// Runs the selection the transfer itself runs, on the balances Platform
+/// holds, with the account's P2PQKH addresses counted beside its P2PKH ones.
+/// No mnemonic is read: the wallet knows which P2PQKH addresses its seed
+/// signs for. `signer_address_handle` is the signer the transfer will be
+/// given; it is asked which P2PKH addresses it can sign for and signs
+/// nothing. While the network is below protocol version 16 no P2PQKH address
+/// is counted.
+///
+/// `fee_strategy` is the transfer's: `DeductFromInput(0)` (also when none is
+/// given) or `ReduceOutput(0)`.
+///
+/// Outcomes:
+/// - The outputs can be funded: `out` has `can_transfer = true`, the fee
+///   reserve, the input counts and `max_sendable`, and the call returns
+///   [`PlatformWalletFFIResult::ok`].
+/// - The account cannot fund them (an amount above what it holds, below the
+///   minimum, more inputs than one transition takes): `out` has
+///   `can_transfer = false` and `max_sendable`, and the call returns a
+///   **Success-coded** result whose `message` is the reason.
+/// - The account has nothing to spend from, or a retryable network failure
+///   kept the balances from being read: `out` is all `0` and `false`, with a
+///   **Success-coded** result whose `message` is the reason.
+/// - Called from inside a wallet callback: refused with
+///   `ErrorWalletOperation` and `out` untouched.
+/// - A structural failure (bad handle, malformed output, a fee strategy the
+///   automatic selection does not take, non-retryable SDK error) is an FFI
+///   error and leaves `out` untouched.
+///
+/// # Safety
+/// - `outputs` must point to `outputs_count` valid
+///   [`PlatformAddressDestinationCreditFFI`] values, each destination's bytes
+///   readable for its length for the duration of the call.
+/// - `fee_strategy` must point to `fee_strategy_count` valid steps, or be
+///   null when the count is 0.
+/// - `signer_address_handle` must be a valid, non-destroyed
+///   `*mut SignerHandle` that outlives this call.
+/// - `out` must be a valid, non-null, writable `*mut TransferPreflightFFI`.
+///
+/// [`platform_address_wallet_transfer_typed_with_mnemonic_resolver`]: super::platform_address_wallet_transfer_typed_with_mnemonic_resolver
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_preflight_transfer_with_p2pqkh(
+    handle: Handle,
+    account_index: u32,
+    outputs: *const PlatformAddressDestinationCreditFFI,
+    outputs_count: usize,
+    fee_strategy: *const FeeStrategyStepFFI,
+    fee_strategy_count: usize,
+    signer_address_handle: *mut SignerHandle,
+    out: *mut TransferPreflightFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out);
+    check_ptr!(signer_address_handle);
+
+    // `block_on_worker` re-raises a worker's panic here.
+    catch_panic_to_code(
+        "platform address transfer preflight",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was signed or sent; the preflight can be retried.",
+        || {
+            if let Err(result) = ensure_not_on_runtime("transfer preflight") {
+                return result;
+            }
+            let output_map =
+                unwrap_result_or_return!(parse_destination_credits(outputs, outputs_count));
+            let fee = parse_fee_strategy(fee_strategy, fee_strategy_count);
+            let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| wallet.clone());
+            let wallet = unwrap_option_or_return!(option);
+            // Worker thread: the balance read verifies a GroveDB proof.
+            let signer_addr = signer_address_handle as usize;
+            let result = block_on_worker(async move {
+                let address_signer: &VTableSigner =
+                    unsafe { &*(signer_addr as *const VTableSigner) };
+                wallet
+                    .preflight_transfer_with_held_p2pqkh(
+                        account_index,
+                        &output_map,
+                        &fee,
+                        address_signer,
+                    )
+                    .await
+            });
+            write_transfer_preflight(result, out)
+        },
+    )
+}
+
+/// Writes the wallet's answer for a transfer into `out`.
+///
+/// # Safety
+/// `out` must be valid and writable.
+unsafe fn write_transfer_preflight(
+    result: Result<TransferPreflight, PlatformWalletError>,
+    out: *mut TransferPreflightFFI,
+) -> PlatformWalletFFIResult {
+    let cannot = |max_sendable| TransferPreflightFFI {
+        can_transfer: false,
+        fee_reserve: 0,
+        input_count: 0,
+        p2pqkh_input_count: 0,
+        max_sendable,
+    };
+    match result {
+        Ok(TransferPreflight {
+            plan: Ok(plan),
+            max_sendable,
+        }) => {
+            *out = TransferPreflightFFI {
+                can_transfer: true,
+                fee_reserve: plan.fee_reserve,
+                input_count: plan.inputs.len() as u32,
+                p2pqkh_input_count: plan
+                    .inputs
+                    .keys()
+                    .filter(|address| address.is_p2pqkh())
+                    .count() as u32,
+                max_sendable,
+            };
+            PlatformWalletFFIResult::ok()
+        }
+        Ok(TransferPreflight {
+            plan: Err(refusal),
+            max_sendable,
+        }) => {
+            *out = cannot(max_sendable);
+            PlatformWalletFFIResult::success_with_message(refusal.to_string())
+        }
+        // The policy of the withdrawal preflights: "cannot fund" and "cannot
+        // confirm right now" are answers, anything else is an error.
+        Err(err) => match classify_preflight_error(&err) {
+            PreflightOutcome::DisabledWithReason => {
+                *out = cannot(0);
+                PlatformWalletFFIResult::success_with_message(err.to_string())
+            }
+            PreflightOutcome::Structural => err.into(),
+        },
+    }
+}
+
+/// [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`] with
+/// `Auto`, refused when its plan would keep more for the transition fee than
+/// `max_fee_credits`: the highest `estimated_fee` the withdrawal may have, the
+/// figure [`platform_address_wallet_preflight_withdrawal_with_p2pqkh`] showed.
+///
+/// The plan is made again from the balances Platform holds when the
+/// withdrawal runs. One that changed since the fee was shown is refused before
+/// anything is signed, with `ErrorAddressFeeAboveLimit` (116), whose message is
+/// `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`, and `payment_delivery`
+/// `NotSent`.
+///
+/// # Safety
+/// As [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`].
+///
+/// [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`]: super::platform_address_wallet_withdraw_to_address_with_mnemonic_resolver
+/// [`platform_address_wallet_preflight_withdrawal_with_p2pqkh`]: super::platform_address_wallet_preflight_withdrawal_with_p2pqkh
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver(
+    handle: Handle,
+    account_index: u32,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    max_fee_credits: u64,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_changeset);
+    *out_changeset = PlatformAddressChangeSetFFI::empty();
+
+    withdraw_with_mnemonic_resolver(
+        handle,
+        account_index,
+        || Ok(InputSelection::Auto),
+        core_address,
+        core_fee_per_byte,
+        // The planner owns the fee strategy for a wallet-chosen input set.
+        std::ptr::null(),
+        0,
+        signer_address_handle,
+        mnemonic_resolver_handle,
+        Some(max_fee_credits),
+        out_changeset,
+    )
+}
+
+/// [`platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver`],
+/// refused when its plan would keep more for the transition fee than
+/// `max_fee_credits`: the highest `estimated_fee` the withdrawal may have, the
+/// figure [`platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh`]
+/// showed. Refused as on
+/// [`platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver`].
+///
+/// # Safety
+/// As [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`].
+///
+/// [`platform_address_wallet_withdraw_to_address_with_mnemonic_resolver`]: super::platform_address_wallet_withdraw_to_address_with_mnemonic_resolver
+/// [`platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver`]: super::platform_address_wallet_withdraw_amount_to_address_with_mnemonic_resolver
+/// [`platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh`]: super::platform_address_wallet_preflight_withdrawal_amount_with_p2pqkh
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver(
+    handle: Handle,
+    account_index: u32,
+    amount: u64,
+    core_address: *const c_char,
+    core_fee_per_byte: u32,
+    max_fee_credits: u64,
+    signer_address_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    out_changeset: *mut PlatformAddressChangeSetFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_changeset);
+    *out_changeset = PlatformAddressChangeSetFFI::empty();
+
+    withdraw_with_mnemonic_resolver(
+        handle,
+        account_index,
+        || Ok(InputSelection::AutoForAmount(amount)),
+        core_address,
+        core_fee_per_byte,
+        // The planner owns the fee strategy for a wallet-chosen input set.
+        std::ptr::null(),
+        0,
+        signer_address_handle,
+        mnemonic_resolver_handle,
+        Some(max_fee_credits),
+        out_changeset,
+    )
+}
+
+#[cfg(test)]
+mod tests;
