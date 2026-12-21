@@ -172,7 +172,7 @@ internal object SyncResults {
         "revocationReason" to node.revocationReason.toDouble(),
         "status" to node.status.toDouble(),
         "txCount" to node.txCount.toDouble(),
-        "collateralTxid" to hexOrNull(node.collateralTxid),
+        "collateralTxid" to node.collateralTxid?.let(Marshal::displayHex),
         "collateralVout" to node.collateralVout.toDouble(),
         "ownerKeyHash" to hexOrNull(node.ownerKeyHash),
         "votingKeyHash" to hexOrNull(node.votingKeyHash),

@@ -2246,7 +2246,10 @@ extension SDK {
         }
     }
 
-    /// Get vote polls by end date
+    /// Get vote polls by end date.
+    ///
+    /// Both bounds are included. An omitted (`nil`) `startTimeMs` or
+    /// `endTimeMs` is no bound on that side.
     public func getVotePollsByEndDate(
         startTimeMs: UInt64?,
         endTimeMs: UInt64?,
@@ -2258,17 +2261,32 @@ extension SDK {
             throw SDKError.invalidState("SDK not initialized")
         }
 
+        let bounds = Self.votePollsByEndDateFFIBounds(startTimeMs: startTimeMs, endTimeMs: endTimeMs)
         let result = dash_sdk_voting_get_vote_polls_by_end_date(
             handle,
-            startTimeMs ?? 0,
+            bounds.startTimeMs,
             true, // start_time_included
-            endTimeMs ?? UInt64.max,
+            bounds.endTimeMs,
             true, // end_time_included
             limit ?? 100,
             offset ?? 0,
             orderAscending
         )
         return try processJSONArrayResult(result)
+    }
+
+    /// The start and end of ``getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)``
+    /// as the FFI's `start_time_ms` and `end_time_ms`. An omitted bound is 0,
+    /// which is how the FFI reads "no bound". `UInt64.max` is not "no bound":
+    /// Drive's key for a time flips its top bit, so the key for `UInt64.max`
+    /// sorts below every real time and an end of `UInt64.max` matches nothing.
+    ///
+    /// `nonisolated`: the unit tests call it off the main actor.
+    nonisolated static func votePollsByEndDateFFIBounds(
+        startTimeMs: UInt64?,
+        endTimeMs: UInt64?
+    ) -> (startTimeMs: UInt64, endTimeMs: UInt64) {
+        (startTimeMs ?? 0, endTimeMs ?? 0)
     }
 
 

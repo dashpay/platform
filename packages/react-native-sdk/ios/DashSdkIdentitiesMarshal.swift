@@ -197,10 +197,12 @@ enum DashSdkIdentitiesArguments {
         return (identityIndex: try keySet.read.number("identityIndex"), keys: try keySet.identityKeys("keys"))
     }
 
-    /// An `OutPoint` object: the 32-byte txid in wire order and the output index.
+    /// An `OutPoint` object: the txid given in display order, as the
+    /// wire-order bytes the Swift SDK takes (`DashSdkArguments.txid`), and
+    /// the output index.
     static func outPoint(_ value: Any?, _ name: String) throws -> (txid: Data, vout: UInt32) {
         let outPoint = try Object(value, name)
-        return (txid: try outPoint.read.id("txid"), vout: try outPoint.read.number("vout"))
+        return (txid: try outPoint.read.txid("txid"), vout: try outPoint.read.number("vout"))
     }
 
     /// A `KeyLimitsUpdatePreview` object, as `previewIdentityKeyLimitsUpdate`
@@ -278,9 +280,11 @@ enum DashSdkIdentitiesMarshal {
         ]
     }
 
+    /// `TrackedAssetLock`; the SDK's wire-order txid is written in display
+    /// order (`DashSdkMarshal.displayHex`).
     static func trackedAssetLock(_ lock: PlatformWalletManager.TrackedAssetLockSnapshot) -> [String: Any] {
         [
-            "outPointTxid": DashSdkMarshal.hex(lock.outpointTxid),
+            "outPointTxid": DashSdkMarshal.displayHex(lock.outpointTxid),
             "outPointVout": lock.outpointVout,
             "fundingType": lock.lockType,
             "status": lock.status,

@@ -149,9 +149,9 @@ internal data class ErrorInfo(
             )
         }
 
-        /** `HeldAssetLock`: the txid in wire order, the output index and the stored outpoint text. */
+        /** `HeldAssetLock`: the txid in display order, the output index and the stored outpoint text. */
         private fun heldAssetLock(outPoint: AssetLockBuiltOutPoint): Map<String, Any?> = mapOf(
-            "txid" to Marshal.hex(outPoint.txid),
+            "txid" to Marshal.displayHex(outPoint.txid),
             "vout" to Integer.toUnsignedLong(outPoint.vout).toDouble(),
             "outPointHex" to outPoint.outPointHex,
         )

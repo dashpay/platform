@@ -138,7 +138,9 @@ as `undefined`. A choice of `omitted` leaves that option out.
 
 A JSON field (`sendShieldedTip`'s `expectedRecipient`) is passed as
 `JSON.parse(text)` when the text parses and as the text itself when it does
-not, so the module's refusal of a wrong value is what shows. A list of numbers
+not, so the module's refusal of a wrong value is what shows. Left empty it is
+left out, and as `expectedRecipient` is required on both platforms, the
+module refuses the call (`args.expectedRecipient is required`). A list of numbers
 (`bindShielded`'s `accounts`) is a JSON field when it starts with `[`, so
 `["a"]` reaches the module, and otherwise numbers separated by commas: `0, 1`
 is `[0, 1]`. `sendShieldedTip`'s `source` is `{ kind: 'account', account }`
@@ -166,8 +168,8 @@ manager until it is edited. The rescan buttons of `rescanSpvFilters` fill
 its `fromHeight` with a height counted back from the SPV progress shown, as
 SwiftExampleApp does. The files folder is the iOS Documents
 directory or Android's `Context.getFilesDir()`, passed by the native side at
-launch as the root component's `filesDirectory` prop
-(`ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).
+launch as the root component's `filesDirectory` prop (the `SceneDelegate` in
+`ios/DashSdkExample/AppDelegate.swift`, `MainActivity.kt`).
 
 **Output.** Each call shows the JSON of its last result:
 
@@ -310,6 +312,16 @@ cd ios
 xcodebuild -workspace DashSdkExample.xcworkspace -scheme DashSdkExample \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64 build
 ```
+
+The app adopts the UIScene lifecycle, without which UIKit stops an app built
+with the iOS 27 SDK or later at launch. `Info.plist` names the
+`SceneDelegate` of `ios/DashSdkExample/AppDelegate.swift`, which makes the
+window from the scene and starts React Native in it, with the
+`filesDirectory` prop and, as launch options, the URL or user activity the
+app was opened with. A host app does the same: see the package's README,
+[iOS: adopt the UIScene lifecycle](../README.md#ios-adopt-the-uiscene-lifecycle).
+`__tests__/iosSceneLifecycle.test.js` checks the manifest and the scene
+delegate without Xcode.
 
 ## Android
 

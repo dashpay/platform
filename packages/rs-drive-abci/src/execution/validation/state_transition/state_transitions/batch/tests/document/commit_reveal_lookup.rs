@@ -25,6 +25,7 @@ mod commit_reveal_lookup_tests {
     use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
     use super::*;
     use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+    use dpp::serialization::Signable;
     use crate::execution::types::execution_operation::ValidationOperation;
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -4175,6 +4176,20 @@ mod commit_reveal_lookup_tests {
                 assert_eq!(errors, Vec::<u32>::new());
                 estimated.expect("expected an estimated fee")
             };
+            // From protocol version 16 the identity signature pays for hashing the
+            // transition's signable bytes, which the pad makes longer.
+            let signable_blocks = |transition: &StateTransition| {
+                if protocol_version >= 16 {
+                    transition
+                        .signable_bytes()
+                        .expect("expected signable bytes")
+                        .len() as u64
+                        / 64
+                } else {
+                    0
+                }
+            };
+            let signed_bytes_blocks = signable_blocks(&large) - signable_blocks(&small);
             let (small, large) = (fee(&small), fee(&large));
 
             // The findBy preimage is `pad | label . parent`, the validWhen one the writer's
@@ -4194,7 +4209,8 @@ mod commit_reveal_lookup_tests {
             assert_eq!(
                 large.processing_fee - small.processing_fee,
                 (blocks(5_000) - blocks(1)
-                    + competitors * (valid_when_blocks(5_000) - valid_when_blocks(1)))
+                    + competitors * (valid_when_blocks(5_000) - valid_when_blocks(1))
+                    + signed_bytes_blocks)
                     * platform_version.fee_version.hashing.sha256_per_block,
                 "at {protocol_version}"
             );

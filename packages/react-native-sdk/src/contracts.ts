@@ -1027,7 +1027,10 @@ export function updateDataContract(
 /**
  * Documents of one type, as the JSON text of
  * `{"documents": [...], "total_count": n}`. `null` when Android gets no
- * answer.
+ * answer. Every identifier in a document is a base58 string, a property the
+ * document type declares as an identifier as much as `$id`, so it can be
+ * passed back as an id; other byte arrays are base64 strings (README,
+ * "Encoding").
  *
  * iOS: `SDK.documentList(dataContractId:documentType:whereClause:orderByClause:limit:startAfter:)`.
  * Android: `Sdk.contracts.fetch(contractId)`, then
@@ -1059,7 +1062,8 @@ export function fetchDocument(
 /**
  * A page of a keep-history document's revisions with its lifecycle, as the
  * JSON text of `{"entries": [...], "lifecycle": {...}}`. `null` when Android
- * gets no answer.
+ * gets no answer. Each entry's document is in the form
+ * {@link queryDocuments} returns.
  *
  * iOS: `SDK.documentGetHistory(dataContractId:documentType:documentId:filter:limit:)`.
  * Android: `Sdk.documents.history(contractId, documentType, documentId, filter, limit)`.

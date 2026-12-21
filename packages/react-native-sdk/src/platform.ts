@@ -29,7 +29,7 @@
  */
 import NativePlatform from './NativeDashSdkPlatform';
 import { call } from './internal/call';
-import type { Hex, IdentityId, ManagerId, UInt64String, WalletId } from './types';
+import type { Hex, IdentityId, ManagerId, Txid, UInt64String, WalletId } from './types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -357,8 +357,8 @@ export interface PlatformAddressProviderStateSnapshot {
 
 /** An asset lock the wallet tracks (Swift `TrackedAssetLockSnapshot`). The codes are the SDK's. */
 export interface TrackedAssetLockSnapshot {
-  /** The transaction id, 32 bytes as the SDK holds them, hex. */
-  outpointTxid: Hex;
+  /** The lock's txid in display order (see {@link Txid}). */
+  outpointTxid: Txid;
   outpointVout: number;
   lockType: number;
   status: number;
@@ -918,13 +918,13 @@ export function trackedAssetLocksInMemory(
 }
 
 /**
- * The transaction ids the wallet holds an InstantSend lock for, 32 bytes as
- * the SDK holds them, hex.
+ * The transaction ids the wallet holds an InstantSend lock for, in display
+ * order (see {@link Txid}).
  *
  * iOS: `PlatformWalletManager.instantSendLockTxids(for:)`. Android:
  * `PlatformWalletManager.instantSendLockTxids(walletId)`.
  */
-export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): Promise<Hex[]> {
+export function instantSendLockTxids(managerId: ManagerId, walletId: WalletId): Promise<Txid[]> {
   return call(() => NativePlatform.instantSendLockTxids(managerId, walletId));
 }
 
