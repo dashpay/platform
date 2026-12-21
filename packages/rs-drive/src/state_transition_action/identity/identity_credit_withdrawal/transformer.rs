@@ -3,6 +3,7 @@ use crate::error::Error;
 use crate::state_transition_action::identity::identity_credit_withdrawal::v0::IdentityCreditWithdrawalTransitionActionV0;
 use crate::state_transition_action::identity::identity_credit_withdrawal::IdentityCreditWithdrawalTransitionAction;
 use dpp::block::block_info::BlockInfo;
+use dpp::fee::fee_result::FeeResult;
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::validation::ConsensusValidationResult;
 use grovedb::TransactionArg;
@@ -15,6 +16,7 @@ impl IdentityCreditWithdrawalTransitionAction {
         tx: TransactionArg,
         identity_credit_withdrawal: &IdentityCreditWithdrawalTransition,
         block_info: &BlockInfo,
+        transfer_key_read_fee: &mut FeeResult,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<Self>, Error> {
         match identity_credit_withdrawal {
@@ -33,6 +35,7 @@ impl IdentityCreditWithdrawalTransitionAction {
                     tx,
                     v1,
                     block_info,
+                    transfer_key_read_fee,
                     platform_version,
                 )
                 .map(|consensus_validation_result| {
@@ -125,6 +128,7 @@ mod tests {
             None,
             &transition,
             &block,
+            &mut FeeResult::default(),
             platform_version,
         )
         .unwrap();
@@ -244,6 +248,7 @@ mod tests {
             None,
             &transition,
             &BlockInfo::default(),
+            &mut FeeResult::default(),
             platform_version,
         )
         .expect("create action");
