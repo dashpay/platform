@@ -167,21 +167,14 @@ pub(super) async fn check_unshield_destination(
     check_unshield_output_address(address, platform_version)
         .map_err(PlatformWalletError::shielded_build)
         .map_err(PlatformWalletError::before_dispatch)?;
-    // A verified version is a lower bound. Only a current proof can show that the
-    // network is still below activation. The probe itself may advance the observation.
-    let since = address.initial_protocol_version();
+    // A pre-activation observation is only a lower bound. Ask past the probe hold,
+    // which can outlast the epoch it observed and miss activation in the next one.
     let network_version = match observed {
-        Some(version) if version < since => {
-            let below = sdk
-                .network_proven_below(since)
-                .await
-                .map_err(PlatformWalletError::Sdk)
-                .map_err(PlatformWalletError::before_dispatch)?;
-            sdk.protocol_version_info()
-                .verified_version
-                .filter(|current| below || *current >= since)
-                .unwrap_or(platform_version.protocol_version)
-        }
+        Some(version) if version < address.initial_protocol_version() => sdk
+            .network_protocol_version_now()
+            .await
+            .map_err(PlatformWalletError::Sdk)
+            .map_err(PlatformWalletError::before_dispatch)?,
         Some(version) => version,
         None => platform_version.protocol_version,
     };
