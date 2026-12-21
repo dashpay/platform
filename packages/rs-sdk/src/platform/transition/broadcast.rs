@@ -683,23 +683,28 @@ impl TransitionSubmission<'_> {
             }
             Err(SendWaitError::Refused(refusal)) => refusal,
         };
-        if !(policy.v1 && require == ExecutionProved) {
-            return Err(self.wait_failure(sdk, settings, refusal.into()).await);
-        }
-        // A strict V1 wait's refusal is settled by the receipt the answer carried
-        if refusal.receipt.is_some_and(|r| r.proved_included_paid()) {
-            return Err(refusal.into());
-        }
-        // Receipts are best effort: without one, a proved block that holds these bytes with
-        // the reported code settles the refusal as it settles a reported one
-        // ([`Self::wait_failure`]). Without that either, the execution is not proved.
+        // Whether the refusal settles is decided in one place, from the receipt the answer
+        // carried or else from its block ([`Self::settle_refusal`]), so it cannot depend on
+        // how the refusal was reported.
+        let receipt = refusal.receipt;
+        let proved = receipt.is_some_and(|receipt| receipt.proved_included_paid());
         let unproved = unproved_refusal(&refusal);
-        let settled = self.wait_failure(sdk, settings, refusal.into()).await;
-        Err(if settled.is_state_transition_result_unconfirmed() {
-            unproved.into_unconfirmed()
-        } else {
-            settled
-        })
+        let settled = self
+            .settle_refusal(sdk, settings, refusal.into(), receipt)
+            .await;
+        // A strict V1 wait's refusal that nothing proved did not prove execution either. One
+        // its answer proved keeps the proved refusal as the cause it stays unconfirmed with.
+        Err(
+            if policy.v1
+                && require == ExecutionProved
+                && !proved
+                && settled.is_state_transition_result_unconfirmed()
+            {
+                unproved.into_unconfirmed()
+            } else {
+                settled
+            },
+        )
     }
 
     /// [`wait_after_broadcast`] for this submission: a refusal the wait reports is settled as
@@ -718,21 +723,36 @@ impl TransitionSubmission<'_> {
         }
     }
 
-    /// The error a failed result wait ends this submission with. It reads as unconfirmed: the
-    /// wait's answer is decoded before any proof, so even a typed refusal is one node's word.
+    /// The error a failed result wait ends this submission with, when the wait handed back no
+    /// receipt with it ([`Self::settle_refusal`]).
+    async fn wait_failure(&self, sdk: &Sdk, settings: Option<PutSettings>, error: Error) -> Error {
+        self.settle_refusal(sdk, settings, error, None).await
+    }
+
+    /// The error a failed result wait ends this submission with: the one place that decides
+    /// whether a refusal settles. It reads as unconfirmed: the wait's answer is decoded before
+    /// any proof, so even a typed refusal is one node's word.
     ///
     /// A refusal of a batch (documents and tokens) or of a data contract create or update is
-    /// settled when a proved block shows these exact bytes included with the reported nonzero
-    /// code ([`Sdk::verified_transition_receipt`]): Platform refused it in that block, charged its
-    /// fee and spent its nonce, so it can never execute, and the refusal is returned as
-    /// Platform's verdict. Without such a receipt (the node's status does not locate it, the
-    /// network does not serve the lookup, or the codes differ) it stays unconfirmed.
+    /// settled when a verified receipt shows these exact bytes included with the reported
+    /// nonzero code: Platform refused it in that block, charged its fee and spent its nonce, so
+    /// it can never execute, and the refusal is returned as Platform's verdict. The receipt is
+    /// `receipt`, the one the wait's answer carried, when it proves the refusal, and otherwise
+    /// the one a proved block holds ([`Sdk::verified_transition_receipt`]). Without such a
+    /// receipt (the node's status does not locate it, the network does not serve the lookup, or
+    /// the codes differ) it stays unconfirmed.
     ///
     /// Only these kinds: their paid refusal moves nothing but the owner's balance and the
     /// identity or identity-contract nonce the SDK already moved past when it built them.
     /// Asset-lock and address-funded flows read a returned refusal as one that charged nothing,
-    /// so their refusals stay unconfirmed.
-    async fn wait_failure(&self, sdk: &Sdk, settings: Option<PutSettings>, error: Error) -> Error {
+    /// so their refusals stay unconfirmed, whatever receipt proves them.
+    async fn settle_refusal(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        error: Error,
+        receipt: Option<VerifiedTransactionReceipt>,
+    ) -> Error {
         let settles_paid_refusals = matches!(
             self.transition,
             StateTransition::Batch(_)
@@ -741,6 +761,9 @@ impl TransitionSubmission<'_> {
         );
         if !settles_paid_refusals || !matches!(error, Error::StateTransitionBroadcastError(_)) {
             return error.into_unconfirmed();
+        }
+        if let Some(receipt) = receipt.filter(VerifiedTransactionReceipt::proved_included_paid) {
+            return settle_reported_refusal(error, Ok(Some(receipt)));
         }
         let raw = RawStateTransition {
             transaction: self.request().state_transition.clone(),
@@ -1531,6 +1554,9 @@ mod address_nonce_tests;
 
 #[cfg(all(test, feature = "mocks"))]
 mod state_before_block_tests;
+
+#[cfg(all(test, feature = "mocks"))]
+mod paid_refusal_tests;
 
 #[cfg(test)]
 mod tests {

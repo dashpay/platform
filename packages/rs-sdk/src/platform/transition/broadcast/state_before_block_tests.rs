@@ -38,9 +38,9 @@ use drive_proof_verifier::block_proof::fixtures::{owner_answer, TestQuorum, CHAI
 use rs_dapi_client::{CanRetry, ExecutionResponse, RequestSettings};
 
 /// The block the node reports executed the transfer.
-const HEIGHT: u64 = 42;
+pub(super) const HEIGHT: u64 = 42;
 
-fn transfer() -> StateTransition {
+pub(super) fn transfer() -> StateTransition {
     StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
         IdentityCreditTransferTransitionV0 {
             identity_id: Identifier::from([1; 32]),
@@ -53,7 +53,7 @@ fn transfer() -> StateTransition {
     ))
 }
 
-fn sdk() -> Sdk {
+pub(super) fn sdk() -> Sdk {
     let sdk = SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
@@ -63,7 +63,7 @@ fn sdk() -> Sdk {
 }
 
 /// One attempt, so that a refused answer ends the wait instead of moving to another node.
-fn one_attempt(prove_state_before_block: Option<bool>) -> PutSettings {
+pub(super) fn one_attempt(prove_state_before_block: Option<bool>) -> PutSettings {
     PutSettings {
         request_settings: RequestSettings {
             retries: Some(0),
@@ -83,8 +83,8 @@ fn metadata_at(height: u64) -> ResponseMetadata {
     }
 }
 
-/// The receipt of the transfer's inclusion with `code` in block [`HEIGHT`].
-fn receipt(transition: &StateTransition, code: u32) -> TransactionReceipt {
+/// The receipt of `transition`'s inclusion with `code` in block [`HEIGHT`].
+pub(super) fn receipt(transition: &StateTransition, code: u32) -> TransactionReceipt {
     let submission = TransitionSubmission::for_legacy_wait(transition).unwrap();
     let transaction = submission.request().state_transition.clone();
     let mut block = owner_answer(HEIGHT, &[(transaction, code, vec![], 123)], &[0]);
@@ -118,7 +118,7 @@ fn before_at(height: u64) -> StateBeforeBlockInResponse {
 }
 
 /// Answer the wait `settings` send for `transition` with `wait`.
-async fn answer(
+pub(super) async fn answer(
     sdk: &Sdk,
     transition: &StateTransition,
     settings: Option<&PutSettings>,
@@ -445,9 +445,11 @@ async fn should_move_to_another_node_when_a_v1_answer_reports_a_failed_proof() {
     );
 }
 
-/// A refusal that a node proves with a receipt settles a strict wait.
+/// A strict wait hands back a refusal its answer proves together with the receipt that proves
+/// it. Whether that settles the submission is its kind's to say
+/// ([`TransitionSubmission::settle_refusal`]): a credit transfer's stays unconfirmed.
 #[tokio::test]
-async fn should_settle_a_strict_wait_with_a_receipt_of_a_paid_refusal() {
+async fn should_hand_back_a_strict_refusal_with_the_receipt_that_proves_it() {
     let sdk = sdk();
     let transition = transfer();
     let settings = one_attempt(None);
@@ -482,7 +484,8 @@ async fn should_settle_a_strict_wait_with_a_receipt_of_a_paid_refusal() {
     assert_eq!(refusal.error.code, cause.code());
 }
 
-/// The error a wait is read into in [`should_settle_a_strict_wait_with_a_receipt_of_a_paid_refusal`].
+/// The error a wait is read into in
+/// [`should_hand_back_a_strict_refusal_with_the_receipt_that_proves_it`].
 #[derive(Debug)]
 enum WaitRefusalOrError {
     Refusal(WaitRefusal),
