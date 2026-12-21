@@ -454,3 +454,33 @@ async fn should_send_nothing_for_an_operation_of_another_wallet() {
     assert!(matches!(sent, Err(SendError::OtherWallet)), "{sent:?}");
     assert!(nothing_is_left(&outbox, &store, OTHER_WALLET));
 }
+
+/// A reservation dropped while the store fails leaves its record behind,
+/// holding the request and its gate. The engine withdraws it before the
+/// next reservation, once the store works again.
+#[test]
+fn should_withdraw_a_reservation_the_store_failed_to_withdraw_before_the_next_one() {
+    let (outbox, store) = engine();
+    let abandoned_by_its_signer = reserve(&outbox, WALLET).expect("reserved");
+    let left = abandoned_by_its_signer.id();
+    store.fail("withdraw");
+    drop(abandoned_by_its_signer);
+    assert!(store.get(left).expect("get").is_some());
+
+    // Still failing: it stays in the way, and is kept for the next try.
+    assert!(matches!(
+        reserve(&outbox, WALLET),
+        Err(ReserveError::InProgress { by }) if by == left
+    ));
+    store.heal();
+    // What a request does before it reserves: it lists the open operations
+    // to settle the earlier ones, and must not meet this one.
+    assert!(outbox.open_operations(WALLET).expect("listed").is_empty());
+    outbox
+        .ensure_gates_free(WALLET, &[gate(1)])
+        .expect("the gate is free");
+    let next = reserve(&outbox, WALLET).expect("reserved once the store works");
+
+    assert_ne!(next.id(), left);
+    assert_eq!(store.get(left).expect("get"), None);
+}

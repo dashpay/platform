@@ -210,6 +210,7 @@ const DEFAULT_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     ban_busy_address: None,
     connect_timeout: None,
     max_decoding_message_size: None,
+    outside_active_set: None,
 };
 
 /// Build the default DAPI bootstrap address list for `network` from

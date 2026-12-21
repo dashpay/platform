@@ -472,6 +472,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         persist_outpoint_locks(&*self.persister, load_locks_by_wallet);
 
+        // The wallets are published: look for the outcome of the operations an earlier process
+        // sent and did not see the result of.
+        self.resume_pending_operations();
+
         #[cfg(feature = "shielded")]
         if let Some(coordinator) = self.shielded_coordinator().await {
             self.restore_private_payments_without_waiting(&coordinator, true)

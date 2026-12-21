@@ -5229,6 +5229,13 @@ extension ManagedPlatformWallet {
     /// identity; check `isSigned` and `ownerId` before showing the
     /// sheet, then sign `serialized` after approval.
     public func parseStateTransition(_ bytes: Data) throws -> ParsedStateTransition {
+        try Self.parseStateTransition(bytes)
+    }
+
+    /// ``parseStateTransition(_:)`` without a wallet: the parse reads only
+    /// the bytes. ``StateTransitionEvent/parsedStateTransition()`` decodes
+    /// a subscription's transitions with it.
+    public static func parseStateTransition(_ bytes: Data) throws -> ParsedStateTransition {
         guard !bytes.isEmpty else {
             throw PlatformWalletError.deserialization(
                 "State transition bytes are empty"

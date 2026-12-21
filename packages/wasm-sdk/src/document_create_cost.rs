@@ -2,6 +2,7 @@
 //! (`drive::drive::document::cost`) from the contract alone.
 
 use crate::error::WasmSdkError;
+use crate::queries::utils::refuse_unknown_keys;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::identity::KeyType;
 use dash_sdk::dpp::version::PlatformVersion;
@@ -160,25 +161,6 @@ struct Options {
 struct FieldOption {
     present: Option<bool>,
     length: Option<u32>,
-}
-
-/// Refuses a key of `object` that is not one of `known`: `serde_wasm_bindgen`
-/// reads only the keys a struct names, so a misspelled option would be
-/// silently ignored.
-fn refuse_unknown_keys(object: &JsValue, known: &[&str], what: &str) -> Result<(), WasmSdkError> {
-    let Some(object) = object.dyn_ref::<js_sys::Object>() else {
-        return Ok(());
-    };
-    for key in js_sys::Object::keys(object).iter() {
-        let key = key.as_string().unwrap_or_default();
-        if !known.contains(&key.as_str()) {
-            return Err(WasmSdkError::invalid_argument(format!(
-                "unknown {what} {key:?}; expected one of {}",
-                known.join(", ")
-            )));
-        }
-    }
-    Ok(())
 }
 
 fn key_type(name: &str) -> Result<KeyType, WasmSdkError> {
