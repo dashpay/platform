@@ -3414,9 +3414,10 @@ async fn should_stop_an_address_shield_pinned_below_the_verified_version() {
 }
 
 /// From protocol version 16 the proof of a shielded identity create holds the keys it names,
-/// not the identity's whole key set. When the identity then cannot be read whole, it is built
-/// from what the proof holds only at revision 0, where no update has added a key; at a later
-/// revision the create is reported unconfirmed rather than saved without a key an update added.
+/// not the identity's whole key set. At revision 0, where no update has added a key, the
+/// identity is built from what the proof holds without a read; at a later revision it is read
+/// whole, and when that read fails the create is reported unconfirmed rather than saved without
+/// a key an update added.
 #[tokio::test(start_paused = true)]
 async fn should_keep_a_created_identity_from_its_proved_keys_only_at_revision_0() {
     use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
@@ -3492,12 +3493,12 @@ async fn should_keep_a_created_identity_from_its_proved_keys_only_at_revision_0(
             let Err(failure) = result else {
                 panic!("an update may have added a key the proof lacks");
             };
-            // Reported by the read's fallback, not by a wait that failed
+            // Reported by the whole-identity read, not by a wait that failed
             assert_matches!(
                 &failure.error,
                 PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, reason }
                     if *identity_id == Identifier::from(CREATED_IDENTITY)
-                        && reason.contains("revision Some(1)"),
+                        && reason.contains("proved created but is proved absent now"),
                 "{:?}",
                 failure.error
             );

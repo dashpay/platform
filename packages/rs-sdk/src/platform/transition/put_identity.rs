@@ -342,6 +342,10 @@ pub fn whole_identity_from_created_keys(
 /// The whole identity a strict wait for an identity create proved: built from the keys the
 /// create named when they are its whole key set ([`whole_identity_from_created_keys`]), and
 /// otherwise fetched, proved, so that a caller keeping it does not lose a key added since.
+///
+/// The create is proved, so a read that fails does not make it a failure: the error is
+/// [`Error::StateTransitionResultUnconfirmed`], as for a create whose result could not be read,
+/// for the caller to reconcile and read the identity again rather than submit another create.
 pub async fn identity_from_created_keys(
     sdk: &Sdk,
     created: PartialIdentity,
@@ -350,11 +354,15 @@ pub async fn identity_from_created_keys(
         Ok(identity) => return Ok(identity),
         Err(created) => created.id,
     };
-    Identity::fetch(sdk, identity_id).await?.ok_or_else(|| {
-        Error::InvalidProvedResponse(format!(
+    match Identity::fetch(sdk, identity_id).await {
+        Ok(Some(identity)) => Ok(identity),
+        // A node behind the create's block answers that the identity is absent
+        Ok(None) => Err(Error::InvalidProvedResponse(format!(
             "identity {identity_id} was proved created but is proved absent now"
         ))
-    })
+        .into_unconfirmed()),
+        Err(error) => Err(error.into_unconfirmed()),
+    }
 }
 
 /// After an identity create's broadcast, wait for its result — the step both
@@ -508,6 +516,8 @@ async fn put_identity_with_address_funding<
     let address_infos = collect_address_infos_from_proof(address_infos_map, &expected_addresses)?;
     let proved_identity = match proved_identity {
         Ok(proved_identity) => proved_identity,
+        // A read that fails leaves the proved create unconfirmed, and the verified address
+        // infos go with it: this method returns them only beside the whole identity
         Err(created) => identity_from_created_keys(sdk, created).await?,
     };
     Ok((proved_identity, address_infos, metadata.height))
@@ -792,6 +802,33 @@ mod tests {
         let read = identity_from_created_keys(&sdk, created).await.unwrap();
 
         assert_eq!(read, whole);
+    }
+
+    /// The create is proved, so a whole-identity read that fails leaves it unconfirmed, never a
+    /// failure that would invite another create: whether the read answers that the identity is
+    /// absent (a node behind the create's block) or fails (here, no answer is set up).
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_leave_a_proved_create_unconfirmed_when_its_identity_cannot_be_read() {
+        for absent in [true, false] {
+            let mut sdk = Sdk::new_mock();
+            let (_, created) = created_keys(1);
+            if absent {
+                sdk.mock()
+                    .expect_fetch::<Identity, _>(created.id, None::<Identity>)
+                    .await
+                    .unwrap();
+            }
+
+            let error = identity_from_created_keys(&sdk, created)
+                .await
+                .expect_err("the identity could not be read");
+
+            assert!(
+                error.is_state_transition_result_unconfirmed(),
+                "absent: {absent}, {error:?}"
+            );
+        }
     }
 
     /// From protocol version 16 the proof of a create is the affected state: the strict wait of

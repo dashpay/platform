@@ -54,7 +54,7 @@ use dash_sdk::platform::transition::broadcast::{
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::identity_create_from_shielded_pool::identity_create_from_shielded_pool_transition_at;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
-use dash_sdk::platform::transition::put_identity::whole_identity_from_created_keys;
+use dash_sdk::platform::transition::put_identity::identity_from_created_keys;
 use dash_sdk::platform::{ContextProvider, Fetch};
 use dash_sdk::query_types::{IdentityBalance, IdentityNonceFetcher};
 use dpp::address_funds::{
@@ -2997,15 +2997,16 @@ async fn await_identity_create(
             identity
         }
         // From protocol version 16 the proof holds the keys the create names, not the
-        // identity's whole key set: the identity is read whole, so that a key an update added
-        // since is kept.
+        // identity's whole key set: the identity is built from them where they are all it holds
+        // and read whole otherwise, as an identity put's is, and a read that fails leaves the
+        // create unconfirmed. The wait does not prove this create executed, but another create
+        // of the same identity spends the same notes, so only this wallet could have signed one.
         StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
             created,
             _nullifiers,
-        ) => match fetch_identity_with_retries(reader, created.id).await {
-            Some(identity) => identity,
-            None => created_identity_without_a_read(identity_id, created).map_err(unconfirmed)?,
-        },
+        ) => identity_from_created_keys(&reader(), created)
+            .await
+            .map_err(|error| unconfirmed(error.to_string()))?,
         other => {
             warn!(
                 derived_id = %identity_id,
@@ -3023,45 +3024,6 @@ async fn await_identity_create(
     };
 
     Ok((identity.id(), identity))
-}
-
-/// The identity a shielded create's proof of the keys it names stands for when the identity
-/// could not be read whole: the keys, balance and revision the proof holds, at revision 0, where
-/// no update has added a key ([`whole_identity_from_created_keys`]). At a later revision a key
-/// may have been added that the proof does not show, so the create is reported unconfirmed, the
-/// way an unread result is, rather than saved without that key.
-///
-/// The wait that returned the proof does not prove this create executed. Another create of the
-/// same identity spends the same notes, so only this wallet could have signed one, and the
-/// identity holds the keys it named.
-fn created_identity_without_a_read(
-    identity_id: Identifier,
-    created: PartialIdentity,
-) -> Result<Identity, String> {
-    match whole_identity_from_created_keys(created) {
-        Ok(identity) => {
-            warn!(
-                derived_id = %identity_id,
-                "IdentityCreateFromShieldedPool: the created identity could not be read whole; \
-                 at revision 0 the keys the proof holds are all it has"
-            );
-            Ok(identity)
-        }
-        Err(created) => {
-            warn!(
-                derived_id = %identity_id,
-                revision = ?created.revision,
-                "IdentityCreateFromShieldedPool: the created identity could not be read whole, \
-                 and an update may have added keys its proof does not show; reporting it \
-                 unconfirmed"
-            );
-            Err(format!(
-                "its result was proved, but identity {} is at revision {:?} and could not be \
-                 read whole, so keys an update added since may be missing",
-                created.id, created.revision
-            ))
-        }
-    }
 }
 
 const IDENTITY_CREATE_FETCH_RETRIES: usize = 4;
