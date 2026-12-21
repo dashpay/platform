@@ -1842,6 +1842,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .shieldedTipPending: return .errorShieldedTipPending
         case .shieldedTipRecipientMismatch: return .errorShieldedTipRecipientMismatch
         case .shieldedBalanceBusy: return .errorShieldedBalanceBusy
+        case .contactInfoNotFullyReadable: return .errorContactInfoNotFullyReadable
         case .walletAlreadyExists: return .errorWalletAlreadyExists
         case .shieldedBroadcastFailed: return .errorShieldedBroadcastFailed
         case .shieldedBroadcastUnconfirmed: return .errorShieldedBroadcastUnconfirmed

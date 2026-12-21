@@ -1532,11 +1532,12 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertEqual(code, .errorContactInfoNotFullyReadable)
         XCTAssertEqual(code.rawValue, 101)
         let detail = "the details saved on Platform for contact B1 were not changed"
-        guard case .contactInfoNotFullyReadable(let message, _) =
-            PlatformWalletError(code: code, message: detail) else {
+        let error = PlatformWalletError(code: code, message: detail)
+        guard case .contactInfoNotFullyReadable(let message, _) = error else {
             return XCTFail("lost typed contactInfo not fully readable error")
         }
         XCTAssertEqual(message, detail)
+        XCTAssertEqual(error.resultCode, .errorContactInfoNotFullyReadable)
     }
 
     /// A busy local shielded balance read keeps its own code and typed case,
