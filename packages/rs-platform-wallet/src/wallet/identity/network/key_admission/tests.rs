@@ -2,7 +2,9 @@ use super::*;
 use crate::wallet::identity::network::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
 use crate::wallet::identity::network::new_identity_takes_classical_dashpay_keys;
 use crate::{error::PaymentDelivery, test_support::prelude::*};
+use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
 use dpp::util::{ecdsa_p384, ml_dsa_65};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn key(
     id: u32,
@@ -23,6 +25,10 @@ fn key(
     .into()
 }
 
+fn keys(keys: &[&IdentityPublicKey]) -> BTreeMap<KeyID, IdentityPublicKey> {
+    keys.iter().map(|key| (key.id(), (*key).clone())).collect()
+}
+
 fn secp256k1_master() -> IdentityPublicKey {
     key(
         0,
@@ -32,20 +38,20 @@ fn secp256k1_master() -> IdentityPublicKey {
     )
 }
 
-fn assert_refused_before_dispatch(result: WalletResult<()>) {
+fn assert_refused_before_dispatch<T: std::fmt::Debug>(result: WalletResult<T>) {
     let error = result.unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 #[test]
 fn should_refuse_a_secp256k1_master_key_only_from_protocol_version_16() {
-    let secp256k1 = secp256k1_master();
-    assert!(refuse_keys_the_network_refuses(15, [&secp256k1]).is_ok());
-    let refused = refuse_keys_the_network_refuses(16, [&secp256k1]);
+    let secp256k1 = keys(&[&secp256k1_master()]);
+    assert!(refuse_keys_the_network_refuses(&secp256k1, 15, 15).is_ok());
+    let refused = refuse_keys_the_network_refuses(&secp256k1, 16, 16);
     assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
     assert_refused_before_dispatch(refused);
 
-    assert!(refuse_keys_the_network_refuses(16, [&ml_dsa_65_master()]).is_ok());
+    assert!(refuse_keys_the_network_refuses(&keys(&[&ml_dsa_65_master()]), 16, 16).is_ok());
 }
 
 #[test]
@@ -56,15 +62,15 @@ fn should_refuse_a_key_type_that_does_not_exist_yet_at_the_networks_version() {
         SecurityLevel::MEDIUM,
         ecdsa_p384::public_key_from_private_key(&[3; 48]).unwrap(),
     );
-    let secp256k1 = secp256k1_master();
-    let refused = refuse_keys_the_network_refuses(15, [&secp256k1, &p384]);
+    let refused = refuse_keys_the_network_refuses(&keys(&[&secp256k1_master(), &p384]), 15, 15);
     assert_matches!(&refused, Err(error) if error.to_string().contains("active from protocol version 16"));
     assert_refused_before_dispatch(refused);
 }
 
 #[test]
 fn should_refuse_a_network_version_this_build_does_not_know() {
-    let refused = refuse_keys_the_network_refuses(u32::MAX, [&secp256k1_master()]);
+    let refused =
+        refuse_keys_the_network_refuses(&keys(&[&secp256k1_master()]), u32::MAX, u32::MAX);
     assert_matches!(
         refused,
         Err(PlatformWalletError::NetworkProtocolVersionUnsupported { .. })
@@ -78,6 +84,14 @@ fn ml_dsa_65_master() -> IdentityPublicKey {
         SecurityLevel::MASTER,
         ml_dsa_65::public_key_from_seed(&[3; 32]),
     )
+}
+
+/// The policy that takes a MASTER key alone, so a test reaches the SDK's checks.
+fn master_only() -> CreationKeyPolicy {
+    CreationKeyPolicy {
+        allow_missing_levels: vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
+        ..CreationKeyPolicy::default()
+    }
 }
 
 #[test]
@@ -96,6 +110,19 @@ fn should_refuse_keys_the_sdks_version_cannot_carry() {
     assert_refused_before_dispatch(refused);
     assert!(refuse_keys_the_sdk_cannot_build(16, 16, [&ml_dsa_65_master()]).is_ok());
     assert!(refuse_keys_the_sdk_cannot_build(15, 15, [&secp256k1_master()]).is_ok());
+
+    let refused = refuse_keys_the_network_refuses(&keys(&[&ml_dsa_65_master()]), 16, 15);
+    assert_matches!(
+    &refused,
+    Err(error) if matches!(
+        error.dispatched_source(),
+        PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
+            sdk_version: 15,
+            network_version: 16,
+            active_from: 16,
+        }
+    ));
+    assert_refused_before_dispatch(refused);
 }
 
 fn sdk_at(sdk_version: u32, network_version: Option<u32>) -> Sdk {
@@ -112,30 +139,27 @@ fn sdk_at(sdk_version: u32, network_version: Option<u32>) -> Sdk {
 #[tokio::test]
 async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
     let latest = PlatformVersion::latest().protocol_version;
+    let check = |sdk: Sdk, key: IdentityPublicKey| async move {
+        refuse_new_identity_keys(&sdk, &keys(&[&key]), &master_only()).await
+    };
     assert_eq!(
-        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(latest)), [&ml_dsa_65_master()])
+        check(sdk_at(latest, Some(latest)), ml_dsa_65_master())
             .await
             .unwrap(),
         latest
     );
 
     assert_eq!(
-        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&secp256k1_master()])
+        check(sdk_at(latest, Some(15)), secp256k1_master())
             .await
             .unwrap(),
         15
     );
-    let refused =
-        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&ml_dsa_65_master()])
-            .await
-            .map(|_| ());
+    let refused = check(sdk_at(latest, Some(15)), ml_dsa_65_master()).await;
     assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
     assert_refused_before_dispatch(refused);
 
-    let refused =
-        refuse_keys_the_network_refuses_now(&sdk_at(15, Some(latest)), [&ml_dsa_65_master()])
-            .await
-            .map(|_| ());
+    let refused = check(sdk_at(15, Some(latest)), ml_dsa_65_master()).await;
     assert_matches!(
     &refused,
     Err(error) if matches!(
@@ -144,9 +168,7 @@ async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
     ));
     assert_refused_before_dispatch(refused);
 
-    let refused = refuse_keys_the_network_refuses_now(&sdk_at(latest, None), [&ml_dsa_65_master()])
-        .await
-        .map(|_| ());
+    let refused = check(sdk_at(latest, None), ml_dsa_65_master()).await;
     assert_matches!(
             &refused,
             Err(error) if matches!(error.dispatched_source(), PlatformWalletError::Sdk(_)));
@@ -369,8 +391,8 @@ fn should_refuse_only_the_classical_dashpay_pair() {
 
 /// The check every create of the wallet makes before funding applies the rule at the
 /// network's version: a post-quantum identity with the pair is refused at the latest, a
-/// classical one with the pair passes before key exchanges. The check a claim makes asks for
-/// the network's version only when the pair is there, and refuses when it cannot be proved.
+/// classical one with the pair passes before key exchanges. The check a claim makes does the
+/// same at the version it is given, and refuses when that cannot be proved.
 #[tokio::test]
 async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
     let latest = PlatformVersion::latest().protocol_version;
@@ -380,36 +402,50 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
     let classical = [secp256k1_master(), encryption, decryption];
 
     assert_refuses_the_pair(
-        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(latest)), &post_quantum)
-            .await
-            .map(|_| ()),
+        refuse_new_identity_keys(
+            &sdk_at(latest, Some(latest)),
+            &keys(&post_quantum.iter().collect::<Vec<_>>()),
+            &master_only(),
+        )
+        .await
+        .map(|_| ()),
         &[4, 5],
         latest,
     );
     assert_eq!(
-        refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(before)), &classical)
-            .await
-            .expect("admitted before key exchanges"),
+        refuse_new_identity_keys(
+            &sdk_at(latest, Some(before)),
+            &keys(&classical.iter().collect::<Vec<_>>()),
+            &master_only(),
+        )
+        .await
+        .expect("admitted before key exchanges"),
         before
     );
 
+    let claim = |keys: &[IdentityPublicKey], version: Result<u32, dash_sdk::Error>| {
+        let keys = self::keys(&keys.iter().collect::<Vec<_>>());
+        async move {
+            refuse_claimed_identity_keys(&sdk_at(latest, None), &keys, &master_only(), async {
+                version
+            })
+            .await
+        }
+    };
     assert_refuses_the_pair(
-        refuse_classical_dashpay_keys_now(&sdk_at(latest, Some(latest)), &post_quantum).await,
+        claim(&post_quantum, Ok(latest)).await.map(|_| ()),
         &[4, 5],
         latest,
     );
-    assert!(
-        refuse_classical_dashpay_keys_now(&sdk_at(latest, Some(before)), &classical)
-            .await
-            .is_ok()
+    assert_eq!(
+        claim(&classical, Ok(before)).await.expect("admitted"),
+        before
     );
-    // No version is proved: the keys without the pair pass with no query, the pair does not.
-    assert!(
-        refuse_classical_dashpay_keys_now(&sdk_at(latest, None), [&ml_dsa_65_master()])
-            .await
-            .is_ok()
-    );
-    let refused = refuse_classical_dashpay_keys_now(&sdk_at(latest, None), &post_quantum).await;
+    let refused = claim(
+        &post_quantum,
+        Err(dash_sdk::Error::Config("no answer".to_string())),
+    )
+    .await;
     assert!(
         matches!(
             &refused,
@@ -418,4 +454,208 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
         "{refused:?}"
     );
     assert_refused_before_dispatch(refused);
+}
+
+/// A claim proves the network's version once, with the pair or without it, and checks the pair
+/// before the rest: here before the policy, which refuses a MASTER key alone.
+#[tokio::test]
+async fn should_check_a_claims_keys_at_one_proved_version_the_pair_first() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let before = before_key_exchanges();
+    let [encryption, decryption] = classical_dashpay_pair();
+    // The SDK proves no version: a second probe through it would fail the claim.
+    let sdk = sdk_at(latest, None);
+    let probes = AtomicUsize::new(0);
+    let probe = |version: u32| {
+        let probes = &probes;
+        async move {
+            probes.fetch_add(1, Ordering::Relaxed);
+            Ok(version)
+        }
+    };
+
+    let with_the_pair = keys(&[&secp256k1_master(), &encryption, &decryption]);
+    for keys in [with_the_pair, keys(&[&secp256k1_master()])] {
+        let admitted =
+            refuse_claimed_identity_keys(&sdk, &keys, &master_only(), probe(before)).await;
+        assert_eq!(admitted.expect("admitted"), before);
+    }
+    let refused = refuse_claimed_identity_keys(
+        &sdk,
+        &keys(&[&ml_dsa_65_master(), &encryption, &decryption]),
+        &CreationKeyPolicy::default(),
+        probe(latest),
+    )
+    .await;
+    assert_refuses_the_pair(refused.map(|_| ()), &[4, 5], latest);
+    assert_eq!(probes.load(Ordering::Relaxed), 3);
+}
+
+/// An SDK pinned below the version the keys need refuses the classical DashPay pair first,
+/// naming its keys, where the network has key exchanges; keys without the pair get the pin's
+/// refusal.
+#[tokio::test]
+async fn should_refuse_the_classical_dashpay_pair_before_the_sdks_pin() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let [encryption, decryption] = classical_dashpay_pair();
+    let pinned = sdk_at(15, Some(latest));
+
+    assert_refuses_the_pair(
+        refuse_new_identity_keys(
+            &pinned,
+            &keys(&[&ml_dsa_65_master(), &encryption, &decryption]),
+            &master_only(),
+        )
+        .await
+        .map(|_| ()),
+        &[4, 5],
+        latest,
+    );
+    let refused =
+        refuse_new_identity_keys(&pinned, &keys(&[&ml_dsa_65_master()]), &master_only()).await;
+    assert_matches!(
+    &refused,
+    Err(error) if matches!(
+        error.dispatched_source(),
+        PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
+            sdk_version: 15,
+            network_version,
+            active_from: 16,
+        } if *network_version == latest
+    ));
+    assert_refused_before_dispatch(refused);
+}
+
+/// The policy runs with the SDK's check: the default refuses a MASTER key alone.
+#[tokio::test]
+async fn should_hold_the_keys_to_the_policy_after_the_sdks_check() {
+    let latest = dpp::version::PlatformVersion::latest().protocol_version;
+    let refused = refuse_new_identity_keys(
+        &sdk_at(latest, Some(latest)),
+        &keys(&[&ml_dsa_65_master()]),
+        &CreationKeyPolicy::default(),
+    )
+    .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(error) if matches!(
+                error.dispatched_source(),
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::MissingAuthenticationKey {
+                        security_level: SecurityLevel::CRITICAL
+                    }
+                )
+            )
+        ),
+        "{refused:?}"
+    );
+    assert_refused_before_dispatch(refused);
+}
+
+/// The SDK's refusals of a key the create cannot register as given reach the caller as
+/// the wallet's typed key errors.
+#[test]
+fn should_map_the_sdks_key_refusals_to_the_wallets_typed_errors() {
+    let cases = [
+        (
+            IdentityCreateKeysError::KeyIdMismatch {
+                map_key: 2,
+                key_id: 1,
+            },
+            IdentityCreationKeysError::KeyIdMismatch {
+                map_key: 2,
+                key_id: 1,
+            },
+        ),
+        (
+            IdentityCreateKeysError::MasterKeyNotAtZero,
+            IdentityCreationKeysError::MasterKeyNotAtZero,
+        ),
+        (
+            IdentityCreateKeysError::DisabledKey { key_id: 1 },
+            IdentityCreationKeysError::DisabledKey { key_id: 1 },
+        ),
+        (
+            IdentityCreateKeysError::AlreadyExpired {
+                key_id: 1,
+                expires_at: 5,
+                now_ms: 5,
+            },
+            IdentityCreationKeysError::ExpiredKey { key_id: 1 },
+        ),
+    ];
+    for (sdk, wallet) in cases {
+        let error = identity_create_keys_refusal(sdk);
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::IdentityCreationKeys(refused) if *refused == wallet
+            ),
+            "{error:?}"
+        );
+    }
+}
+
+/// Expiry is judged by the latest verified block time: a key valid by the device clock is
+/// refused once a verified block shows it expired, and the policy's margin counts from that
+/// block time too.
+#[tokio::test]
+async fn should_judge_expiry_by_the_latest_verified_block_time() {
+    let latest = dpp::version::PlatformVersion::latest().protocol_version;
+    let block_time_ms = 4_000_000_000_000;
+    let sdk = sdk_at(latest, Some(latest));
+    sdk.mock_verified_block_time_ms(block_time_ms)
+        .expect("a mock SDK");
+    let IdentityPublicKey::V0(high) = key(
+        1,
+        KeyType::ML_DSA_65,
+        SecurityLevel::HIGH,
+        ml_dsa_65::public_key_from_seed(&[4; 32]),
+    ) else {
+        panic!("a version 0 key");
+    };
+    let expiring = |expires_at| -> IdentityPublicKey {
+        IdentityPublicKeyV1::from_v0_with_limits(high.clone(), None, Some(expires_at)).into()
+    };
+    let policy = master_only();
+    let margin_ms = policy.expiry_margin.as_millis() as u64;
+
+    let expired = expiring(block_time_ms);
+    let refused =
+        refuse_new_identity_keys(&sdk, &keys(&[&ml_dsa_65_master(), &expired]), &policy).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(error) if matches!(
+                error.dispatched_source(),
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::ExpiredKey { key_id: 1 }
+                )
+            )
+        ),
+        "{refused:?}"
+    );
+
+    let too_soon = expiring(block_time_ms + margin_ms);
+    let refused =
+        refuse_new_identity_keys(&sdk, &keys(&[&ml_dsa_65_master(), &too_soon]), &policy).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(error) if matches!(
+                error.dispatched_source(),
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::ExpiresWithinMargin { key_id: 1 }
+                )
+            )
+        ),
+        "{refused:?}"
+    );
+
+    let later = expiring(block_time_ms + margin_ms + 1);
+    refuse_new_identity_keys(&sdk, &keys(&[&ml_dsa_65_master(), &later]), &policy)
+        .await
+        .expect("valid past the margin");
 }

@@ -4,6 +4,7 @@
 //! right after them, at the same version.
 
 use super::*;
+use crate::CreationKeyPolicy;
 use crate::{
     test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
 };
@@ -22,6 +23,9 @@ use dpp::{
 };
 use grovedb_commitment_tree::ProvingKey;
 use simple_signer::signer::SimpleSigner;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Mutex;
 
 type Store = Arc<RwLock<InMemoryShieldedStore>>;
 
@@ -37,6 +41,24 @@ struct UnreachableProver;
 impl OrchardProver for UnreachableProver {
     fn proving_key(&self) -> &ProvingKey {
         panic!("nothing is proved")
+    }
+}
+
+type Answer = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// What a test's SDK answers right after a create's keys are admitted, by the SDK's address.
+static AFTER_KEY_ADMISSION: Mutex<Vec<(usize, Answer)>> = Mutex::new(Vec::new());
+
+/// Called by a create right after its keys are admitted: runs what the test set for `sdk`.
+pub(super) async fn after_key_admission(sdk: &Arc<dash_sdk::Sdk>) {
+    let sdk = Arc::as_ptr(sdk) as usize;
+    let answer = {
+        let mut answers = AFTER_KEY_ADMISSION.lock().unwrap();
+        let at = answers.iter().position(|(answered, _)| *answered == sdk);
+        at.map(|at| answers.swap_remove(at).1)
+    };
+    if let Some(answer) = answer {
+        answer.await;
     }
 }
 
@@ -111,13 +133,43 @@ fn master_key(key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
     .into()
 }
 
+/// A create of `key` as the master key, with the CRITICAL and HIGH `ML_DSA_65` authentication
+/// keys the wallet's creation key policy requires next to it.
 async fn create(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     key: IdentityPublicKey,
 ) -> WalletResult<(Identifier, Identity)> {
-    let in_creation = IdentityPublicKeyInCreation::from(&key);
-    create_with_pairs(sdk, store, vec![(key, in_creation)]).await
+    create_with_pairs(sdk, store, with_the_policys_levels(key)).await
+}
+
+/// `key` as the master key, with the CRITICAL and HIGH `ML_DSA_65` authentication keys the
+/// wallet's creation key policy requires next to it, each with its in-creation half.
+fn with_the_policys_levels(
+    key: IdentityPublicKey,
+) -> Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)> {
+    let mut keys = vec![key];
+    for (id, security_level) in [(1, SecurityLevel::CRITICAL), (2, SecurityLevel::HIGH)] {
+        keys.push(
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level,
+                contract_bounds: None,
+                key_type: KeyType::ML_DSA_65,
+                read_only: false,
+                data: ml_dsa_65::public_key_from_seed(&[10 + id as u8; 32]).into(),
+                disabled_at: None,
+            }
+            .into(),
+        );
+    }
+    keys.into_iter()
+        .map(|key| {
+            let in_creation = IdentityPublicKeyInCreation::from(&key);
+            (key, in_creation)
+        })
+        .collect()
 }
 
 async fn create_with_pairs(
@@ -144,6 +196,7 @@ async fn create_with_fallback(
         &keys,
         0,
         public_keys,
+        CreationKeyPolicy::default(),
         denomination(),
         fallback,
         &SimpleSigner::default(),
@@ -232,7 +285,7 @@ async fn should_refuse_a_create_with_a_deprecated_fallback_address_before_provin
         let refused = create_with_fallback(
             &sdk,
             &store,
-            vec![(master.clone(), IdentityPublicKeyInCreation::from(&master))],
+            with_the_policys_levels(master.clone()),
             fallback,
         )
         .await
@@ -344,6 +397,10 @@ async fn should_cancel_identity_creation_at_archive_activation_when_the_anchor_r
         &fixtures::orchard_keys(&[0x42; 32], 0),
         0,
         vec![(key, in_creation)],
+        CreationKeyPolicy {
+            allow_missing_levels: vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
+            ..CreationKeyPolicy::default()
+        },
         denomination(),
         PlatformAddress::P2pkh([3; 20]),
         &SimpleSigner::default(),
@@ -357,6 +414,136 @@ async fn should_cancel_identity_creation_at_archive_activation_when_the_anchor_r
     );
     assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message) if message.contains("version moved"));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+/// A create of `key` alone, as its MASTER key, under a policy that takes it alone.
+async fn create_master_only(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Store,
+    key: IdentityPublicKey,
+) -> WalletResult<(Identifier, Identity)> {
+    let in_creation = IdentityPublicKeyInCreation::from(&key);
+    identity_create_from_shielded_pool(
+        sdk,
+        store,
+        &RecordedAnchorCache::new(),
+        None,
+        WALLET,
+        &fixtures::orchard_keys(&[0x42; 32], 0),
+        0,
+        vec![(key, in_creation)],
+        CreationKeyPolicy {
+            allow_missing_levels: vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
+            ..CreationKeyPolicy::default()
+        },
+        denomination(),
+        PlatformAddress::P2pkh([3; 20]),
+        &SimpleSigner::default(),
+        &UnreachableProver,
+    )
+    .await
+}
+
+fn assert_version_moved(error: &PlatformWalletError, from: u32, to: u32) {
+    assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(message)
+            if message.contains(&format!("moved from {from} to {to}")));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+/// A version the key check's proved answer moves the SDK to stops the create before any note is
+/// reserved, proved or signed: the create runs at the version it started at.
+#[tokio::test]
+async fn should_cancel_identity_creation_when_the_key_check_moves_the_version() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    sdk.mock().set_response_protocol_version(latest);
+    sdk.mock()
+        .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![[0; 32]])))
+        .await
+        .unwrap();
+    let sdk = Arc::new(sdk);
+    let store = store_with_a_note();
+    // A verified answer the network signed at its new version, as the key check's probe gets.
+    let answering = Arc::clone(&sdk);
+    let answer = async move {
+        ShieldedAnchors::fetch(&answering, NoParamQuery {})
+            .await
+            .unwrap();
+        answering.mock_verified_protocol_version(latest).unwrap();
+    };
+    AFTER_KEY_ADMISSION
+        .lock()
+        .unwrap()
+        .push((Arc::as_ptr(&sdk) as usize, Box::pin(answer)));
+
+    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
+    let error = create_master_only(&sdk, &store, key).await.unwrap_err();
+
+    assert_eq!(sdk.protocol_version_number(), latest);
+    assert_version_moved(&error, 15, latest);
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+/// An SDK at the latest version that verified the network at 15 is refused before its keys are
+/// checked, though the key check's probe would prove the network at the latest version.
+#[tokio::test]
+async fn should_cancel_identity_creation_ahead_of_the_verified_version_before_the_key_check() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(15).unwrap();
+    let sdk = Arc::new(sdk);
+    let address = Arc::as_ptr(&sdk) as usize;
+    let probing = Arc::clone(&sdk);
+    let probe = async move { probing.mock_verified_protocol_version(latest).unwrap() };
+    AFTER_KEY_ADMISSION
+        .lock()
+        .unwrap()
+        .push((address, Box::pin(probe)));
+    let store = store_with_a_note();
+
+    let key = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
+    let error = create_master_only(&sdk, &store, key).await.unwrap_err();
+
+    let unreached = {
+        let mut answers = AFTER_KEY_ADMISSION.lock().unwrap();
+        let position = answers.iter().position(|(sdk, _)| *sdk == address);
+        position.map(|position| answers.swap_remove(position))
+    };
+    assert!(unreached.is_some(), "the keys were checked");
+    assert_version_moved(&error, latest, 15);
+    assert_eq!(sdk.mock_network_version_reads().unwrap(), 0);
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
+}
+
+/// An SDK pinned at 15 that verified the network at the latest version gets the version's
+/// refusal, not that of its keys.
+#[tokio::test]
+async fn should_cancel_identity_creation_behind_the_verified_version_before_the_key_check() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(latest).unwrap();
+    let sdk = Arc::new(sdk);
+    let store = store_with_a_note();
+
+    let key = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[3; 32]),
+    );
+    let error = create_master_only(&sdk, &store, key).await.unwrap_err();
+
+    assert_version_moved(&error, 15, latest);
+    assert_eq!(sdk.mock_network_version_reads().unwrap(), 0);
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
@@ -376,4 +563,48 @@ fn should_record_the_built_identity_fee_and_net_amount() {
     let entry = identity_create_activity(&build, 1_000_000, &[]);
     assert_eq!(entry.fee, Some(build.predicted_fee));
     assert_eq!(entry.amount, 1_000_000 - build.predicted_fee);
+}
+
+/// A create the wallet's creation key policy refuses (a MASTER key alone, which the network
+/// would take) is refused before anything is reserved or proved, as made before anything was
+/// dispatched, and its note stays free to spend.
+#[tokio::test]
+async fn should_refuse_a_create_the_key_policy_refuses_before_anything_is_reserved() {
+    let sdk = sdk_at_the_latest_protocol_version().await;
+    let store = store_with_a_note();
+    let master = master_key(
+        KeyType::ML_DSA_65,
+        ml_dsa_65::public_key_from_seed(&[3; 32]),
+    );
+
+    let refused = create_with_pairs(
+        &sdk,
+        &store,
+        vec![(master.clone(), IdentityPublicKeyInCreation::from(&master))],
+    )
+    .await
+    .expect_err("CRITICAL and HIGH are required");
+
+    assert!(
+        matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::IdentityCreationKeys(
+                crate::IdentityCreationKeysError::MissingAuthenticationKey {
+                    security_level: SecurityLevel::CRITICAL
+                }
+            )
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(
+        store
+            .read()
+            .await
+            .get_unspent_notes(ID)
+            .expect("notes")
+            .len(),
+        1,
+        "nothing was reserved"
+    );
 }

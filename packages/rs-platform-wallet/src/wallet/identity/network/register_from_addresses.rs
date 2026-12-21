@@ -30,7 +30,7 @@ use dpp::ProtocolError;
 
 use crate::error::PlatformWalletError;
 use crate::outbox::record::Gate;
-use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
+use crate::wallet::identity::network::{refuse_new_identity_keys, CreationKeyPolicy};
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 
 use super::*;
@@ -268,6 +268,8 @@ impl IdentityWallet {
     ///   every auth pubkey already populated at its DIP-9 path, and
     ///   `id = Identifier::default()` — the SDK recomputes it from
     ///   the input-address map).
+    /// * `policy` — the wallet's creation key policy the keys are held to
+    ///   ([`CreationKeyPolicy::default`] refuses an identity with only a MASTER key).
     /// * `inputs` — contributing addresses, each with the
     ///   `Credits` amount to spend. The on-chain nonces are fetched
     ///   automatically by the SDK right before submit (see
@@ -293,6 +295,7 @@ impl IdentityWallet {
     >(
         &self,
         identity: &Identity,
+        policy: CreationKeyPolicy,
         inputs: BTreeMap<PlatformAddress, Credits>,
         output: Option<(PlatformAddress, Credits)>,
         identity_index: u32,
@@ -306,8 +309,9 @@ impl IdentityWallet {
             ));
         }
 
-        refuse_keys_the_network_refuses_now(&self.core.sdk, identity.public_keys().values())
-            .await?;
+        // The keys at the protocol version the network proves now, then `policy`, before the
+        // inputs are spent: a registration whose keys Platform refuses is charged to them.
+        refuse_new_identity_keys(&self.core.sdk, identity.public_keys(), &policy).await?;
 
         // An operation sent with an unknown outcome may still spend from these addresses, with
         // the nonce this registration would sign.

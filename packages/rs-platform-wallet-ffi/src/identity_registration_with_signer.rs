@@ -62,7 +62,7 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use platform_wallet::{derive_identity_auth_keypair, IdentityFundingInputs};
+use platform_wallet::{derive_identity_auth_keypair, CreationKeyPolicy, IdentityFundingInputs};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use std::collections::BTreeMap;
 use std::convert::TryFrom;
@@ -134,7 +134,13 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// block's time (`IdentityPublicKeyAlreadyExpiredError`, 40219, a paid
 /// failure; seconds instead of milliseconds is the usual way there).
 /// Platform enforces all three at validation; the FFI passes the row
-/// through so the error the caller sees is the chain's own.
+/// through. For a new identity the wallet also checks the expiry before
+/// anything is funded or signed, against the time of the latest block a
+/// verified answer showed (the device clock only when none is known yet):
+/// a key that has expired, or expires within 15 minutes, returns
+/// `ErrorInvalidParameter` locally, and check tx refuses an already
+/// expired key unpaid. Passing that check does not guarantee the key is
+/// still valid in the block that includes the registration.
 ///
 /// All pointers are borrowed for the call duration only — the
 /// FFI does not retain or free them.
@@ -749,6 +755,7 @@ unsafe fn register_from_addresses(
             wallet
                 .register_from_addresses(
                     &placeholder,
+                    CreationKeyPolicy::default(),
                     inputs,
                     output_map,
                     identity_index,

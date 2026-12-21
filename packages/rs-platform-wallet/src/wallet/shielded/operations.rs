@@ -28,7 +28,9 @@ use crate::broadcast_outcome::{
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
-use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
+use crate::wallet::identity::network::{
+    refuse_new_identity_keys, CreationKeyPolicy, PaymentStarted,
+};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 use crate::WalletResult;
@@ -2550,6 +2552,7 @@ pub async fn identity_create_from_shielded_pool<S, P, IS>(
     keys: &OrchardKeySet,
     account: u32,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
+    policy: CreationKeyPolicy,
     denomination: u64,
     send_to_address_on_creation_failure: PlatformAddress,
     identity_signer: &IS,
@@ -2566,14 +2569,24 @@ where
         ));
     }
     let submitted_public_keys = submitted_identity_create_keys(&public_keys)?;
+    // The request's own check first, then the keys at the protocol version the network proves
+    // now and `policy` (from protocol version 16 Platform refuses a lasting classical master
+    // key), all before any note is reserved or anything proved, saved or sent. A refusal, the
+    // version not being provable included, is marked as made before anything was dispatched.
+    let platform_version = sdk.version();
+    ensure_version_unchanged(sdk, platform_version, None)
+        .map_err(PlatformWalletError::before_dispatch)?;
+    ensure_allowed_denomination(denomination, platform_version)?;
+    let network_version = refuse_new_identity_keys(sdk, &submitted_public_keys, &policy).await?;
+    #[cfg(test)]
+    identity_create_key_admission_tests::after_key_admission(sdk).await;
+    ensure_version_unchanged(sdk, platform_version, None)
+        .map_err(PlatformWalletError::before_dispatch)?;
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
     let num_keys = public_keys.len();
 
-    let platform_version = sdk.version();
-    ensure_version_unchanged(sdk, platform_version, None)
-        .map_err(PlatformWalletError::before_dispatch)?;
     let (selected_notes, total_input, predicted_fee, mut reservation) =
         reserve_unspent_notes_for_denomination(
             sdk,
@@ -2600,8 +2613,6 @@ where
     let mut pending_entry = None;
     let mut derived_identity_id = None;
     let result = async {
-        let network_version =
-            refuse_keys_the_network_refuses_now(sdk, submitted_public_keys.values()).await?;
         refuse_uncreditable_address(
             &send_to_address_on_creation_failure,
             StateTransitionType::IdentityCreateFromShieldedPool,

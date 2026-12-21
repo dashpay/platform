@@ -9,6 +9,7 @@ use std::{
 
 use grovedb_commitment_tree::Scope;
 
+use crate::CreationKeyPolicy;
 use crate::{
     changeset::ShieldedSubwalletStartState,
     test_support::funded_wallet_manager_from_seed,
@@ -305,6 +306,7 @@ mod zero_amount_tests {
                                 identity_key.clone(),
                                 IdentityPublicKeyInCreation::from(&identity_key),
                             )],
+                            CreationKeyPolicy::default(),
                             0,
                             PlatformAddress::P2pkh([0x11; 20]),
                             &identity_signer,

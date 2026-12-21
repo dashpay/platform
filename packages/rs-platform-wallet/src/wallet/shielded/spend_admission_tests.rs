@@ -14,6 +14,7 @@ use super::{
     viewing_key_bind_tests::{coordinator_at, CapturingPersistence},
     NetworkShieldedCoordinator, OrchardKeySet,
 };
+use crate::CreationKeyPolicy;
 
 const SEED: [u8; 64] = [0x42; 64];
 
@@ -138,6 +139,7 @@ async fn spend_from_credit_pool(
                 0,
                 0,
                 Vec::new(),
+                CreationKeyPolicy::default(),
                 1_000,
                 platform_address,
                 &signer,

@@ -134,6 +134,10 @@ mocks = [
 # If both `offline-testing` and `network-testing` are enabled, "offline-testing" will take precedence.
 offline-testing = ["mocks"]
 
+# Count a mock SDK's reads of the network's protocol version
+# (`Sdk::mock_network_version_reads`), for tests that bound them.
+mock-network-version-reads = ["mocks"]
+
 # Run integration tests using a live Dash Platform network.
 #
 # Requires configuration of Dash Platform connectivity.

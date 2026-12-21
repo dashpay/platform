@@ -494,6 +494,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::PendingOperationInProgress { .. }
         | E::EarlierOperationExecuted { .. }
         | E::IdentityKeysNeedNewerSdkVersion { .. }
+        | E::IdentityCreationKeys(..)
         | E::NewIdentityClassicalDashPayKeys { .. }
         | E::IdentityFundingBelowMinimum { .. }
         | E::IdentityKeysNotDerivedAtSlot { .. }

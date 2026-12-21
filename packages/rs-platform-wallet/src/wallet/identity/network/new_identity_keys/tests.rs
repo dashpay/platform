@@ -172,7 +172,12 @@ fn should_return_the_sdks_post_quantum_keys_where_the_network_admits_them() {
         .path;
         assert_eq!(key.derivation_path.to_string(), sdk_path);
     }
-    check_identity_create_keys(latest(), keys.iter().map(|key| &key.key)).unwrap();
+    refuse_keys_the_network_refuses(
+        &keys_by_id(keys.iter().map(|key| &key.key)),
+        latest(),
+        latest(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -220,7 +225,8 @@ fn should_return_the_classical_set_before_the_network_admits_post_quantum_keys()
         assert!(!key.key.read_only());
         assert!(key.key.contract_bounds().is_none());
     }
-    check_identity_create_keys(before, keys.iter().map(|key| &key.key)).unwrap();
+    refuse_keys_the_network_refuses(&keys_by_id(keys.iter().map(|key| &key.key)), before, before)
+        .unwrap();
 }
 
 #[test]
@@ -540,7 +546,7 @@ fn should_price_the_classical_dashpay_pair_where_the_network_has_no_key_exchange
     assert!(with_dashpay > keys.funding_minimum_credits);
     // The set priced is one an identity create takes: the six keys
     // `max_public_keys_in_creation` allows.
-    check_identity_create_keys(version, &with_pair)
+    refuse_keys_the_network_refuses(&keys_by_id(&with_pair), version, version)
         .unwrap_or_else(|e| panic!("Platform takes the set priced ({version}): {e}"));
     refuse_classical_dashpay_keys(version, &with_pair)
         .unwrap_or_else(|e| panic!("the wallet lets the pair through ({version}): {e}"));
@@ -571,7 +577,8 @@ fn should_price_the_classical_dashpay_pair_where_the_network_has_no_key_exchange
         .key,
     );
     assert!(
-        check_identity_create_keys(version, &with_a_seventh_key).is_err(),
+        refuse_keys_the_network_refuses(&keys_by_id(&with_a_seventh_key), version, version)
+            .is_err(),
         "a seventh key does not fit an identity create ({version})"
     );
 }
@@ -604,7 +611,7 @@ fn should_not_price_the_classical_dashpay_pair_where_the_network_has_key_exchang
         ..keys
     };
     let with_pair = with_classical_dashpay_pair(&base);
-    check_identity_create_keys(version, &with_pair)
+    refuse_keys_the_network_refuses(&keys_by_id(&with_pair), version, version)
         .unwrap_or_else(|e| panic!("Platform still takes the pair ({version}): {e}"));
     let refused = refuse_classical_dashpay_keys(version, &with_pair).expect_err("refused");
     assert!(

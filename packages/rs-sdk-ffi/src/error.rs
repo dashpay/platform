@@ -428,6 +428,11 @@ fn identity_create_keys_refusal_code_and_message(
         }
         IdentityCreateKeysError::UnknownProtocolVersion { .. }
         | IdentityCreateKeysError::NotActive { .. }
+        | IdentityCreateKeysError::NotActiveForSdk { .. }
+        | IdentityCreateKeysError::KeyIdMismatch { .. }
+        | IdentityCreateKeysError::MasterKeyNotAtZero
+        | IdentityCreateKeysError::DisabledKey { .. }
+        | IdentityCreateKeysError::AlreadyExpired { .. }
         | IdentityCreateKeysError::Refused { .. }
         | IdentityCreateKeysError::Check(_) => (
             DashSDKErrorCode::IdentityCreateKeysRefused,

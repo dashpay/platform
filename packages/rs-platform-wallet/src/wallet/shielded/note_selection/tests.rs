@@ -84,10 +84,9 @@ fn test_select_exact_amount() {
 }
 
 #[test]
-fn test_select_for_denomination_rejects_non_member_before_proof() {
+fn test_ensure_allowed_denomination_rejects_non_member() {
     let platform_version = PlatformVersion::latest();
-    let notes = vec![test_note(u64::MAX / 2, 0)];
-    let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version).unwrap_err();
+    let err = ensure_allowed_denomination(12_345, platform_version).unwrap_err();
     assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"));
 }
 

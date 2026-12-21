@@ -554,7 +554,8 @@ fn release_reserved_notes<S: ShieldedStore>(
 /// critical section, gating on `denomination > predicted_fee` via
 /// [`select_notes_for_denomination`]. Returns the selected notes, total input value, and the
 /// predicted fee. Callers must pair this with [`finalize_pending`] / [`NoteReservation::cancel`], and
-/// hand the guard over once they own the reservation.
+/// hand the guard over once they own the reservation. The caller has checked that `denomination`
+/// is an allowed one (`ensure_allowed_denomination`).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -566,8 +567,6 @@ pub(super) async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     fallback: PlatformAddress,
     platform_version: &PlatformVersion,
 ) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
-    ensure_allowed_denomination(denomination, platform_version)?;
-
     let mut guard = store.write().await;
     ensure_version_unchanged(sdk, platform_version, None)
         .map_err(PlatformWalletError::before_dispatch)?;

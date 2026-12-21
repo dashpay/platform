@@ -1,4 +1,6 @@
+use crate::consensus::signature::PublicKeyIsDisabledError;
 use crate::identity::contract_bounds::ContractBounds;
+use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::{IdentityPublicKey, KeyType};
 #[cfg(feature = "json-conversion")]
 use crate::serialization::JsonConvertible;
@@ -50,6 +52,20 @@ pub enum IdentityPublicKeyInCreation {
 }
 
 impl IdentityPublicKeyInCreation {
+    /// Refuses a disabled key among keys about to be registered. A key in creation carries no
+    /// `disabled_at`, so the conversion from [`IdentityPublicKey`] would register a disabled key
+    /// as an enabled one.
+    pub fn refuse_disabled_keys<'a>(
+        keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+    ) -> Result<(), ProtocolError> {
+        match keys.into_iter().find(|key| key.disabled_at().is_some()) {
+            Some(key) => Err(ProtocolError::PublicKeyIsDisabledError(
+                PublicKeyIsDisabledError::new(key.id()),
+            )),
+            None => Ok(()),
+        }
+    }
+
     pub fn default_versioned(platform_version: &PlatformVersion) -> Result<Self, ProtocolError> {
         match platform_version
             .dpp
@@ -116,6 +132,8 @@ impl From<IdentityPublicKeyInCreation> for IdentityPublicKey {
     }
 }
 
+/// Drops `disabled_at`, which a key in creation cannot carry; builders refuse a disabled key
+/// first ([`IdentityPublicKeyInCreation::refuse_disabled_keys`]).
 impl From<IdentityPublicKey> for IdentityPublicKeyInCreation {
     fn from(val: IdentityPublicKey) -> Self {
         (&val).into()

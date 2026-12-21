@@ -2033,6 +2033,11 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. } => {
                 PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
             }
+            // Keys the wallet's creation key policy refuses: the host
+            // registers other keys.
+            PlatformWalletError::IdentityCreationKeys(_) => {
+                PlatformWalletFFIResultCode::ErrorInvalidParameter
+            }
             PlatformWalletError::PendingBatchResolution(_) => {
                 PlatformWalletFFIResultCode::ErrorPendingBatchResolution
             }
@@ -3511,7 +3516,8 @@ mod tests {
     /// own pinned refusal (75); a wallet removed while a new identity's keys were stored as the
     /// lifecycle refusal (`NotFound`); the classical DashPay pair a new identity no longer
     /// registers as its own code (105), and an update adding a key the identity holds as its
-    /// own (106), each with its JSON detail. All as not sent.
+    /// own (106), each with its JSON detail; keys the creation key policy refuses as
+    /// `ErrorInvalidParameter`. All as not sent.
     #[test]
     fn should_map_the_new_identity_key_refusals_to_their_codes() {
         for (error, code) in [
@@ -3540,6 +3546,12 @@ mod tests {
             (
                 PlatformWalletError::WalletRemovedBeforeKeysStored("w".into()),
                 PlatformWalletFFIResultCode::NotFound,
+            ),
+            (
+                PlatformWalletError::IdentityCreationKeys(
+                    platform_wallet::IdentityCreationKeysError::DisabledKey { key_id: 1 },
+                ),
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
             ),
         ] {
             let result: PlatformWalletFFIResult = error.into();

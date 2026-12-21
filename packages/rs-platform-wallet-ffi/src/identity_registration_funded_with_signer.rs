@@ -25,7 +25,7 @@
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
-use platform_wallet::{AssetLockFunding, PlatformWalletError};
+use platform_wallet::{AssetLockFunding, CreationKeyPolicy, PlatformWalletError};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use zeroize::Zeroizing;
 
@@ -145,6 +145,12 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it), and the iOS builds abort on a panic: refused
+    // before anything is read, the outputs left unwritten.
+    if let Err(result) = ensure_not_on_runtime("funded identity registration") {
+        return result;
+    }
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
     check_ptr!(identity_pubkeys);
@@ -199,6 +205,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
                     },
                     identity_index,
                     keys_map,
+                    CreationKeyPolicy::default(),
                     identity_signer,
                     &asset_lock_signer,
                     Some(&key_seed),
@@ -337,6 +344,12 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
     out_identity_id: *mut [u8; 32],
     out_identity_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
+    // Blocking on the runtime panics inside a Tokio context (a wallet
+    // callback runs on it), and the iOS builds abort on a panic: refused
+    // before anything is read, the outputs left unwritten.
+    if let Err(result) = ensure_not_on_runtime("resumed identity registration") {
+        return result;
+    }
     check_ptr!(out_point);
     check_ptr!(signer_handle);
     check_ptr!(core_signer_handle);
@@ -393,6 +406,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
                     identity_index,
                     keys_map,
+                    CreationKeyPolicy::default(),
                     identity_signer,
                     &asset_lock_signer,
                     Some(&key_seed),
@@ -1035,5 +1049,64 @@ mod topup_existing_lock_guard_tests {
                 consume_invitation_voucher: true,
             } if actual == out_point
         ));
+    }
+}
+
+#[cfg(test)]
+mod runtime_guard_tests {
+    use super::*;
+    use crate::error::PlatformWalletFFIResultCode;
+
+    /// A host calling either identity registration from inside a Tokio runtime (a wallet
+    /// callback runs on one) gets an error before anything is read or blocked on: blocking there
+    /// would panic, and the iOS builds abort on a panic. Both outputs stay untouched.
+    #[test]
+    fn should_refuse_an_identity_registration_called_inside_a_tokio_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let out_point = OutPointFFI {
+            txid: [0u8; 32],
+            vout: 0,
+        };
+        let mut identity_id = [7u8; 32];
+        let mut identity_handle: Handle = 7;
+        let codes = runtime.block_on(async {
+            let register = unsafe {
+                platform_wallet_register_identity_with_funding_signer(
+                    0,
+                    1,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut identity_id,
+                    &mut identity_handle,
+                )
+            };
+            let resume = unsafe {
+                platform_wallet_resume_identity_with_existing_asset_lock_signer(
+                    0,
+                    &out_point,
+                    0,
+                    std::ptr::null(),
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    false,
+                    &mut identity_id,
+                    &mut identity_handle,
+                )
+            };
+            [register.code, resume.code]
+        });
+        assert_eq!(
+            codes,
+            [PlatformWalletFFIResultCode::ErrorWalletOperation; 2]
+        );
+        assert_eq!(identity_id, [7u8; 32]);
+        assert_eq!(identity_handle, 7);
     }
 }

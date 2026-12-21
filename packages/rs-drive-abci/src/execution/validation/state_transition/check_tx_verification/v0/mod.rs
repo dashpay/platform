@@ -12,6 +12,7 @@ use crate::execution::validation::state_transition::transformer::StateTransition
 use crate::execution::validation::state_transition::shield_from_asset_lock::StateTransitionShieldFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::shield_from_identity::StateTransitionShieldFromIdentityTransitionActionTransformer;
 use crate::platform_types::platform::PlatformRef;
+use crate::execution::validation::state_transition::common::validate_identity_public_keys_limits::validate_identity_public_keys_limits;
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
@@ -370,6 +371,15 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 if !result.is_valid() {
                     return Ok(ConsensusValidationResult::new_with_errors(result.errors));
                 }
+            }
+
+            let result = validate_identity_create_keys_not_yet_expired(
+                state_transition,
+                platform,
+                platform_version,
+            )?;
+            if !result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
             }
 
             // Validate minimum fee for shielded spending transitions (stateless, uses public
@@ -889,6 +899,15 @@ pub(super) fn legacy_event<'a, C: CoreRPCLike>(
                 return Ok(ConsensusValidationResult::new_with_errors(result.errors));
             }
 
+            let result = validate_identity_create_keys_not_yet_expired(
+                state_transition,
+                platform,
+                platform_version,
+            )?;
+            if !result.is_valid() {
+                return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+            }
+
             // Address funding exposes its proof separately. With archive fees enabled
             // it needs the lock and fee-strategy checks without rebuilding the action.
             let proof = match state_transition {
@@ -1237,6 +1256,36 @@ pub(in crate::execution) fn reserve_unvalidated_state_work<C>(
         platform_version,
     )?);
     Ok(reserved)
+}
+
+/// Refuses an identity create carrying a key already expired at the last block's time.
+/// A block refuses it too, but charges the asset lock or the inputs for it
+/// (`validate_identity_public_keys_limits` in the create's state validation, which check tx does
+/// not run for it). The shielded pool's identity create is left out: its proof validation
+/// refuses any key with an expiry. Block execution never runs this function, so this decides
+/// mempool admission only and is inert for consensus at every protocol version.
+fn validate_identity_create_keys_not_yet_expired<C>(
+    state_transition: &StateTransition,
+    platform: &PlatformRef<C>,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let keys = match state_transition {
+        StateTransition::IdentityCreate(transition) => transition.public_keys(),
+        StateTransition::IdentityCreateFromAddresses(transition) => transition.public_keys(),
+        _ => return Ok(SimpleConsensusValidationResult::new()),
+    };
+    // No key can carry an expiry before the limits are validated.
+    if platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .common_validation_methods
+        .validate_identity_public_keys_limits
+        .is_none()
+    {
+        return Ok(SimpleConsensusValidationResult::new());
+    }
+    validate_identity_public_keys_limits(keys, platform.state.last_block_info(), platform_version)
 }
 
 #[cfg(test)]

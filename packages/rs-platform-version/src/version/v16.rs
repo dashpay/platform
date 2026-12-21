@@ -1,5 +1,6 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_method_versions::v5::DPP_METHOD_VERSIONS_V5;
+use crate::version::dpp_versions::dpp_state_transition_conversion_versions::v3::STATE_TRANSITION_CONVERSION_VERSIONS_V3;
 use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
 use crate::version::dpp_versions::dpp_state_transition_serialization_versions::v5::STATE_TRANSITION_SERIALIZATION_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
@@ -1053,6 +1054,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     (`VerifiedPartialIdentityWithShieldedNullifiers`). A client reads either layout by the
 ///     producer's generation, and with the named keys the state before these kinds is read
 ///     too (note 36).
+///
+/// 38. **The identity builders refuse a disabled key**: a key in creation carries no
+///     `disabled_at`, so a disabled key given to the identity create, create from addresses or
+///     update builder was registered as an enabled one. Their conversion versions 1
+///     (`STATE_TRANSITION_CONVERSION_VERSIONS_V3`) refuse it with `PublicKeyIsDisabledError`
+///     before anything is signed. Client side only: no validation or fee changes, and earlier
+///     versions keep the builders that drop the flag.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     fee_version: FEE_VERSION5,
@@ -1076,6 +1084,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         // validate_withdrawal_structure 2 defers net bounds to the shielded fee gate.
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13). Batch validate_base_structure 1 checks multi-item content (note 34)
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names a bucket (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
+        state_transition_conversion_versions: STATE_TRANSITION_CONVERSION_VERSIONS_V3, // changed: the identity create, create from addresses and update builders 1 refuse a disabled key (note 38)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25)

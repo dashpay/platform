@@ -11,6 +11,8 @@ use crate::address_funds::PlatformAddress;
 #[cfg(feature = "state-transition-signing")]
 use crate::fee::Credits;
 #[cfg(feature = "state-transition-signing")]
+use crate::identity::accessors::IdentityGettersV0;
+#[cfg(feature = "state-transition-signing")]
 use crate::identity::signer::Signer;
 #[cfg(feature = "state-transition-signing")]
 use crate::identity::Identity;
@@ -23,6 +25,8 @@ use crate::prelude::UserFeeIncrease;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use crate::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::StateTransition;
 use crate::state_transition::StateTransitionType;
@@ -62,6 +66,22 @@ impl IdentityCreateFromAddressesTransitionMethodsV0 for IdentityCreateFromAddres
                 platform_version,
             )
             .await?),
+            1 => {
+                IdentityPublicKeyInCreation::refuse_disabled_keys(identity.public_keys().values())?;
+                Ok(
+                    IdentityCreateFromAddressesTransitionV0::try_from_inputs_with_signer(
+                        identity,
+                        inputs,
+                        output,
+                        fee_strategy,
+                        identity_public_key_signer,
+                        address_signer,
+                        user_fee_increase,
+                        platform_version,
+                    )
+                    .await?,
+                )
+            }
             v => Err(ProtocolError::UnknownVersionError(format!(
                 "Unknown IdentityCreateFromAddressesTransition version for try_from_inputs_with_signer {v}"
             ))),

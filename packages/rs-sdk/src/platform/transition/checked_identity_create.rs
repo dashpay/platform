@@ -71,7 +71,7 @@ impl<'a> CheckedIdentityCreate<'a> {
         sdk: &'a Sdk,
         identity: &'a Identity,
     ) -> Result<Self, IdentityCreateKeysError> {
-        check_identity_create_keys_now(sdk, identity.public_keys().values()).await?;
+        check_identity_create_keys_now(sdk, identity.public_keys(), false).await?;
         Ok(Self { sdk, identity })
     }
 

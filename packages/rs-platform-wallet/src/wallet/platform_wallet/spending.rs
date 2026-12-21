@@ -1028,8 +1028,8 @@ impl PlatformWallet {
     /// Create a brand-new Platform identity funded directly from `account`'s shielded notes.
     ///
     /// `public_keys` is the new identity's key set (each entry pairs the `IdentityPublicKey` with
-    /// its `IdentityPublicKeyInCreation` form); `identity_signer` produces each key's
-    /// proof-of-possession signature. The Orchard spend authority is re-derived from `seed` for
+    /// its `IdentityPublicKeyInCreation` form), held to `policy`; `identity_signer` produces each
+    /// key's proof-of-possession signature. The Orchard spend authority is re-derived from `seed` for
     /// this call only (the ASK never crosses to the coordinator and is not retained).
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or re-created under the same id,
@@ -1051,6 +1051,7 @@ impl PlatformWallet {
             dpp::identity::IdentityPublicKey,
             dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation,
         )>,
+        policy: CreationKeyPolicy,
         denomination: u64,
         send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
         identity_signer: &IS,
@@ -1072,6 +1073,7 @@ impl PlatformWallet {
                 &keyset,
                 account,
                 public_keys,
+                policy,
                 denomination,
                 send_to_address_on_creation_failure,
                 identity_signer,

@@ -1130,6 +1130,9 @@ pub(crate) fn ensure_allowed_denomination(
 }
 
 /// Select notes for an `IdentityCreateFromShieldedPool` exit of exactly `denomination` credits.
+///
+/// The caller has already checked that `denomination` is an allowed one
+/// (`ensure_allowed_denomination`), before it checked the keys or reserved anything.
 pub fn select_notes_for_denomination<'a>(
     unspent: &'a [ShieldedNote],
     denomination: u64,
@@ -1137,8 +1140,6 @@ pub fn select_notes_for_denomination<'a>(
     num_keys: usize,
     platform_version: &PlatformVersion,
 ) -> WalletResult<(Vec<&'a ShieldedNote>, u64, u64)> {
-    ensure_allowed_denomination(denomination, platform_version)?;
-
     let selected = select_notes(unspent, denomination, 0)?;
     let total: u64 = selected.iter().map(|n| n.value).sum();
     let num_actions = selected.len().max(min_actions);

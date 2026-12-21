@@ -31,12 +31,14 @@ pub use contract_fee_claim::{
 };
 mod contract_update_source;
 mod contract_user_moderation;
+mod creation_key_policy;
 pub use contract_update_source::{split_contract_update_source, ContractUpdateSource};
 pub use contract_user_moderation::{
     contract_moderation_offer, ContractDocumentDeletion, ContractDocumentRestore,
     ContractModerationOffer, ContractModeratorRole, ContractUserModerationKind,
     DocumentTypeModerationOffer, IdentityModerationOffer,
 };
+pub use creation_key_policy::{CreationKeyPolicy, IdentityCreationKeysError};
 mod decision_proposal;
 mod discovery;
 mod document;
@@ -50,7 +52,7 @@ mod dpns_marketplace;
 mod gated_signer;
 mod identity_handle;
 mod key_admission;
-pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
+pub(crate) use key_admission::refuse_new_identity_keys;
 mod key_limits;
 mod key_selection;
 mod loading;

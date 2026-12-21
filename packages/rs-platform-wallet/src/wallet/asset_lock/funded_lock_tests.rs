@@ -49,7 +49,8 @@ use crate::{
         },
         identity::network::{classical_new_identity_keys, new_identity_keys, IdentityWallet},
     },
-    IdentityKeySeedResolver, PaymentDelivery, WalletResult, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    CreationKeyPolicy, IdentityKeySeedResolver, PaymentDelivery, WalletResult,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 
 /// A signer that has no key for anything it is asked to sign: the SDK's
@@ -302,6 +303,7 @@ async fn should_hold_the_lock_when_a_resumed_registration_fails_at_platform() {
             resume(out_point),
             0,
             classical_keys_at(&wallet, 0),
+            CreationKeyPolicy::default(),
             &KeylessSigner,
             &signer,
             test_wallet_seed(),
@@ -340,6 +342,7 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
             resume(out_point),
             0,
             classical_keys_at(&wallet, 0),
+            CreationKeyPolicy::default(),
             &KeylessSigner,
             &signer,
             test_wallet_seed(),
@@ -451,6 +454,7 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
             keys.iter()
                 .map(|key| (key.key.id(), key.key.clone()))
                 .collect(),
+            CreationKeyPolicy::default(),
             &identity_signer,
             &signer,
             test_wallet_seed(),
@@ -486,6 +490,7 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
                 .iter()
                 .map(|key| (key.key.id(), key.key.clone()))
                 .collect(),
+            CreationKeyPolicy::default(),
             &identity_signer,
             &signer,
             test_wallet_seed(),
@@ -526,6 +531,7 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
             },
             0,
             keys_map.clone(),
+            CreationKeyPolicy::default(),
             &identity_signer,
             &signer,
             None,
@@ -562,6 +568,7 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
             resume(out_point),
             0,
             keys_map,
+            CreationKeyPolicy::default(),
             &identity_signer,
             &signer,
             test_wallet_seed(),
@@ -607,6 +614,7 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
                 .iter()
                 .map(|key| (key.key.id(), key.key.clone()))
                 .collect(),
+            CreationKeyPolicy::default(),
             &identity_signer,
             &signer,
             None,
@@ -654,6 +662,7 @@ async fn should_refuse_a_resumed_built_lock_below_what_the_keys_need_before_send
                 .iter()
                 .map(|key| (key.key.id(), key.key.clone()))
                 .collect(),
+            CreationKeyPolicy::default(),
             &identity_signer,
             &signer,
             test_wallet_seed(),
@@ -737,6 +746,7 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
                 .iter()
                 .map(|key| (key.key.id(), key.key.clone()))
                 .collect(),
+            CreationKeyPolicy::default(),
             &identity_signer,
             &signer,
             test_wallet_seed(),
@@ -800,6 +810,7 @@ async fn should_refuse_a_resume_at_another_slot_than_the_locks_before_relaying_i
             resume(out_point),
             1,
             classical_keys_at(&wallet, 1),
+            CreationKeyPolicy::default(),
             &identity_signer,
             &signer,
             test_wallet_seed(),
@@ -860,6 +871,7 @@ async fn should_refuse_resume_keys_not_derived_at_the_locks_slot_before_relaying
                 resume(out_point),
                 0,
                 keys,
+                CreationKeyPolicy::default(),
                 &identity_signer,
                 &signer,
                 test_wallet_seed(),
@@ -914,6 +926,7 @@ async fn should_refuse_a_resume_without_this_wallets_seed_before_relaying_it() {
                 resume(out_point),
                 0,
                 classical_keys_at(&wallet, 0),
+                CreationKeyPolicy::default(),
                 &identity_signer,
                 &signer,
                 key_seed,
@@ -952,6 +965,7 @@ async fn should_let_a_reclaimed_invitation_lock_register_at_any_slot_with_its_ke
             },
             5,
             classical_keys_at(&wallet, 5),
+            CreationKeyPolicy::default(),
             &KeylessSigner,
             &signer,
             test_wallet_seed(),
@@ -1347,4 +1361,222 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     let wm = wallet.wallet_manager().read().await;
     assert!(wm.info(&wallet.wallet_id()).tracked_asset_locks.is_empty());
+}
+
+/// The latest-version keys the wallet makes a new identity, without its HIGH authentication key.
+fn new_identity_keys_without_high(
+    wallet: &PlatformWallet,
+) -> (BTreeMap<u32, IdentityPublicKey>, u64) {
+    let seed =
+        seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the test wallet's seed");
+    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION)
+        .expect("the new identity's keys");
+    let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
+    let keys_map = keys
+        .keys
+        .into_iter()
+        .map(|key| key.key)
+        .filter(|key| {
+            !(key.purpose() == Purpose::AUTHENTICATION
+                && key.security_level() == SecurityLevel::HIGH)
+        })
+        .map(|key| (key.id(), key))
+        .collect();
+    (keys_map, minimum_duffs)
+}
+
+fn missing_high(error: &PlatformWalletError) -> bool {
+    matches!(
+        error.dispatched_source(),
+        PlatformWalletError::IdentityCreationKeys(
+            crate::IdentityCreationKeysError::MissingAuthenticationKey {
+                security_level: SecurityLevel::HIGH
+            }
+        )
+    )
+}
+
+/// A new identity without a HIGH authentication key is refused before a lock is built or
+/// anything signed, unless the caller's key policy leaves HIGH out: then the keys go on to the
+/// network's admission and the funding minimum.
+#[tokio::test]
+async fn should_refuse_a_new_identity_missing_a_required_key_before_building_a_lock() {
+    let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
+    network_at_the_latest_protocol_version(&wallet).await;
+    let (keys_map, minimum_duffs) = new_identity_keys_without_high(&wallet);
+    let funding = |amount_duffs| AssetLockFunding::FromWalletBalance {
+        amount_duffs,
+        account_index: 0,
+        max_fee_duffs: None,
+    };
+
+    let identity_signer = RecordingKeylessSigner::default();
+    let error = wallet
+        .identity()
+        .register_identity_with_funding(
+            funding(minimum_duffs * 2),
+            0,
+            keys_map.clone(),
+            CreationKeyPolicy::default(),
+            &identity_signer,
+            &signer,
+            None,
+            None,
+        )
+        .await
+        .expect_err("HIGH is required");
+    assert!(missing_high(&error), "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    assert!(
+        wallet
+            .wallet_manager()
+            .read()
+            .await
+            .get_wallet_info(&wallet.wallet_id())
+            .expect("wallet registered")
+            .tracked_asset_locks
+            .is_empty(),
+        "no lock was built"
+    );
+
+    let error = wallet
+        .identity()
+        .register_identity_with_funding(
+            funding(1),
+            0,
+            keys_map,
+            crate::CreationKeyPolicy {
+                allow_missing_levels: vec![SecurityLevel::HIGH],
+                ..Default::default()
+            },
+            &identity_signer,
+            &signer,
+            None,
+            None,
+        )
+        .await
+        .expect_err("below the minimum");
+    assert!(
+        matches!(
+            error.dispatched_source(),
+            PlatformWalletError::IdentityFundingBelowMinimum { .. }
+        ),
+        "{error:?}"
+    );
+}
+
+/// A resumed lock is held when the policy refuses its keys, whether the resume would relay it
+/// (`Built`) or the record proves it final (`ChainLocked`, checked before submitting).
+#[tokio::test]
+async fn should_hold_a_resumed_lock_whose_keys_break_the_policy() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::ChainLocked] {
+        let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
+        network_at_the_latest_protocol_version(&wallet).await;
+        let (keys_map, minimum_duffs) = new_identity_keys_without_high(&wallet);
+        let identity_index = 0;
+        let (out_point, _) = track_lock_of(
+            &wallet,
+            &signer,
+            AssetLockFundingType::IdentityRegistration,
+            identity_index,
+            minimum_duffs,
+            status.clone(),
+        )
+        .await;
+        let identity_signer = RecordingKeylessSigner::default();
+        let error = wallet
+            .identity()
+            .register_identity_with_funding(
+                resume(out_point),
+                identity_index,
+                keys_map,
+                CreationKeyPolicy::default(),
+                &identity_signer,
+                &signer,
+                test_wallet_seed(),
+                None,
+            )
+            .await
+            .expect_err("HIGH is required");
+        assert!(missing_high(&error), "{status:?}: {error:?}");
+        assert_holds(&error, out_point);
+        assert!(identity_signer.asked().is_empty(), "nothing was signed");
+        assert_eq!(tracked_status(&wallet, out_point).await, status);
+    }
+}
+
+/// Address-funded registration and an invitation claim refuse a new identity without a HIGH
+/// authentication key, after the key check proves the network's version and before they fetch
+/// nonces, select inputs or read the voucher.
+#[tokio::test]
+async fn should_refuse_a_missing_required_key_before_address_funding_or_a_claim() {
+    let (_manager, wallet, _signer) = wallet_building_at_the_latest_version().await;
+    network_at_the_latest_protocol_version(&wallet).await;
+    let (keys_map, _) = new_identity_keys_without_high(&wallet);
+    let identity = Identity::V0(IdentityV0 {
+        id: Identifier::default(),
+        public_keys: keys_map.clone(),
+        balance: 0,
+        revision: 0,
+    });
+    let error = wallet
+        .identity()
+        .register_from_addresses(
+            &identity,
+            CreationKeyPolicy::default(),
+            BTreeMap::from([(PlatformAddress::P2pkh([1; 20]), 1_000_000)]),
+            None,
+            0,
+            &KeylessSigner,
+            &KeylessSigner,
+            None,
+        )
+        .await
+        .expect_err("HIGH is required");
+    assert!(missing_high(&error), "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+
+    // With the inputs left to the wallet, before any input is selected.
+    let error = wallet
+        .register_from_addresses(
+            &identity,
+            CreationKeyPolicy::default(),
+            crate::IdentityFundingInputs::Auto {
+                account_index: 0,
+                amount: 1_000_000,
+            },
+            None,
+            0,
+            &KeylessSigner,
+            &KeylessSigner,
+            None,
+        )
+        .await
+        .expect_err("HIGH is required");
+    assert!(missing_high(&error), "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+
+    let invitation = crate::wallet::identity::crypto::ParsedInvitation {
+        voucher_key: dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::from_bytes(&[1; 32])
+            .expect("test key"),
+        voucher_key_network: dashcore::Network::Testnet,
+        funding_txid: "00".repeat(32),
+        islock_hex: None,
+        inviter: None,
+    };
+    let error = wallet
+        .identity()
+        .claim_invitation(
+            invitation,
+            0,
+            keys_map,
+            CreationKeyPolicy::default(),
+            &KeylessSigner,
+            None,
+        )
+        .await
+        .expect_err("HIGH is required");
+    assert!(missing_high(&error), "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }

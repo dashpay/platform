@@ -30,7 +30,7 @@ use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::HeldLifecycleGate;
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
-use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
+use crate::wallet::identity::network::key_admission::refuse_claimed_identity_keys;
 use crate::wallet::identity::network::new_identity_keys::network_protocol_version_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::wallet::persister::NotDurable;
@@ -401,6 +401,9 @@ impl IdentityWallet {
     /// Claim a DashPay invitation: register a NEW identity for the invitee,
     /// funded by the imported voucher, then record it in this wallet.
     ///
+    /// The keys are held to `policy` ([`CreationKeyPolicy::default`] refuses an identity with
+    /// only a MASTER key).
+    ///
     /// Keys that include the classical DashPay pair are refused before
     /// anything is looked up or broadcast where the network has the key
     /// exchange contract ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]).
@@ -409,13 +412,17 @@ impl IdentityWallet {
         invitation: ParsedInvitation,
         identity_index: u32,
         keys_map: BTreeMap<u32, IdentityPublicKey>,
+        policy: CreationKeyPolicy,
         identity_signer: &S,
         settings: Option<PutSettings>,
     ) -> WalletResult<Identity>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        refuse_classical_dashpay_keys_now(&self.core.sdk, keys_map.values()).await?;
+        // The keys and `policy` before the voucher is read; the claim checks the keys again at
+        // the network's version its own lookups prove.
+        let network_version = self.core.sdk.network_protocol_version_now();
+        refuse_claimed_identity_keys(&self.core.sdk, &keys_map, &policy, network_version).await?;
         let identity = match self
             .core
             .sdk

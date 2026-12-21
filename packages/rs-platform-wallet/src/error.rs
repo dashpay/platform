@@ -18,6 +18,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::Network;
 
 use crate::changeset::PersistenceError;
+use crate::wallet::identity::network::IdentityCreationKeysError;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -1116,6 +1117,15 @@ pub enum PlatformWalletError {
         active_from: u32,
     },
 
+    /// The keys of a new identity break the wallet's creation key policy
+    /// ([`CreationKeyPolicy`](crate::CreationKeyPolicy)): a required authentication level
+    /// missing, a disabled key, or a key expiring too soon. Refused before the registration is
+    /// submitted: for a new registration before anything is funded, for an asset lock already
+    /// built or resumed with the lock held (its payment class says which); the host registers
+    /// other keys.
+    #[error("The new identity's keys were refused before the registration was submitted: {0}")]
+    IdentityCreationKeys(#[from] IdentityCreationKeysError),
+
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
@@ -2109,6 +2119,7 @@ impl PlatformWalletError {
             | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
+            | Self::IdentityCreationKeys(_)
             | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
@@ -2440,6 +2451,7 @@ impl PlatformWalletError {
                 | Self::WithdrawalAmountOutOfRange { .. }
                 | Self::NetworkProtocolVersionUnsupported { .. }
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
+                | Self::IdentityCreationKeys(_)
                 | Self::NewIdentityClassicalDashPayKeys { .. }
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)

@@ -3,12 +3,13 @@
 //! registered key its derivation breadcrumb when its type alone does not.
 
 use crate::WalletResult;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use dash_sdk::platform::identity_keys::{
     check_identity_create_keys, derive_key_exchange_recipient_key, derive_key_exchange_signing_key,
-    derive_new_identity_keys, IdentityCreateKeysError, IdentityKeyWithPrivateKey,
+    derive_new_identity_keys, IdentityCreateKeysCheck, IdentityCreateKeysError,
+    IdentityKeyWithPrivateKey,
 };
 use dash_sdk::platform::key_exchange::{
     key_exchange_initiator_keys, key_exchange_recipient_keys, key_exchange_recipient_public_key,
@@ -43,6 +44,15 @@ use super::key_admission::{
     identity_create_keys_refusal, network_has_key_exchanges_at, refuse_keys_the_network_refuses,
     refuse_keys_the_sdk_cannot_build, DASHPAY_KEYS_DOCUMENT_TYPE,
 };
+
+/// The keys by their ids, as an identity holds them.
+fn keys_by_id<'a>(
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+) -> BTreeMap<KeyID, IdentityPublicKey> {
+    keys.into_iter()
+        .map(|key| (key.id(), key.clone()))
+        .collect()
+}
 
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
 pub const CLASSICAL_NEW_IDENTITY_KEY_COUNT: u32 = 4;
@@ -423,8 +433,16 @@ pub fn new_identity_keys(
     })?;
     let sdk_keys = sdk_new_identity_keys(seed, network, identity_index, platform_version)
         .map_err(|e| e.before_dispatch())?;
+    // Chosen for the network's version; whether the SDK's version can build them is checked
+    // where a registration is built (`new_identity_keys_now`, `refuse_new_identity_keys`).
+    let check = IdentityCreateKeysCheck {
+        network_version,
+        sdk_version: network_version,
+        now_ms: 0,
+        require_master_at_zero: true,
+    };
     let keys =
-        match check_identity_create_keys(network_version, sdk_keys.iter().map(|key| &key.key)) {
+        match check_identity_create_keys(&keys_by_id(sdk_keys.iter().map(|key| &key.key)), check) {
             Ok(()) => sdk_keys,
             Err(IdentityCreateKeysError::NotActive { .. }) => {
                 drop(sdk_keys);
@@ -436,8 +454,9 @@ pub fn new_identity_keys(
                 )
                 .map_err(|e| e.before_dispatch())?;
                 refuse_keys_the_network_refuses(
+                    &keys_by_id(classical.iter().map(|key| &key.key)),
                     network_version,
-                    classical.iter().map(|key| &key.key),
+                    network_version,
                 )?;
                 classical
             }
@@ -503,10 +522,10 @@ pub async fn new_identity_keys_now(
 ) -> WalletResult<NewIdentityKeys> {
     let network_version = network_protocol_version_now(sdk).await?;
     let keys = new_identity_keys(seed, network, identity_index, network_version)?;
-    refuse_keys_the_sdk_cannot_build(
-        sdk.version().protocol_version,
+    refuse_keys_the_network_refuses(
+        &keys_by_id(keys.keys.iter().map(|key| &key.key)),
         network_version,
-        keys.keys.iter().map(|key| &key.key),
+        sdk.version().protocol_version,
     )?;
     Ok(keys)
 }
@@ -584,8 +603,11 @@ fn funding_minimum_with_dashpay_keys(
         .map_err(|e| e.before_dispatch())?;
         public_keys.push(key.key);
     }
-    check_identity_create_keys(keys.network_version, &public_keys)
-        .map_err(identity_create_keys_refusal)?;
+    refuse_keys_the_network_refuses(
+        &keys_by_id(&public_keys),
+        keys.network_version,
+        keys.network_version,
+    )?;
     identity_funding_minimum(&public_keys, keys.network_version, 0)
 }
 

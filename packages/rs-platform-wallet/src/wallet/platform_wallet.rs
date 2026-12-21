@@ -31,11 +31,10 @@ use super::asset_lock::sync::locate::{BlockHeaderSource, DapiSpvLocator};
 use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_selection,
-    top_up_intent_key, top_up_size_for_inputs, ConfirmedTopUp, IdentityFundingInputs,
-    NoStoredKeyAddressSigner, PendingBatch, PendingBatchRecoveryError, PendingBatchStore,
-    StoreBatchNonces, TopUpScope,
+    identity_create_size_for_inputs, identity_funding_fee_for_inputs, refuse_new_identity_keys,
+    stored_input_key_refusal, top_up_fee_for_selection, top_up_intent_key, top_up_size_for_inputs,
+    ConfirmedTopUp, CreationKeyPolicy, IdentityFundingInputs, NoStoredKeyAddressSigner,
+    PendingBatch, PendingBatchRecoveryError, PendingBatchStore, StoreBatchNonces, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -1058,6 +1057,7 @@ impl PlatformWallet {
     pub async fn register_from_addresses<IS, AS>(
         &self,
         identity: &Identity,
+        policy: CreationKeyPolicy,
         inputs: IdentityFundingInputs,
         output: Option<(PlatformAddress, Credits)>,
         identity_index: u32,
@@ -1074,6 +1074,7 @@ impl PlatformWallet {
                 self.identity()
                     .register_from_addresses(
                         identity,
+                        policy,
                         inputs,
                         output,
                         identity_index,
@@ -1090,11 +1091,9 @@ impl PlatformWallet {
                 let user_fee_increase = settings
                     .and_then(|settings| settings.user_fee_increase)
                     .unwrap_or(0);
-                let network_version = refuse_keys_the_network_refuses_now(
-                    self.sdk(),
-                    identity.public_keys().values(),
-                )
-                .await?;
+                // The keys, `policy` included, before any input is selected.
+                let network_version =
+                    refuse_new_identity_keys(self.sdk(), identity.public_keys(), &policy).await?;
                 let fee_for_inputs = identity_funding_fee_for_inputs(
                     identity.public_keys().values(),
                     output.is_some(),
@@ -1131,6 +1130,7 @@ impl PlatformWallet {
                     .identity()
                     .register_from_addresses(
                         identity,
+                        policy,
                         inputs,
                         output,
                         identity_index,

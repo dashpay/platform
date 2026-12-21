@@ -926,6 +926,7 @@ mod classical_dashpay_pair {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
+    use dash_sdk::dapi_grpc::core::v0::GetTransactionRequest;
     use dpp::data_contracts::SystemDataContract;
     use dpp::identity::contract_bounds::ContractBounds;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -940,7 +941,12 @@ mod classical_dashpay_pair {
     };
     use crate::wallet::identity::crypto::parse_invitation_uri;
     use crate::wallet::identity::network::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
-    use crate::{PaymentDelivery, PlatformWalletError};
+    use crate::{
+        CreationKeyPolicy, IdentityCreationKeysError, PaymentDelivery, PlatformWalletError,
+    };
+
+    /// The invitation's funding transaction; the mock SDK answers no read of it.
+    const VOUCHER_TXID: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
     fn key(
         id: KeyID,
@@ -963,87 +969,172 @@ mod classical_dashpay_pair {
         .into()
     }
 
-    /// Where the network has the key exchange contract, a claim whose keys include the
-    /// classical DashPay pair is refused before the invitation's transaction is fetched or
-    /// anything is broadcast, naming the pair's keys, as not sent. The mock SDK answers no
-    /// lookup, so a claim that went on would fail with another error.
-    #[tokio::test]
-    async fn should_refuse_a_claim_with_the_classical_dashpay_pair_before_anything_is_sent() {
-        let latest = PlatformVersion::latest().protocol_version;
-        let (manager, wallet_id) = test_platform_wallet_manager_on(
-            pinned_mock_sdk_on_network_at(latest),
-            Arc::new(NoopTestPersister),
-        )
-        .await;
-        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
-
-        let voucher = dashcore::PrivateKey::from_byte_array(&[0x11; 32], Network::Testnet)
-            .expect("a voucher key")
-            .to_wif();
-        let invitation =
-            parse_invitation_uri(&format!("dashpay://invite?assetlocktx=aa&pk={voucher}"))
-                .expect("an invitation");
-
+    fn point(index: u32) -> Vec<u8> {
         let master = ExtendedPrivKey::new_master(Network::Testnet, &[7; 64]).expect("a master");
-        let point = |index| {
-            derive_ecdsa_identity_auth_keypair_from_master(&master, Network::Testnet, 0, index)
-                .expect("a key")
-                .public_key
-                .to_vec()
-        };
+        derive_ecdsa_identity_auth_keypair_from_master(&master, Network::Testnet, 0, index)
+            .expect("a key")
+            .public_key
+            .to_vec()
+    }
+
+    fn ml_dsa_65_master() -> (KeyID, IdentityPublicKey) {
+        let data = dpp::util::ml_dsa_65::public_key_from_seed(&[3; 32]);
+        let master = key(
+            0,
+            KeyType::ML_DSA_65,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            None,
+            data,
+        );
+        (0, master)
+    }
+
+    fn secp256k1_master() -> (KeyID, IdentityPublicKey) {
+        let master = key(
+            0,
+            KeyType::ECDSA_SECP256K1,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            None,
+            point(0),
+        );
+        (0, master)
+    }
+
+    fn classical_dashpay_pair() -> [(KeyID, IdentityPublicKey); 2] {
         let bounds = Some(ContractBounds::SingleContractDocumentType {
             id: SystemDataContract::Dashpay.id(),
             document_type_name: "contactRequest".to_string(),
         });
-        let keys = BTreeMap::from([
-            (
-                0,
-                key(
-                    0,
-                    KeyType::ML_DSA_65,
-                    Purpose::AUTHENTICATION,
-                    SecurityLevel::MASTER,
-                    None,
-                    dpp::util::ml_dsa_65::public_key_from_seed(&[3; 32]),
-                ),
-            ),
-            (
-                4,
-                key(
-                    4,
-                    KeyType::ECDSA_SECP256K1,
-                    Purpose::ENCRYPTION,
-                    SecurityLevel::MEDIUM,
-                    bounds.clone(),
-                    point(4),
-                ),
-            ),
-            (
-                5,
-                key(
-                    5,
-                    KeyType::ECDSA_SECP256K1,
-                    Purpose::DECRYPTION,
-                    SecurityLevel::MEDIUM,
-                    bounds,
-                    point(5),
-                ),
-            ),
-        ]);
+        [(4, Purpose::ENCRYPTION), (5, Purpose::DECRYPTION)].map(|(id, purpose)| {
+            let pair_key = key(
+                id,
+                KeyType::ECDSA_SECP256K1,
+                purpose,
+                SecurityLevel::MEDIUM,
+                bounds.clone(),
+                point(id),
+            );
+            (id, pair_key)
+        })
+    }
+
+    fn master_only() -> CreationKeyPolicy {
+        CreationKeyPolicy {
+            allow_missing_levels: vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH],
+            ..CreationKeyPolicy::default()
+        }
+    }
+
+    /// What a claim of `keys` under `policy`, where the network proves `network_version`, did
+    /// at the wallet's boundary.
+    struct Claimed {
+        error: PlatformWalletError,
+        version_reads: usize,
+        voucher_reads: usize,
+    }
+
+    async fn claim(
+        network_version: u32,
+        keys: BTreeMap<KeyID, IdentityPublicKey>,
+        policy: CreationKeyPolicy,
+    ) -> Claimed {
+        let mut sdk = pinned_mock_sdk_on_network_at(network_version);
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_on(sdk.clone(), Arc::new(NoopTestPersister)).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+        let voucher = dashcore::PrivateKey::from_byte_array(&[0x11; 32], Network::Testnet)
+            .expect("a voucher key")
+            .to_wif();
+        let invitation = parse_invitation_uri(&format!(
+            "dashpay://invite?assetlocktx={VOUCHER_TXID}&pk={voucher}"
+        ))
+        .expect("an invitation");
 
         let error = wallet
             .identity()
-            .claim_invitation(invitation, 0, keys, &SimpleSigner::default(), None)
+            .claim_invitation(invitation, 0, keys, policy, &SimpleSigner::default(), None)
             .await
-            .expect_err("refused");
+            .expect_err("the mock SDK answers no read of the voucher");
+        let voucher_read = GetTransactionRequest {
+            id: VOUCHER_TXID.to_string(),
+        };
+        let voucher_reads = sdk.mock().request_count(&voucher_read).await;
+        Claimed {
+            error,
+            version_reads: sdk.mock_network_version_reads().expect("a mock SDK"),
+            voucher_reads,
+        }
+    }
+
+    fn assert_refused_before_the_voucher(claimed: &Claimed) {
+        assert_eq!(claimed.error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(claimed.version_reads, 1);
+        assert_eq!(claimed.voucher_reads, 0);
+    }
+
+    /// Where the network has the key exchange contract, a claim whose keys include the
+    /// classical DashPay pair is refused at the one version read, before the invitation's
+    /// transaction is fetched or anything is broadcast, naming the pair's keys, as not sent.
+    #[tokio::test]
+    async fn should_refuse_a_claim_with_the_classical_dashpay_pair_before_anything_is_sent() {
+        let latest = PlatformVersion::latest().protocol_version;
+        for master in [ml_dsa_65_master(), secp256k1_master()] {
+            let [encryption, decryption] = classical_dashpay_pair();
+            let keys = BTreeMap::from([master, encryption, decryption]);
+
+            let claimed = claim(latest, keys, CreationKeyPolicy::default()).await;
+
+            assert!(
+                matches!(
+                    claimed.error.dispatched_source(),
+                    PlatformWalletError::NewIdentityClassicalDashPayKeys { key_ids, network_version }
+                        if *key_ids == vec![4, 5] && *network_version == latest
+                ),
+                "{:?}",
+                claimed.error
+            );
+            assert_refused_before_the_voucher(&claimed);
+        }
+    }
+
+    /// Before the key exchange contract, a claim's keys are held to the creation key policy
+    /// at the one version read, before the voucher is read: the default refuses a MASTER key
+    /// alone.
+    #[tokio::test]
+    async fn should_refuse_a_claim_the_key_policy_refuses_before_the_voucher_is_read() {
+        let claimed = claim(
+            15,
+            BTreeMap::from([secp256k1_master()]),
+            CreationKeyPolicy::default(),
+        )
+        .await;
+
         assert!(
             matches!(
-                error.dispatched_source(),
-                PlatformWalletError::NewIdentityClassicalDashPayKeys { key_ids, network_version }
-                    if *key_ids == vec![4, 5] && *network_version == latest
+                claimed.error.dispatched_source(),
+                PlatformWalletError::IdentityCreationKeys(
+                    IdentityCreationKeysError::MissingAuthenticationKey {
+                        security_level: SecurityLevel::CRITICAL
+                    }
+                )
             ),
-            "{error:?}"
+            "{:?}",
+            claimed.error
         );
-        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_refused_before_the_voucher(&claimed);
+    }
+
+    /// Keys admitted at the one version read go on to the voucher, read once.
+    #[tokio::test]
+    async fn should_read_the_voucher_once_after_the_keys_are_admitted() {
+        let [encryption, decryption] = classical_dashpay_pair();
+        let keys = BTreeMap::from([secp256k1_master(), encryption, decryption]);
+
+        let claimed = claim(15, keys, master_only()).await;
+
+        assert_eq!(claimed.version_reads, 1, "{:?}", claimed.error);
+        assert_eq!(claimed.voucher_reads, 1, "{:?}", claimed.error);
     }
 }
