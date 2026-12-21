@@ -1251,3 +1251,78 @@ fn should_preserve_archive_shield_when_the_surplus_destination_changes() {
         );
     }
 }
+
+mod paid_shield_activity {
+    use super::*;
+    use crate::changeset::PersistenceCapabilities;
+    use crate::test_support::persisters::RecordingPersister;
+    use crate::wallet::shielded::{
+        activity::{ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection},
+        store::{ShieldedStore, SubwalletId},
+        tip_payment_tests::output_with_memo,
+        viewing_key_bind_tests::{coordinator_at, platform_wallet_with, temp_dir, BIND_SEED},
+        ShieldedActivityEntry,
+    };
+
+    const SHIELDED: u64 = 9_835_860_000;
+
+    async fn recorded_after_funding(
+        tag: &str,
+        recipient: grovedb_commitment_tree::PaymentAddress,
+    ) -> Vec<ShieldedActivityEntry> {
+        let persister =
+            RecordingPersister::new().attesting(PersistenceCapabilities::SHIELDED_FVK_RESTART);
+        let wallet = platform_wallet_with(Arc::new(persister)).await;
+        let coordinator = coordinator_at(&temp_dir(tag));
+        wallet
+            .bind_shielded(&BIND_SEED, &[0], &coordinator)
+            .await
+            .unwrap();
+        // The funding builder encrypts the output to the payer's outgoing viewing key whatever
+        // address it pays, so the payer can always recover it.
+        let payer = fixtures::orchard_keys(&BIND_SEED, 0);
+        let action = output_with_memo(
+            recipient,
+            Some(payer.outgoing_viewing_key.clone()),
+            SHIELDED,
+            [0; 36],
+        );
+        wallet
+            .record_shield_from_asset_lock_activity(&coordinator, &[action], SHIELDED)
+            .await;
+        let store = coordinator.store().read().await;
+        store
+            .get_activity(SubwalletId::new(wallet.wallet_id(), 0), 0, usize::MAX)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn should_record_a_funding_paid_to_another_wallet_as_the_payers_send() {
+        let other_wallet = fixtures::orchard_keys(&[0x99; 64], 0).default_address;
+        let rows = recorded_after_funding("funding_to_another_wallet", other_wallet).await;
+
+        assert_eq!(rows.len(), 1, "one row, and no receipt: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.kind, ShieldedActivityKind::Sent);
+        assert_eq!(row.direction, ShieldedDirection::Out);
+        assert_eq!(
+            row.counterparty.as_deref(),
+            Some(&other_wallet.to_raw_address_bytes()[..])
+        );
+        assert_eq!(row.amount, SHIELDED);
+        assert_eq!(row.status, ShieldedActivityStatus::Confirmed);
+    }
+
+    #[tokio::test]
+    async fn should_record_a_funding_of_the_wallets_own_address_as_coming_in() {
+        let own = fixtures::orchard_keys(&BIND_SEED, 0).default_address;
+        let rows = recorded_after_funding("funding_to_own_address", own).await;
+
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.kind, ShieldedActivityKind::ShieldFromAssetLock);
+        assert_eq!(row.direction, ShieldedDirection::In);
+        assert_eq!(row.counterparty, None);
+        assert_eq!(row.amount, SHIELDED);
+    }
+}

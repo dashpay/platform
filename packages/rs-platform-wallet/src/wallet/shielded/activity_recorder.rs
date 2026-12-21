@@ -109,6 +109,60 @@ pub(super) fn visible_outputs(
     outputs
 }
 
+/// How the wallet records a shield it paid for from outside the pool, and on which account
+/// ([`classify_paid_shield`]).
+pub(super) struct PaidShieldRecord<'a> {
+    pub(super) account: u32,
+    pub(super) keys: &'a AccountViewingKeys,
+    pub(super) kind: ShieldedActivityKind,
+    pub(super) direction: ShieldedDirection,
+    pub(super) counterparty: Option<Vec<u8>>,
+}
+
+/// Classify a shield the wallet paid for from outside the shielded pool, such as a funding from a
+/// Core asset lock.
+///
+/// An output one of `accounts` decrypts with its incoming viewing key is the wallet's own funding:
+/// that account records it as `own_kind` coming in. Otherwise the output pays another party's
+/// address, which only the wallet's outgoing viewing key recovers: the account whose key does
+/// records a [`ShieldedActivityKind::Sent`] going out to that address. Its pool balance never
+/// holds the note, so recording it as coming in would show money the account does not have. The
+/// same rule records a shield from Platform addresses or from an identity to another party
+/// ([`super::operations::shield_to`]), and a restore's scan derives the same row from the
+/// recovered output. `None` when no account sees any output.
+pub(super) fn classify_paid_shield<'a>(
+    accounts: &'a std::collections::BTreeMap<u32, AccountViewingKeys>,
+    actions: &[SerializedAction],
+    own_kind: ShieldedActivityKind,
+) -> Option<PaidShieldRecord<'a>> {
+    let mut paid_to_other = None;
+    for (&account, keys) in accounts {
+        let outputs = visible_outputs(actions, keys);
+        if outputs.iter().any(|output| output.sent_to.is_none()) {
+            return Some(PaidShieldRecord {
+                account,
+                keys,
+                kind: own_kind,
+                direction: ShieldedDirection::In,
+                counterparty: None,
+            });
+        }
+        if paid_to_other.is_none() {
+            paid_to_other = outputs
+                .iter()
+                .find_map(|output| output.sent_to.as_ref())
+                .map(|recipient| PaidShieldRecord {
+                    account,
+                    keys,
+                    kind: ShieldedActivityKind::Sent,
+                    direction: ShieldedDirection::Out,
+                    counterparty: Some(recipient.to_raw_address_bytes().to_vec()),
+                });
+        }
+    }
+    paid_to_other
+}
+
 /// Inputs the recorder needs that aren't carried by the kind itself.
 pub struct LiveEntryParams<'a> {
     /// The classified kind (rich — the live path knows it exactly).

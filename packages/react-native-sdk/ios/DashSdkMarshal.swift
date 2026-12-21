@@ -207,7 +207,9 @@ enum DashSdkMarshal {
 
     /// `ShieldedActivityEntry`: one `PersistentShieldedActivity` row, its
     /// numbers unchanged. A fee or block height the row does not have, and an
-    /// empty identity, counterparty or memo, are `null`.
+    /// empty identity, counterparty or memo, are `null`. `memoText` is the
+    /// memo's text as the wallet reads it
+    /// (`PlatformWalletManager.shieldedMemoText`), `null` when it has none.
     static func activityEntry(_ row: PersistentShieldedActivity) -> [String: Any] {
         [
             "account": NSNumber(value: row.accountIndex),
@@ -222,6 +224,7 @@ enum DashSdkMarshal {
             "identityId": nonEmptyHex(row.identityId),
             "counterparty": nonEmptyHex(row.counterparty),
             "memo": nonEmptyHex(row.memo),
+            "memoText": orNull(PlatformWalletManager.shieldedMemoText(row.memo)),
         ]
     }
 
