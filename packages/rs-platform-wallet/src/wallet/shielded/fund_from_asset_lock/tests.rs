@@ -1100,9 +1100,11 @@ fn should_preserve_archive_shield_when_the_surplus_destination_changes() {
 }
 
 mod paid_shield_activity {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::changeset::PersistenceCapabilities;
-    use crate::test_support::persisters::RecordingPersister;
+    use crate::test_support::{fixtures, persisters::RecordingPersister};
     use crate::wallet::shielded::{
         activity::{ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection},
         store::{ShieldedStore, SubwalletId},
