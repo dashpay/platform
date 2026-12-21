@@ -2661,20 +2661,15 @@ extension SDK {
 
         let result = dash_sdk_token_get_perpetual_distribution_last_claim(handle, tokenId, identityId)
 
-        // Special handling for this query - null means no claim found
         if let error = result.error {
-            let errorMessage = error.pointee.message != nil ? String(cString: error.pointee.message!) : "Unknown error"
+            let sdkError = SDKError.fromDashSDKError(error.pointee)
             dash_sdk_error_free(error)
-            throw SDKError.internalError(errorMessage)
+            throw sdkError
         }
 
         guard let dataPtr = result.data else {
-            // No claim found - return empty dictionary
-            return [:]
-        }
-
-        // Check if the pointer is null (no claim found)
-        if dataPtr == UnsafeMutableRawPointer(bitPattern: 0) {
+            // Null data and no error means no claim found: Platform proved
+            // the identity has made no claim, returned as an empty dictionary.
             return [:]
         }
 

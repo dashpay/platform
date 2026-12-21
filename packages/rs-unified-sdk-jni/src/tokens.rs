@@ -1515,8 +1515,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_sendDash
 }
 
 /// Fetch DashPay profile documents for every managed identity on the
-/// wallet and refresh the local cache. Returns the number of profiles
-/// synced.
+/// wallet and refresh the local cache. Returns how many of the wallet's
+/// identities have a profile on Platform; a failed fetch throws.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TokensNative_syncDashPayProfiles(
     mut env: JNIEnv,

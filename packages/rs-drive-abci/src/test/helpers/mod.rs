@@ -6,6 +6,8 @@ pub mod chain_lock_quorums;
 pub mod contract_groups;
 /// DPNS fixtures
 pub mod dpns;
+/// The proofs a node makes around a registered state transition's block
+pub mod execution_proofs;
 /// Test helpers
 #[cfg(test)]
 pub mod fast_forward_to_block;
