@@ -9204,10 +9204,10 @@
           "reason": "SDK.subscribeToEvents returns a PlatformEventSubscription, an AsyncSequence that runs one dash_sdk_subscription_next per element on its own serial queue, off the cooperative pool, and buffers nothing. cancel(), cancelling the reading task and leaving the loop early call dash_sdk_subscription_cancel and end the sequence without an error; an SDK error ends it as SDKError with its code kept (a protocol version refusal is code 5); resumeHeight is readable at any time; deinit destroys the handle once, after any read in progress returned. PlatformEventSubscriptionTests drive this through a fake of the C calls, and pin the filter JSON, the settings flags and the event conversion. SwiftExampleApp's Live Events screen (Platform Queries, System & Utility) opens a subscription on a contract or on the active wallet's platform addresses, lists its events, saves the resume height per filter and resumes from it, but TEST_PLAN SYS-13..16 have not been run against a protocol version 16 network; SYS-15, the resume after a relaunch, is the restart gate still to run."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
-          "restart": "required",
-          "reason": "Not bridged yet: rs-unified-sdk-jni has no export over dash_sdk_subscription_* and KotlinExampleApp has no Live Events screen. The Kotlin bridge is being written against the same C functions and updates this entry when it lands."
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "Sdk.subscribeToEvents (subscriptions/EventSubscription.kt) bridges dash_sdk_subscription_open, _next, _cancel, _resume_height and _destroy through rs-unified-sdk-jni's SubscriptionNative, one JNI export per C function. The filter JSON, the config flags, event decoding above 2^53 and the flow's cancel, error and destroy behaviour are JVM-tested through a fake of the native calls. EventSubscriptionFfiTest checks the symbols and argument refusals on a device but has not run yet, and no subscription has been opened against a network at protocol version 16. KotlinExampleApp's Live Events screen (LiveEventsScreen.kt, the port of LiveEventsView.swift) has a JVM-tested view model, including resuming after a restart against a fake store, but the screen has not run on a device."
         }
       },
       "verification": [
@@ -9302,6 +9302,62 @@
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "SYS-16",
           "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/subscriptions.rs",
+          "id": "should_copy_every_field_of_a_state_transition_with_its_bits",
+          "command": "cargo test -p rs-unified-sdk-jni --lib subscriptions",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/subscriptions/SubscriptionFilterEncodingTest.kt",
+          "id": "shouldEncodeEveryFieldOfADocumentsFilter",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*SubscriptionFilterEncodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/subscriptions/SubscriptionDecodingTest.kt",
+          "id": "shouldDecodeACheckpointHeightAbove2Pow53Exactly",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*SubscriptionDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/subscriptions/EventSubscriptionTest.kt",
+          "id": "shouldReturnABlockedReadWhenCancelledAndCompleteNormally",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EventSubscriptionTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/subscriptions/EventSubscriptionTest.kt",
+          "id": "shouldFailWithTheSdkErrorAndItsCode",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*EventSubscriptionTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/EventSubscriptionFfiTest.kt",
+          "id": "shouldRefuseFiltersThatDoNotReadBeforeTheNetwork",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.EventSubscriptionFfiTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/diagnostics/LiveEventsViewModelTest.kt",
+          "id": "shouldResumeFromTheHeightSavedBeforeARestart",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*LiveEventsViewModelTest'",
+          "covers_restart": true
         }
       ]
     },
@@ -9324,10 +9380,10 @@
           "reason": "PlatformWalletManager.isStateTransitionWatchRunning, isStateTransitionWatchStreaming, setStreamPlatformAddresses and streamsPlatformAddresses bridge the four exports one to one, with the export's privacy note on setStreamPlatformAddresses (PlatformWalletStateTransitionWatchTests run them against a native manager over the mock SDK). SwiftExampleApp keeps its Stream platform addresses toggle (off by default, the privacy note as its footer) in UserDefaults and sets it on every manager WalletManagerStore creates, since Rust starts each manager with it off, and the Sync tab shows Watch running and Streaming. TEST_PLAN ADDR-14, relaunch included, has not been run against a protocol version 16 network."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
-          "restart": "required",
-          "reason": "Not bridged yet: rs-unified-sdk-jni has no export over platform_wallet_manager_state_transition_watch_* and KotlinExampleApp has no toggle for it. The Kotlin bridge is being written against the same C functions and updates this entry when it lands."
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "tested",
+          "reason": "PlatformWalletManager.isStateTransitionWatchRunning, isStateTransitionWatchStreaming, setStreamPlatformAddresses and streamsPlatformAddresses call the four platform_wallet_manager_state_transition_watch exports through WalletManagerNative, one JNI export each. They compile, but no device test calls them yet. KotlinExampleApp's Sync tab (SyncStatusScreen.kt, the port of PlatformAddressStreamingSection.swift) has the toggle, off by default with the privacy note, and read-only Watch running and Streaming rows; the toggle is saved in DataStore and applied to every manager the app activates. The preference surviving a relaunch is JVM-tested; the screen has not run on a device."
         }
       },
       "verification": [
@@ -9369,6 +9425,22 @@
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "ADDR-14",
           "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/state/AppStateStreamPlatformAddressesTest.kt",
+          "id": "shouldRestoreTheStreamPreferenceAfterARelaunch",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*AppStateStreamPlatformAddressesTest'",
+          "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/state/AppStateStreamPlatformAddressesTest.kt",
+          "id": "shouldStartWithStreamingOff",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*AppStateStreamPlatformAddressesTest'",
+          "covers_restart": false
         }
       ]
     }
