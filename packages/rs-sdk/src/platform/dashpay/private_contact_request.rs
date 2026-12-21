@@ -57,6 +57,7 @@ use platform_encryption::{
     PrivateDocumentAuthMode, PrivateDocumentEnvelopeError, PrivateDocumentRecipient,
     PrivateDocumentSender, PrivateDocumentTarget, COMPACT_XPUB_LEN,
 };
+use rs_dapi_client::RequestSettings;
 use secp256k1::{PublicKey, SecretKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -1338,8 +1339,21 @@ impl Sdk {
         &self,
         needed: &BTreeMap<Identifier, u64>,
     ) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error> {
+        self.fetch_private_contact_request_identities_with_settings(needed, None)
+            .await
+    }
+
+    /// [`Self::fetch_private_contact_request_identities`], with `settings` over the SDK's for
+    /// every fetch. A wallet fetching the recipient of a request it sent sets
+    /// [`RequestSettings::outside_active_set`], so the nodes that took its payment and its read
+    /// of the store do not also answer which identity it looked up.
+    pub async fn fetch_private_contact_request_identities_with_settings(
+        &self,
+        needed: &BTreeMap<Identifier, u64>,
+        settings: Option<RequestSettings>,
+    ) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error> {
         fetch_proved_identities(needed, |identity_id| {
-            fetch_proved_identity(self, identity_id)
+            fetch_proved_identity(self, identity_id, settings)
         })
         .await
     }

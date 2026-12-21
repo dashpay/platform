@@ -499,6 +499,35 @@ impl AddressList {
         Some(address)
     }
 
+    /// Get a live address outside the active set, picked at random, for a request that the
+    /// nodes taking the client's other requests should not answer
+    /// ([RequestSettings::outside_active_set](crate::RequestSettings)).
+    ///
+    /// Outside means neither in the active set, whatever its slots' expiry, nor evicted from it
+    /// since the last [Self::get_live_address]: both have been taking the client's other
+    /// requests. Advances no
+    /// rotation and promotes nothing. Returns `None` when every live address is in or was just
+    /// evicted from the active set.
+    pub fn get_live_standby_address(&self) -> Option<Address> {
+        // Seeded outside the critical section, as in `get_live_address`.
+        let mut rng = SmallRng::from_entropy();
+        let guard = self.addresses.read().unwrap();
+        let rotation = self.rotation.read().unwrap();
+        let now = chrono::Utc::now();
+        guard
+            .iter()
+            .filter(|(address, status)| {
+                status.is_live(now)
+                    && !rotation.evicted.contains(*address)
+                    && !rotation
+                        .active
+                        .iter()
+                        .any(|member| member.address == **address)
+            })
+            .map(|(address, _)| address.clone())
+            .choose(&mut rng)
+    }
+
     /// Drop `address` from the sticky active set, leaving its ban state
     /// untouched; the next selection prefers a random live standby in its
     /// place, falling back to evicted members if there are too few standbys.
@@ -1055,6 +1084,70 @@ mod tests {
             addr,
             "the only live address must be re-promoted after its slot expires"
         );
+    }
+
+    /// The addresses of the active set, as the rotation holds them now.
+    fn active_set(list: &AddressList) -> std::collections::HashSet<Address> {
+        list.rotation
+            .read()
+            .unwrap()
+            .active
+            .iter()
+            .map(|member| member.address.clone())
+            .collect()
+    }
+
+    #[test]
+    fn should_pick_a_standby_address_outside_the_active_set() {
+        let list = list_with_addresses(6).with_active_set_size(2);
+        let first = list.get_live_address().unwrap();
+        let second = list.get_live_address().unwrap();
+        let active = active_set(&list);
+        assert_eq!(active.len(), 2);
+
+        let standbys: std::collections::HashSet<Address> = (0..200)
+            .map(|_| list.get_live_standby_address().unwrap())
+            .collect();
+        assert!(standbys.is_disjoint(&active));
+        assert_eq!(standbys.len(), 4, "every standby must be picked at random");
+
+        // Picking a standby neither promotes it nor advances the rotation.
+        assert_eq!(active_set(&list), active);
+        assert_eq!(list.get_live_address().unwrap(), first);
+        assert_eq!(list.get_live_address().unwrap(), second);
+    }
+
+    #[test]
+    fn should_pick_no_standby_address_that_is_banned_or_was_just_evicted() {
+        let list = list_with_addresses(4).with_active_set_size(1);
+        let served = list.get_live_address().unwrap();
+        let standbys: Vec<Address> = list
+            .get_live_addresses()
+            .into_iter()
+            .filter(|address| *address != served)
+            .collect();
+        list.ban(&standbys[0]);
+        list.evict_from_rotation(&served);
+
+        for _ in 0..100 {
+            let picked = list.get_live_standby_address().unwrap();
+            assert_ne!(
+                picked, served,
+                "a just-evicted member took the other requests"
+            );
+            assert_ne!(picked, standbys[0], "a banned address is not live");
+        }
+    }
+
+    #[test]
+    fn should_have_no_standby_address_when_the_active_set_holds_every_live_address() {
+        let list = list_with_addresses(3).with_active_set_size(5);
+        assert!(list.get_live_address().is_some());
+        assert!(list.get_live_standby_address().is_none());
+
+        let one = list_with_addresses(1);
+        assert!(one.get_live_address().is_some());
+        assert!(one.get_live_standby_address().is_none());
     }
 
     #[test]

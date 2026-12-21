@@ -329,6 +329,7 @@ mod tests {
             ban_failed_address: ban,
             ban_busy_address: true,
             max_decoding_message_size: None,
+            outside_active_set: false,
             #[cfg(not(target_arch = "wasm32"))]
             ca_certificate: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1229,6 +1230,101 @@ mod tests {
             );
         }
     }
+
+    /// Which node a request goes to when it asks to be sent outside the active set.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod outside_active_set {
+        use super::*;
+        use crate::transport::BoxFuture;
+        use crate::Uri;
+
+        #[derive(Debug)]
+        struct Pong;
+
+        impl Mockable for Pong {}
+
+        /// Answers at once wherever it is sent.
+        #[derive(Clone, Debug)]
+        struct Ping;
+
+        impl Mockable for Ping {}
+
+        struct AnyClient;
+
+        impl TransportClient for AnyClient {
+            fn with_uri(_uri: Uri, _pool: &ConnectionPool) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+
+            fn with_uri_and_settings(
+                _uri: Uri,
+                _settings: &AppliedRequestSettings,
+                _pool: &ConnectionPool,
+            ) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+        }
+
+        impl TransportRequest for Ping {
+            type Client = AnyClient;
+            type Response = Pong;
+
+            const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
+
+            fn method_name(&self) -> &'static str {
+                "ping"
+            }
+
+            fn execute_transport<'c>(
+                self,
+                _client: &'c mut Self::Client,
+                _settings: &AppliedRequestSettings,
+            ) -> BoxFuture<'c, Result<Self::Response, TransportError>> {
+                Box::pin(async { Ok(Pong) })
+            }
+        }
+
+        const OUTSIDE: RequestSettings = RequestSettings {
+            outside_active_set: Some(true),
+            ..RequestSettings::default()
+        };
+
+        /// A client over `addresses` whose active set holds one of them.
+        fn client(addresses: &str) -> DapiClient {
+            let list: AddressList = addresses.parse().expect("valid address list");
+            DapiClient::new(list.with_active_set_size(1), RequestSettings::default())
+        }
+
+        async fn served_by(client: &DapiClient, settings: RequestSettings) -> crate::Address {
+            client
+                .execute(Ping, settings)
+                .await
+                .expect("every node answers")
+                .address
+        }
+
+        #[tokio::test]
+        async fn should_send_a_request_outside_the_active_set_to_another_node() {
+            let client =
+                client("http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003");
+            let active = served_by(&client, RequestSettings::default()).await;
+            for _ in 0..20 {
+                assert_ne!(served_by(&client, OUTSIDE).await, active);
+                assert_eq!(
+                    served_by(&client, RequestSettings::default()).await,
+                    active,
+                    "the other requests stay on the active set"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn should_send_a_request_outside_the_active_set_to_it_when_no_other_node_is_live() {
+            let client = client("http://127.0.0.1:10001");
+            let active = served_by(&client, RequestSettings::default()).await;
+            assert_eq!(served_by(&client, OUTSIDE).await, active);
+        }
+    }
 }
 
 #[async_trait]
@@ -1290,8 +1386,19 @@ impl DapiRequestExecutor for DapiClient {
 
         let result: ExecutionResult<R::Response, DapiClientError> = async {
             loop {
-                // Try to get an address to initialize transport on:
-                let Some(address) = self.address_list.get_live_address() else {
+                // Try to get an address to initialize transport on: outside the active set for a
+                // request that asks for it, while one is live.
+                let address = if applied_settings.outside_active_set {
+                    self.address_list.get_live_standby_address().or_else(|| {
+                        tracing::debug!(
+                            "no live address outside the active set; taking the active set's next"
+                        );
+                        self.address_list.get_live_address()
+                    })
+                } else {
+                    self.address_list.get_live_address()
+                };
+                let Some(address) = address else {
                     // No available addresses - wrap with last meaningful error if we have one
                     let error = if let Some(transport_error) = last_transport_error.take() {
                         tracing::debug!(

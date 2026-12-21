@@ -12,6 +12,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_RETRIES: usize = 5;
 const DEFAULT_BAN_FAILED_ADDRESS: bool = true;
 const DEFAULT_BAN_BUSY_ADDRESS: bool = true;
+const DEFAULT_OUTSIDE_ACTIVE_SET: bool = false;
 
 /// DAPI request settings.
 ///
@@ -56,6 +57,19 @@ pub struct RequestSettings {
     pub ban_busy_address: Option<bool>,
     /// Maximum gRPC response size in bytes (decoding limit).
     pub max_decoding_message_size: Option<usize>,
+    /// Send each attempt of the request to a live address outside the client's active set, picked
+    /// at random ([AddressList::get_live_standby_address](crate::AddressList::get_live_standby_address)),
+    /// instead of the next one in the rotation that every other request takes
+    /// ([AddressList::get_live_address](crate::AddressList::get_live_address)).
+    ///
+    /// For a request that would tell the nodes answering the client's other requests something
+    /// they should not learn together, such as the identity a payment just sent to: none of
+    /// those nodes answers it, though the node that does sees it, and nothing stops operators
+    /// from sharing what they log. The request opens a connection to a node the client may not
+    /// have one to, and advances no rotation. When no live address is outside the active set,
+    /// as with a list of no more addresses than the set holds, it takes the active set's next
+    /// address, as without this setting. Defaults to `false`.
+    pub outside_active_set: Option<bool>,
 }
 
 impl RequestSettings {
@@ -69,6 +83,7 @@ impl RequestSettings {
             ban_failed_address: None,
             ban_busy_address: None,
             max_decoding_message_size: None,
+            outside_active_set: None,
         }
     }
 
@@ -85,6 +100,7 @@ impl RequestSettings {
             max_decoding_message_size: rhs
                 .max_decoding_message_size
                 .or(self.max_decoding_message_size),
+            outside_active_set: rhs.outside_active_set.or(self.outside_active_set),
         }
     }
 
@@ -99,6 +115,9 @@ impl RequestSettings {
                 .unwrap_or(DEFAULT_BAN_FAILED_ADDRESS),
             ban_busy_address: self.ban_busy_address.unwrap_or(DEFAULT_BAN_BUSY_ADDRESS),
             max_decoding_message_size: self.max_decoding_message_size,
+            outside_active_set: self
+                .outside_active_set
+                .unwrap_or(DEFAULT_OUTSIDE_ACTIVE_SET),
             #[cfg(not(target_arch = "wasm32"))]
             ca_certificate: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -127,6 +146,9 @@ pub struct AppliedRequestSettings {
     pub ban_busy_address: bool,
     /// Maximum gRPC response size in bytes (decoding limit).
     pub max_decoding_message_size: Option<usize>,
+    /// Send each attempt to a live address outside the active set; see
+    /// [RequestSettings::outside_active_set].
+    pub outside_active_set: bool,
     /// Certificate Authority certificate to use for verifying the server's certificate.
     #[cfg(not(target_arch = "wasm32"))]
     pub ca_certificate: Option<Certificate>,
@@ -199,6 +221,8 @@ impl AppliedRequestSettings {
             ban_failed_address: _,
             ban_busy_address: _,
             max_decoding_message_size,
+            // Which node a request goes to, not how its channel is built.
+            outside_active_set: _,
             #[cfg(not(target_arch = "wasm32"))]
             ca_certificate,
             #[cfg(not(target_arch = "wasm32"))]
@@ -253,6 +277,7 @@ mod tests {
             ban_failed_address: Some(true),
             ban_busy_address: Some(false),
             max_decoding_message_size: Some(1024),
+            outside_active_set: None,
         };
 
         // Override with partial settings
@@ -263,6 +288,7 @@ mod tests {
             ban_failed_address: None,
             ban_busy_address: None,
             max_decoding_message_size: None,
+            outside_active_set: None,
         };
 
         let result = base.override_by(override_settings);
@@ -283,6 +309,7 @@ mod tests {
             ban_failed_address: None,
             ban_busy_address: None,
             max_decoding_message_size: None,
+            outside_active_set: None,
         };
 
         let result = base.override_by(RequestSettings::default());
@@ -301,6 +328,36 @@ mod tests {
         assert!(applied.ban_failed_address);
         assert!(applied.ban_busy_address);
         assert!(applied.max_decoding_message_size.is_none());
+        assert!(!applied.outside_active_set);
+    }
+
+    #[test]
+    fn should_keep_a_request_outside_the_active_set_unless_overridden() {
+        let outside = RequestSettings {
+            outside_active_set: Some(true),
+            ..RequestSettings::default()
+        };
+        assert!(
+            RequestSettings::default()
+                .override_by(outside)
+                .finalize()
+                .outside_active_set
+        );
+        assert!(
+            outside
+                .override_by(RequestSettings::default())
+                .finalize()
+                .outside_active_set
+        );
+        assert!(
+            !outside
+                .override_by(RequestSettings {
+                    outside_active_set: Some(false),
+                    ..RequestSettings::default()
+                })
+                .finalize()
+                .outside_active_set
+        );
     }
 
     #[test]
@@ -312,6 +369,7 @@ mod tests {
             ban_failed_address: Some(false),
             ban_busy_address: Some(false),
             max_decoding_message_size: Some(4096),
+            outside_active_set: None,
         };
 
         let applied = settings.finalize();
