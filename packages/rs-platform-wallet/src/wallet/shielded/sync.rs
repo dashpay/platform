@@ -29,7 +29,7 @@
 //! [`NetworkShieldedCoordinator::sync`]:
 //!     super::coordinator::NetworkShieldedCoordinator::sync
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
@@ -1004,8 +1004,9 @@ where
     // The saved spends a scanned action other than their own took an input
     // of, read under this guard so a record saved while the pass downloaded
     // is matched too (see [`SavedSpendInput`]).
-    let spent_elsewhere =
-        spends_spent_elsewhere(&saved_spend_inputs(&*store, subwallets), &scanned_actions);
+    let saved_inputs = saved_spend_inputs(&*store, subwallets);
+    let spent_elsewhere = spends_spent_elsewhere(&saved_inputs, &scanned_actions);
+    let executed = spends_executed(&saved_inputs, &scanned_actions);
 
     // Save decrypted notes per subwallet; count new notes per
     // subwallet; build a single consolidated changeset.
@@ -1131,6 +1132,7 @@ where
         covered_height,
         &mut changeset,
     );
+    confirm_tips_of_executed_spends(&mut *store, &executed);
 
     // Advance every subwallet's watermark to the same global
     // tree position so the next sync resumes coherently across
@@ -1423,6 +1425,45 @@ fn spends_spent_elsewhere(
         }
     }
     spent_elsewhere
+}
+
+/// The saved spends whose own transition a pass read executing: an action
+/// spending one of their notes with the output commitment their own
+/// transition gives it. Seeing a note spent alone proves nothing about which
+/// transition spent it.
+fn spends_executed(
+    saved_inputs: &BTreeMap<[u8; 32], Vec<SavedSpendInput>>,
+    scanned_actions: &[ScannedAction],
+) -> BTreeSet<(SubwalletId, [u8; 32])> {
+    scanned_actions
+        .iter()
+        .filter_map(|action| Some((action, saved_inputs.get(&action.nullifier)?)))
+        .flat_map(|(action, inputs)| {
+            inputs
+                .iter()
+                .filter(move |input| input.cmx == action.cmx)
+                .map(|input| (input.id, input.record.activity_id))
+        })
+        .collect()
+}
+
+/// Confirm the tip recipient staged with each spend whose own transition
+/// executed ([`spends_executed`]). The notes' spend dropped the records
+/// without deciding them; this decides them by activity id. A failure is
+/// logged: the staged row stays, read as possibly paid.
+fn confirm_tips_of_executed_spends<S: ShieldedStore>(
+    store: &mut S,
+    executed: &BTreeSet<(SubwalletId, [u8; 32])>,
+) {
+    for (id, activity_id) in executed {
+        if let Err(e) = store.confirm_tip_of_executed_spend(*id, activity_id) {
+            warn!(
+                activity_id = %hex::encode(activity_id),
+                error = %e,
+                "the tip of a spend seen executed was not confirmed; it reads as possibly paid"
+            );
+        }
+    }
 }
 
 /// The inputs of every spend `subwallets` have saved, by nullifier.

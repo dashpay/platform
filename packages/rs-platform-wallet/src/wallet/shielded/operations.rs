@@ -4181,6 +4181,19 @@ where
                 None,
             )
             .await;
+            // Its own transition executed: a tip's recipient is confirmed in
+            // the write that deletes its record. The notes' spend below
+            // would delete it without deciding the tip. A failure is logged;
+            // the tip's settle confirms it again.
+            if let (Some(_), Some(entry)) = (tip, &pending_entry) {
+                if let Err(e) = store.write().await.clear_redrive(id, &entry.id) {
+                    warn!(
+                        account,
+                        error = %e,
+                        "a sent tip's record was not settled with its recipient"
+                    );
+                }
+            }
             // Best-effort post-broadcast bookkeeping (see unshield).
             if let Err(e) = finalize_pending(store, persister, wallet_id, id, &selected_notes).await
             {
