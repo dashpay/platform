@@ -92,7 +92,7 @@ export function LiveEventsScreen() {
   const generation = useRef(0);
   const rowIds = useRef(0);
 
-  const key = filterKey(network, kind, contractId, documentType, walletId);
+  const key = filterKey(network, kind, contractId, documentType, addressList(addresses));
   const saved = useSavedHeight(key);
 
   // Leaving the screen ends the run.

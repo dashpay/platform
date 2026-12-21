@@ -454,4 +454,28 @@ describe('subscribeToEvents: remove() and the end', () => {
     expect(await subscription.ended).toStrictEqual({ kind: 'managerClosed', resumeHeight: BIG_NEXT });
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it('should still end when the listener of a held event throws before the held end is handed over', async () => {
+    jest.useFakeTimers();
+    try {
+      let resolveOpen: (height: string) => void = () => undefined;
+      native().subscribeToEvents.mockImplementationOnce(() => new Promise((resolve) => { resolveOpen = resolve; }));
+      const listener = jest.fn(() => { throw new Error('listener failed'); });
+      const opening = api.subscribeToEvents(M, [{ type: 'documents', dataContractId: contract }], {}, listener);
+
+      emit(checkpoint);
+      emit({ type: 'ended', reason: 'removed', resumeHeight: BIG_NEXT });
+      resolveOpen(BIG);
+      const subscription = await opening;
+
+      // The listener's error still reaches the app, after the end was handed over.
+      expect(() => jest.runOnlyPendingTimers()).toThrow('listener failed');
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(native().acknowledgeSubscriptionEvent).toHaveBeenCalledTimes(1);
+      expect(await subscription.ended).toStrictEqual({ kind: 'removed', resumeHeight: BIG_NEXT });
+      expect(subscription.resumeHeight).toBe(BIG_NEXT);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

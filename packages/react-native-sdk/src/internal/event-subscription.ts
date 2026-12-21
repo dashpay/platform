@@ -133,14 +133,29 @@ class Subscription {
     return this.height;
   }
 
-  /** The open resolved with `height`: hand over what was held once the caller has the subscription. */
+  /**
+   * The open resolved with `height`: hand over what was held once the caller
+   * has the subscription. A listener that throws does not stop the rest,
+   * the end included: the first error is thrown once all were handed over,
+   * as a delivered event's listener error is.
+   */
   opened(height: UInt64String): void {
     this.height = height;
     setTimeout(() => {
       this.delivering = true;
       const { held } = this;
       this.held = [];
-      held.forEach((event) => this.handle(event));
+      const failures: unknown[] = [];
+      held.forEach((event) => {
+        try {
+          this.handle(event);
+        } catch (error) {
+          failures.push(error);
+        }
+      });
+      if (failures.length > 0) {
+        throw failures[0];
+      }
     }, 0);
   }
 
