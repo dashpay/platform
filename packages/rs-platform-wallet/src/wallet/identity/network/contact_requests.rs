@@ -56,6 +56,7 @@ use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
 use dash_sdk::platform::transition::outcome::{OutcomeEvidence, TransitionOutcome};
 use dash_sdk::platform::transition::waitable::Waitable;
 use dash_sdk::platform::{DocumentQuery, FetchMany};
+use dash_sdk::RequestSettings;
 use dpp::document::Document;
 use dpp::identity::KeyID;
 use dpp::platform_value::BinaryData;
@@ -633,6 +634,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 recipient_identity_id,
                 auto_accept_proof,
                 crypto,
+                None,
             )
             .await?;
 
@@ -1156,12 +1158,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
+    /// `recipient_lookup` goes over the SDK's settings for the fetch of the recipient: a private
+    /// request gives `PRIVATE_RECIPIENT_LOOKUP`, a public one `None`, as it publishes the pair.
     pub(super) async fn prepare_contact_request<C>(
         &self,
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
         auto_accept_proof: AutoAcceptProofSource,
         crypto: &C,
+        recipient_lookup: Option<RequestSettings>,
     ) -> WalletResult<PreparedContactRequest>
     where
         C: ContactCryptoProvider + Sync,
@@ -1182,8 +1187,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let recipient_identity = {
             use dash_sdk::platform::Fetch;
-            Identity::fetch(&self.core.sdk, *recipient_identity_id)
+            Identity::fetch_with_metadata(&self.core.sdk, *recipient_identity_id, recipient_lookup)
                 .await
+                .map(|(identity, _)| identity)
                 .map_err(PlatformWalletError::identity_failure(
                     "Failed to fetch recipient identity",
                 ))?
