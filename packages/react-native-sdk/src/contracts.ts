@@ -809,7 +809,8 @@ export interface PrivateDocumentEntryCreated {
 
 /**
  * Fetches a data contract by its base58 id and returns its JSON text, or
- * `null` when Android finds none (iOS rejects instead).
+ * `null` on Android when Platform has no such contract (iOS rejects with the
+ * SDK's not-found error).
  *
  * iOS: `SDK.dataContractGetOffMain(id:)`, written back as JSON text.
  * Android: `Sdk.contracts.fetchJson(contractId)`.

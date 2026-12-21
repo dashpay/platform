@@ -36,13 +36,13 @@ class Identities internal constructor(private val sdk: Sdk) {
         mapNativeErrors { QueriesNative.identityFetch(sdk.handle, identityId) }
     }
 
-    /** Fetch an identity's balance in credits. */
+    /** Fetch an identity's balance in credits, or null if it doesn't exist. */
     suspend fun fetchBalance(identityId: String): Long? = sdk.queryGate.op {
         mapNativeErrors { QueriesNative.identityFetchBalance(sdk.handle, identityId) }
             ?.toLongOrNull()
     }
 
-    /** Fetch an identity's public keys (JSON array), or null if absent. */
+    /** Fetch an identity's public keys (JSON object keyed by key id), or null if absent. */
     suspend fun fetchPublicKeys(identityId: String): String? = sdk.queryGate.op {
         mapNativeErrors { QueriesNative.identityFetchPublicKeys(sdk.handle, identityId) }
     }
@@ -896,7 +896,7 @@ class TokenQueries internal constructor(internal val sdk: Sdk) {
 
 class Contracts internal constructor(private val sdk: Sdk) {
 
-    /** Fetch a data contract as JSON. */
+    /** Fetch a data contract as JSON, or null if it doesn't exist. */
     suspend fun fetchJson(contractId: String): String? = sdk.queryGate.op {
         mapNativeErrors { QueriesNative.dataContractFetchJson(sdk.handle, contractId) }
     }

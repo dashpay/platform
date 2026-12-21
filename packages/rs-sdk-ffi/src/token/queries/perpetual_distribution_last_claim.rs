@@ -18,7 +18,10 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 /// - `identity_id`: Base58-encoded identity ID
 ///
 /// # Returns
-/// JSON string containing the last claim information
+/// JSON string containing the last claim information, or no data and no
+/// error (a null string) when Platform proves the identity has made no claim
+/// of the token.
+///
 /// # Safety
 /// - `sdk_handle` must be a valid pointer to an initialized SDKHandle.
 /// - `token_id` and `identity_id` must be valid pointers to NUL-terminated C strings and readable during the call.
@@ -68,7 +71,7 @@ pub unsafe extern "C" fn dash_sdk_token_get_perpetual_distribution_last_claim(
         }
     };
 
-    let result: Result<String, FFIError> = wrapper.runtime.block_on(async {
+    let result: Result<Option<String>, FFIError> = wrapper.runtime.block_on(async {
         use dash_sdk::platform::query::TokenLastClaimQuery;
         use dash_sdk::platform::Fetch;
 
@@ -87,27 +90,24 @@ pub unsafe extern "C" fn dash_sdk_token_get_perpetual_distribution_last_claim(
             })?;
 
         // Convert RewardDistributionMoment to JSON
-        match last_claim {
-            Some(moment) => match moment {
-                RewardDistributionMoment::TimeBasedMoment(ts) => Ok(format!(
-                    r#"{{"type":"time_based","timestamp_ms":{},"block_height":0}}"#,
-                    ts
-                )),
-                RewardDistributionMoment::BlockBasedMoment(height) => Ok(format!(
-                    r#"{{"type":"block_based","timestamp_ms":0,"block_height":{}}}"#,
-                    height
-                )),
-                RewardDistributionMoment::EpochBasedMoment(epoch) => Ok(format!(
-                    r#"{{"type":"epoch_based","timestamp_ms":0,"block_height":{}}}"#,
-                    epoch
-                )),
-            },
-            None => Err(FFIError::NotFound("No last claim found".to_string())),
-        }
+        Ok(last_claim.map(|moment| match moment {
+            RewardDistributionMoment::TimeBasedMoment(ts) => format!(
+                r#"{{"type":"time_based","timestamp_ms":{},"block_height":0}}"#,
+                ts
+            ),
+            RewardDistributionMoment::BlockBasedMoment(height) => format!(
+                r#"{{"type":"block_based","timestamp_ms":0,"block_height":{}}}"#,
+                height
+            ),
+            RewardDistributionMoment::EpochBasedMoment(epoch) => format!(
+                r#"{{"type":"epoch_based","timestamp_ms":0,"block_height":{}}}"#,
+                epoch
+            ),
+        }))
     });
 
     match result {
-        Ok(json_str) => {
+        Ok(Some(json_str)) => {
             let c_str = match CString::new(json_str) {
                 Ok(s) => s,
                 Err(e) => {
@@ -118,6 +118,86 @@ pub unsafe extern "C" fn dash_sdk_token_get_perpetual_distribution_last_claim(
             };
             DashSDKResult::success_string(c_str.into_raw())
         }
+        // A proved absence is an answer, not an error.
+        Ok(None) => DashSDKResult::success_string(std::ptr::null_mut()),
         Err(e) => DashSDKResult::error(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_utils::test_utils::destroy_mock_sdk_handle;
+    use crate::{dash_sdk_error_free, dash_sdk_string_free, DashSDKResultDataType};
+    use dash_sdk::platform::query::TokenLastClaimQuery;
+
+    const TOKEN: [u8; 32] = [4u8; 32];
+    const IDENTITY: [u8; 32] = [6u8; 32];
+
+    /// A mock SDK handle that answers the last claim of `IDENTITY` on `TOKEN` with `claim`.
+    fn mock_handle_answering(claim: Option<RewardDistributionMoment>) -> *mut SDKHandle {
+        let mut wrapper = Box::new(SDKWrapper::new_mock());
+        let query = TokenLastClaimQuery {
+            token_id: Identifier::new(TOKEN),
+            identity_id: Identifier::new(IDENTITY),
+        };
+        // The FFI entry point blocks on its own runtime, so this one must be gone first.
+        let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
+        setup_runtime.block_on(async {
+            wrapper
+                .sdk
+                .mock()
+                .expect_fetch::<RewardDistributionMoment, _>(query, claim)
+                .await
+                .expect("register the last claim answer");
+        });
+        drop(setup_runtime);
+        Box::into_raw(wrapper) as *mut SDKHandle
+    }
+
+    unsafe fn fetch(handle: *mut SDKHandle) -> DashSDKResult {
+        let token = CString::new(Identifier::new(TOKEN).to_string(Encoding::Base58)).unwrap();
+        let identity = CString::new(Identifier::new(IDENTITY).to_string(Encoding::Base58)).unwrap();
+        dash_sdk_token_get_perpetual_distribution_last_claim(
+            handle,
+            token.as_ptr(),
+            identity.as_ptr(),
+        )
+    }
+
+    #[test]
+    fn should_return_no_data_and_no_error_when_the_identity_made_no_claim() {
+        let handle = mock_handle_answering(None);
+
+        let result = unsafe { fetch(handle) };
+
+        if !result.error.is_null() {
+            let message = unsafe { CStr::from_ptr((*result.error).message) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { dash_sdk_error_free(result.error) };
+            panic!("no claim must not be an error, got: {message}");
+        }
+        assert!(result.data.is_null(), "no claim has no data");
+        destroy_mock_sdk_handle(handle);
+    }
+
+    #[test]
+    fn should_return_the_last_claim_as_json() {
+        let handle = mock_handle_answering(Some(RewardDistributionMoment::BlockBasedMoment(1200)));
+
+        let result = unsafe { fetch(handle) };
+
+        assert!(result.error.is_null(), "the call must succeed");
+        assert_eq!(result.data_type, DashSDKResultDataType::String);
+        let json = unsafe { CStr::from_ptr(result.data as *const c_char) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { dash_sdk_string_free(result.data as *mut c_char) };
+        assert_eq!(
+            json,
+            r#"{"type":"block_based","timestamp_ms":0,"block_height":1200}"#
+        );
+        destroy_mock_sdk_handle(handle);
     }
 }
