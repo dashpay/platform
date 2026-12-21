@@ -523,7 +523,7 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
             let context = ModelContext(try DashSdkCalls.entry(input.manager).modelContainer)
             let rows = try context.fetch(FetchDescriptor<PersistentInvitation>(
                 predicate: #Predicate { $0.walletId == walletBytes }))
-            return rows.map(DashSdkDashPayMarshal.invitation)
+            return try rows.map(DashSdkDashPayMarshal.invitation)
         }
     }
 
@@ -569,7 +569,7 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
             return (
                 manager: ids.manager, wallet: ids.wallet,
                 identity: try given.id("identityId"),
-                txid: try given.id("outPointTxid"),
+                txid: try given.txid("outPointTxid"),
                 vout: try given.number("outPointVout"))
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
@@ -595,7 +595,7 @@ public final class DashSdkDashPayImpl: NSObject, Sendable {
             let given = try DashSdkArguments.object(args, "args")
             return (
                 manager: ids.manager, wallet: ids.wallet,
-                txid: try given.id("outPointTxid"),
+                txid: try given.txid("outPointTxid"),
                 vout: try given.number("outPointVout"),
                 index: try given.number("identityIndex"),
                 keys: try DashSdkDashPayMarshal.claimKeys(args))

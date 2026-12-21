@@ -183,17 +183,16 @@ export function isResumableTopUp(lock: Pick<AssetLockRow, 'fundingTypeRaw' | 'st
 }
 
 /**
- * The txid in wire (little-endian) order and the output index of an
- * outpoint stored as `<display-order txid hex>:<vout>`, which the resume
- * calls take. `null` for text of another form.
+ * The txid (display order, as the package takes every txid) and the output
+ * index of an outpoint stored as `<display-order txid hex>:<vout>`, which
+ * the resume calls take. `null` for text of another form.
  */
 export function outPointOf(outPointHex: string): { txid: string; vout: number } | null {
   const match = /^([0-9a-fA-F]{64}):(\d+)$/.exec(outPointHex.trim());
   if (match === null) {
     return null;
   }
-  const bytes = match[1].toLowerCase().match(/../g) ?? [];
-  return { txid: bytes.reverse().join(''), vout: Number(match[2]) };
+  return { txid: match[1].toLowerCase(), vout: Number(match[2]) };
 }
 
 /** The storage bytes of a P2PKH or P2SH address: its type byte, then its 20-byte hash. */

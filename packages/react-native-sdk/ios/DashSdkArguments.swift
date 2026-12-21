@@ -38,6 +38,8 @@ enum DashSdkArguments {
     static let idLength = 32
     /// `ShieldedAddress`: a raw Orchard address.
     static let shieldedAddressLength = 43
+    /// `Txid`: a Core transaction id.
+    static let txidLength = 32
 
     // MARK: - Values
 
@@ -171,6 +173,14 @@ enum DashSdkArguments {
         try bytes(hex, length: shieldedAddressLength, name)
     }
 
+    /// The wire-order bytes the Swift SDK takes for the txid `hex`, given in
+    /// display order as `DashSdkMarshal.displayHex` writes it: exactly 32
+    /// bytes (the refusal of any other length is `bytes(_:length:_:)`'s),
+    /// reversed.
+    static func txid(_ hex: String, _ name: String) throws -> Data {
+        Data(try bytes(hex, length: txidLength, name).reversed())
+    }
+
     /// An unsigned 64-bit integer written as decimal digits only.
     static func uint64(_ text: String, _ name: String) throws -> UInt64 {
         guard !text.isEmpty, text.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }) else {
@@ -238,6 +248,12 @@ struct DashSdkObject {
     /// A required 32-byte id, as hex.
     func id(_ key: String) throws -> Data {
         try DashSdkArguments.id(string(key), path(key))
+    }
+
+    /// A required txid in display order, as the wire-order bytes the Swift
+    /// SDK takes (`DashSdkArguments.txid`).
+    func txid(_ key: String) throws -> Data {
+        try DashSdkArguments.txid(string(key), path(key))
     }
 
     /// An optional 32-byte id, as hex.

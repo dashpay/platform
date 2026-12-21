@@ -239,7 +239,7 @@ export function CreateIdentityScreen({ params }: ScreenProps) {
         />
         <TextField
           testID="resumeIdentityWithAssetLock-outPointTxid-input"
-          label="outPointTxid (wire order)"
+          label="outPointTxid (hex, as explorers show it)"
           value={outPointTxid}
           onChangeText={setOutPointTxid}
         />

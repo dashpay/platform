@@ -348,6 +348,18 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
 - **Bytes** (ids, addresses, hashes) are hex strings without `0x`. Results are
   always lowercase; arguments may use either letter case. A value of the wrong
   length for its type is refused before any SDK call.
+- **Core transaction ids** (`Txid`) are in display order: the order block
+  explorers, Dash Core and the DashPay payments list show, the reverse of the
+  bytes on the wire. This holds for every txid a call returns (a sent
+  payment, stored transactions and outputs, asset locks, drains, events,
+  `heldAssetLock`) and for every txid a call takes (the resume and reclaim
+  calls, `storedTransactions`), on both platforms; the native modules
+  reverse the SDKs' wire-order bytes in both directions. An outpoint is a
+  txid in that order with its output index (`vout`), or the text
+  `<txid>:<vout>` (`outPointHex`, `outPoint`), the key the SDKs store asset
+  locks by. A Core block hash (`StoredTransaction.blockHash`) is written the
+  same way. A masternode's `proTxHash` is not a txid here: it is its key on
+  Platform and keeps the wire order the voting and withdrawal calls take.
 - **Every 64-bit quantity** is a decimal string: credits, revisions, block
   heights, note counts, store positions, the sync interval and timestamps. A
   JavaScript number is exact only up to 2^53 - 1, about 90,072 DASH in
@@ -492,7 +504,7 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `consensusCode` | The consensus error code when Platform refused a state transition (rs-dpp numbering); `null` otherwise |
 | `consensusKind` | Its family: `basic`, `signature`, `fee`, `state` or `unknown`; `null` when `consensusCode` is |
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
-| `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in wire order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
+| `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
 | `message` | For people, not for branching |
 | `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |

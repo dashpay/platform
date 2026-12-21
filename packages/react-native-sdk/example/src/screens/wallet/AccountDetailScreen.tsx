@@ -108,7 +108,7 @@ export function AccountDetailScreen({ params }: ScreenProps) {
       >
         {unspent.map((txo, index) => (
           <Row
-            key={txo.outpoint}
+            key={txo.outPointHex}
             testID={`walletAccountDetail-utxo-${index}`}
             title={`${duffsToDash(txo.amount)} DASH`}
             detail={`${txo.address}, height ${txo.height}${
