@@ -69,6 +69,12 @@ const mainGroupRemoved: TokenUpdateConfigArgs = {
   change: { kind: 'mainControlGroup', position: null },
   signingKeyId: 0,
 };
+/** A missing `maxSupply` with a `$nullFields` the caller passed: the list is dropped, so native refuses it. */
+const maxSupplyMissing = {
+  ...target,
+  change: { kind: 'maxSupply', $nullFields: ['maxSupply'] },
+  signingKeyId: 0,
+} as unknown as TokenUpdateConfigArgs;
 
 /**
  * `value` as the native module receives it: with `$nullFields` naming its
@@ -391,6 +397,14 @@ export const cases: ForwardCase[] = [
     [M, W, { ...mainGroupRemoved, change: withNulls(mainGroupRemoved.change, 'position') }],
     applied,
     'null removes the main control group',
+  ),
+  forward(
+    'tokenUpdateConfig',
+    [M, W, maxSupplyMissing],
+    'tokenUpdateConfig',
+    [M, W, { ...target, change: { kind: 'maxSupply' }, signingKeyId: 0 }],
+    applied,
+    'a missing max supply with a list the caller passed',
   ),
   forward('tokenUpdateConfig', [M, W, conventions], 'tokenUpdateConfig', [M, W, conventions], pending, 'conventions'),
   forward('tokenUpdateConfig', [M, W, takers], 'tokenUpdateConfig', [M, W, takers], pending, 'action takers'),

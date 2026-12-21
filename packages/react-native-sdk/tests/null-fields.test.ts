@@ -59,10 +59,22 @@ describe('withNullFields', () => {
 
   it('should not change the object it is given', () => {
     const change = { kind: 'maxSupply', maxSupply: null };
+    const marked = { kind: 'maxSupply', [NULL_FIELDS]: ['maxSupply'] };
 
     withNullFields(change);
+    withNullFields(marked);
 
     expect(change).toStrictEqual({ kind: 'maxSupply', maxSupply: null });
+    expect(marked).toStrictEqual({ kind: 'maxSupply', [NULL_FIELDS]: ['maxSupply'] });
+  });
+
+  it('should drop a list the caller passed, so a missing field is not read as null', () => {
+    expect(withNullFields({ kind: 'maxSupply', [NULL_FIELDS]: ['maxSupply'] })).toStrictEqual({ kind: 'maxSupply' });
+    expect(withNullFields({ position: null, [NULL_FIELDS]: ['maxSupply', 'position'] })).toStrictEqual({
+      position: null,
+      [NULL_FIELDS]: ['position'],
+    });
+    expect(withNullFields({ maxSupply: '1000', [NULL_FIELDS]: 'maxSupply' })).toStrictEqual({ maxSupply: '1000' });
   });
 });
 
@@ -123,6 +135,17 @@ describe('calls whose null fields iOS must see', () => {
     const sent = tokens.tokenUpdateConfig.mock.calls[0][2];
     expect(sent.change).toStrictEqual({ ...change, [NULL_FIELDS]: [field] });
     expect(args.change).toStrictEqual(change);
+  });
+
+  it('should not send a list the caller passed with a tokenUpdateConfig whose field is missing', async () => {
+    const tokens = nativeModuleOf('DashSdkTokens');
+    tokens.tokenUpdateConfig.mockResolvedValueOnce({ kind: 'applied', contractJson: '{}' });
+    const change = { kind: 'maxSupply', [NULL_FIELDS]: ['maxSupply'] };
+    const args = { ...target, change, signingKeyId: 0 } as unknown as TokenUpdateConfigArgs;
+
+    await api.tokenUpdateConfig('manager-1', 'aa'.repeat(32), args);
+
+    expect(tokens.tokenUpdateConfig.mock.calls[0][2].change).toStrictEqual({ kind: 'maxSupply' });
   });
 
   it('should pass a tokenUpdateConfig whose change has no null field through unchanged', async () => {

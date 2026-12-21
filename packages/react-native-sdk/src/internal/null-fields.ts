@@ -25,16 +25,27 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * `value` with {@link NULL_FIELDS} naming its own `null` fields. `value`
- * itself when it has none or is not an object, so a wrong value still
- * reaches the native module, which refuses it.
+ * `value` with {@link NULL_FIELDS} naming its own `null` fields. A
+ * {@link NULL_FIELDS} the caller passed is dropped, so only a field that is
+ * `null` is ever named, and a missing field is still refused on iOS as on
+ * Android. `value` itself when it has no `null` field and no such list, or
+ * is not an object, so a wrong value still reaches the native module, which
+ * refuses it.
  */
 export function withNullFields<T>(value: T): T {
   if (!isPlainObject(value)) {
     return value;
   }
-  const nulls = Object.keys(value).filter((key) => value[key] === null);
-  return nulls.length === 0 ? value : { ...value, [NULL_FIELDS]: nulls };
+  const nulls = Object.keys(value).filter((key) => key !== NULL_FIELDS && value[key] === null);
+  if (nulls.length === 0 && !Object.prototype.hasOwnProperty.call(value, NULL_FIELDS)) {
+    return value;
+  }
+  const sent: Record<string, unknown> = { ...value };
+  delete sent[NULL_FIELDS];
+  if (nulls.length > 0) {
+    sent[NULL_FIELDS] = nulls;
+  }
+  return sent as T;
 }
 
 /**
