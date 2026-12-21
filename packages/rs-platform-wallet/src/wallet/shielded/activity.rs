@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dpp::shielded::{ShieldedMemo, MEMO_SIZE};
+
 use crate::wallet::shielded::store::{ShieldedNote, ShieldedOutgoingNote, SubwalletState};
 
 /// How an entry's net direction reads relative to the wallet.
@@ -63,7 +65,9 @@ pub enum ShieldedActivityKind {
     ShieldFromAssetLock,
     /// Inbound shielded note(s) with no own spend in the cluster.
     Received,
-    /// Type 16: shielded pool → another Orchard address (a private send).
+    /// Type 16: shielded pool → another Orchard address (a private send). Also a shield the
+    /// wallet paid to another party's address from outside the pool (types 15, 18 and 21), which
+    /// the wallet sees only through its outgoing viewing key, as a restore's scan does.
     Sent,
     /// Type 17: shielded pool → transparent platform address.
     Unshield,
@@ -260,6 +264,11 @@ pub struct ScanDeriveInput {
     /// The wallet's own Orchard addresses (43-byte raw bytes), used to
     /// tell "sent to someone else" from "sent to self / change".
     pub own_addresses: Vec<Vec<u8>>,
+    /// Memos of received notes, by note commitment, for the notes whose
+    /// memo is known (the store keeps none, so a scan passes the ones it
+    /// just decrypted). A [`ShieldedActivityKind::Received`] entry takes the
+    /// memo of its first note, in tree order, that has one.
+    pub received_memos: BTreeMap<[u8; 32], Vec<u8>>,
 }
 
 /// Output of [`derive_activity_from_scan_data`].
@@ -531,7 +540,7 @@ fn split_legacy_rows(
                 .filter(|(key, _)| rebuild.get(*key) == Some(&had_spent))
                 .map(|(key, cluster)| (*key, cluster.clone()))
                 .collect();
-            let derived = derive_clusters(batch, had_spent, &is_own, &owners);
+            let derived = derive_clusters(batch, had_spent, &is_own, &owners, &BTreeMap::new());
             rows.extend(derived.new_entries.into_iter().map(|row| (row.id, row)));
         }
     }
@@ -554,7 +563,8 @@ fn split_legacy_rows(
 ///   client-side).
 /// - own new note(s) with NO OVK pairing at all → [`Received`]. A true
 ///   third-party receive has exactly this shape (we never hold the
-///   sender's OVK), so this arm is reliable.
+///   sender's OVK), so this arm is reliable. Its memo is the first one
+///   [`ScanDeriveInput::received_memos`] holds for its notes.
 /// - self-pay cluster without a rho link → [`ShieldedSpend`] with
 ///   direction `SelfTransfer`: a shield-to-self and an unlinked change
 ///   (the ~50% shuffle miss) are indistinguishable, and labeling either
@@ -596,6 +606,7 @@ pub fn derive_activity_from_scan_data(
         input.notes.iter().any(|note| note.is_spent),
         |recipient| is_own_recipient(recipient, &input.own_addresses),
         existing_cmxs,
+        &input.received_memos,
     )
 }
 
@@ -604,6 +615,7 @@ fn derive_clusters(
     wallet_has_any_spend: bool,
     is_own: impl Fn(&[u8]) -> bool,
     existing_cmxs: &BTreeMap<[u8; 32], [u8; 32]>,
+    received_memos: &BTreeMap<[u8; 32], Vec<u8>>,
 ) -> DerivedActivity {
     let mut out = DerivedActivity::default();
 
@@ -664,6 +676,13 @@ fn derive_clusters(
         } else if wallet_has_any_spend && !cluster.outgoing.is_empty() {
             entry.kind = ShieldedActivityKind::ShieldedSpend;
             entry.direction = ShieldedDirection::SelfTransfer;
+        } else {
+            let mut received = cluster.received;
+            received.sort_by_key(|note| note.position);
+            entry.memo = received
+                .into_iter()
+                .find_map(|note| received_memos.get(&note.cmx))
+                .cloned();
         }
         out.new_entries.push(entry);
     }
@@ -681,6 +700,25 @@ pub(crate) fn non_zero_memo(memo: &[u8]) -> Option<Vec<u8>> {
     } else {
         Some(memo.to_vec())
     }
+}
+
+/// The text a shielded note memo ([`ShieldedActivityEntry::memo`]) carries, for display: a text
+/// memo's text, or a payment reference that is text once its zero padding is removed.
+///
+/// `None` for no text to show: no memo, an empty text, a memo that is not text (a payment
+/// reference that is a hash, or a kind this version does not read), text with a NUL character in
+/// it (which a host passing C strings could only show cut short), or bytes that are not one
+/// 36-byte memo. A host that shows such a memo shows its bytes, in hexadecimal.
+pub fn shielded_memo_text(memo: &[u8]) -> Option<String> {
+    let memo: &[u8; MEMO_SIZE] = memo.try_into().ok()?;
+    let text = match ShieldedMemo::from_bytes(memo) {
+        ShieldedMemo::Text(text) => text,
+        ShieldedMemo::PaymentRef(reference) => {
+            ShieldedMemo::payment_ref_text(&reference)?.to_owned()
+        }
+        ShieldedMemo::Empty | ShieldedMemo::Other { .. } => return None,
+    };
+    Some(text).filter(|text| !text.is_empty() && !text.contains('\0'))
 }
 
 /// Sort entries for display, in four bands. Mutates in place.

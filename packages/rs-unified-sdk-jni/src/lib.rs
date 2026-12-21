@@ -75,6 +75,7 @@ mod token_history;
 mod token_price_tiers;
 mod tokens;
 mod transactions;
+mod transition;
 mod tx_decode;
 #[cfg(feature = "test-hooks")]
 mod verdict_round_test_hook;

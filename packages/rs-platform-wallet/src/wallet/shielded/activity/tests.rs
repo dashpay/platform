@@ -61,6 +61,7 @@ fn live_entry_then_scan_of_same_cluster_yields_one_entry() {
         notes: vec![],
         outgoing: vec![outgoing(7, addr(0xEE), 100, 500, vec![])],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let derived = derive_activity_from_scan_data(&input, &existing);
     assert!(derived.new_entries.is_empty());
@@ -90,6 +91,7 @@ fn same_block_merge_of_two_live_ops_confirms_both_without_new_entries() {
         ],
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let derived = derive_activity_from_scan_data(&input, &existing);
     assert!(derived.new_entries.is_empty());
@@ -104,6 +106,7 @@ fn classifies_received_when_only_own_notes() {
         notes: vec![own_note(0x10, 0x20, 50, 1_000, false)],
         outgoing: vec![],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -127,6 +130,7 @@ fn classifies_sent_when_outgoing_to_external_address() {
         notes: vec![],
         outgoing: vec![outgoing(0x30, addr(0xEE), 200, 750, memo.clone())],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -151,6 +155,7 @@ fn should_preserve_receipts_beside_recorded_and_reconstructed_sends() {
             outgoing(3, own.clone(), 100, 1900, vec![]),
         ],
         own_addresses: vec![own],
+        received_memos: BTreeMap::new(),
     };
     let send_id = compute_activity_id(&[[3; 32], [4; 32]]);
     let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
@@ -621,6 +626,7 @@ fn sent_with_own_change_in_same_cluster_excludes_change_from_amount() {
             outgoing(0x40, addr(0x01), 300, 9_999, vec![]),
         ],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -636,6 +642,7 @@ fn self_change_only_cluster_is_shielded_spend() {
         notes: vec![spent_elsewhere],
         outgoing: vec![outgoing(0x50, own.clone(), 400, 0, vec![])],
         own_addresses: vec![own],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let e = d
@@ -652,6 +659,7 @@ fn zero_memo_is_not_attached() {
         notes: vec![],
         outgoing: vec![outgoing(0x60, addr(0xEE), 100, 500, vec![0u8; 36])],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -671,6 +679,7 @@ fn backfill_over_existing_notes_produces_one_entry_per_cluster() {
         notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
         outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 2);
@@ -694,6 +703,7 @@ fn backfill_skips_clusters_already_recorded() {
         notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
         outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let live_id = compute_activity_id(&[[0x70u8; 32]]);
     let mut existing = BTreeMap::new();
@@ -772,6 +782,7 @@ fn scan_derivation_is_deterministic_across_devices() {
         notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
         outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
         own_addresses: vec![addr(0x01)],
+        ..Default::default()
     };
     let device_a = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let device_b = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
@@ -908,6 +919,7 @@ fn rho_linked_change_classifies_as_spend_with_exact_amount() {
         notes: vec![spent, change],
         outgoing: vec![outgoing(2, own.clone(), 113, 39_787_148_800, vec![0u8; 36])],
         own_addresses: vec![own],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let spend = d
@@ -935,6 +947,7 @@ fn should_not_count_an_unshield_in_the_same_batch_as_a_send_fee() {
             outgoing(4, own.clone(), 20, 4_900, vec![]),
         ],
         own_addresses: vec![own],
+        received_memos: BTreeMap::new(),
     };
     let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let sent = rows
@@ -971,6 +984,7 @@ fn should_recover_the_spent_note_but_not_assume_a_payment_fee_from_rho() {
             outgoing(2, own.clone(), 20, 39_900_000_000, vec![0u8; 36]),
         ],
         own_addresses: vec![own],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let sent = d
@@ -997,6 +1011,7 @@ fn unlinked_self_pay_is_self_transfer_when_wallet_has_spends() {
         notes: vec![spent_elsewhere, note],
         outgoing: vec![outgoing(1, own.clone(), 30, 1_000_000, vec![0u8; 36])],
         own_addresses: vec![own],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     let e = d
@@ -1015,6 +1030,7 @@ fn self_pay_in_never_spent_wallet_is_received() {
         notes: vec![note],
         outgoing: vec![outgoing(1, own.clone(), 30, 1_000_000, vec![0u8; 36])],
         own_addresses: vec![own],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
@@ -1031,10 +1047,135 @@ fn third_party_receive_stays_received() {
         notes: vec![note],
         outgoing: vec![],
         own_addresses: vec![own],
+        ..Default::default()
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].kind, ShieldedActivityKind::Received);
     assert_eq!(d[0].direction, ShieldedDirection::In);
     assert_eq!(d[0].amount, 5_000_000_000);
+}
+
+fn noted(cmx: u8, position: u64, height: u64) -> ShieldedNote {
+    ShieldedNote {
+        position,
+        ..own_note(cmx, cmx, height, 1_000, false)
+    }
+}
+
+fn text_memo(text: &str) -> Vec<u8> {
+    dpp::shielded::ShieldedMemo::text(text)
+        .unwrap()
+        .to_bytes()
+        .to_vec()
+}
+
+#[test]
+fn should_give_a_receipt_the_memo_its_note_carries() {
+    let memo = text_memo("qa-ios-a");
+    let input = ScanDeriveInput {
+        notes: vec![noted(0x61, 5, 70)],
+        received_memos: BTreeMap::from([([0x61; 32], memo.clone())]),
+        ..Default::default()
+    };
+    let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].kind, ShieldedActivityKind::Received);
+    assert_eq!(d[0].memo, Some(memo));
+}
+
+#[test]
+fn should_give_a_receipt_of_several_notes_the_memo_of_the_first_in_tree_order() {
+    let own = addr(1);
+    let first = text_memo("first");
+    let input = ScanDeriveInput {
+        notes: vec![noted(0x71, 9, 80), noted(0x72, 3, 80), noted(0x73, 1, 80)],
+        outgoing: [0x71, 0x72, 0x73]
+            .into_iter()
+            .map(|cmx| outgoing(cmx, own.clone(), 80, 1_000, vec![]))
+            .collect(),
+        own_addresses: vec![own],
+        received_memos: BTreeMap::from([
+            ([0x71; 32], text_memo("later")),
+            ([0x72; 32], first.clone()),
+        ]),
+    };
+    let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].kind, ShieldedActivityKind::Received);
+    assert_eq!(d[0].memo, Some(first));
+}
+
+#[test]
+fn should_give_each_receipt_at_one_height_the_memo_of_its_own_note() {
+    let input = ScanDeriveInput {
+        notes: vec![noted(0x71, 9, 80), noted(0x72, 3, 80), noted(0x73, 1, 80)],
+        received_memos: BTreeMap::from([
+            ([0x71; 32], text_memo("later")),
+            ([0x72; 32], text_memo("first")),
+        ]),
+        ..Default::default()
+    };
+    let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    let memos: BTreeMap<_, _> = d
+        .iter()
+        .map(|row| (row.note_cmxs[0][0], row.memo.clone()))
+        .collect();
+    assert_eq!(d.len(), 3);
+    assert_eq!(
+        memos,
+        BTreeMap::from([
+            (0x71, Some(text_memo("later"))),
+            (0x72, Some(text_memo("first"))),
+            (0x73, None),
+        ])
+    );
+}
+
+#[test]
+fn should_leave_a_receipt_without_a_known_memo_without_one() {
+    let input = ScanDeriveInput {
+        notes: vec![noted(0x81, 2, 90)],
+        received_memos: BTreeMap::from([([0x82; 32], text_memo("another note"))]),
+        ..Default::default()
+    };
+    let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0].memo, None);
+}
+
+#[test]
+fn should_read_a_memo_as_text_only_when_it_holds_text() {
+    use dpp::shielded::{ShieldedMemo, MEMO_PAYLOAD_SIZE};
+
+    assert_eq!(
+        shielded_memo_text(&text_memo("qa-ios-a")).as_deref(),
+        Some("qa-ios-a")
+    );
+    assert_eq!(
+        shielded_memo_text(&text_memo("thanks 🍕")).as_deref(),
+        Some("thanks 🍕")
+    );
+    let reference = ShieldedMemo::payment_ref(b"INV-2026-0042").unwrap();
+    assert_eq!(
+        shielded_memo_text(&reference.to_bytes()).as_deref(),
+        Some("INV-2026-0042")
+    );
+
+    // No text to show: a host shows these memos' bytes.
+    assert_eq!(shielded_memo_text(&[0; 36]), None);
+    assert_eq!(shielded_memo_text(&text_memo("")), None);
+    let hash = ShieldedMemo::payment_ref(&[0xF5; MEMO_PAYLOAD_SIZE]).unwrap();
+    assert_eq!(shielded_memo_text(&hash.to_bytes()), None);
+    let unknown = ShieldedMemo::Other {
+        kind: 42,
+        payload: *b"some text of a kind not yet read",
+    };
+    assert_eq!(shielded_memo_text(&unknown.to_bytes()), None);
+    assert_eq!(shielded_memo_text(&text_memo("a\0b")), None);
+    let mut not_utf8 = text_memo("ab");
+    not_utf8[4] = 0xFF;
+    assert_eq!(shielded_memo_text(&not_utf8), None);
+    assert_eq!(shielded_memo_text(&text_memo("qa")[..35]), None);
+    assert_eq!(shielded_memo_text(&[]), None);
 }

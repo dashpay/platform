@@ -27,7 +27,6 @@ use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
 use dpp::fee::Credits;
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
@@ -134,8 +133,9 @@ where
         None => return Err(Error::EmptyVersion),
     };
 
-    let state_transition = StateTransition::deserialize_from_bytes_untrusted(
+    let state_transition = StateTransition::deserialize_committed_for_proof(
         &request.state_transition,
+        platform_version,
     )
     .map_err(|e| Error::ProtocolError {
         error: e.to_string(),

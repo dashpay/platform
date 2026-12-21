@@ -94,11 +94,13 @@ enum DashSdkErrors {
     }
 
     /// `HeldAssetLock`: the outpoint `lockHeld` carries, `nil` under any
-    /// other delivery.
+    /// other delivery. The txid in display order
+    /// (`DashSdkMarshal.displayHex`), the output index and the stored
+    /// outpoint text.
     private static func heldAssetLock(_ delivery: PlatformPaymentDelivery?) -> [String: Any]? {
         guard case .lockHeld(let outPoint)? = delivery else { return nil }
         return [
-            "txid": DashSdkMarshal.hex(outPoint.txid),
+            "txid": DashSdkMarshal.displayHex(outPoint.txid),
             "vout": NSNumber(value: outPoint.vout),
             "outPointHex": outPoint.outPointHex,
         ]

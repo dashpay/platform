@@ -17,7 +17,7 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersionError;
 use dpp::{dashcore_rpc, ProtocolError};
 use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError};
+use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError, TenderdashErrorCode};
 use std::fmt::Debug;
 use std::time::Duration;
 
@@ -225,6 +225,78 @@ fn describe_proven_protocol_version(
 }
 
 impl Error {
+    pub(crate) fn transport_error(&self) -> Option<&TransportError> {
+        let transport = match self {
+            Self::DapiClientError(DapiClientError::Transport(error)) => error,
+            Self::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(error)) => {
+                error.as_ref()
+            }
+            Self::NoAvailableAddressesToRetry(error)
+            | Self::StateTransitionResultUnconfirmed(error) => return error.transport_error(),
+            Self::DapiClientError(..)
+            | Self::Config(..)
+            | Self::InvalidRequest(..)
+            | Self::Drive(..)
+            | Self::DriveProofError(..)
+            | Self::Protocol(..)
+            | Self::Proof(..)
+            | Self::InvalidProvedResponse(..)
+            | Self::ExecutionNotProved(..)
+            | Self::DapiMocksError(..)
+            | Self::CoreError(..)
+            | Self::MerkleBlockError(..)
+            | Self::CoreClientError(..)
+            | Self::MissingDependency(..)
+            | Self::TotalCreditsNotFound
+            | Self::EpochNotFound
+            | Self::TimeoutReached(..)
+            | Self::AlreadyExists(..)
+            | Self::InvalidCreditTransfer(..)
+            | Self::NonceOverflow(..)
+            | Self::IdentityNonceNotFound(..)
+            | Self::DriveInternalError(..)
+            | Self::Generic(..)
+            | Self::ContextProviderError(..)
+            | Self::Cancelled(..)
+            | Self::StaleNode(..)
+            | Self::StateTransitionBroadcastError(..)
+            | Self::EncryptedFor(..)
+            | Self::ProtocolVersionNotActive { .. } => return None,
+        };
+        Some(transport)
+    }
+
+    fn has_consensus_metadata(&self) -> bool {
+        self.transport_error()
+            .is_some_and(|TransportError::Grpc(status)| {
+                status
+                    .metadata()
+                    .contains_key("dash-serialized-consensus-error-bin")
+            })
+    }
+
+    /// Stop relaying on a definite CheckTx refusal, even when the original
+    /// status is retained for its batch item index. This does not prove failure.
+    pub fn is_definite_consensus_refusal(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && (self.consensus_error().is_some() || self.has_consensus_metadata())
+    }
+
+    /// The typed node hint, including a hint inside a retry or uncertainty envelope.
+    pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
+        if self.has_consensus_metadata() {
+            return None;
+        }
+        self.transport_error()?.tenderdash_code()
+    }
+
+    /// Only a definite refusal permits a new signature. A previous dispatch
+    /// may have reached a node even if the last one rejected witnesses.
+    pub fn is_witnesses_forbidden(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && self.tenderdash_code() == Some(TenderdashErrorCode::WitnessesForbidden)
+    }
+
     /// Whether an unresolved submission must be reconciled before replacement.
     pub fn is_state_transition_result_unconfirmed(&self) -> bool {
         match self {

@@ -294,7 +294,7 @@ export function ShieldedScreen() {
         />
         <TextField
           testID="sendShieldedTip-expectedRecipient-input"
-          label="expectedRecipient (JSON; text that is not JSON is passed as text; empty: left out)"
+          label="expectedRecipient (required; JSON; text that is not JSON is passed as text; empty: left out, which the module refuses)"
           value={tipExpectedRecipient}
           onChangeText={setTipExpectedRecipient}
           placeholder='{"identityId": "…", "address": "…"}'

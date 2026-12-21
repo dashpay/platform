@@ -29,6 +29,7 @@ import type {
   Credits,
   Hex,
   ManagerId,
+  Txid,
   UInt64String,
   WalletId,
 } from './types';
@@ -152,9 +153,11 @@ export type MasternodeSource = 'wallet' | 'tracked';
 
 /**
  * One masternode of a wallet, as Rust aggregates it from the wallet's
- * provider transactions (Swift `PlatformMasternode`). Hashes and txids are
- * in their stored wire byte order: the display (explorer) order of
- * `proTxHash`, and the masternode's identity id, is the bytes reversed.
+ * provider transactions (Swift `PlatformMasternode`). `proTxHash` and the
+ * key hashes keep their stored byte order: `proTxHash` is the wire order
+ * the voting and withdrawal calls take, and its display (explorer) order,
+ * like the masternode's identity id, is the bytes reversed.
+ * `collateralTxid` is in display order, as every txid (see {@link Txid}).
  */
 export interface Masternode {
   /** 32 bytes, wire order: the registration txid. */
@@ -171,7 +174,7 @@ export interface Masternode {
   /** 0 active, 1 inactive, 2 retired, 3 unknown (the masternode list is not available). */
   status: number;
   txCount: number;
-  collateralTxid: Hex | null;
+  collateralTxid: Txid | null;
   collateralVout: number;
   ownerKeyHash: Hex | null;
   votingKeyHash: Hex | null;
@@ -363,6 +366,14 @@ export function spvTipUnixSeconds(managerId: ManagerId): Promise<UInt64String | 
  * Deletes everything the SPV client stored: headers, filters and its state.
  * Stop SPV first (both reference apps offer it only while SPV is stopped).
  * iOS refuses it while a start or a stop is running.
+ *
+ * The wallets keep their scan heights: the next `startSpv` syncs headers,
+ * filter headers and the masternode list again, from the checkpoint at or
+ * below its `startFromHeight`, or without one below the lowest birth height
+ * of the manager's wallets, never lower on mainnet than the height HD
+ * wallets began at (on testnet, genesis for 0), and scans no filter again
+ * (`rescanSpvFilters` does). Headers download fast, so `spvSyncProgress` can
+ * read the tip again a few seconds after the start.
  *
  * iOS: `PlatformWalletManager.clearSpvStorage()`, which the Swift SDK only
  * has as a blocking call on the main actor: the app's main thread waits

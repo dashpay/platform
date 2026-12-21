@@ -1232,9 +1232,9 @@ export function contestedResourceIdentityVotes(
 
 /**
  * Vote polls whose end date is within the bounds, both included, as the
- * SDK's JSON text: an array of objects (`timestamp` and `vote_polls`). Each
- * SDK's own bound defaults apply when a bound is omitted. When the SDK has no
- * data, iOS returns `"[]"` and Android `null`.
+ * SDK's JSON text: an array of objects (`timestamp` and `vote_polls`). An
+ * omitted bound is no bound, on both platforms. When the SDK has no data, iOS
+ * returns `"[]"` and Android `null`.
  *
  * iOS: `SDK.getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)`,
  * its parsed array written back as JSON text.

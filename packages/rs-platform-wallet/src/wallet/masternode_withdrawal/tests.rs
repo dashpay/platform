@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
-    test_support::prelude::*,
+    test_support::{prelude::*, test_platform_wallet_manager_on, NoopTestPersister},
 };
 use dash_sdk::{
     dapi_client::{transport::TransportError, DapiClientError},
@@ -288,6 +288,7 @@ async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
         hash,
         DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap(),
         None,
+        None,
         &signer,
     )
     .await
@@ -433,7 +434,12 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
         let (signer, hash, _) = fixture();
         let identity: Identity = IdentityV0 {
             id: identity_id,
-            public_keys: [(key.id(), key)].into_iter().collect(),
+            public_keys: [
+                (key.id(), key),
+                (1, payout_key(1, KeyType::ECDSA_HASH160, false)),
+            ]
+            .into_iter()
+            .collect(),
             balance: 1_000_000,
             revision: 0,
         }
@@ -451,6 +457,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             hash,
             DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap(),
             destination,
+            Some(CoreScript::new_p2pkh([1; 20]).as_bytes()),
             &signer,
         )
         .await
@@ -463,19 +470,21 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
         assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
         Some(error.dispatched_source())
     }
-    let refusal = |result: &WalletResult<u64>| match refused(result) {
-        Some(PlatformWalletError::Sdk(error)) => signature_refusal_of(error).cloned(),
-        _ => None,
-    };
     let (_, _, owner_key) = fixture();
 
     let mut disabled = owner_key.clone();
     disabled.set_disabled_at(1);
     let result = withdraw(disabled, None).await;
     assert_matches!(
-        refusal(&result),
-        Some(SignatureError::PublicKeyIsDisabledError(_))
+        refused(&result),
+        Some(PlatformWalletError::InvalidIdentityData(message)) if message.contains("no OWNER key")
     );
+
+    let mut wrong_level = owner_key.clone();
+    wrong_level.set_security_level(SecurityLevel::HIGH);
+    let result = withdraw(wrong_level, None).await;
+    assert_matches!(refused(&result), Some(PlatformWalletError::Sdk(error))
+        if matches!(signature_refusal_of(error), Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(_))));
 
     for key in [
         owner_key.clone(),
@@ -499,4 +508,123 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             Some(PlatformWalletError::InvalidIdentityData(message))
                 if message.starts_with("masternode withdrawal failed")
                     && message.contains("GetIdentityNonce"));
+}
+
+fn payout_key(id: u32, key_type: KeyType, disabled: bool) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id,
+        purpose: Purpose::TRANSFER,
+        security_level: SecurityLevel::CRITICAL,
+        contract_bounds: None,
+        key_type,
+        read_only: true,
+        data: BinaryData::new(vec![id as u8; 20]),
+        disabled_at: disabled.then_some(1),
+    }
+    .into()
+}
+
+#[tokio::test]
+async fn should_check_the_registered_payout_before_requesting_an_owner_nonce() {
+    let p2pkh = CoreScript::new_p2pkh([1; 20]);
+    let p2sh = CoreScript::new_p2sh([1; 20]);
+    let stale = CoreScript::new_p2pkh([2; 20]);
+    for (key_type, expected, allowed) in [
+        (Some(KeyType::ECDSA_HASH160), Some(&p2sh), false),
+        (Some(KeyType::BIP13_SCRIPT_HASH), Some(&p2sh), true),
+        (Some(KeyType::ECDSA_HASH160), Some(&p2pkh), true),
+        (Some(KeyType::ECDSA_HASH160), Some(&stale), false),
+        (Some(KeyType::ECDSA_HASH160), None, false),
+        (None, Some(&p2pkh), false),
+    ] {
+        let (signer, hash, owner) = fixture();
+        let mut keys = BTreeMap::from([(owner.id(), owner)]);
+        if let Some(kind) = key_type {
+            keys.insert(1, payout_key(1, kind, false));
+        }
+        let identity = fixtures::identity(Identifier::from(WITHDRAWN_FROM), keys);
+        let mut sdk = mock_testnet();
+        sdk.mock()
+            .expect_fetch::<Identity, Identifier>(identity.id(), Some(identity))
+            .await
+            .unwrap();
+        let (manager, wallet_id) =
+            test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+        let wallet = manager.registered_wallet(&wallet_id).await;
+        let keys = MasternodeWithdrawalKeys {
+            owner_key: Some((0, provider_owner_key_path(Network::Testnet, 0).unwrap())),
+            transfer_key: None,
+            payout_address: expected.map(|script| {
+                DashAddress::from_script(script, Network::Testnet)
+                    .unwrap()
+                    .to_string()
+            }),
+            payout_key_hash160: None,
+        };
+        let request = MasternodeWithdrawalRequest {
+            pro_tx_hash: WITHDRAWN_FROM,
+            owner_key_hash: Some(hash),
+            amount_credits: WITHDRAWN,
+            signing_key: MasternodeWithdrawalKey::Owner,
+            destination: None,
+        };
+        let error = wallet
+            .masternode_withdraw(request, &keys, &signer)
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        // The mock has no nonce response. Only an accepted payout reaches that request.
+        let (PlatformWalletError::InvalidIdentityData(message)
+        | PlatformWalletError::InvalidParameter(message)) = error.dispatched_source()
+        else {
+            panic!("{error:?}");
+        };
+        if allowed {
+            assert!(message.contains("GetIdentityNonce"), "{message}");
+        } else {
+            assert!(
+                message.contains("payout"),
+                "{key_type:?} {expected:?}: {message}"
+            );
+        }
+    }
+}
+
+#[test]
+fn should_resolve_payout_by_varint_order_then_numeric_fallback_within_six_keys() {
+    let resolve = |ids: &[(u32, bool)]| {
+        let keys = ids
+            .iter()
+            .map(|&(id, disabled)| (id, payout_key(id, KeyType::ECDSA_HASH160, disabled)))
+            .collect();
+        drive_payout_script(&fixtures::identity(identifier(1), keys))
+    };
+    // 255 = ff 01, 254 = fe 01, 256 = 80 02.
+    assert_eq!(
+        resolve(&[(255, false), (256, false)]),
+        Some(CoreScript::new_p2pkh([255; 20]))
+    );
+    assert_eq!(
+        resolve(&[(255, true), (254, false), (256, false)]),
+        Some(CoreScript::new_p2pkh([0; 20]))
+    );
+    let mut ids = vec![
+        (1, false),
+        (2, true),
+        (3, true),
+        (4, true),
+        (5, true),
+        (6, true),
+    ];
+    assert_eq!(resolve(&ids), Some(CoreScript::new_p2pkh([1; 20])));
+    ids.push((7, true));
+    assert_eq!(resolve(&ids), None);
+    let keys = BTreeMap::from([
+        (1, payout_key(1, KeyType::ECDSA_HASH160, false)),
+        (2, payout_key(2, KeyType::ECDSA_SECP256K1, false)),
+    ]);
+    assert_eq!(
+        drive_payout_script(&fixtures::identity(identifier(1), keys)),
+        None
+    );
 }

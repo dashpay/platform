@@ -113,6 +113,12 @@ If the signature does not match, the transition is rejected **without charging a
 This is critical: if someone forges a transition with your identity ID but a wrong
 signature, you should not pay for their garbage.
 
+A transition that passes the check carries its charges on: the read of the identity
+and its key, the verification of a signature of the key's type and, from protocol
+version 16, the hashing of the bytes the signature is checked over, by their SHA-256
+blocks (see [Processing Fees](../fees/overview.md#processing-fees)). They are part of
+its processing fee, and of the fee of a later refusal that is paid for.
+
 ## Stage 3: Address Witness Validation
 
 For address-based transitions, instead of identity signatures, the platform validates

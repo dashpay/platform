@@ -18,7 +18,8 @@ struct DashSdkBridgeError: Error {
 /// React Native does not check an argument's type against the spec. An
 /// object argument arrives as whatever JavaScript passed (an `NSDictionary`
 /// for an object, an `NSNumber`, `NSString` or `NSArray` otherwise, `nil` for
-/// `undefined`), and so does every field in it. Here:
+/// `undefined`), and so does every field in it, except that a field whose
+/// value is `null` is left out (see `nullFieldsKey`). Here:
 ///
 /// - an object must be an `NSDictionary`;
 /// - a required field must be present and of its type; an optional field is
@@ -38,6 +39,8 @@ enum DashSdkArguments {
     static let idLength = 32
     /// `ShieldedAddress`: a raw Orchard address.
     static let shieldedAddressLength = 43
+    /// `Txid`: a Core transaction id.
+    static let txidLength = 32
 
     // MARK: - Values
 
@@ -132,6 +135,27 @@ enum DashSdkArguments {
         return integer
     }
 
+    // MARK: - Fields
+
+    /// The field naming an object's `null` fields: `NULL_FIELDS` in
+    /// `src/internal/null-fields.ts`. React Native on iOS leaves a field
+    /// whose value is `null` out of the object it passes, unless the host
+    /// turns on `enableModuleArgumentNSNullConversionIOS`, which makes it
+    /// `NSNull`. So a `null` field cannot be told from a missing one, and
+    /// JavaScript adds this list to the objects where the two differ.
+    static let nullFieldsKey = "$nullFields"
+
+    /// Whether `key` is in the object at all, `null` included: it holds a
+    /// value or `NSNull`, or its `nullFieldsKey` list names it. A list that
+    /// is not an array, and an element that is not a string, are ignored.
+    static func has(_ fields: NSDictionary, _ key: String) -> Bool {
+        if fields[key] != nil {
+            return true
+        }
+        guard let names = fields[nullFieldsKey] as? NSArray else { return false }
+        return names.contains { ($0 as? String) == key }
+    }
+
     // MARK: - Encodings of strings
 
     /// Decodes a hex string, in either letter case, of exactly `length`
@@ -169,6 +193,14 @@ enum DashSdkArguments {
 
     static func shieldedAddress(_ hex: String, _ name: String) throws -> Data {
         try bytes(hex, length: shieldedAddressLength, name)
+    }
+
+    /// The wire-order bytes the Swift SDK takes for the txid `hex`, given in
+    /// display order as `DashSdkMarshal.displayHex` writes it: exactly 32
+    /// bytes (the refusal of any other length is `bytes(_:length:_:)`'s),
+    /// reversed.
+    static func txid(_ hex: String, _ name: String) throws -> Data {
+        Data(try bytes(hex, length: txidLength, name).reversed())
     }
 
     /// An unsigned 64-bit integer written as decimal digits only.
@@ -238,6 +270,12 @@ struct DashSdkObject {
     /// A required 32-byte id, as hex.
     func id(_ key: String) throws -> Data {
         try DashSdkArguments.id(string(key), path(key))
+    }
+
+    /// A required txid in display order, as the wire-order bytes the Swift
+    /// SDK takes (`DashSdkArguments.txid`).
+    func txid(_ key: String) throws -> Data {
+        try DashSdkArguments.txid(string(key), path(key))
     }
 
     /// An optional 32-byte id, as hex.

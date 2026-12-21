@@ -5,8 +5,8 @@ use crate::version::dpp_versions::dpp_state_transition_versions::{
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::DriveAbciDocumentsStateTransitionValidationVersions;
 use crate::version::drive_abci_versions::drive_abci_validation_versions::{
-    DriveAbciStateTransitionCommonValidationVersions, DriveAbciStateTransitionValidationVersion,
-    DriveAbciStateTransitionValidationVersions, DriveAbciValidationVersions,
+    DriveAbciStateTransitionValidationVersion, DriveAbciStateTransitionValidationVersions,
+    DriveAbciValidationVersions,
 };
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::drive_state_transition_method_versions::{
@@ -28,8 +28,6 @@ pub const TEST_PROTOCOL_VERSION_7: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 ///   lock, without the witnesses of its address inputs, without the proofs of possession of
 ///   the keys it adds and without the witness of the shielded bundles it carries,
 ///   and asks the authorization step to verify each;
-/// - `validate_state_transition_identity_signed` 3: generation 2's fetch, key checks and
-///   charges, with the signature verified by the authorization step;
 /// - `transform_into_action` 1 of identity create, identity top up and address funding from
 ///   asset lock: generation 0, with the asset lock signature verified by the authorization step;
 /// - `validate_address_witnesses` 2: generation 1's limit, stored key read and witness count,
@@ -108,14 +106,6 @@ pub const TEST_PLATFORM_V7: PlatformVersion = PlatformVersion {
                         .validation_and_processing
                         .state_transitions
                         .batch_state_transition
-                },
-                common_validation_methods: DriveAbciStateTransitionCommonValidationVersions {
-                    validate_state_transition_identity_signed: 3,
-                    ..PLATFORM_V16
-                        .drive_abci
-                        .validation_and_processing
-                        .state_transitions
-                        .common_validation_methods
                 },
                 identity_create_state_transition: DriveAbciStateTransitionValidationVersion {
                     advanced_structure: Some(3),
@@ -242,12 +232,15 @@ mod tests {
         ] {
             assert_eq!(advanced_structure, Some(generation));
         }
+        // Protocol version 16 selects the generation of the identity-signed check that asks
+        // the authorization step itself: with generation 0 of the processing the transition
+        // is its own authorization.
         assert_eq!(
             v16_validation
                 .state_transitions
                 .common_validation_methods
                 .validate_state_transition_identity_signed,
-            2
+            3
         );
         for transform_into_action in [
             v16_validation
@@ -292,10 +285,6 @@ mod tests {
             .state_transitions
             .identity_create_from_addresses_state_transition
             .advanced_structure = Some(2);
-        validation
-            .state_transitions
-            .common_validation_methods
-            .validate_state_transition_identity_signed = 3;
         validation
             .state_transitions
             .identity_create_state_transition

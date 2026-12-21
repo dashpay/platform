@@ -62,7 +62,7 @@ export const storedCoreAddress = {
 };
 
 export const storedTxo = {
-  outpoint: `${txid}00000000`,
+  outPointHex: `${txid}:0`,
   txid,
   vout: 0,
   amount: '150000000',
