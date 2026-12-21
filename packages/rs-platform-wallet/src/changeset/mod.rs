@@ -71,6 +71,6 @@ pub use traits::{
     PersistenceError, PersistenceErrorKind, PlatformWalletPersistence, StoreAndCommitError,
 };
 pub use wallet_accounting::{
-    funding_txids, history_accounting, is_owned, record_accounting, wallet_accounting,
-    wallet_direction, HistoryAccounting, WalletAccounting,
+    history_accounting, is_owned, record_accounting, wallet_accounting, wallet_direction,
+    HistoryAccounting, WalletAccounting,
 };

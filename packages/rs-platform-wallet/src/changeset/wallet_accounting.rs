@@ -8,9 +8,9 @@
 //! cannot change accounting when storage repairs it; they differ only on
 //! an `i64` overflow (live saturates, repair errors).
 //!
-//! The Swift SDK persists [`WalletAccounting`] keyed by `(txid, wallet id)`
-//! through the FFI accounting callbacks and displays it; it never derives it
-//! itself.
+//! The Swift SDK persists [`WalletAccounting`] keyed by `(txid, wallet id)`,
+//! from the FFI's live accounting callback and its history-accounting helper,
+//! and displays it; it never derives it itself.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -120,27 +120,6 @@ pub fn record_accounting(record: &TransactionRecord) -> Option<WalletAccounting>
     })
 }
 
-/// The txids whose transactions [`history_accounting`] needs, beyond
-/// `unaccounted` itself, to resolve the inputs of `unaccounted`: every
-/// prevout that is neither one of those transactions' outputs nor one of the
-/// wallet's restored UTXOs. Some of them are foreign and will not be found;
-/// that is expected.
-pub fn funding_txids(wallet: &ManagedWalletInfo, unaccounted: &[Transaction]) -> BTreeSet<Txid> {
-    let own: BTreeSet<Txid> = unaccounted.iter().map(Transaction::txid).collect();
-    let utxos: BTreeSet<OutPoint> = wallet_funds(wallet)
-        .flat_map(|funds| funds.utxos.keys().copied())
-        .collect();
-    unaccounted
-        .iter()
-        .flat_map(|transaction| &transaction.input)
-        .map(|input| input.previous_output)
-        .filter(|prevout| {
-            !prevout.is_null() && !own.contains(&prevout.txid) && !utxos.contains(prevout)
-        })
-        .map(|prevout| prevout.txid)
-        .collect()
-}
-
 /// Accounting for each of `unaccounted`, a host's stored transactions that
 /// have no [`WalletAccounting`] yet, from the wallet's own view of which
 /// scripts it owns. The live projection's rule, recomputed for rows a host
@@ -151,8 +130,9 @@ pub fn funding_txids(wallet: &ManagedWalletInfo, unaccounted: &[Transaction]) ->
 ///   an address-less, provably unspendable output is `Unspendable`, as
 ///   key-wallet classifies it;
 /// - an input is owned when its prevout is an owned output of `unaccounted`,
-///   of `funding` (the stored transactions [`funding_txids`] named), or one
-///   of the wallet's restored UTXOs;
+///   of `funding` (the host's other stored transactions of the wallet; one
+///   that no input spends changes nothing), or one of the wallet's restored
+///   UTXOs;
 /// - type, net, direction and fee follow [`record_accounting`].
 ///
 /// A transaction that touches no owned script yields no row, like a
@@ -591,34 +571,6 @@ mod tests {
                 direction: TransactionDirection::Outgoing,
                 fee: Some(FEE),
             }]
-        );
-    }
-
-    /// The manager fetches only prevouts nothing else resolves: not the
-    /// unaccounted transactions' own outputs, not restored UTXOs, not a
-    /// coinbase's null prevout.
-    #[tokio::test]
-    async fn should_name_only_the_funding_transactions_nothing_else_resolves() {
-        let (mut wallet, mut info, receive) = wallet_with_receive_address();
-        let utxo_funding = spend_of(&[outside(7)], vec![pay(FUNDING, &receive)]);
-        records_of(&mut info, &mut wallet, &utxo_funding, block(100)).await;
-        let chained = spend_of(&[outside(8)], vec![pay(FUNDING, &foreign_address(1))]);
-        let spend = spend_of(
-            &[
-                OutPoint::new(utxo_funding.txid(), 0),
-                OutPoint::new(chained.txid(), 0),
-                outside(6),
-                OutPoint::null(),
-            ],
-            vec![pay(1, &foreign_address(2))],
-        );
-
-        let needed = funding_txids(&info, &[chained.clone(), spend]);
-
-        assert_eq!(
-            needed,
-            BTreeSet::from([outside(6).txid, outside(8).txid]),
-            "`chained` is itself unaccounted and the UTXO is restored"
         );
     }
 

@@ -9,21 +9,20 @@ use crate::event_handler::{
 };
 use crate::handle::*;
 use crate::persistence::{
-    FFIPersister, FreeCoreHistoryForAccountingFn, FreePrivateContactScanStateFn,
-    FreePrivateContactScanStateWalletsFn, FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn,
-    FreeWalletP2pqkhAddressesFn, LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn,
-    LoadAssetLockShieldedRecipientFn, LoadCoreHistoryForAccountingFn,
+    FFIPersister, FreePrivateContactScanStateFn, FreePrivateContactScanStateWalletsFn,
+    FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, FreeWalletP2pqkhAddressesFn,
+    LoadAssetLockIdentityRecipientFn, LoadAssetLockOperationIdFn, LoadAssetLockShieldedRecipientFn,
     LoadIdentityBalanceBlockTimeFn, LoadPrivateContactScanStateFn,
     LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn, LoadWalletLockedOutpointsFn,
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
-    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn,
-    PersistCoreHistoryAccountedFn, PersistDpnsNameStatesFn, PersistIdentityBalanceBlockTimeFn,
-    PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn, PersistTrackedMasternodesFn,
-    PersistTransactionAccountingFn, PersistWalletChangesetChainLockHeightFn,
-    PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
-    PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
-    PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
-    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
+    PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
+    PersistTrackedMasternodesFn, PersistTransactionAccountingFn,
+    PersistWalletChangesetChainLockHeightFn, PersistWalletChangesetOutpointLocksFn,
+    PersistWalletChangesetSweepsFn, PersistWalletChangesetUtxoVerdictsFn,
+    PersistWalletDashPayBackfillFn, PersistenceCallbacks, PersistenceCallbacksExtension,
+    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, ResetAccountAddressPoolsFn,
+    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -449,18 +448,6 @@ unsafe fn persistence_extension_callbacks(
         persist_transaction_accounting: slot!(
             on_persist_transaction_accounting_fn,
             PersistTransactionAccountingFn
-        ),
-        load_core_history_for_accounting: slot!(
-            on_load_core_history_for_accounting_fn,
-            LoadCoreHistoryForAccountingFn
-        ),
-        load_core_history_for_accounting_free: slot!(
-            on_load_core_history_for_accounting_free_fn,
-            FreeCoreHistoryForAccountingFn
-        ),
-        persist_core_history_accounted: slot!(
-            on_persist_core_history_accounted_fn,
-            PersistCoreHistoryAccountedFn
         ),
     }
 }
@@ -2071,12 +2058,11 @@ mod tests {
         assert!(parsed.load_asset_lock_operation_id.is_none());
     }
 
-    /// Each transaction-accounting slot is read only when the host's
-    /// `struct_size` covers it, so a host built before any of them simply
-    /// never has them read.
+    /// The transaction-accounting slot is read only when the host's
+    /// `struct_size` covers it, so a host built before it never has it read.
     #[test]
-    fn should_size_gate_transaction_accounting_slots_independently() {
-        use crate::core_wallet_types::{CoreHistoryTransactionFFI, TransactionAccountingFFI};
+    fn should_size_gate_the_transaction_accounting_slot() {
+        use crate::core_wallet_types::TransactionAccountingFFI;
         unsafe extern "C" fn persist(
             _: *mut c_void,
             _: *const u8,
@@ -2085,56 +2071,21 @@ mod tests {
         ) -> i32 {
             0
         }
-        unsafe extern "C" fn load(
-            _: *mut c_void,
-            _: *const u8,
-            _: *mut bool,
-            _: *mut *const CoreHistoryTransactionFFI,
-            _: *mut usize,
-        ) -> i32 {
-            0
-        }
-        unsafe extern "C" fn free(_: *mut c_void, _: *const CoreHistoryTransactionFFI, _: usize) {}
-        unsafe extern "C" fn accounted(_: *mut c_void, _: *const u8) -> i32 {
-            0
-        }
         let mut ext = PersistenceCallbacksExtension {
             on_persist_transaction_accounting_fn: Some(persist),
-            on_load_core_history_for_accounting_fn: Some(load),
-            on_load_core_history_for_accounting_free_fn: Some(free),
-            on_persist_core_history_accounted_fn: Some(accounted),
             ..Default::default()
         };
         let present = |ext: &PersistenceCallbacksExtension| {
-            let parsed = unsafe { persistence_extension_callbacks(ext) };
-            [
-                parsed.persist_transaction_accounting.is_some(),
-                parsed.load_core_history_for_accounting.is_some(),
-                parsed.load_core_history_for_accounting_free.is_some(),
-                parsed.persist_core_history_accounted.is_some(),
-            ]
+            unsafe { persistence_extension_callbacks(ext) }
+                .persist_transaction_accounting
+                .is_some()
         };
-        assert_eq!(present(&ext), [true; 4]);
-        ext.struct_size = std::mem::offset_of!(
-            PersistenceCallbacksExtension,
-            on_persist_core_history_accounted_fn
-        );
-        assert_eq!(present(&ext), [true, true, true, false]);
-        ext.struct_size = std::mem::offset_of!(
-            PersistenceCallbacksExtension,
-            on_load_core_history_for_accounting_free_fn
-        );
-        assert_eq!(present(&ext), [true, true, false, false]);
-        ext.struct_size = std::mem::offset_of!(
-            PersistenceCallbacksExtension,
-            on_load_core_history_for_accounting_fn
-        );
-        assert_eq!(present(&ext), [true, false, false, false]);
+        assert!(present(&ext));
         ext.struct_size = std::mem::offset_of!(
             PersistenceCallbacksExtension,
             on_persist_transaction_accounting_fn
         );
-        assert_eq!(present(&ext), [false; 4]);
+        assert!(!present(&ext));
     }
 
     /// A host whose `struct_size` stops right after the chainlock-height

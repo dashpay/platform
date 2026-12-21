@@ -399,8 +399,9 @@ pub struct AccountChangeSetFFI {
 
 /// One transaction's Core accounting from ONE wallet's point of view, as
 /// `platform_wallet::changeset::WalletAccounting` computes it. The host
-/// persists it keyed by `(txid, wallet_id)` (the wallet is the callback's
-/// `wallet_id`) and displays it; it never derives or corrects it.
+/// persists it keyed by `(txid, wallet_id)` (the wallet of the live callback,
+/// or of `platform_wallet_compute_history_accounting`) and displays it; it
+/// never derives or corrects it.
 ///
 /// [`TransactionRecordFFI`]'s own `net_amount` / `direction` / `fee` stay
 /// for hosts that predate this row. A record with no accounting evidence
@@ -416,17 +417,6 @@ pub struct TransactionAccountingFFI {
     /// Meaningful only when `has_fee`.
     pub fee: u64,
     pub has_fee: bool,
-}
-
-/// One stored Core transaction without this wallet's accounting row, handed
-/// back for the load-time backfill (see
-/// `on_load_core_history_for_accounting_fn`). Host-owned until the matching
-/// free callback.
-#[repr(C)]
-pub struct CoreHistoryTransactionFFI {
-    /// Consensus-encoded transaction body.
-    pub tx_bytes: *const u8,
-    pub tx_bytes_len: usize,
 }
 
 // ---------------------------------------------------------------------------
