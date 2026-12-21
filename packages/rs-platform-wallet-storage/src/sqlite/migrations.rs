@@ -446,9 +446,9 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 /// over the current rows. That includes every request column of `contacts`
 /// (V024 and whatever later migration added one); the requests in them are
 /// lost, so only a database with no contact requests rewinds without loss.
-/// The `P2pqkh` addresses of V025 and the key exchange books of V026 are
-/// lost with their tables too, along with the asset lock recipient and
-/// minimum payout columns.
+/// The `P2pqkh` addresses of V025, the key exchange books of V026 and the
+/// pending operations of V029 are lost with their tables too, along with the
+/// asset lock recipient and minimum payout columns.
 #[cfg(test)]
 pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
@@ -469,6 +469,8 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
          DROP TABLE key_exchange_tag_keys; DROP TABLE exchange_document_cursors; \
          DROP TABLE key_exchange_read_heights; \
          DROP TABLE key_exchange_cursors; DROP TABLE key_exchanges; \
+         DROP TRIGGER cascade_outbox_on_wallet_delete; \
+         DROP TABLE outbox_attempts; DROP TABLE outbox_gates; DROP TABLE outbox_operations; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))

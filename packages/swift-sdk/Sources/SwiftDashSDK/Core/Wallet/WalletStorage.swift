@@ -34,6 +34,12 @@ import Security
 /// * Biometric-protected seed stash at `wallet.biometric` — not yet
 ///   wired to a caller but kept because it's a different category
 ///   (hardware-protected rather than a legacy PIN construct).
+/// * Host-held mnemonics: for a host wallet that keeps the mnemonic in its
+///   own encrypted store, the phrase is held in this process's memory
+///   instead of a Keychain item. Only `PlatformWalletManager` holds one
+///   (`createWallet(holdMnemonic: true)`, `unlockWallet(_:mnemonic:)`).
+///   Every mnemonic read finds a held phrase first, without touching the
+///   Keychain. See "Host-held mnemonics" below.
 ///
 /// What the mnemonic's protection actually is: the items are
 /// `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with no
@@ -93,14 +99,26 @@ public class WalletStorage {
         return generic
     }
 
+    /// `true` for the storage `holdMnemonicOnceVerified` shows Rust: it
+    /// answers with its held phrase and never reads the Keychain, so the check
+    /// sees that phrase and nothing else.
+    private let heldOnly: Bool
+
     public init() {
         self.keychainService = Self.keychainService
+        self.heldOnly = false
     }
 
     /// A storage that files its items under `keychainService`, so a test can
     /// write real Keychain items without touching the app's.
     init(keychainService: String) {
         self.keychainService = keychainService
+        self.heldOnly = false
+    }
+
+    private init(keychainService: String, heldOnly: Bool) {
+        self.keychainService = keychainService
+        self.heldOnly = heldOnly
     }
 
     // MARK: - Per-Wallet Mnemonic Storage
@@ -201,6 +219,14 @@ public class WalletStorage {
     /// Returning raw bytes lets security-sensitive call sites avoid
     /// materializing a Swift `String` unless they truly need one.
     public func retrieveMnemonicUTF8Bytes(for walletId: Data) throws -> Data {
+        // A held phrase is read from memory and comes first, so a wallet
+        // that has both reads the held one, and no device-lock state can
+        // deny it.
+        if let held = Self.held.mnemonic(heldKey(for: walletId)) {
+            guard !held.isEmpty else { throw WalletStorageError.mnemonicNotFound }
+            return held
+        }
+        if heldOnly { throw WalletStorageError.mnemonicNotFound }
         let account = perWalletMnemonicAccount(for: walletId)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -239,7 +265,8 @@ public class WalletStorage {
     /// is fine where the question is "is this watch-only?" but wrong wherever
     /// the caller has to decide between giving up and trying again later.
     public enum MnemonicAvailability: Sendable, Equatable {
-        /// The item exists and its attributes were readable.
+        /// The item exists and its attributes were readable, or the host
+        /// holds the mnemonic in memory (`holdsMnemonic(for:)`).
         case present
         /// The Keychain answered definitively that there is no such item —
         /// a genuine watch-only wallet.
@@ -253,6 +280,8 @@ public class WalletStorage {
     /// Whether the wallet's mnemonic is readable, keeping "no such item" apart
     /// from "could not tell". Attribute-only; no secret is materialized.
     public func mnemonicAvailability(for walletId: Data) -> MnemonicAvailability {
+        if holdsMnemonic(for: walletId) { return .present }
+        if heldOnly { return .absent }
         let account = perWalletMnemonicAccount(for: walletId)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -295,7 +324,13 @@ public class WalletStorage {
     ///
     /// Like `hasMnemonic`, this queries attributes only — the secret is
     /// never materialized.
+    ///
+    /// For a held mnemonic it is the stamp of the hold instead: a random
+    /// value drawn on every `holdMnemonic`, so a marker cached for one held
+    /// phrase (in this process or a previous one) never matches another.
     public func mnemonicKeychainStamp(for walletId: Data) -> String? {
+        if let stamp = Self.held.stamp(heldKey(for: walletId)) { return stamp }
+        if heldOnly { return nil }
         let account = perWalletMnemonicAccount(for: walletId)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -312,8 +347,10 @@ public class WalletStorage {
         return Self.stamp(of: attrs)
     }
 
-    /// Delete a mnemonic keyed by wallet id. Idempotent.
+    /// Delete every copy of the mnemonic keyed by wallet id: the Keychain item
+    /// and a held one. Idempotent.
     public func deleteMnemonic(for walletId: Data) throws {
+        forgetHeldMnemonic(for: walletId)
         let account = perWalletMnemonicAccount(for: walletId)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -397,7 +434,16 @@ public class WalletStorage {
     ///
     /// Bytes rather than a `String` so the resolver can hand them to Rust and
     /// wipe its copy without a Swift string of the secret existing.
+    ///
+    /// For a held mnemonic the answer is the held entry's alone: its
+    /// passphrase when one was held with it, otherwise `nil`. A Keychain
+    /// passphrase item is never read then, so a held phrase is never paired
+    /// with a stored passphrase.
     public func retrievePassphraseUTF8Bytes(for walletId: Data) throws -> Data? {
+        if let held = Self.held.passphrase(heldKey(for: walletId)) {
+            return held.passphrase
+        }
+        if heldOnly { throw WalletStorageError.mnemonicNotFound }
         // Whether the wallet has a passphrase, and which one, is the
         // mnemonic item's link to say; the passphrase item alone proves
         // nothing.
@@ -474,7 +520,13 @@ public class WalletStorage {
     /// could not be read, or when the two are not a pair: a mnemonic with a
     /// link and no passphrase item, or a passphrase item whose link is not
     /// the mnemonic's. Rust then runs the full check and caches nothing.
+    ///
+    /// For a held mnemonic it is the hold's stamp (`mnemonicKeychainStamp`):
+    /// the held entry carries its passphrase, so one stamp covers both, and a
+    /// new hold of either draws a new one.
     public func seedKeychainStamp(for walletId: Data) -> String? {
+        if let stamp = Self.held.stamp(heldKey(for: walletId)) { return stamp }
+        if heldOnly { return nil }
         let mnemonicAttributes: [String: Any]?
         let passphraseAttributes: [String: Any]?
         do {
@@ -512,6 +564,10 @@ public class WalletStorage {
     /// `wallet.mnemonic.` followed by a 64-character lowercase hex
     /// string, and decodes the suffix back into 32-byte wallet ids.
     /// Returns an empty array if the keychain has none.
+    ///
+    /// Stored mnemonics only: a mnemonic the host only holds in memory is not
+    /// listed. The list drives orphan detection of stored items, and a held
+    /// phrase is not one.
     public func listWalletIdsWithMnemonic() throws -> [Data] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -540,6 +596,129 @@ public class WalletStorage {
         }
         return walletIds
     }
+
+    // MARK: - Host-held mnemonics
+    //
+    // A host wallet that keeps the mnemonic in its own encrypted store can
+    // leave it out of the Keychain: the phrase is then held here, in memory,
+    // for this process only, and handed over again after each start
+    // (`PlatformWalletManager.unlockWallet(_:mnemonic:)`). Nothing in this
+    // section reads or writes the Keychain.
+    //
+    // Holding is the manager's alone: the hold methods are internal. Every
+    // resolver reads a held phrase before the Keychain, so a phrase held here
+    // is the one every signing call for the wallet derives from. The manager
+    // holds only a phrase Rust has shown is the wallet's: the one its id was
+    // derived from (`createWallet(holdMnemonic: true)`) or one that passed
+    // the seed-binding check (`unlockWallet`). A public hold would let any
+    // caller put an unchecked phrase there. Forgetting and asking whether a
+    // phrase is held stay public, since neither can introduce a phrase.
+    //
+    // `WalletStorage` instances are made ad hoc all over the SDK (every
+    // `MnemonicResolver()` makes one), so the held phrases live in one
+    // process-wide store, keyed by the instance's Keychain service and the
+    // wallet id: every instance of a service sees the same held phrases, and
+    // a test storage with a service of its own sees only its own.
+    //
+    // So a held phrase belongs to the process and the wallet id, not to one
+    // manager: every manager that loads the wallet reads it, and the first
+    // of them to shut down, lock or delete the wallet forgets it for all;
+    // the others then need `unlockWallet` again. A wallet id is tied to its
+    // network and a host runs one manager per network, so in practice one
+    // manager holds a given wallet's phrase.
+
+    /// The key of `walletId`'s held phrase for this instance's service.
+    private func heldKey(for walletId: Data) -> String {
+        let hex = walletId.map { String(format: "%02x", $0) }.joined()
+        return "\(keychainService)\n\(hex)"
+    }
+
+    /// Hold `mnemonic` in memory as the mnemonic of `walletId`, for a wallet
+    /// without a BIP-39 passphrase, replacing (and wiping) one already held.
+    /// No Keychain item is written; a stored mnemonic is untouched, and the
+    /// held one is read before it until `forgetHeldMnemonic(for:)`.
+    ///
+    /// Internal: nothing here checks that the phrase is the wallet's, so only
+    /// a path where Rust has shown it is may call it, as
+    /// `PlatformWalletManager.createWallet` (`holdMnemonic: true`; the id was
+    /// derived from it) and `holdMnemonicOnceVerified` (the seed-binding
+    /// check, for `unlockWallet(_:mnemonic:)`) do. The manager also refuses
+    /// both once its shutdown has begun and forgets what it held on
+    /// `lockWallet`, `deleteWallet` and `shutdown()`.
+    ///
+    /// After an app start a held phrase is handed over again with
+    /// `PlatformWalletManager.unlockWallet(_:mnemonic:)`, whose check compares
+    /// it with the wallet's BIP44 account 0: a wallet created without default
+    /// accounts can never be unlocked that way, so a host-held wallet needs
+    /// its BIP44 account 0.
+    func holdMnemonic(_ mnemonic: String, for walletId: Data) {
+        Self.held.hold(heldKey(for: walletId), mnemonic: Array(mnemonic.utf8), passphrase: nil)
+    }
+
+    /// `holdMnemonic(_:for:)` for a wallet created with a BIP-39 passphrase:
+    /// the two are held as one entry, so the passphrase read for the wallet
+    /// is always the one held with this phrase. An empty passphrase is no
+    /// passphrase, as in `storeMnemonic(_:passphrase:for:)`. Internal for the
+    /// same reason.
+    func holdMnemonic(_ mnemonic: String, passphrase: String, for walletId: Data) {
+        Self.held.hold(
+            heldKey(for: walletId),
+            mnemonic: Array(mnemonic.utf8),
+            passphrase: passphrase.isEmpty ? nil : Array(passphrase.utf8)
+        )
+    }
+
+    /// Wipe and drop the mnemonic (and passphrase) held for `walletId`. A
+    /// stored mnemonic is untouched. A read that already copied the phrase
+    /// finishes with its copy. Returns whether one was held.
+    ///
+    /// Held phrases are per process and wallet id, so this forgets the
+    /// phrase for every manager that has loaded the wallet; each of them then
+    /// needs `PlatformWalletManager.unlockWallet(_:mnemonic:)` again.
+    @discardableResult
+    public func forgetHeldMnemonic(for walletId: Data) -> Bool {
+        Self.held.forget(heldKey(for: walletId))
+    }
+
+    /// Whether a mnemonic is held in memory for `walletId`.
+    public func holdsMnemonic(for walletId: Data) -> Bool {
+        Self.held.contains(heldKey(for: walletId))
+    }
+
+    /// Hold `mnemonic` (and `passphrase`) for `walletId`, but only once
+    /// `verify` has returned for it.
+    ///
+    /// `verify` gets a storage that answers for `walletId` with this phrase
+    /// alone: held under a Keychain service no other instance has, and never
+    /// reading the Keychain. It runs Rust's check that the phrase reproduces
+    /// the wallet's key material through a resolver over that storage. When
+    /// it throws, the refused phrase is not held; a phrase already held for
+    /// the wallet stays (`forgetHeldMnemonic(for:)` drops it), and the error
+    /// propagates.
+    ///
+    /// The order is the contract: no other call can read a phrase that has
+    /// not passed the check, so a host that hands over another wallet's
+    /// mnemonic gets a refusal and never that wallet's keys under this
+    /// wallet's id. Separate from the manager so a test pins it without a
+    /// native wallet.
+    func holdMnemonicOnceVerified(
+        _ mnemonic: String,
+        passphrase: String?,
+        for walletId: Data,
+        verify: (WalletStorage) throws -> Void
+    ) throws {
+        let candidate = WalletStorage(
+            keychainService: "\(keychainService).candidate.\(UUID().uuidString)",
+            heldOnly: true
+        )
+        candidate.holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
+        defer { candidate.forgetHeldMnemonic(for: walletId) }
+        try verify(candidate)
+        holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
+    }
+
+    /// The process-wide held phrases.
+    private static let held = HeldMnemonicStore()
 
     // MARK: - Per-Wallet Metadata Storage
     //
@@ -759,6 +938,78 @@ public class WalletStorage {
                 kSecAttrAccount as String: account,
             ]
             _ = SecItemDelete(query as CFDictionary)
+        }
+    }
+}
+
+// MARK: - Held mnemonic store
+
+/// The process-wide store behind `WalletStorage`'s host-held mnemonics: UTF-8
+/// bytes by key, guarded by a lock. Readers get copies made under the lock,
+/// so a concurrent forget never hands out a half-wiped phrase; the store's
+/// own bytes are wiped when they are replaced or forgotten.
+private final class HeldMnemonicStore: @unchecked Sendable {
+    private struct Entry {
+        var mnemonic: [UInt8]
+        var passphrase: [UInt8]?
+        /// Drawn on every hold: the seed-binding cache binds its marker to
+        /// it, so it must never repeat, in this process or a later one.
+        let stamp: String
+    }
+
+    /// What a held entry says about the wallet's passphrase: `passphrase` is
+    /// `nil` when the phrase was held without one.
+    struct HeldPassphrase {
+        let passphrase: Data?
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    func hold(_ key: String, mnemonic: [UInt8], passphrase: [UInt8]?) {
+        let entry = Entry(
+            mnemonic: mnemonic,
+            passphrase: passphrase,
+            stamp: "held-\(UUID().uuidString)"
+        )
+        var replaced = lock.withLock { entries.updateValue(entry, forKey: key) }
+        // Wiped outside the lock: the dictionary no longer shares the arrays.
+        if replaced != nil { Self.wipe(&replaced!) }
+    }
+
+    @discardableResult
+    func forget(_ key: String) -> Bool {
+        var removed = lock.withLock { entries.removeValue(forKey: key) }
+        guard removed != nil else { return false }
+        Self.wipe(&removed!)
+        return true
+    }
+
+    func contains(_ key: String) -> Bool {
+        lock.withLock { entries[key] != nil }
+    }
+
+    func mnemonic(_ key: String) -> Data? {
+        lock.withLock { entries[key].map { Data($0.mnemonic) } }
+    }
+
+    func passphrase(_ key: String) -> HeldPassphrase? {
+        lock.withLock { entries[key].map { HeldPassphrase(passphrase: $0.passphrase.map { Data($0) }) } }
+    }
+
+    func stamp(_ key: String) -> String? {
+        lock.withLock { entries[key]?.stamp }
+    }
+
+    private static func wipe(_ entry: inout Entry) {
+        wipe(&entry.mnemonic)
+        if entry.passphrase != nil { wipe(&entry.passphrase!) }
+    }
+
+    private static func wipe(_ bytes: inout [UInt8]) {
+        bytes.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            memset_s(base, buffer.count, 0, buffer.count)
         }
     }
 }

@@ -1,14 +1,11 @@
 use dashcore::OutPoint;
-
 use dpp::{
     consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError,
     identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
 };
-
 use tokio::sync::{Notify, RwLock};
 
 use super::*;
-
 use crate::{
     error::PaymentDelivery,
     test_support::AlwaysRejectedBroadcaster,
@@ -523,9 +520,9 @@ async fn consumption_report_context_for(
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction,

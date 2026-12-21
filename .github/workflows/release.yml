@@ -288,7 +288,8 @@ jobs:
   # dispatch path: a dispatch runs at a BRANCH ref, which the maven-central
   # environment's v* tag policy rejects, and a dispatched tag may have no
   # published release to attach assets to. To re-run an SDK release, dispatch
-  # release-kotlin-sdk.yml / release-swift-sdk.yml directly AT THE TAG REF.
+  # release-kotlin-sdk.yml / release-swift-sdk.yml /
+  # release-react-native-sdk.yml directly AT THE TAG REF.
   release-kotlin-sdk:
     name: Release Kotlin SDK
     if: ${{ github.event_name == 'release' }}
@@ -304,6 +305,23 @@ jobs:
     permissions:
       contents: write # attach the xcframework to the release (workflow default is read)
     uses: ./.github/workflows/release-swift-sdk.yml
+    with:
+      tag: ${{ github.event.release.tag_name }}
+
+  # Packs @dashevo/react-native-sdk from the xcframework release-swift-sdk
+  # attached, so it cannot start before that job. It also waits for the
+  # Kotlin SDK release; the pack job warns if its Maven Central artifact is
+  # not available, but publishes the package anyway. npm's trusted publisher
+  # for it names THIS file: npm matches the calling workflow, not the reusable
+  # one (see the publish job there).
+  release-react-native-sdk:
+    name: Release React Native SDK
+    needs: [release-swift-sdk, release-kotlin-sdk]
+    if: ${{ github.event_name == 'release' }}
+    permissions:
+      id-token: write # npm trusted publishing (OIDC)
+      contents: read
+    uses: ./.github/workflows/release-react-native-sdk.yml
     with:
       tag: ${{ github.event.release.tag_name }}
 

@@ -1,0 +1,197 @@
+#import "DashSdkDashPay.h"
+
+// The Swift half of the module, compiled in the same pod (module SwiftDashSDK).
+#if __has_include(<SwiftDashSDK/SwiftDashSDK-Swift.h>)
+#import <SwiftDashSDK/SwiftDashSDK-Swift.h>
+#else
+#import "SwiftDashSDK-Swift.h"
+#endif
+
+// As in DashSdk.mm: React Native does not check an argument's type against
+// the spec, so every argument goes to Swift as `id`, unread, and is checked
+// there before anything else runs.
+
+@implementation DashSdkDashPay {
+  DashSdkDashPayImpl *_impl;
+}
+
+RCT_EXPORT_MODULE(DashSdkDashPay)
+
++ (BOOL)requiresMainQueueSetup
+{
+  return NO;
+}
+
+- (instancetype)init
+{
+  if (self = [super init]) {
+    _impl = [DashSdkDashPayImpl new];
+  }
+  return self;
+}
+
+- (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
+    (const facebook::react::ObjCTurboModule::InitParams &)params
+{
+  return std::make_shared<facebook::react::NativeDashSdkDashPaySpecJSI>(params);
+}
+
+- (void)invalidate
+{
+  [_impl invalidate];
+}
+
+// MARK: - Profiles
+
+- (void)createProfile:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl createProfile:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)updateProfile:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl updateProfile:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)syncProfiles:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl syncProfiles:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)paymentAddressSupport:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl paymentAddressSupport:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)paymentAddressBytes:(NSString *)kind text:(NSString *)text network:(NSString *)network resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl paymentAddressBytes:kind text:text network:network resolve:resolve reject:reject];
+}
+
+- (void)buildAutoAcceptQr:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId username:(NSString *)username resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl buildAutoAcceptQr:managerId walletId:walletId identityId:identityId username:username resolve:resolve reject:reject];
+}
+
+- (void)sendContactRequestFromQr:(NSString *)managerId walletId:(NSString *)walletId senderIdentityId:(NSString *)senderIdentityId uri:(NSString *)uri resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl sendContactRequestFromQr:managerId walletId:walletId senderIdentityId:senderIdentityId uri:uri resolve:resolve reject:reject];
+}
+
+// MARK: - Contacts and requests
+
+- (void)dashPayContactRequests:(NSString *)managerId ownerIdentityId:(NSString *)ownerIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl dashPayContactRequests:managerId ownerIdentityId:ownerIdentityId resolve:resolve reject:reject];
+}
+
+- (void)setContactInfo:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl setContactInfo:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)ignoreContactSender:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId contactIdentityId:(NSString *)contactIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl ignoreContactSender:managerId walletId:walletId ourIdentityId:ourIdentityId contactIdentityId:contactIdentityId resolve:resolve reject:reject];
+}
+
+- (void)unignoreContactSender:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId contactIdentityId:(NSString *)contactIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl unignoreContactSender:managerId walletId:walletId ourIdentityId:ourIdentityId contactIdentityId:contactIdentityId resolve:resolve reject:reject];
+}
+
+- (void)dashPayIgnoredSenders:(NSString *)managerId ownerIdentityId:(NSString *)ownerIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl dashPayIgnoredSenders:managerId ownerIdentityId:ownerIdentityId resolve:resolve reject:reject];
+}
+
+- (void)acceptPrivateContactRequest:(NSString *)managerId walletId:(NSString *)walletId ourIdentityId:(NSString *)ourIdentityId senderIdentityId:(NSString *)senderIdentityId account:(NSNumber *)account resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl acceptPrivateContactRequest:managerId walletId:walletId ourIdentityId:ourIdentityId senderIdentityId:senderIdentityId account:account resolve:resolve reject:reject];
+}
+
+- (void)privateContactReadiness:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl privateContactReadiness:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)privatePaymentsRestoreFailure:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl privatePaymentsRestoreFailure:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)privatePairHeld:(NSString *)managerId walletId:(NSString *)walletId senderIdentityId:(NSString *)senderIdentityId recipientIdentityId:(NSString *)recipientIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl privatePairHeld:managerId walletId:walletId senderIdentityId:senderIdentityId recipientIdentityId:recipientIdentityId resolve:resolve reject:reject];
+}
+
+- (void)publicContactRequestUnconfirmed:(NSString *)managerId walletId:(NSString *)walletId senderIdentityId:(NSString *)senderIdentityId recipientIdentityId:(NSString *)recipientIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl publicContactRequestUnconfirmed:managerId walletId:walletId senderIdentityId:senderIdentityId recipientIdentityId:recipientIdentityId resolve:resolve reject:reject];
+}
+
+// MARK: - Payments
+
+- (void)sendDashPayPayment:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl sendDashPayPayment:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)contactPaymentSpendableBalance:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl contactPaymentSpendableBalance:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)refreshDashPayPayments:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl refreshDashPayPayments:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)dashPayPayments:(NSString *)managerId ownerIdentityId:(NSString *)ownerIdentityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl dashPayPayments:managerId ownerIdentityId:ownerIdentityId resolve:resolve reject:reject];
+}
+
+// MARK: - Invitations
+
+- (void)invitationDuffsLimits:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl invitationDuffsLimits:resolve reject:reject];
+}
+
+- (void)invitationMinimumDuffs:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl invitationMinimumDuffs:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)createInvitation:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl createInvitation:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)parseInvitation:(NSString *)managerId walletId:(NSString *)walletId uri:(NSString *)uri resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl parseInvitation:managerId walletId:walletId uri:uri resolve:resolve reject:reject];
+}
+
+- (void)invitations:(NSString *)managerId walletId:(NSString *)walletId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl invitations:managerId walletId:walletId resolve:resolve reject:reject];
+}
+
+- (void)claimInvitation:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl claimInvitation:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)reclaimInvitationAsTopUp:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl reclaimInvitationAsTopUp:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+- (void)reclaimInvitationAsNewIdentity:(NSString *)managerId walletId:(NSString *)walletId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl reclaimInvitationAsNewIdentity:managerId walletId:walletId args:args resolve:resolve reject:reject];
+}
+
+@end

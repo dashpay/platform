@@ -1,5 +1,6 @@
 //! Shielded note synchronization with scan-based spend detection.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -69,16 +70,15 @@ pub struct ShieldedSyncSummary {
 impl ShieldedSyncSummary {
     /// Sum of unspent balances across accounts, rejecting an unrepresentable
     /// wallet total even when every individual account balance fits in `u64`.
-    pub fn balance_total(&self) -> Result<u64, PlatformWalletError> {
+    pub fn balance_total(&self) -> WalletResult<u64> {
         checked_balance_sum(self.balances.values())
     }
 
-    /// Sum of unspent balances across the ordinary accounts, the ones a send
-    /// from the wallet's ordinary accounts can spend. Identity accounts
-    /// ([`is_shielded_identity_account`]) are bound and scanned with the
-    /// wallet but are left out. Rejects an unrepresentable total as
+    /// Sum of unspent balances across the ordinary accounts, the ones a send from the wallet's
+    /// ordinary accounts can spend. Identity accounts ([`is_shielded_identity_account`]) are bound
+    /// and scanned with the wallet but are left out. Rejects an unrepresentable total as
     /// [`Self::balance_total`] does.
-    pub fn ordinary_balance_total(&self) -> Result<u64, PlatformWalletError> {
+    pub fn ordinary_balance_total(&self) -> WalletResult<u64> {
         checked_balance_sum(
             self.balances
                 .iter()
@@ -93,10 +93,7 @@ impl ShieldedSyncSummary {
     }
 }
 
-/// Sum of `balances`, rejecting a total that does not fit in `u64`.
-fn checked_balance_sum<'a>(
-    mut balances: impl Iterator<Item = &'a u64>,
-) -> Result<u64, PlatformWalletError> {
+fn checked_balance_sum<'a>(mut balances: impl Iterator<Item = &'a u64>) -> WalletResult<u64> {
     balances.try_fold(0u64, |total, balance| {
         total.checked_add(*balance).ok_or_else(|| {
             PlatformWalletError::ShieldedStoreError(
@@ -305,7 +302,7 @@ pub(super) async fn sync_notes_across<S: ShieldedStore>(
     on_progress: Option<&super::coordinator::ShieldedProgressCallback>,
     on_tree_progress: Option<&super::coordinator::ShieldedTreeProgressCallback>,
     cancel: &CancellationToken,
-) -> Result<NoteSyncOutcome, PlatformWalletError> {
+) -> WalletResult<NoteSyncOutcome> {
     sync_notes_from_stream(
         store,
         epoch,
@@ -342,7 +339,7 @@ pub(super) async fn sync_notes_from_stream<S, F, St>(
     on_tree_progress: Option<&super::coordinator::ShieldedTreeProgressCallback>,
     cancel: &CancellationToken,
     open_stream: F,
-) -> Result<NoteSyncOutcome, PlatformWalletError>
+) -> WalletResult<NoteSyncOutcome>
 where
     S: ShieldedStore,
     F: FnOnce(u64, u64) -> St,
@@ -366,13 +363,13 @@ where
         for (id, _) in subwallets {
             let idx = store
                 .last_synced_note_index(*id)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             watermarks.insert(*id, idx);
             min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
         }
         let tree_size = store
             .tree_size()
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         (watermarks, min_idx.unwrap_or(0), tree_size)
     };
     let aligned_start = (already_have / CHUNK_SIZE) * CHUNK_SIZE;
@@ -581,7 +578,7 @@ where
     if let (Some(height), false) = (highest_batch_height, scanned_actions.is_empty()) {
         store
             .note_spend_scan_height(height)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
     }
 
     let spent_elsewhere =
@@ -610,7 +607,7 @@ where
             let note_data = serialize_note(&d.note);
             let is_spent = store
                 .is_note_spent(*id, &nullifier)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             let shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
@@ -622,7 +619,7 @@ where
             };
             store
                 .save_note(*id, &shielded_note)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             changeset.record_note(*id, shielded_note);
             *per_subwallet_new_notes.entry(*id).or_default() += 1;
         }
@@ -640,7 +637,7 @@ where
             };
             let newly = store
                 .record_outgoing_note(*id, &outgoing_note)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             if newly {
                 debug!(
                     wallet_id = %hex::encode(id.wallet_id),
@@ -667,7 +664,7 @@ where
         scanned_actions.iter().map(|action| &action.nullifier),
         &mut changeset,
     )
-    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+    .map_err(PlatformWalletError::shielded_store)?;
 
     fail_spends_spent_elsewhere(
         &mut *store,
@@ -681,7 +678,7 @@ where
         let advanced = watermarks.get(id).copied().unwrap_or(0).max(new_index);
         store
             .set_last_synced_note_index(*id, advanced)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         changeset.record_synced_index(*id, advanced);
     }
     drop(store);
@@ -706,13 +703,13 @@ fn snapshot_still_current<S: ShieldedStore>(
     epoch: &EpochWatch<'_>,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
     expected_tree_size: u64,
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     if !epoch.still_current(subwallets) {
         return Ok(false);
     }
     let tree_size = store
         .tree_size()
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     Ok(tree_size == expected_tree_size)
 }
 
@@ -732,7 +729,7 @@ fn finish_unpublished<S: ShieldedStore>(
     leaves_committed: u64,
     total_scanned: u64,
     outcome: NoteSyncOutcome,
-) -> Result<NoteSyncOutcome, PlatformWalletError> {
+) -> WalletResult<NoteSyncOutcome> {
     let mut checkpointed = false;
     if leaves_committed > tree_size {
         if let Ok(mut guard) = store.try_write() {
@@ -752,19 +749,14 @@ fn finish_unpublished<S: ShieldedStore>(
     Ok(outcome)
 }
 
-/// Checkpoint the tree at its true post-append leaf count, a no-op for an
-/// empty tree. The tree only ever grows, so this id is strictly monotonic
-/// and collision-free across consecutive syncs — unlike
-/// `result.next_start_index` (rewinds to the last partial chunk's start)
-/// or `aligned_start + total_notes_scanned` (can repeat when a lagging
-/// subwallet rewinds the fetch). shardtree's `checkpoint(id)` silently
-/// dedups duplicate ids; a non-monotonic id pins depth-0 at the first
-/// checkpoint while later appends extend the tree past it, so the depth-0
-/// witness then reflects a state Platform never recorded.
-fn checkpoint_tree_at<S: ShieldedStore>(
-    store: &mut S,
-    leaves_committed: u64,
-) -> Result<(), PlatformWalletError> {
+/// Checkpoint the tree at its true post-append leaf count, a no-op for an empty tree. The tree only
+/// ever grows, so this id is strictly monotonic and collision-free across consecutive syncs —
+/// unlike `result.next_start_index` (rewinds to the last partial chunk's start) or `aligned_start +
+/// total_notes_scanned` (can repeat when a lagging subwallet rewinds the fetch). shardtree's
+/// `checkpoint(id)` silently dedups duplicate ids; a non-monotonic id pins depth-0 at the first
+/// checkpoint while later appends extend the tree past it, so the depth-0 witness then reflects a
+/// state Platform never recorded.
+fn checkpoint_tree_at<S: ShieldedStore>(store: &mut S, leaves_committed: u64) -> WalletResult<()> {
     if leaves_committed == 0 {
         return Ok(());
     }
@@ -982,13 +974,13 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
 pub(crate) async fn balances_across<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
-) -> Result<BTreeMap<SubwalletId, u64>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<SubwalletId, u64>> {
     let store = store.read().await;
     let mut out: BTreeMap<SubwalletId, u64> = BTreeMap::new();
     for (id, _) in subwallets {
         let balance = store
             .spendable_balance(*id)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         out.insert(*id, balance);
     }
     Ok(out)

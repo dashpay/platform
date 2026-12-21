@@ -264,20 +264,17 @@ impl WalletGeneration {
         self.lifecycle.read().await
     }
 
+    pub(super) fn try_payment_guard(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        self.lifecycle.try_read().ok()
+    }
+
     pub(crate) async fn payment_guard_owned(&self) -> OwnedRwLockReadGuard<()> {
         Arc::clone(&self.lifecycle).read_owned().await
     }
 
     /// [`Self::payment_guard_owned`] without waiting: `None` when a teardown
-    /// holds the gate or is queued for it (the lock is write-preferring, so a
-    /// queued teardown takes the permits a reader would need).
-    ///
-    /// For a payment that reaches the gate already holding a lock that ranks
-    /// after it, such as an asset-lock funding holding `shield_guard`:
-    /// waiting there behind a queued teardown inverts the order, since the
-    /// teardown can wait on an operation that waits on that lock. A `None`
-    /// means the generation is being removed, which such a caller handles as
-    /// it handles a removed one.
+    /// holds the gate or is queued for it.
+    #[cfg(test)]
     pub(crate) fn try_payment_guard_owned(&self) -> Option<OwnedRwLockReadGuard<()>> {
         Arc::clone(&self.lifecycle).try_read_owned().ok()
     }
@@ -473,13 +470,6 @@ pub(crate) struct InBroadcastPin {
 impl InBroadcastPin {
     pub(crate) fn is_on(&self, generation: &Arc<WalletGeneration>) -> bool {
         Arc::ptr_eq(&self.generation, generation)
-    }
-
-    /// The generation this pin was taken on. A dispatch takes its
-    /// [`payment_guard`](WalletGeneration::payment_guard) and checks it is
-    /// still current before sending.
-    pub(crate) fn generation(&self) -> &Arc<WalletGeneration> {
-        &self.generation
     }
 
     pub(crate) fn settle_pending_spend(self) {

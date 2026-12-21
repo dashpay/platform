@@ -51,6 +51,7 @@ use crate::support::{guard, net_from_ord, read_jcstring, JVM};
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JObjectArray, JString, JValue};
 use jni::sys::jstring;
 use jni::JNIEnv;
+use platform_wallet_ffi::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use platform_wallet_ffi::{platform_address_buffer, platform_address_bytes};
 use platform_wallet_ffi::{
     AccountAddressPoolFFI, AccountChangeSetFFI, AccountSpecFFI, AddressBalanceEntryFFI,
@@ -350,6 +351,17 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onPersistAssetLockUpsert",
             ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
+        p2pqkh_addresses: bridge_overrides(
+            env,
+            bridge,
+            "onPersistP2pqkhAddresses",
+            PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onLoadWalletP2pqkhAddresses",
+            LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR,
+        ),
     })
 }
 
@@ -427,6 +439,10 @@ struct BridgeOverrides {
     /// `onLoadAssetLockIdentityRecipient` and `onPersistAssetLockUpsert`:
     /// the identity an unbound top-up pays is stored on the row as well.
     asset_lock_identity_recipients: bool,
+    /// `onPersistP2pqkhAddresses` and `onLoadWalletP2pqkhAddresses`: an
+    /// inherited no-op store would acknowledge an address it never kept,
+    /// and the wallet could not watch it after a restart.
+    p2pqkh_addresses: bool,
 }
 
 /// The extension slots wired for a bridge with `overrides` (see
@@ -485,6 +501,15 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_load_asset_lock_identity_recipient_fn: overrides
             .asset_lock_identity_recipients
             .then_some(tramp_load_asset_lock_identity_recipient),
+        on_persist_p2pqkh_addresses_fn: overrides
+            .p2pqkh_addresses
+            .then_some(tramp_persist_p2pqkh_addresses),
+        on_load_wallet_p2pqkh_addresses_fn: overrides
+            .p2pqkh_addresses
+            .then_some(tramp_load_wallet_p2pqkh_addresses),
+        on_load_wallet_p2pqkh_addresses_free_fn: overrides
+            .p2pqkh_addresses
+            .then_some(tramp_load_wallet_p2pqkh_addresses_free),
         // Wired for every bridge: the base class's no-op body is exactly
         // the behaviour of a host without the slot (verdicts only ever
         // refine what the changeset callback writes), so there is no
@@ -1491,6 +1516,145 @@ unsafe extern "C" fn tramp_persist_private_contact_scan_state(
         )?
         .i()
     })
+}
+
+/// Packed width of one `P2pqkh` platform address row of
+/// `NativePersistenceBridge.onPersistP2pqkhAddresses` and
+/// `onLoadWalletP2pqkhAddresses`, little-endian: `accountIndex (u32) ‖
+/// keyClass (u32) ‖ addressIndex (u32) ‖ keyType (u8) ‖ used (0 or 1) ‖
+/// hasFunds (0 or 1) ‖ nonce (u32) ‖ balance (u64) ‖ asOfHeight (u64) ‖
+/// hash (32)`.
+pub(crate) const P2PQKH_ADDRESS_ENTRY_LEN: usize = 4 + 4 + 4 + 1 + 1 + 1 + 4 + 8 + 8 + 32;
+
+/// Descriptor of `NativePersistenceBridge.onPersistP2pqkhAddresses`:
+/// `(walletId, entries) -> int`.
+const PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR: &str = "([B[B)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadWalletP2pqkhAddresses`:
+/// `(walletId) -> entries`.
+const LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR: &str = "([B)[B";
+
+fn pack_p2pqkh_addresses(entries: &[P2pqkhAddressEntryFFI]) -> Vec<u8> {
+    let mut packed = Vec::with_capacity(entries.len() * P2PQKH_ADDRESS_ENTRY_LEN);
+    for entry in entries {
+        packed.extend_from_slice(&entry.account_index.to_le_bytes());
+        packed.extend_from_slice(&entry.key_class.to_le_bytes());
+        packed.extend_from_slice(&entry.address_index.to_le_bytes());
+        packed.push(entry.key_type);
+        packed.push(u8::from(entry.used));
+        packed.push(u8::from(entry.has_funds));
+        packed.extend_from_slice(&entry.nonce.to_le_bytes());
+        packed.extend_from_slice(&entry.balance.to_le_bytes());
+        packed.extend_from_slice(&entry.as_of_height.to_le_bytes());
+        packed.extend_from_slice(&entry.hash);
+    }
+    packed
+}
+
+/// The rows packed in `packed`, or `None` when its length is not a whole
+/// number of rows or a flag byte is neither 0 nor 1.
+fn unpack_p2pqkh_addresses(packed: &[u8]) -> Option<Vec<P2pqkhAddressEntryFFI>> {
+    let (rows, rest) = packed.as_chunks::<P2PQKH_ADDRESS_ENTRY_LEN>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let flag = |byte: u8| match byte {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    };
+    rows.iter()
+        .map(|row| {
+            Some(P2pqkhAddressEntryFFI {
+                account_index: u32::from_le_bytes(row[0..4].try_into().ok()?),
+                key_class: u32::from_le_bytes(row[4..8].try_into().ok()?),
+                address_index: u32::from_le_bytes(row[8..12].try_into().ok()?),
+                key_type: row[12],
+                used: flag(row[13])?,
+                has_funds: flag(row[14])?,
+                nonce: u32::from_le_bytes(row[15..19].try_into().ok()?),
+                balance: u64::from_le_bytes(row[19..27].try_into().ok()?),
+                as_of_height: u64::from_le_bytes(row[27..35].try_into().ok()?),
+                hash: row[35..67].try_into().ok()?,
+            })
+        })
+        .collect()
+}
+
+/// Deliver a round's `P2pqkh` platform addresses (see
+/// `PersistP2pqkhAddressesFn`) as one packed array. A null buffer that
+/// claims entries fails the round rather than storing none.
+unsafe extern "C" fn tramp_persist_p2pqkh_addresses(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    entries: *const P2pqkhAddressEntryFFI,
+    entries_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let rows = slice_or_fail(entries, entries_count)?;
+        let packed = env.byte_array_from_slice(&pack_p2pqkh_addresses(rows))?;
+        env.call_method(
+            bridge,
+            "onPersistP2pqkhAddresses",
+            PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR,
+            &[(&wid).into(), (&packed).into()],
+        )?
+        .i()
+    })
+}
+
+/// Hand Rust every `P2pqkh` platform address the store holds for a wallet
+/// (see `LoadWalletP2pqkhAddressesFn`). The rows are staged in an owned
+/// buffer and minted as a raw array only once the whole read succeeded; a
+/// failed read, an exception or a malformed array returns `ERR_JNI`, which
+/// fails the load rather than restoring a wallet that does not watch them.
+unsafe extern "C" fn tramp_load_wallet_p2pqkh_addresses(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    out_entries: *mut *const P2pqkhAddressEntryFFI,
+    out_count: *mut usize,
+) -> i32 {
+    *out_entries = ptr::null();
+    *out_count = 0;
+    let loaded = with_bridge_load(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        let packed: JByteArray = env
+            .call_method(
+                bridge,
+                "onLoadWalletP2pqkhAddresses",
+                LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR,
+                &[(&wid).into()],
+            )?
+            .l()?
+            .into();
+        env.convert_byte_array(&packed)
+    });
+    let Some(packed) = loaded else {
+        return ERR_JNI;
+    };
+    let Some(rows) = unpack_p2pqkh_addresses(&packed) else {
+        return ERR_JNI;
+    };
+    if !rows.is_empty() {
+        *out_count = rows.len();
+        *out_entries = Box::into_raw(rows.into_boxed_slice()) as *const _;
+    }
+    0
+}
+
+/// Release the array [`tramp_load_wallet_p2pqkh_addresses`] minted.
+unsafe extern "C" fn tramp_load_wallet_p2pqkh_addresses_free(
+    _context: *mut c_void,
+    entries: *const P2pqkhAddressEntryFFI,
+    count: usize,
+) {
+    if !entries.is_null() {
+        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(
+            entries.cast_mut(),
+            count,
+        )));
+    }
 }
 
 /// Descriptor of `NativePersistenceBridge.onWalletChangesetUtxoVerdicts`:
@@ -5940,6 +6104,16 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         "onLoadAssetLockIdentityRecipient",
         LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR,
     ),
+    // Wired the same way; a drifted descriptor would silently drop the
+    // P2PQKH address slots and the capability, and with them every address.
+    (
+        "onPersistP2pqkhAddresses",
+        PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR,
+    ),
+    (
+        "onLoadWalletP2pqkhAddresses",
+        LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR,
+    ),
     ("onPersistInvitationUpsert", "([B[BIJIIZI)I"),
     ("onPersistInvitationRemoval", "([B[B)I"),
     #[cfg(feature = "shielded")]
@@ -6164,6 +6338,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension.on_persist_wallet_dashpay_backfill_fn.is_some(),
@@ -6180,6 +6355,7 @@ mod tests {
             asset_lock_operation_ids: false,
             asset_lock_shielded_recipients: false,
             asset_lock_identity_recipients: false,
+            p2pqkh_addresses: false,
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
         assert!(sweeps_only.on_persist_wallet_dashpay_backfill_fn.is_none());
@@ -6225,6 +6401,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension.on_persist_private_contact_scan_state_fn.is_some(),
@@ -6293,6 +6470,7 @@ mod tests {
                 asset_lock_operation_ids: wired,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension.on_persist_asset_lock_operation_id_fn.is_some(),
@@ -6343,6 +6521,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: wired,
                 asset_lock_identity_recipients: false,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension
@@ -6402,6 +6581,7 @@ mod tests {
                 asset_lock_operation_ids: false,
                 asset_lock_shielded_recipients: false,
                 asset_lock_identity_recipients: wired,
+                p2pqkh_addresses: false,
             });
             assert_eq!(
                 extension
@@ -6434,6 +6614,124 @@ mod tests {
             method_descriptor(&names(&["[B", "[B"]), "[B"),
             LOAD_ASSET_LOCK_IDENTITY_RECIPIENT_DESCRIPTOR
         );
+    }
+
+    /// The `P2pqkh` address trio is wired only for a bridge that stores and
+    /// loads them; `FFIPersister` attests `PLATFORM_P2PQKH_ADDRESSES`
+    /// (declared by the host) only with it wired, since an inherited no-op
+    /// store would acknowledge an address it never kept.
+    #[test]
+    fn should_wire_the_p2pqkh_address_slots_only_for_a_bridge_that_stores_and_loads_them() {
+        use platform_wallet_ffi::manager::effective_persistence_capabilities;
+        use platform_wallet_ffi::{
+            PersistenceCapabilitiesFFI, PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES as P2PQKH,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE,
+        };
+        let declared = PersistenceCapabilitiesFFI {
+            version: PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            reserved: 0,
+            bits: PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ATOMIC_CHANGESETS
+                | PLATFORM_WALLET_PERSISTENCE_CAPABILITY_WALLET_RESTORE
+                | P2PQKH,
+        };
+        for wired in [false, true] {
+            let extension = extension_for(BridgeOverrides {
+                sweeps: false,
+                header: false,
+                backfill: false,
+                private_contact_scan_state: false,
+                asset_lock_operation_ids: false,
+                asset_lock_shielded_recipients: false,
+                asset_lock_identity_recipients: false,
+                p2pqkh_addresses: wired,
+            });
+            assert_eq!(extension.on_persist_p2pqkh_addresses_fn.is_some(), wired);
+            assert_eq!(
+                extension.on_load_wallet_p2pqkh_addresses_fn.is_some(),
+                wired
+            );
+            assert_eq!(
+                extension.on_load_wallet_p2pqkh_addresses_free_fn.is_some(),
+                wired
+            );
+
+            let mut vtable = build_vtable(ptr::null_mut());
+            // `release_fn` must not run on the null context.
+            vtable.release_fn = None;
+            let bits =
+                unsafe { effective_persistence_capabilities(vtable, &declared, &extension) }.bits();
+            assert_eq!(bits & P2PQKH != 0, wired);
+        }
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(&names(&["[B", "[B"]), "int"),
+            PERSIST_P2PQKH_ADDRESSES_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(&names(&["[B"]), "[B"),
+            LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR
+        );
+    }
+
+    /// A `P2pqkh` address row survives the packing both ways, flags and
+    /// little-endian figures included.
+    #[test]
+    fn should_round_trip_a_p2pqkh_address_row() {
+        let rows = vec![
+            P2pqkhAddressEntryFFI {
+                account_index: 0x0102_0304,
+                key_class: 7,
+                address_index: 9,
+                key_type: 5,
+                used: true,
+                has_funds: true,
+                nonce: 0xAABB_CCDD,
+                balance: u64::MAX - 1,
+                as_of_height: 42,
+                hash: [0x11; 32],
+            },
+            P2pqkhAddressEntryFFI {
+                account_index: 0,
+                key_class: 0,
+                address_index: 1,
+                key_type: 12,
+                used: false,
+                has_funds: false,
+                nonce: 0,
+                balance: 0,
+                as_of_height: 0,
+                hash: [0x22; 32],
+            },
+        ];
+        let packed = pack_p2pqkh_addresses(&rows);
+        assert_eq!(packed.len(), 2 * P2PQKH_ADDRESS_ENTRY_LEN);
+        assert_eq!(&packed[..4], &0x0102_0304u32.to_le_bytes());
+        assert_eq!(unpack_p2pqkh_addresses(&packed), Some(rows));
+        assert_eq!(unpack_p2pqkh_addresses(&[]), Some(Vec::new()));
+    }
+
+    /// A loaded array that is not a whole number of rows, or whose flag byte
+    /// is neither 0 nor 1, fails the load.
+    #[test]
+    fn should_refuse_a_malformed_p2pqkh_address_array() {
+        let row = P2pqkhAddressEntryFFI {
+            account_index: 0,
+            key_class: 0,
+            address_index: 0,
+            key_type: 5,
+            used: false,
+            has_funds: false,
+            nonce: 0,
+            balance: 0,
+            as_of_height: 0,
+            hash: [0; 32],
+        };
+        let mut packed = pack_p2pqkh_addresses(&[row]);
+        assert!(unpack_p2pqkh_addresses(&packed[..packed.len() - 1]).is_none());
+        packed[13] = 2;
+        assert!(unpack_p2pqkh_addresses(&packed).is_none());
     }
 
     /// A loaded identity recipient is accepted only at 32 bytes; any other

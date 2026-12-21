@@ -144,6 +144,8 @@ struct PrivateShieldedAddressStorageDetailView: View {
 
 struct IdentityStorageDetailView: View {
     let record: PersistentIdentity
+    /// Read for the network `IdentityDetailView` scopes its names to.
+    @EnvironmentObject private var appState: AppState
 
     var body: some View {
         Form {
@@ -153,7 +155,7 @@ struct IdentityStorageDetailView: View {
                 // metadata-only; the live view (balance, top-up,
                 // documents, etc.) lives in IdentityDetailView.
                 NavigationLink {
-                    IdentityDetailView(identityId: record.identityId)
+                    IdentityDetailView(identityId: record.identityId, network: appState.currentNetwork)
                 } label: {
                     HStack {
                         Text("View Identity")

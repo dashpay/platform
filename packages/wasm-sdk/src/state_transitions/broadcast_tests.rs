@@ -1,18 +1,30 @@
 use crate::error::WasmSdkErrorKind;
 use crate::sdk::WasmSdk;
 use dapi_grpc::platform::v0::{
+    get_recent_state_transition_status_request::{
+        GetRecentStateTransitionStatusRequestV0, Version as StatusRequestVersion,
+    },
+    get_recent_state_transition_status_response::{
+        get_recent_state_transition_status_response_v0::{Pending, Status as NodeStatus},
+        GetRecentStateTransitionStatusResponseV0, Version as StatusResponseVersion,
+    },
     wait_for_state_transition_result_response::{
         wait_for_state_transition_result_response_v0::Result as WaitResult, Version,
     },
-    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof,
+    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse,
+    GetRecentStateTransitionStatusRequest, GetRecentStateTransitionStatusResponse, Proof,
     WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::tonic::{Code, Status};
 use dapi_grpc::Message;
+use dash_sdk::dpp::block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo};
 use dash_sdk::dpp::dashcore::Network;
 use dash_sdk::dpp::data_contract::{DataContract, TokenConfiguration};
+use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dash_sdk::dpp::platform_value::Identifier;
 use dash_sdk::dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
+use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dash_sdk::dpp::state_transition::proof_result::{
     StateTransitionProofGuarantee, StateTransitionProofResult,
 };
@@ -20,16 +32,24 @@ use dash_sdk::dpp::state_transition::StateTransition;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+use dash_sdk::platform::transition::identity_intent::IdentityTransitionIntent;
+use dash_sdk::platform::types::epoch::EpochQuery;
 use dash_sdk::platform::ContextProvider;
+use dash_sdk::platform::LimitQuery;
 use dash_sdk::{error::ContextProviderError, Error as SdkError, SdkBuilder};
+use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
 use rs_dapi_client::mock::MockResult;
 use rs_dapi_client::transport::{TransportError, TransportRequest};
 use rs_dapi_client::{
     DapiClientError, DumpData, ExecutionError, ExecutionResponse, RequestSettings,
 };
+use secp256k1::{PublicKey, SecretKey};
 use std::path::Path;
 use std::sync::Arc;
-use wasm_dpp2::StateTransitionWasm;
+use wasm_dpp2::state_transitions::proof_result::ProofGuaranteeWasm;
+use wasm_dpp2::{
+    IdentityPublicKeyWasm, IdentitySignerWasm, RawStateTransitionWasm, StateTransitionWasm,
+};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -147,6 +167,206 @@ fn transport_failure() -> ExecutionError<DapiClientError> {
         ))),
         retries: 0,
         address: Some("http://127.0.0.1:9000".parse().expect("transport address")),
+    }
+}
+
+fn transfer_fixture() -> (StateTransition, IdentityPublicKeyWasm, IdentitySignerWasm) {
+    let secret = [43; 32];
+    let key: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 17,
+        purpose: Purpose::TRANSFER,
+        security_level: SecurityLevel::CRITICAL,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_SECP256K1,
+        read_only: false,
+        data: PublicKey::from_secret_key(&SecretKey::from_secret_bytes(secret).unwrap())
+            .serialize()
+            .to_vec()
+            .into(),
+        disabled_at: None,
+    }
+    .into();
+    let key = IdentityPublicKeyWasm::from(key);
+    let mut signer = IdentitySignerWasm::default();
+    signer.add_identity_key(&key, secret.to_vec()).unwrap();
+    let transition = IdentityCreditTransferTransitionV0 {
+        identity_id: Identifier::new([2; 32]),
+        recipient_id: Identifier::new([4; 32]),
+        nonce: 1,
+        amount: 1_000_000,
+        ..Default::default()
+    }
+    .into();
+    (transition, key, signer)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_discover_split_codec_before_preparing_a_raw_wait() {
+    let (transition, key, signer) = transfer_fixture();
+    let discovered = &TEST_PLATFORM_V8;
+    let intent = IdentityTransitionIntent::sign(transition, &key.into(), &signer, None, discovered)
+        .await
+        .unwrap();
+    let raw = intent.first_attempt();
+    let broadcast = raw.broadcast_request_for_state_transition().unwrap();
+    let wait = raw.wait_for_state_transition_result_request().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let address = "http://127.0.0.1:9000"
+        .parse::<rs_dapi_client::Address>()
+        .unwrap();
+    dump(
+        directory.path(),
+        &broadcast,
+        Ok(ExecutionResponse {
+            inner: BroadcastStateTransitionResponse::default(),
+            retries: 0,
+            address: address.clone(),
+        }),
+    );
+    dump(
+        directory.path(),
+        &wait,
+        Ok(ExecutionResponse {
+            inner: WaitForStateTransitionResultResponse::default(),
+            retries: 0,
+            address,
+        }),
+    );
+    let raw = RawStateTransitionWasm::from(raw.clone());
+    for combined in [false, true] {
+        let mut inner = SdkBuilder::new_mock()
+            .with_initial_version(PlatformVersion::latest())
+            .with_dump_dir(directory.path())
+            .build()
+            .unwrap();
+        assert!(inner
+            .version()
+            .dpp
+            .state_transition_serialization_versions
+            .split_form
+            .is_none());
+        let protocol_version = discovered.protocol_version;
+        inner.mock().set_response_protocol_version(protocol_version);
+        inner
+            .mock()
+            .expect_fetch(
+                LimitQuery {
+                    query: EpochQuery::genesis(),
+                    limit: Some(1),
+                    start_info: None,
+                },
+                Some(ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
+                    index: 0,
+                    first_block_time: 0,
+                    first_block_height: 0,
+                    first_core_block_height: 0,
+                    fee_multiplier_permille: 0,
+                    protocol_version,
+                })),
+            )
+            .await
+            .unwrap();
+        let client = WasmSdk::new_for_testing(inner.clone(), None);
+        let guarantee = Some(ProofGuaranteeWasm::AffectedState);
+        let result = if combined {
+            client
+                .broadcast_raw_state_transition_and_wait(&raw, guarantee, None)
+                .await
+        } else {
+            client
+                .wait_for_raw_state_transition(&raw, guarantee, None)
+                .await
+        };
+        // The empty wait response fails after discovery and dispatch.
+        assert!(result.is_err());
+        assert_eq!(inner.protocol_version_number(), protocol_version);
+        assert_eq!(inner.mock().request_count(&wait).await, 1);
+        assert_eq!(
+            inner.mock().request_count(&broadcast).await,
+            usize::from(combined)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_broadcast_the_retained_pair_and_look_up_receipts_by_transaction_id() {
+    let version = &TEST_PLATFORM_V8;
+    let (transition, key, signer) = transfer_fixture();
+    let directory = tempfile::tempdir().unwrap();
+    for (limit, has_witness) in [(0, false), (1024, true)] {
+        let expected = IdentityTransitionIntent::sign(
+            transition.clone(),
+            &key.clone().into(),
+            &signer,
+            Some(limit),
+            version,
+        )
+        .await
+        .unwrap();
+        let expected = expected.first_attempt();
+        assert_eq!(expected.witness.is_some(), has_witness);
+        let broadcast = BroadcastStateTransitionRequest {
+            state_transition: expected.transaction.clone(),
+            witness: expected.witness.clone().unwrap_or_default(),
+        };
+        dump(
+            directory.path(),
+            &broadcast,
+            Ok(ExecutionResponse {
+                inner: BroadcastStateTransitionResponse::default(),
+                address: "http://127.0.0.1:9000".parse().unwrap(),
+                retries: 0,
+            }),
+        );
+        let status = GetRecentStateTransitionStatusRequest {
+            version: Some(StatusRequestVersion::V0(
+                GetRecentStateTransitionStatusRequestV0 {
+                    state_transition_hash: expected.id().to_vec(),
+                },
+            )),
+        };
+        dump(
+            directory.path(),
+            &status,
+            Ok(ExecutionResponse {
+                inner: GetRecentStateTransitionStatusResponse {
+                    version: Some(StatusResponseVersion::V0(
+                        GetRecentStateTransitionStatusResponseV0 {
+                            status: Some(NodeStatus::Pending(Pending {})),
+                            metadata: None,
+                        },
+                    )),
+                },
+                address: "http://127.0.0.1:9000".parse().unwrap(),
+                retries: 0,
+            }),
+        );
+        let inner = SdkBuilder::new_mock()
+            .with_version(version)
+            .with_dump_dir(directory.path())
+            .build()
+            .unwrap();
+        let sdk = WasmSdk::new_for_testing(inner, None);
+        let intent = sdk
+            .sign_identity_transition(&transition.clone().into(), &key, &signer, Some(limit))
+            .await
+            .unwrap();
+        let raw = intent.first_attempt();
+        assert_eq!(raw.as_ref(), expected);
+        assert_eq!(intent.current_attempt().as_ref(), expected);
+        sdk.broadcast_raw_state_transition(&raw, None)
+            .await
+            .unwrap();
+        let transaction_only = RawStateTransitionWasm::new(raw.transaction(), None);
+        assert!(sdk
+            .verified_transition_receipt(&transaction_only, None)
+            .await
+            .unwrap()
+            .is_none());
+        let mut inner = sdk.as_ref().clone();
+        let mock = inner.mock();
+        assert_eq!(mock.request_count(&broadcast).await, 1);
+        assert_eq!(mock.request_count(&status).await, 1);
     }
 }
 

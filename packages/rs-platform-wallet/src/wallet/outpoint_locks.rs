@@ -1,5 +1,6 @@
 //! Outpoints a wallet keeps out of coin selection, and their persistence.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -194,19 +195,14 @@ impl PlatformWalletInfo {
 }
 
 impl PlatformWallet {
-    /// The outpoints this wallet keeps out of coin selection, in outpoint
-    /// order: the collateral of the masternode registrations the wallet has
-    /// processed (see the module docs for when), and every outpoint locked
-    /// with [`Self::lock_outpoint`].
-    ///
-    /// An entry does not need a coin behind it: a collateral whose ProRegTx
-    /// arrived first, or an outpoint locked before its coin, is listed and
-    /// the coin arrives locked.
-    pub async fn locked_outpoints(&self) -> Result<Vec<OutPoint>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+    /// The outpoints this wallet keeps out of coin selection, in outpoint order: the collateral of
+    /// the masternode registrations the wallet has processed (see the module docs for when), and
+    /// every outpoint locked with [`Self::lock_outpoint`].
+    pub async fn locked_outpoints(&self) -> WalletResult<Vec<OutPoint>> {
+        let wm = self.wallet_manager().read().await;
         let info = wm
             .get_wallet_info(&self.wallet_id())
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            .filter(|info| Arc::ptr_eq(&info.generation, self.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
         Ok(info
             .core_wallet
@@ -219,34 +215,30 @@ impl PlatformWallet {
     /// Lock `outpoint`, so no send, asset lock or special-transaction fee
     /// spends it until [`Self::unlock_outpoint`].
     ///
-    /// The wallet does not need to hold the coin yet. When it does, the
-    /// coin's value moves from the spendable balance to the locked one.
-    /// Returns `true` when the outpoint was not locked before.
+    /// The wallet does not need to hold the coin yet. When it does, the coin's value moves from the
+    /// spendable balance to the locked one. Returns `true` when the outpoint was not locked before.
     ///
     /// The lock is persisted before this returns. The state is stored even
     /// when nothing changed, so calling again repeats a store that failed.
     ///
     /// # Errors
     ///
-    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer
-    /// registered (a wallet created again under the same id is another
-    /// wallet), or the store's error when persisting fails. After that
-    /// error the wallet still holds the lock in memory, and whether it
-    /// survives a restart is not known: a write still buffered may reach
-    /// the disk later. Calling again stores the lock again.
-    pub async fn lock_outpoint(&self, outpoint: OutPoint) -> Result<bool, PlatformWalletError> {
+    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer registered (a wallet
+    /// created again under the same id is another wallet), or the store's error when persisting
+    /// fails. After that error the wallet still holds the lock in memory, and whether it survives a
+    /// restart is not known: a write still buffered may reach the disk later. Calling again stores
+    /// the lock again.
+    pub async fn lock_outpoint(&self, outpoint: OutPoint) -> WalletResult<bool> {
         self.set_outpoint_lock(outpoint, true).await
     }
 
     /// Unlock `outpoint`, so coin selection may spend it again.
     ///
-    /// Unlocking a masternode collateral lets a send spend it, and spending
-    /// it ends the masternode registration. The wallet never unlocks one on
-    /// its own. The unlock of a collateral lasts for the session: the next
-    /// load locks the collateral of every masternode the wallet knows again,
-    /// as Dash Core does at start, and so does processing the registration
-    /// again (a rescan). Any other outpoint stays unlocked.
-    /// Returns `true` when the outpoint was locked.
+    /// Unlocking a masternode collateral lets a send spend it, and spending it ends the masternode
+    /// registration. The wallet never unlocks one on its own. The unlock of a collateral lasts for
+    /// the session: the next load locks the collateral of every masternode the wallet knows again,
+    /// as Dash Core does at start, and so does processing the registration again (a rescan). Any
+    /// other outpoint stays unlocked. Returns `true` when the outpoint was locked.
     ///
     /// Persisted before this returns, like [`Self::lock_outpoint`].
     ///
@@ -254,22 +246,15 @@ impl PlatformWallet {
     ///
     /// As [`Self::lock_outpoint`]. After the store's error the outpoint is
     /// unlocked in memory, and it may come back locked after a restart.
-    pub async fn unlock_outpoint(&self, outpoint: OutPoint) -> Result<bool, PlatformWalletError> {
+    pub async fn unlock_outpoint(&self, outpoint: OutPoint) -> WalletResult<bool> {
         self.set_outpoint_lock(outpoint, false).await
     }
 
-    async fn set_outpoint_lock(
-        &self,
-        outpoint: OutPoint,
-        locked: bool,
-    ) -> Result<bool, PlatformWalletError> {
-        // The write lock is held through the store, so no transaction check
-        // changes this outpoint's lock between the change and its
-        // persistence.
-        let mut wm = self.wallet_manager.write().await;
+    async fn set_outpoint_lock(&self, outpoint: OutPoint, locked: bool) -> WalletResult<bool> {
+        let mut wm = self.wallet_manager().write().await;
         let info = wm
             .get_wallet_info_mut(&self.wallet_id())
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            .filter(|info| Arc::ptr_eq(&info.generation, self.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
         let changed = if locked {
             info.core_wallet.lock_outpoint(outpoint)

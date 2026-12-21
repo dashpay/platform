@@ -82,6 +82,9 @@ final class InvitationPersistenceTests: XCTestCase {
             // `on_persist_wallet_changeset_truncations_fn` and cuts the
             // mirror back in the round that carries them.
             | PlatformWalletPersistenceCapabilities.coreChainTruncation
+            // Identity recipients: the handler wires both recipient slots and
+            // lands the bytes on `PersistentAssetLock.identityRecipient`.
+            | PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients
 
         XCTAssertEqual(
             capabilities.version,

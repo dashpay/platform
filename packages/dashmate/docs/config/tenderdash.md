@@ -20,6 +20,27 @@ Tenderdash can operate in different modes depending on the node's role in the ne
 |--------|-------------|---------|---------|
 | `platform.drive.tenderdash.docker.image` | Docker image for Tenderdash | `dashpay/tenderdash:2.0` | `dashpay/tenderdash:latest` |
 
+## Witness storage
+
+Tenderdash 3 uses these settings when segregated witnesses are active.
+
+| Option | Description | Default | Example |
+|--------|-------------|---------|---------|
+| `platform.drive.tenderdash.storage.sidecarPruning` | Allow Tenderdash to delete witness sidecars older than its retention window | `false` | `true` |
+| `platform.drive.tenderdash.storage.sidecarRetention` | Number of latest blocks to keep witness sidecars for when pruning is enabled. Tenderdash keeps the larger of this range and the consensus retention window set by `witness_retention`. | `0` | `1200` |
+
+### Witness trust anchor
+
+`platform.drive.tenderdash.witnessTrustAnchor` defaults to `null`. An operator can
+configure a trusted block so Tenderdash can sync that block and its proven
+ancestors without downloading their witnesses.
+
+Pass one complete JSON object to `dashmate config set platform.drive.tenderdash.witnessTrustAnchor`.
+Setting a leaf such as `witnessTrustAnchor.height` on the default `null` anchor fails
+validation because the remaining fields are required. The object contains positive
+integers `height` and `partsTotal`, and 64-character hexadecimal strings `hash`,
+`partsHash` and `stateId`. Set the whole option to `null` to disable it.
+
 ## P2P
 
 These settings control the peer-to-peer network for Tenderdash nodes:
@@ -30,7 +51,8 @@ These settings control the peer-to-peer network for Tenderdash nodes:
 | `platform.drive.tenderdash.p2p.host` | Host binding for P2P | `0.0.0.0` | `127.0.0.1` |
 | `platform.drive.tenderdash.p2p.persistentPeers` | Array of peers to maintain persistent connections with | `[]` | See example below |
 | `platform.drive.tenderdash.p2p.seeds` | Array of seed nodes for peer discovery | `[]` | See example below |
-| `platform.drive.tenderdash.p2p.allowlistOnly` | Only allow peers from `persistentPeers` and `seeds` | `false` | `true` |
+| `platform.drive.tenderdash.p2p.witnessArchivePeers` | Array of Tenderdash 3 peers that serve historical witness sidecars, using the same `id`, `host` and `port` format as `persistentPeers` | `[]` | See peer format below |
+| `platform.drive.tenderdash.p2p.allowlistOnly` | Only allow peers from `persistentPeers`, `seeds` and, on Tenderdash 3, `witnessArchivePeers` | `false` | `true` |
 | `platform.drive.tenderdash.p2p.flushThrottleTimeout` | Throttle timeout for P2P data | `100ms` | `200ms` |
 | `platform.drive.tenderdash.p2p.maxPacketMsgPayloadSize` | Maximum P2P message size | `10240` | `20480` |
 | `platform.drive.tenderdash.p2p.sendRate` | P2P send rate limit | `5120000` | `10240000` |
