@@ -457,7 +457,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let sdk = std::sync::Arc::clone(&self.sdk);
+        let sdk = std::sync::Arc::clone(&self.core.sdk);
         self.sync_key_exchanges_from(sdk.as_ref(), crypto).await
     }
 
@@ -472,7 +472,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let _reads = self.generation.lock_key_exchange_reads().await;
+        let _reads = self.core.generation().lock_key_exchange_reads().await;
         self.sync_key_exchanges_unlocked(source, crypto).await
     }
 
@@ -695,12 +695,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         report: &mut KeyExchangeSyncReport,
     ) -> Result<(), PlatformWalletError> {
         let replaced: BTreeSet<Identifier> = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let identities = &self.current_wallet_info(&wm)?.identity_manager;
             readers
                 .iter()
                 .filter(|reader| {
-                    !identities.holds_key_exchange_book(&self.wallet_id, &reader.id, &reader.book)
+                    !identities.holds_key_exchange_book(
+                        &self.core.wallet_id,
+                        &reader.id,
+                        &reader.book,
+                    )
                 })
                 .map(|reader| reader.id)
                 .collect()
@@ -721,10 +725,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let identities: Vec<(Identifier, u32, BTreeMap<u8, u64>, BookIncarnation)> = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             info.identity_manager
-                .wallet_managed_identities(&self.wallet_id)
+                .wallet_managed_identities(&self.core.wallet_id)
                 .filter_map(|managed| {
                     managed.identity_index.map(|index| {
                         let book = managed.key_exchanges();
@@ -897,11 +901,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         initiator_id: &Identifier,
         exchange_id: &[u8; 32],
     ) -> Result<bool, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         let Some(book) = info
             .identity_manager
-            .wallet_identity(&self.wallet_id, owner_id)
+            .wallet_identity(&self.core.wallet_id, owner_id)
             .map(|managed| managed.key_exchanges())
         else {
             return Ok(false);
@@ -926,16 +930,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         changeset: KeyExchangeChangeSet,
         read_by: &[(Identifier, BookIncarnation)],
     ) -> Result<KeptPage, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let info = self.current_wallet_info_mut(&mut wm)?;
         let identities = &info.identity_manager;
         let replaced: BTreeSet<Identifier> = read_by
             .iter()
-            .filter(|(id, book)| !identities.holds_key_exchange_book(&self.wallet_id, id, book))
+            .filter(|(id, book)| {
+                !identities.holds_key_exchange_book(&self.core.wallet_id, id, book)
+            })
             .map(|(id, _)| *id)
             .collect();
         let held = |id: &Identifier| {
-            !replaced.contains(id) && identities.wallet_identity(&self.wallet_id, id).is_some()
+            !replaced.contains(id)
+                && identities
+                    .wallet_identity(&self.core.wallet_id, id)
+                    .is_some()
         };
         // Named so a field added to the changeset is a compile error here rather than one kept
         // for an identity the wallet no longer holds
@@ -1001,7 +1010,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         for cursor in &changeset.cursors {
             if let Some(managed) = info
                 .identity_manager
-                .wallet_identity_mut(&self.wallet_id, &cursor.identity_id)
+                .wallet_identity_mut(&self.core.wallet_id, &cursor.identity_id)
             {
                 managed
                     .key_exchanges_mut()
@@ -1011,7 +1020,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         for record in &changeset.exchanges {
             if let Some(managed) = info
                 .identity_manager
-                .wallet_identity_mut(&self.wallet_id, &record.owner_id)
+                .wallet_identity_mut(&self.core.wallet_id, &record.owner_id)
             {
                 if managed.key_exchanges_mut().record(record.exchange.clone()) {
                     kept.exchanges_added += 1;
@@ -1021,7 +1030,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         for rewrap in &changeset.rewrapped {
             if let Some(managed) = info
                 .identity_manager
-                .wallet_identity_mut(&self.wallet_id, &rewrap.owner_id)
+                .wallet_identity_mut(&self.core.wallet_id, &rewrap.owner_id)
             {
                 managed.key_exchanges_mut().rewrap(
                     &rewrap.initiator_id,
@@ -1030,7 +1039,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 );
             }
         }
-        let wallet_id = self.wallet_id;
+        let wallet_id = self.core.wallet_id;
         let identities = &mut info.identity_manager;
         for read_to in &changeset.exchanges_read_to {
             if let Some(managed) = identities.wallet_identity_mut(&wallet_id, &read_to.identity_id)
@@ -1101,11 +1110,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         counterparty: &Identity,
         at_ms: TimestampMillis,
     ) -> Result<Option<StoredKeyExchange>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         let owner = info
             .identity_manager
-            .wallet_identity(&self.wallet_id, owner_id)
+            .wallet_identity(&self.core.wallet_id, owner_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))?;
         let counterparty_id = counterparty.id();
         let mut candidates: Vec<&StoredKeyExchange> = owner
@@ -1167,7 +1176,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let sdk = std::sync::Arc::clone(&self.sdk);
+        let sdk = std::sync::Arc::clone(&self.core.sdk);
         self.key_exchange_secret_from(sdk.as_ref(), owner_id, exchange, crypto)
             .await
     }
@@ -1183,11 +1192,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let (identity_index, key, kept, book) = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             let owner = info
                 .identity_manager
-                .wallet_identity(&self.wallet_id, owner_id)
+                .wallet_identity(&self.core.wallet_id, owner_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))?;
             let identity_index = owner
                 .identity_index
@@ -1214,7 +1223,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             (identity_index, key, kept, book)
         };
         let exchange = &kept;
-        if self.generation.key_exchange_wrapping_key().is_none() {
+        if self.core.generation().key_exchange_wrapping_key().is_none() {
             self.verify_seed_binds(crypto).await?;
         }
         let wrapping_key = self
@@ -1335,11 +1344,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         owner_id: &Identifier,
         book: &BookIncarnation,
     ) -> Result<(), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         if info
             .identity_manager
-            .holds_key_exchange_book(&self.wallet_id, owner_id, book)
+            .holds_key_exchange_book(&self.core.wallet_id, owner_id, book)
         {
             Ok(())
         } else {
@@ -1351,7 +1360,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// when it locks the wallet. The next sync or use of a secret asks the host's secure store
     /// for it again.
     pub fn forget_key_exchange_wrapping_key(&self) {
-        self.generation.forget_key_exchange_wrapping_key();
+        self.core.generation().forget_key_exchange_wrapping_key();
     }
 
     /// The wrapping key for this session: the one held, or the one the host's secure store
@@ -1368,14 +1377,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + Sync,
     {
-        if let Some(key) = self.generation.key_exchange_wrapping_key() {
+        if let Some(key) = self.core.generation().key_exchange_wrapping_key() {
             return Ok(Some(key));
         }
-        let _acquiring = self.generation.acquire_key_exchange_wrapping_key().await;
-        if let Some(key) = self.generation.key_exchange_wrapping_key() {
+        let _acquiring = self
+            .core
+            .generation()
+            .acquire_key_exchange_wrapping_key()
+            .await;
+        if let Some(key) = self.core.generation().key_exchange_wrapping_key() {
             return Ok(Some(key));
         }
-        let epoch = self.generation.key_exchange_wrapping_key_epoch();
+        let epoch = self.core.generation().key_exchange_wrapping_key_epoch();
         let key = match crypto.key_exchange_wrapping_key().await? {
             KeyExchangeWrappingKey::Key(key) => key,
             KeyExchangeWrappingKey::Locked => return Ok(None),
@@ -1389,7 +1402,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         };
         if !self
-            .generation
+            .core
+            .generation()
             .keep_key_exchange_wrapping_key(key.clone(), epoch)
         {
             return Ok(None);

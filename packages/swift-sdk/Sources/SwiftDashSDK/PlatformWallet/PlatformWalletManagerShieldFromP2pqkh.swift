@@ -15,15 +15,15 @@ extension PlatformWalletManager {
     /// the balances first (`refreshP2pqkhAddresses(_:)`, or a Platform address
     /// sync). No mnemonic is read and nothing is signed.
     ///
-    /// Rust tries every address as the one that pays the fee (the lowest in
-    /// address order, where P2PKH addresses come before P2PQKH ones), lets the
-    /// addresses above it join, those that add the most after their own bytes
-    /// are paid for first, and keeps the set that shields the most among those tried: counting
-    /// the P2PQKH addresses never shields less than the P2PKH ones alone.
-    /// `feeReserveCredits` is what that set leaves on the paying address: the
-    /// shared fee reserve and, from protocol version 16, the archive fee of
-    /// the whole transition, which each P2PQKH input raises by its signature
-    /// of about 5.3 kB. One shield holds at most ten P2PQKH inputs.
+    /// Rust chooses the inputs as for [`shieldedShieldPreflight`], over both
+    /// kinds of address: in address order, where P2PKH addresses come before
+    /// P2PQKH ones, each while it pays for its own bytes and the paying
+    /// address (the first) keeps the reserve. `feeReserveCredits` is what that
+    /// set leaves on the paying address: the shared fee reserve and, from
+    /// protocol version 16, the archive fee of the whole transition, budgeted
+    /// with the largest post-quantum signature (about 8 kB) for every P2PQKH
+    /// input. One shield holds fewer P2PQKH inputs than its sixteen-input
+    /// cap, because of their bytes.
     ///
     /// P2PQKH addresses exist from protocol version 16. Below it the result is
     /// the one [`shieldedShieldPreflight`] gives.

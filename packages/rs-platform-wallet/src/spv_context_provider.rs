@@ -182,11 +182,9 @@ mod tests {
     #[test]
     fn should_refuse_a_lookup_outside_a_tokio_runtime() {
         let error = unstarted_source().is_ready().unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("outside a Tokio runtime")),
-            "{error}"
-        );
+        std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
+                if message.contains("outside a Tokio runtime"),
+            "{error}");
     }
 
     #[test]
@@ -194,14 +192,12 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("current-thread runtime");
+            .unwrap();
         let source = unstarted_source();
         let error = runtime.block_on(async { source.is_ready() }).unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("multi-threaded Tokio runtime")),
-            "{error}"
-        );
+        std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
+                if message.contains("multi-threaded Tokio runtime"),
+            "{error}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -211,11 +207,9 @@ mod tests {
         let error = source
             .get_quorum_public_key(platform_quorum_type(), [7; 32], 1)
             .unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("not started")),
-            "{error}"
-        );
+        std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
+                if message.contains("not started"),
+            "{error}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -224,10 +218,8 @@ mod tests {
         let error = unstarted_source()
             .get_quorum_public_key(other_type, [7; 32], 1)
             .unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::InvalidQuorum(ref message)
-                if message.contains("not the Platform quorum")),
-            "{error}"
-        );
+        std::assert_matches!(error, ContextProviderError::InvalidQuorum(ref message)
+                if message.contains("not the Platform quorum"),
+            "{error}");
     }
 }

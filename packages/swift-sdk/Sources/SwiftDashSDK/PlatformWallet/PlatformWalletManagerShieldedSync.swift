@@ -1432,10 +1432,10 @@ extension PlatformWalletManager {
     /// fragmented/no-capacity account returns `canShield == false` with
     /// meaningful numeric fields and a reason; it is not thrown as an error.
     ///
-    /// That is the plan while no archive fee is charged. From protocol version
-    /// 16 the transition's bytes are paid for: the plan is the one
-    /// [`shieldedShieldPreflightWithP2pqkh`] describes, over the P2PKH
-    /// addresses alone, and `feeReserveCredits` includes the archive fee.
+    /// From protocol version 16 the transition's bytes are paid for, and
+    /// `feeReserveCredits` includes their archive fee.
+    /// [`shieldedShieldPreflightWithP2pqkh`] also counts the wallet's own
+    /// P2PQKH addresses.
     public func shieldedShieldPreflight(
         walletId: Data,
         paymentAccount: UInt32 = 0
@@ -1510,11 +1510,9 @@ extension PlatformWalletManager {
 
     /// Platform → Shielded. Spends credits from a Platform Payment
     /// account on `walletId` into the bound shielded sub-wallet's
-    /// pool. Inputs are auto-selected from the account's addresses, in the
-    /// order of the plan [`shieldedShieldPreflight`] describes (lexicographic
-    /// Platform-address order below protocol version 16; from it the fee
-    /// payer first, then the addresses that add the most), until they cover
-    /// `amount` plus the fee reserve that plan reports; the actual fee is
+    /// pool. Inputs are auto-selected from the account's addresses
+    /// in lexicographic Platform-address order until they cover `amount` plus
+    /// the fee reserve [`shieldedShieldPreflight`] reports; the actual fee is
     /// deducted from input 0 by the network via the shield
     /// transition's fee strategy.
     ///
@@ -3742,10 +3740,10 @@ extension PlatformWalletManager {
                     }
                     // Pin the fallback `PlatformAddress` storage bytes for the whole FFI call so
                     // the pointer handed to Rust stays valid; Rust reads them with their length.
-                    return PlatformAddressDestinationMarshalling.withBytes(
+                    return try PlatformAddressDestinationMarshalling.withBytes(
                         PlatformAddressDestination(storageBytes: fallbackAddressBytes)
                     ) { fallbackPtr, fallbackLen -> PlatformWalletFFIResult in
-                        return ManagedPlatformWallet.withPubkeyFFIArray(
+                        return try ManagedPlatformWallet.withPubkeyFFIArray(
                             identityPubkeys,
                             buffers: pubkeyBuffers
                         ) { ffiRowsPtr, ffiRowsCount in

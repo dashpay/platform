@@ -1,0 +1,645 @@
+/**
+ * Sync: Core SPV sync and Platform sync status: starting and stopping the
+ * sync loops, their progress and its events (the Sync tab of the reference
+ * apps), the DAPI address ban list, and the masternodes a wallet owns.
+ *
+ * The calls go over the native module `DashSdkSync`
+ * (`NativeDashSdkSync.ts`). The calls that start, stop and run the shielded
+ * and DashPay syncs (`startShieldedSync`, `syncShieldedNow`,
+ * `startDashPaySync`, `dashPaySyncNow`, ...) stay in `core.ts`; this file
+ * adds their status reads.
+ *
+ * Events. `DashSdkSync` sends the {@link SyncEvent}s to {@link addListener}
+ * for a manager from the first call of this file that names that manager
+ * (any call: {@link isSpvRunning} is enough), until the manager closes. A
+ * manager this file was never called for sends none: its SPV client and its
+ * Platform address sync can only be started from here, so a host that starts
+ * them through this package gets their events. As with the other events, a
+ * subscription replays nothing: read the current state with
+ * {@link spvSyncProgress}, {@link spvTipUnixSeconds} or
+ * {@link lastPlatformAddressSyncUnixSeconds}.
+ *
+ * Core block heights are numbers (the SDKs hold them in 32 bits); Platform
+ * heights, timestamps and credits are decimal strings.
+ */
+import NativeDashSdkSync from './NativeDashSdkSync';
+import { call } from './internal/call';
+import { registerEmitter } from './internal/events';
+import type {
+  Credits,
+  Hex,
+  ManagerId,
+  UInt64String,
+  WalletId,
+} from './types';
+
+registerEmitter((handler) => NativeDashSdkSync.onEvent(handler));
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+/**
+ * Options for {@link startSpv}: `PlatformSpvStartConfig` on iOS, the
+ * arguments of `startSpv` on Android. The manager's network is used; devnet
+ * settings are left out, as this version supports mainnet and testnet only.
+ *
+ * On iOS a string here that contains a NUL character is refused with a
+ * `bridge` error: the Swift SDK passes these to Rust as C strings, which end
+ * at the first NUL.
+ */
+export interface StartSpvConfig {
+  /**
+   * The folder the SPV client stores headers, filters and its state in.
+   * Required by both SDKs; the SPV client creates what is missing in it. The
+   * reference apps use `<Documents>/SPV/<network>` on iOS and
+   * `<filesDir>/spv/<network>` on Android.
+   */
+  dataDir: string;
+  /** `host:port` peers to connect to. Empty: the network's own seeds. */
+  peers: string[];
+  /**
+   * Whether to connect to `peers` only. Both reference apps pass `true`
+   * exactly when `peers` is not empty.
+   */
+  restrictToConfiguredPeers: boolean;
+  /** The user agent the client announces. Omitted: the SDK's own. */
+  userAgent?: string;
+  /** The Core block height to start syncing from. Omitted: the SDK's default, 0. */
+  startFromHeight?: number;
+}
+
+/**
+ * A phase of the SPV sync, as `dash-spv` names it.
+ *
+ * - `waitForEvents`: idle, or not started (also what both SDKs report for a
+ *   state value they do not know).
+ * - `waitingForConnections`: waiting for peers.
+ * - `syncing`, `synced`, `error`.
+ */
+export type SpvSyncState = 'waitForEvents' | 'waitingForConnections' | 'syncing' | 'synced' | 'error';
+
+/** The progress of one part of the SPV sync. */
+export interface SpvSubProgress {
+  state: SpvSyncState;
+  /** The Core block height reached. */
+  currentHeight: number;
+  /** The Core block height to reach. */
+  targetHeight: number;
+  /** From 0 to 1. */
+  percentage: number;
+}
+
+/**
+ * The SPV sync's progress. A part is `null` until the SPV client reports it,
+ * and all four are `null` while the client is not running.
+ */
+export interface SpvSyncProgress {
+  overallState: SpvSyncState;
+  /** From 0 to 1. */
+  overallPercentage: number;
+  headers: SpvSubProgress | null;
+  filterHeaders: SpvSubProgress | null;
+  filters: SpvSubProgress | null;
+  masternodes: SpvSubProgress | null;
+}
+
+/** The ban state of one DAPI address. */
+export interface AddressBanInfo {
+  /** The DAPI node's URI. */
+  address: string;
+  /** Whether the address is banned now. */
+  banned: boolean;
+  /** How many times the address has been banned. */
+  banCount: number;
+  /** When the ban ends, in milliseconds since the Unix epoch; `null` when there is no ban window. */
+  bannedUntilMs: UInt64String | null;
+  /** Why it was last banned; `null` when no reason was recorded. */
+  reason: string | null;
+}
+
+/** One wallet's result in a Platform address sync pass. */
+export interface PlatformAddressWalletSyncResult {
+  walletId: WalletId;
+  success: boolean;
+  /** Addresses found with a balance. */
+  foundCount: number;
+  /** Addresses found absent. */
+  absentCount: number;
+  /** Platform block height of the checkpoint the pass started from. */
+  checkpointHeight: UInt64String;
+  /** Platform block height the wallet is synced to after the pass. */
+  newSyncHeight: UInt64String;
+  /** Block time of `newSyncHeight`, in seconds since the Unix epoch. */
+  newSyncTimestamp: UInt64String;
+  /** The most recent Platform block with a change the pass saw. */
+  lastKnownRecentBlock: UInt64String;
+  /** Why the wallet's pass failed, when `success` is false. */
+  errorMessage: string | null;
+}
+
+/** The last Platform address sync pass, as {@link lastPlatformAddressSyncEvent} returns it. */
+export interface PlatformAddressSyncEvent {
+  /** When the pass ended, in seconds since the Unix epoch. */
+  syncUnixSeconds: UInt64String;
+  /** The pass's id, as its events carry it (see {@link SyncEvent}). */
+  passId: UInt64String;
+  walletResults: PlatformAddressWalletSyncResult[];
+}
+
+/** Where a {@link Masternode} record comes from. */
+export type MasternodeSource = 'wallet' | 'tracked';
+
+/**
+ * One masternode of a wallet, as Rust aggregates it from the wallet's
+ * provider transactions (Swift `PlatformMasternode`). Hashes and txids are
+ * in their stored wire byte order: the display (explorer) order of
+ * `proTxHash`, and the masternode's identity id, is the bytes reversed.
+ */
+export interface Masternode {
+  /** 32 bytes, wire order: the registration txid. */
+  proTxHash: Hex;
+  hasRegistration: boolean;
+  registrationHeight: number;
+  /** Registration order across both types. */
+  orderIndex: number;
+  /** 1-based position within its type: "Evonode N" or "Masternode N". */
+  typeIndex: number;
+  isEvonode: boolean;
+  revoked: boolean;
+  revocationReason: number;
+  /** 0 active, 1 inactive, 2 retired, 3 unknown (the masternode list is not available). */
+  status: number;
+  txCount: number;
+  collateralTxid: Hex | null;
+  collateralVout: number;
+  ownerKeyHash: Hex | null;
+  votingKeyHash: Hex | null;
+  serviceAddress: string | null;
+  /** Evonodes only: the Platform HTTP (DAPI) port. */
+  platformHTTPPort: number | null;
+  ownerAddress: string | null;
+  votingAddress: string | null;
+  /** 48 bytes: the operator's BLS public key. */
+  operatorPublicKey: Hex | null;
+  /** 20 bytes, evonodes only. */
+  platformNodeId: Hex | null;
+  payoutAddress: string | null;
+  operatorPseudoAddress: string | null;
+  platformNodeAddress: string | null;
+  operatorInWallet: boolean;
+  operatorAccountType: number;
+  operatorKeyIndex: number;
+  platformInWallet: boolean;
+  platformAccountType: number;
+  platformKeyIndex: number;
+  /** Whether `platformInWallet` was checked in this read; when false it is not known. */
+  platformOwnershipChecked: boolean;
+  source: MasternodeSource;
+  /** A tracked masternode's label; `null` for the wallet's own. */
+  label: string | null;
+}
+
+/** The withdrawal keys a wallet holds for a masternode, from {@link masternodeWithdrawalKeys}. */
+export interface MasternodeWithdrawalKeys {
+  /** The owner key's index when the wallet holds it, `null` otherwise. */
+  ownerKeyIndex: number | null;
+  /** Whether the wallet holds the payout address key, so the destination may be chosen. */
+  transferKeyInWallet: boolean;
+  /** The registered payout address, or `null` when it cannot be encoded. */
+  payoutAddress: string | null;
+  /** Whether a key the wallet holds can sign a withdrawal: the SDK's `canWithdraw`. */
+  canWithdraw: boolean;
+  /**
+   * Whether the destination may differ from the payout address: the SDK's
+   * `canChooseDestination`.
+   */
+  canChooseDestination: boolean;
+  /**
+   * The key the SDK says a claim should sign with (`preferredSigningKey`):
+   * `transfer` when the wallet holds it, else `owner`; `null` when the
+   * wallet holds neither.
+   */
+  preferredSigningKey: MasternodeWithdrawalSigningKey | null;
+}
+
+/**
+ * Which key signs a masternode withdrawal.
+ *
+ * - `owner`: the owner key; Platform pays the registered payout address.
+ * - `transfer`: the payout address key; any destination.
+ */
+export type MasternodeWithdrawalSigningKey = 'owner' | 'transfer';
+
+/** Arguments of {@link masternodeWithdraw}. */
+export interface MasternodeWithdrawArgs {
+  /** The credits to withdraw. */
+  amount: Credits;
+  signingKey: MasternodeWithdrawalSigningKey;
+  /**
+   * A Core address of the wallet's network. Only with `transfer`; omitted:
+   * the registered payout address. The SDK refuses it with `owner`. One that
+   * contains a NUL character is refused with a `bridge` error, as the Swift
+   * SDK passes it to Rust as a C string, which ends at the first NUL.
+   */
+  destinationAddress?: string;
+  /** The owner key index the host already knows; the SDK checks it before using it. */
+  ownerKeyIndexHint?: number;
+}
+
+/**
+ * An event of `DashSdkSync`, delivered to {@link addListener} (see this
+ * file's header for when a manager's events start).
+ *
+ * - `spvProgress`: the SPV sync's progress changed. iOS: the Swift SDK's
+ *   `spvProgress`, which it reads once a second from `openManager` on.
+ *   Android: the Kotlin SDK's `spvProgress`, which it reads once a second
+ *   from the first {@link startSpv} on, and which it sets to the empty
+ *   progress when SPV stops.
+ * - `spvTip`: the block time of the SPV client's header tip changed;
+ *   `unixSeconds` is `null` when there is none. Read with the progress. On
+ *   Android the Kotlin SDK updates its tip only while SPV runs and keeps the
+ *   last one when SPV stops, so no `null` follows a stop there: read
+ *   {@link spvTipUnixSeconds} after {@link stopSpv}, which gives `null`.
+ * - `platformAddressSyncWalletResult`: one wallet's result of a Platform
+ *   address sync pass, sent before the pass's `platformAddressSyncCompleted`.
+ * - `platformAddressSyncCompleted`: a Platform address sync pass over every
+ *   wallet ended. On iOS a pass that ends after
+ *   {@link stopPlatformAddressSync} or {@link resetPlatformAddressSyncState}
+ *   returned sends neither event, as the Swift SDK drops it; on Android it
+ *   does.
+ *
+ * Both Platform address events carry `passId`, the id of the pass they
+ * belong to. Rust numbers a manager's passes from 1 in the order they start
+ * (the recurring sync's and {@link syncPlatformAddressNow}'s alike) and
+ * never reuses one, a reset included. After
+ * {@link resetPlatformAddressSyncState}, an event whose id is below the one
+ * {@link syncPlatformAddressNow} resolved comes from a pass that began
+ * before the reset: drop it.
+ */
+export type SyncEvent =
+  | ({ type: 'spvProgress'; managerId: ManagerId } & SpvSyncProgress)
+  | { type: 'spvTip'; managerId: ManagerId; unixSeconds: UInt64String | null }
+  | ({
+      type: 'platformAddressSyncWalletResult';
+      managerId: ManagerId;
+      passId: UInt64String;
+    } & PlatformAddressWalletSyncResult)
+  | {
+      type: 'platformAddressSyncCompleted';
+      managerId: ManagerId;
+      passId: UInt64String;
+      syncUnixSeconds: UInt64String;
+      walletCount: number;
+    };
+
+declare module './types' {
+  interface DashSdkAreaEvents {
+    sync: SyncEvent;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Core SPV
+// ---------------------------------------------------------------------------
+
+/**
+ * Starts the SPV client, which syncs Core block headers, compact filters and
+ * the masternode list. Resolves once the client is built, which can take
+ * many seconds the first time a store is opened. Progress arrives as
+ * `spvProgress` events and from {@link spvSyncProgress}. Neither SDK starts
+ * SPV by itself. On iOS a start while another start or a stop is still
+ * running is refused.
+ *
+ * iOS: `PlatformWalletManager.startSpv(config: PlatformSpvStartConfig(...))`,
+ * with the manager's network. Android:
+ * `PlatformWalletManager.startSpv(dataDir, peers, userAgent, restrictToConfiguredPeers[, startFromHeight])`.
+ */
+export function startSpv(managerId: ManagerId, config: StartSpvConfig): Promise<void> {
+  return call(() => NativeDashSdkSync.startSpv(managerId, config));
+}
+
+/**
+ * Stops the SPV client; nothing happens when it is not running. Can take
+ * about half a minute while the client finishes its current step.
+ * iOS: `await PlatformWalletManager.stopSpv()`, off the main thread.
+ * Android: `stopSpv()`.
+ */
+export function stopSpv(managerId: ManagerId): Promise<void> {
+  return call(() => NativeDashSdkSync.stopSpv(managerId));
+}
+
+/**
+ * Whether the SPV client is running or starting. `false` once its sync has
+ * failed, until it is stopped and started again.
+ * `isSpvRunning()` in both SDKs.
+ */
+export function isSpvRunning(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isSpvRunning(managerId));
+}
+
+/**
+ * The SPV sync's progress now, read from the client.
+ * iOS: `PlatformWalletManager.syncProgress()`. Android: `spvSyncProgress()`.
+ */
+export function spvSyncProgress(managerId: ManagerId): Promise<SpvSyncProgress> {
+  return call(() => NativeDashSdkSync.spvSyncProgress(managerId) as Promise<SpvSyncProgress>);
+}
+
+/**
+ * The block time of the SPV client's header tip, in seconds since the Unix
+ * epoch, or `null` when the client is not running or has no header yet. A
+ * time that stops moving while SPV runs means Core is not producing blocks.
+ *
+ * iOS: `PlatformWalletManager.currentSpvTipBlockTime()`, `null` for `nil`.
+ * Android: `spvTipUnixSeconds()`, `null` for its 0, which the Kotlin SDK
+ * documents as "not running / no headers".
+ */
+export function spvTipUnixSeconds(managerId: ManagerId): Promise<UInt64String | null> {
+  return call(() => NativeDashSdkSync.spvTipUnixSeconds(managerId));
+}
+
+/**
+ * Deletes everything the SPV client stored: headers, filters and its state.
+ * Stop SPV first (both reference apps offer it only while SPV is stopped).
+ * iOS refuses it while a start or a stop is running.
+ *
+ * iOS: `PlatformWalletManager.clearSpvStorage()`, which the Swift SDK only
+ * has as a blocking call on the main actor: the app's main thread waits
+ * until the store is deleted (and a running client stopped), as it does in
+ * SwiftExampleApp. Android: `clearSpvStorage()`, which the Kotlin SDK runs
+ * on an I/O thread.
+ */
+export function clearSpvStorage(managerId: ManagerId): Promise<void> {
+  return call(() => NativeDashSdkSync.clearSpvStorage(managerId));
+}
+
+/**
+ * Rewinds the wallet's compact-filter scan to `fromHeight`, so filters from
+ * there are downloaded and matched again (for addresses added after those
+ * blocks were first scanned). It does not scan itself: a running SPV client
+ * acts on it at its next step, a stopped one when it starts. A height at or
+ * above the wallet's current scan height changes nothing. The rewind is kept
+ * in memory only: after the app ends before the scan used it, ask again.
+ * The reference apps rewind every wallet of the network, one call each.
+ *
+ * iOS: `PlatformWalletManager.spvRescanFilters(walletId:fromHeight:)`.
+ * Android: `rescanSpvFilters(walletId, fromHeight)`.
+ */
+export function rescanSpvFilters(managerId: ManagerId, walletId: WalletId, fromHeight: number): Promise<void> {
+  return call(() => NativeDashSdkSync.rescanSpvFilters(managerId, walletId, fromHeight));
+}
+
+/**
+ * The ban state of every DAPI address the SDK knows. An empty list means no
+ * address is banned, or the address list is not known yet.
+ *
+ * iOS: `PlatformWalletManager.addressBanInfo()` (`bannedUntil` in
+ * milliseconds). Android: `addressBanInfo()`, its JSON array, with
+ * `bannedUntilMs` 0 as `null` and no JSON as an empty list, as the Swift SDK
+ * gives them.
+ */
+export function addressBanInfo(managerId: ManagerId): Promise<AddressBanInfo[]> {
+  return call(() => NativeDashSdkSync.addressBanInfo(managerId));
+}
+
+// ---------------------------------------------------------------------------
+// Platform address sync
+// ---------------------------------------------------------------------------
+
+/**
+ * Starts the recurring Platform address (balance) sync of every wallet, with
+ * the SDK's interval. Each pass sends `platformAddressSyncWalletResult` and
+ * `platformAddressSyncCompleted` events.
+ * `startPlatformAddressSync()` in both SDKs.
+ */
+export function startPlatformAddressSync(managerId: ManagerId): Promise<void> {
+  return call(() => NativeDashSdkSync.startPlatformAddressSync(managerId));
+}
+
+/**
+ * Stops the recurring Platform address sync.
+ * `stopPlatformAddressSync()` in both SDKs.
+ */
+export function stopPlatformAddressSync(managerId: ManagerId): Promise<void> {
+  return call(() => NativeDashSdkSync.stopPlatformAddressSync(managerId));
+}
+
+/**
+ * Whether the recurring Platform address sync is running (between passes
+ * too). `isPlatformAddressSyncRunning()` in both SDKs.
+ */
+export function isPlatformAddressSyncRunning(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isPlatformAddressSyncRunning(managerId));
+}
+
+/**
+ * Whether a Platform address sync pass is running now, from the recurring
+ * sync or {@link syncPlatformAddressNow}.
+ * `isPlatformAddressSyncing()` in both SDKs.
+ */
+export function isPlatformAddressSyncing(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isPlatformAddressSyncing(managerId));
+}
+
+/**
+ * Runs one Platform address sync pass over every wallet now and resolves
+ * with its id when it ends: the `passId` its events carry. It neither starts
+ * nor stops the recurring sync. When a pass is already running it returns
+ * without running another and resolves `"0"`. A wallet whose pass failed
+ * does not reject the call: its result event says so.
+ * `syncPlatformAddressNow()` in both SDKs.
+ */
+export function syncPlatformAddressNow(managerId: ManagerId): Promise<UInt64String> {
+  return call(() => NativeDashSdkSync.syncPlatformAddressNow(managerId));
+}
+
+/**
+ * Resets the Platform address sync, so the next pass syncs every wallet from
+ * the start: stops the recurring sync and leaves it stopped, and drops each
+ * wallet's balances and the sync's position held in memory. It changes no
+ * stored balance row: both SDKs leave that to the host (the Swift app
+ * clears its rows itself, and on Android the Kotlin SDK's
+ * `PlatformBalanceSyncService.clearLocalState` does), and this package never
+ * writes the SDKs' stores. So a balance read from the stored rows shows the
+ * old value until the next pass rewrites it.
+ * `resetPlatformAddressSyncState()` in both SDKs.
+ */
+export function resetPlatformAddressSyncState(managerId: ManagerId): Promise<void> {
+  return call(() => NativeDashSdkSync.resetPlatformAddressSyncState(managerId));
+}
+
+/**
+ * When the last Platform address sync pass of this manager ended, in seconds
+ * since the Unix epoch; `"0"` when none has.
+ * `lastPlatformAddressSyncUnixSeconds()` in both SDKs.
+ */
+export function lastPlatformAddressSyncUnixSeconds(managerId: ManagerId): Promise<UInt64String> {
+  return call(() => NativeDashSdkSync.lastPlatformAddressSyncUnixSeconds(managerId));
+}
+
+/**
+ * The last Platform address sync pass with each wallet's result, or `null`
+ * before the first one (and after {@link resetPlatformAddressSyncState}).
+ * `lastPlatformAddressSyncEvent` in both SDKs (a `StateFlow` on Android,
+ * read for its current value).
+ */
+export function lastPlatformAddressSyncEvent(managerId: ManagerId): Promise<PlatformAddressSyncEvent | null> {
+  return call(() => NativeDashSdkSync.lastPlatformAddressSyncEvent(managerId));
+}
+
+// ---------------------------------------------------------------------------
+// DashPay sync status
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether the recurring DashPay sync ({@link startDashPaySync}) is running.
+ * `isDashPaySyncRunning()` in both SDKs.
+ */
+export function isDashPaySyncRunning(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isDashPaySyncRunning(managerId));
+}
+
+/**
+ * Whether a DashPay sync pass is running now. `dashPaySyncing` events
+ * report the same flag. `isDashPaySyncing()` in both SDKs.
+ */
+export function isDashPaySyncing(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isDashPaySyncing(managerId));
+}
+
+/**
+ * When the last DashPay sync pass ended, in seconds since the Unix epoch;
+ * `"0"` when none has. `dashPayLastSyncUnixSeconds()` in both SDKs.
+ */
+export function dashPayLastSyncUnixSeconds(managerId: ManagerId): Promise<UInt64String> {
+  return call(() => NativeDashSdkSync.dashPayLastSyncUnixSeconds(managerId));
+}
+
+// ---------------------------------------------------------------------------
+// Shielded sync status
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether the recurring shielded sync ({@link startShieldedSync}) is running
+ * (between passes too). `isShieldedSyncRunning()` in both SDKs.
+ */
+export function isShieldedSyncRunning(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isShieldedSyncRunning(managerId));
+}
+
+/**
+ * Whether a shielded sync pass is running now: what a "syncing" indicator
+ * shows, and what a Clear waits for. `isShieldedSyncing()` in both SDKs.
+ */
+export function isShieldedSyncing(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.isShieldedSyncing(managerId));
+}
+
+/**
+ * When the last shielded sync pass ended, in seconds since the Unix epoch;
+ * `"0"` when none has.
+ * `lastShieldedSyncUnixSeconds()` in both SDKs.
+ */
+export function lastShieldedSyncUnixSeconds(managerId: ManagerId): Promise<UInt64String> {
+  return call(() => NativeDashSdkSync.lastShieldedSyncUnixSeconds(managerId));
+}
+
+/**
+ * Resets the shielded state held for every wallet of the manager, so the
+ * next {@link bindShielded} and sync rebuild it from the start: stops the
+ * recurring shielded sync, drops every wallet's registration and empties the
+ * shared note commitment tree (its file stays). Refused, with nothing
+ * changed, while a shielded operation runs (wallet error
+ * `shieldedOperationInProgress`): call it again once that has ended. On iOS
+ * it is also refused while {@link stopShieldedSync} is still running; the
+ * Swift app stops the sync and waits for that first.
+ *
+ * It removes no stored row (shielded notes, activity): both SDKs leave that
+ * to the host, and this package never writes the SDKs' stores.
+ *
+ * iOS: `PlatformWalletManager.clearShielded()`.
+ * Android: `clearShieldedStorage()`.
+ */
+export function clearShielded(managerId: ManagerId): Promise<void> {
+  return call(() => NativeDashSdkSync.clearShielded(managerId));
+}
+
+// ---------------------------------------------------------------------------
+// Masternodes
+// ---------------------------------------------------------------------------
+
+/**
+ * The wallet's masternodes, as Rust aggregates them from its provider
+ * transactions, in the SDK's order. Empty when the wallet has none, and also
+ * when the wallet's provider records are not loaded yet (for example before
+ * SPV has run): neither SDK tells the two apart. A failed read: iOS returns
+ * an empty list, Android rejects.
+ *
+ * iOS: `PlatformWalletManager.masternodes(for:)`.
+ * Android: `PlatformWalletManager.masternodes(walletId)`.
+ */
+export function masternodes(managerId: ManagerId, walletId: WalletId): Promise<Masternode[]> {
+  return call(() => NativeDashSdkSync.masternodes(managerId, walletId) as Promise<Masternode[]>);
+}
+
+/**
+ * Which withdrawal keys the wallet holds for the masternode `proTxHash`
+ * (32 bytes, wire order, as {@link masternodes} gives it), its payout
+ * address, and the SDK's own reading of them: whether a claim is possible,
+ * whether its destination may be chosen, and which key it should sign with.
+ * Local; no network and no seed. `ownerKeyIndexHint` is an owner
+ * key index the host already knows, which the SDK checks before using it;
+ * omitted when not known.
+ *
+ * iOS: `PlatformWalletManager.masternodeWithdrawalKeys(walletId:proTxHash:ownerKeyIndexHint:)`.
+ * Android: `PlatformWalletManager.masternodeWithdrawalKeys(walletId, proTxHash, ownerKeyIndexHint)`.
+ */
+export function masternodeWithdrawalKeys(
+  managerId: ManagerId,
+  walletId: WalletId,
+  proTxHash: Hex,
+  ownerKeyIndexHint?: number,
+): Promise<MasternodeWithdrawalKeys> {
+  return call(() => NativeDashSdkSync.masternodeWithdrawalKeys(
+    managerId,
+    walletId,
+    proTxHash,
+    ownerKeyIndexHint ?? null,
+  ) as Promise<MasternodeWithdrawalKeys>);
+}
+
+/**
+ * Withdraws credits from the masternode's Platform identity to Core, signed
+ * with a key of the wallet, and returns the identity's remaining balance.
+ * This pays: a rejection whose `delivery` is `maybeSent` (wallet error
+ * `masternodeWithdrawalUnconfirmed`) may have executed. Do not withdraw
+ * again until the identity's balance has been read again.
+ *
+ * iOS: `PlatformWalletManager.masternodeWithdraw(walletId:proTxHash:amountCredits:signingKey:destinationAddress:ownerKeyIndexHint:)`,
+ * with the Keychain-backed mnemonic resolver.
+ * Android: `PlatformWalletManager.masternodeWithdraw(walletId, proTxHash, amountCredits, signingKey, destinationAddress, ownerKeyIndexHint)`,
+ * with the manager's mnemonic resolver.
+ */
+export function masternodeWithdraw(
+  managerId: ManagerId,
+  walletId: WalletId,
+  proTxHash: Hex,
+  args: MasternodeWithdrawArgs,
+): Promise<Credits> {
+  return call(() => NativeDashSdkSync.masternodeWithdraw(managerId, walletId, proTxHash, args));
+}
+
+/**
+ * The proTxHashes (32 bytes each, wire order) of the masternodes on the
+ * current masternode list that vote with `votingKeyId` (20 bytes: HASH160 of
+ * the voting public key). Empty when none does, and also while the list is
+ * not available (SPV not running, or its masternode sync not finished).
+ * Local; no network.
+ *
+ * iOS: `PlatformWalletManager.masternodeProTxHashes(votingKeyId:)`.
+ * Android: `PlatformWalletManager.masternodeProTxHashes(votingKeyId)`.
+ */
+export function masternodeProTxHashes(managerId: ManagerId, votingKeyId: Hex): Promise<Hex[]> {
+  return call(() => NativeDashSdkSync.masternodeProTxHashes(managerId, votingKeyId));
+}

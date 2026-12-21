@@ -14,6 +14,8 @@ mod balance_history;
 #[cfg(test)]
 mod cursor_tests;
 mod fund_from_asset_lock;
+pub use fund_from_asset_lock::address_funding_fee_reserve;
+pub(crate) use fund_from_asset_lock::minimum_address_funding_asset_lock_duffs;
 #[cfg(test)]
 mod lock_order_tests;
 pub mod p2pqkh;
@@ -43,8 +45,6 @@ where
         .ok_or(crate::PlatformWalletError::InputSumOverflow)
 }
 
-#[cfg(feature = "shielded")]
-pub(crate) use archive_reserve::archive_fee_of_size;
 #[cfg(test)]
 pub(crate) use archive_reserve::version_charging_archive_fee;
 pub(crate) use archive_reserve::ArchiveReserve;

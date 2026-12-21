@@ -475,7 +475,7 @@ class AppContainer(private val context: Context) {
         try {
             if (dataStore.data.first()[ONCE_PER_IDENTITY_BACKFILL_DONE] == true) return
             val contracts = database.dataContractDao().observeWithTokens().first()
-            val filled = org.dashfoundation.example.services.tokens.TokenMaterializer
+            val filled = org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
                 .backfillOncePerIdentityDistributions(contracts, database.tokenDao())
             dataStore.edit { it[ONCE_PER_IDENTITY_BACKFILL_DONE] = true }
             android.util.Log.i(TAG, "Backfilled $filled once-per-identity token blocks")
@@ -496,7 +496,7 @@ class AppContainer(private val context: Context) {
     private suspend fun rederiveTokenRules() {
         try {
             val contracts = database.dataContractDao().observeWithTokens().first()
-            val rewritten = org.dashfoundation.example.services.tokens.TokenMaterializer
+            val rewritten = org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
                 .rederiveRules(contracts, database.tokenDao())
             if (rewritten > 0) {
                 android.util.Log.i(TAG, "Re-derived the rules of $rewritten token rows")

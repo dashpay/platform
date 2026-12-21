@@ -2,6 +2,7 @@ use crate::abci::handler::error::consensus::AbciResponseInfoGetter;
 use crate::abci::handler::error::HandlerError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::check_tx::CheckTxInput;
 use crate::metrics::{
     check_tx_proof_admission_refused, LABEL_ABCI_RESPONSE_CODE, LABEL_CHECK_TX_MODE,
     LABEL_STATE_TRANSITION_NAME,
@@ -11,6 +12,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::fee::SignedCredits;
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
 use metrics::Label;
 use tenderdash_abci::proto::abci as proto;
@@ -39,11 +41,15 @@ where
     let proto::RequestCheckTx {
         tx,
         r#type,
-        witness: _,
+        witness,
     } = request;
 
+    let raw = RawStateTransition {
+        transaction: tx,
+        witness: Some(witness),
+    };
     let validation_result = platform.check_tx(
-        tx.as_slice(),
+        CheckTxInput::Pair(&raw),
         r#type.try_into()?,
         &platform_ref,
         platform_version,
@@ -63,7 +69,10 @@ where
             let (code, info) = if let Some(consensus_error) = first_consensus_error {
                 (
                     consensus_error.code(),
-                    consensus_error.response_info_for_version(platform_version)?,
+                    consensus_error.response_info_with_item_index(
+                        check_tx_result.item_index,
+                        platform_version,
+                    )?,
                 )
             } else {
                 // If there are no execution errors the code will be 0
@@ -155,7 +164,7 @@ where
                 Error::Execution(ExecutionError::CheckTxProofVerificationBusy) => {
                     check_tx_proof_admission_refused("busy");
                     if tracing::enabled!(tracing::Level::DEBUG) {
-                        let st_hash = hex::encode(hash_single(&tx));
+                        let st_hash = hex::encode(hash_single(&raw.transaction));
                         tracing::debug!(
                             st_hash,
                             check_tx_mode = r#type,
@@ -173,7 +182,7 @@ where
                 }) => {
                     check_tx_proof_admission_refused("cooldown");
                     if tracing::enabled!(tracing::Level::DEBUG) {
-                        let st_hash = hex::encode(hash_single(&tx));
+                        let st_hash = hex::encode(hash_single(&raw.transaction));
                         tracing::debug!(
                             st_hash,
                             check_tx_mode = r#type,
@@ -193,11 +202,11 @@ where
             let handler_error = HandlerError::Internal(error.to_string());
 
             if tracing::enabled!(tracing::Level::ERROR) {
-                let st_hash = hex::encode(hash_single(&tx));
+                let st_hash = hex::encode(hash_single(&raw.transaction));
 
                 tracing::error!(
                     ?error,
-                    st = hex::encode(tx),
+                    st = hex::encode(&raw.transaction),
                     st_hash,
                     check_tx_mode = r#type,
                     "Failed to check state transition ({}): {}",

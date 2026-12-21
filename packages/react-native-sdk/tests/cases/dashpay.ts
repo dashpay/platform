@@ -1,0 +1,286 @@
+/**
+ * Forwarding cases of `dashpay.ts` (native module `DashSdkDashPay`), run by
+ * `tests/forwarding.test.ts`.
+ */
+import {
+  ADDR,
+  C,
+  forward,
+  I,
+  M,
+  W,
+} from '../helpers/forwarding';
+import type { ForwardCase } from '../helpers/forwarding';
+
+const profile = {
+  displayName: 'Alice',
+  publicMessage: 'hi',
+  avatarUrl: 'https://example.org/a.png',
+  avatarHash: 'ee'.repeat(32),
+  avatarFingerprint: 'ff'.repeat(8),
+  corePaymentAddress: `00${'11'.repeat(20)}`,
+  platformPaymentAddress: null,
+  shieldedAddress: ADDR,
+};
+
+/**
+ * Key rows of a claim: one plain key, and one with every optional field set,
+ * as `prepareNewIdentityKeys` and a classical DashPay pair key would give them.
+ */
+const claimKeys = [
+  {
+    keyId: 0,
+    keyType: 0,
+    purpose: 0,
+    securityLevel: 0,
+    publicKey: '02'.repeat(33),
+    readOnly: false,
+    contractBounds: null,
+    totalBudget: null,
+    expiresAt: null,
+  },
+  {
+    keyId: 3,
+    keyType: 0,
+    purpose: 1,
+    securityLevel: 3,
+    publicKey: '03'.repeat(33),
+    readOnly: true,
+    contractBounds: { kind: 'singleContractDocumentType' as const, id: C, documentTypeName: 'contactRequest' },
+    totalBudget: '1000',
+    expiresAt: '1765000000000',
+  },
+];
+
+/** Every field of `ProfileUpdateArgs`, each address update kind once. */
+export const profileArgs = {
+  identityId: I,
+  displayName: 'Alice',
+  publicMessage: 'hi',
+  avatarUrl: 'https://example.org/a.png',
+  avatarBytes: '89504e47',
+  corePaymentAddress: { action: 'set' as const, bytes: `00${'11'.repeat(20)}` },
+  platformPaymentAddress: { action: 'remove' as const },
+  shieldedAddress: { action: 'keep' as const },
+};
+
+const storedRequest = {
+  ownerIdentityId: I,
+  contactIdentityId: C,
+  isOutgoing: false,
+  senderKeyIndex: 4,
+  recipientKeyIndex: 5,
+  accountReference: 4294967295,
+  coreHeightCreatedAt: 1200000,
+  createdAtMillis: '1765000000000',
+  autoAcceptProof: null,
+  paymentChannelBroken: false,
+  contactAlias: 'Bob',
+  contactNote: null,
+  contactHidden: true,
+  contactAccountLabel: 'Main',
+};
+
+const payment = {
+  counterpartyIdentityId: C,
+  amountDuffs: '150000',
+  direction: 0,
+  status: 1,
+  txid: 'ab'.repeat(32),
+  memo: null,
+};
+
+const invitation = {
+  outPointHex: `${'cd'.repeat(32)}:1`,
+  rawOutPoint: `${'dc'.repeat(32)}01000000`,
+  walletId: W,
+  fundingIndex: 3,
+  amountDuffs: '120000',
+  expiryUnix: '1765086400',
+  createdAtSecs: '1765000000',
+  hasInviter: true,
+  status: 0,
+  reclaimInFlight: false,
+};
+
+const URI = 'dashpay://invite?du=alice';
+
+/** The calls of `dashpay.ts`, over the native module `DashSdkDashPay`. */
+export const cases: ForwardCase[] = [
+  // Profiles
+  forward('createProfile', [M, W, profileArgs], 'createProfile', [M, W, profileArgs], profile),
+  forward(
+    'createProfile',
+    [M, W, { identityId: I }],
+    'createProfile',
+    [M, W, { identityId: I }],
+    profile,
+    'omitted fields are not added',
+  ),
+  forward('updateProfile', [M, W, profileArgs], 'updateProfile', [M, W, profileArgs], profile),
+  forward('syncProfiles', [M, W], 'syncProfiles', [M, W], 2),
+  forward(
+    'paymentAddressSupport',
+    [M, W],
+    'paymentAddressSupport',
+    [M, W],
+    { core: true, platform: true, shielded: false },
+  ),
+  forward(
+    'paymentAddressBytes',
+    ['core', 'yXdxAYfK8eJgQmHpUzMaKEBhqwKQWKSezS', 'testnet'],
+    'paymentAddressBytes',
+    ['core', 'yXdxAYfK8eJgQmHpUzMaKEBhqwKQWKSezS', 'testnet'],
+    `8c${'22'.repeat(20)}`,
+  ),
+  forward(
+    'buildAutoAcceptQr',
+    [M, W, I, 'alice'],
+    'buildAutoAcceptQr',
+    [M, W, I, 'alice'],
+    'dash:?du=alice&dapk=abcd',
+  ),
+  forward('buildAutoAcceptQr', [M, W, I, ''], 'buildAutoAcceptQr', [M, W, I, ''], 'dash:?du=alice', 'empty username'),
+  forward(
+    'sendContactRequestFromQr',
+    [M, W, I, 'dash:?du=bob&dapk=ef'],
+    'sendContactRequestFromQr',
+    [M, W, I, 'dash:?du=bob&dapk=ef'],
+    undefined,
+  ),
+
+  // Contacts and requests
+  forward('dashPayContactRequests', [M, I], 'dashPayContactRequests', [M, I], [storedRequest]),
+  forward(
+    'setContactInfo',
+    [M, W, { identityId: I, contactId: C, alias: 'Bob', note: 'met at a meetup', hidden: false }],
+    'setContactInfo',
+    [M, W, { identityId: I, contactId: C, alias: 'Bob', note: 'met at a meetup', hidden: false }],
+    'published',
+  ),
+  forward(
+    'setContactInfo',
+    [M, W, { identityId: I, contactId: C, hidden: true }],
+    'setContactInfo',
+    [M, W, { identityId: I, contactId: C, hidden: true }],
+    'deferredUntilTwoContacts',
+    'no alias or note',
+  ),
+  forward('ignoreContactSender', [M, W, I, C], 'ignoreContactSender', [M, W, I, C], undefined),
+  forward('unignoreContactSender', [M, W, I, C], 'unignoreContactSender', [M, W, I, C], undefined),
+  forward(
+    'dashPayIgnoredSenders',
+    [M, I],
+    'dashPayIgnoredSenders',
+    [M, I],
+    [{ ownerIdentityId: I, ignoredSenderId: C, ignoredAtMs: '1765000000000' }],
+  ),
+  forward('acceptPrivateContactRequest', [M, W, I, C, 0], 'acceptPrivateContactRequest', [M, W, I, C, 0], undefined),
+  forward(
+    'privateContactReadiness',
+    [M, W, I],
+    'privateContactReadiness',
+    [M, W, I],
+    {
+      privatePaymentsRestored: true,
+      privateStoreRead: false,
+      unresolvedPrivatePayment: false,
+      privatePaymentsRestoreFailed: false,
+    },
+  ),
+  forward('privatePaymentsRestoreFailure', [M, W, I], 'privatePaymentsRestoreFailure', [M, W, I], null),
+  forward(
+    'privatePaymentsRestoreFailure',
+    [M, W, I],
+    'privatePaymentsRestoreFailure',
+    [M, W, I],
+    'the shielded store is not configured',
+    'a reason',
+  ),
+  forward('privatePairHeld', [M, W, I, C], 'privatePairHeld', [M, W, I, C], true),
+  forward('publicContactRequestUnconfirmed', [M, W, I, C], 'publicContactRequestUnconfirmed', [M, W, I, C], false),
+
+  // Payments
+  forward(
+    'sendDashPayPayment',
+    [M, W, { fromIdentityId: I, toContactIdentityId: C, amountDuffs: '150000', memo: 'lunch' }],
+    'sendDashPayPayment',
+    [M, W, { fromIdentityId: I, toContactIdentityId: C, amountDuffs: '150000', memo: 'lunch' }],
+    { txid: 'ab'.repeat(32), feeDuffs: '226' },
+  ),
+  forward(
+    'sendDashPayPayment',
+    [M, W, { fromIdentityId: I, toContactIdentityId: C, amountDuffs: '150000' }],
+    'sendDashPayPayment',
+    [M, W, { fromIdentityId: I, toContactIdentityId: C, amountDuffs: '150000' }],
+    null,
+    'no memo, no result',
+  ),
+  forward('contactPaymentSpendableBalance', [M, W], 'contactPaymentSpendableBalance', [M, W], '250000000'),
+  forward('refreshDashPayPayments', [M, W, I], 'refreshDashPayPayments', [M, W, I], [payment]),
+  forward('refreshDashPayPayments', [M, W, I], 'refreshDashPayPayments', [M, W, I], null, 'an identity not held'),
+  forward(
+    'dashPayPayments',
+    [M, I],
+    'dashPayPayments',
+    [M, I],
+    [{ ...payment, ownerIdentityId: I, createdAtMs: '1765000000000' }],
+  ),
+
+  // Invitations
+  forward('invitationDuffsLimits', [], 'invitationDuffsLimits', [], { minDuffs: '10000', maxDuffs: '100000000' }),
+  forward('invitationMinimumDuffs', [M, W], 'invitationMinimumDuffs', [M, W], '120000'),
+  forward(
+    'createInvitation',
+    [M, W, { amountDuffs: '120000', fundingAccount: 0, inviterIdentityId: I, inviterUsername: 'alice', nowUnix: '1765000000' }],
+    'createInvitation',
+    [M, W, { amountDuffs: '120000', fundingAccount: 0, inviterIdentityId: I, inviterUsername: 'alice', nowUnix: '1765000000' }],
+    URI,
+  ),
+  forward(
+    'createInvitation',
+    [M, W, { amountDuffs: '120000', fundingAccount: 0, nowUnix: '1765000000' }],
+    'createInvitation',
+    [M, W, { amountDuffs: '120000', fundingAccount: 0, nowUnix: '1765000000' }],
+    URI,
+    'a pure funding voucher',
+  ),
+  forward(
+    'parseInvitation',
+    [M, W, URI],
+    'parseInvitation',
+    [M, W, URI],
+    {
+      structurallyValid: true,
+      isInstant: true,
+      hasInviter: true,
+      inviterUsername: 'alice',
+      amountDuffs: '0',
+      expiryUnix: '0',
+      inviterDisplayName: null,
+      inviterAvatarUrl: null,
+    },
+  ),
+  forward('invitations', [M, W], 'invitations', [M, W], [invitation]),
+  forward(
+    'claimInvitation',
+    [M, W, { uri: URI, identityIndex: 2, keys: claimKeys, nowUnix: '1765000000' }],
+    'claimInvitation',
+    [M, W, { uri: URI, identityIndex: 2, keys: claimKeys, nowUnix: '1765000000' }],
+    C,
+  ),
+  forward(
+    'reclaimInvitationAsTopUp',
+    [M, W, { identityId: I, outPointTxid: 'dc'.repeat(32), outPointVout: 1 }],
+    'reclaimInvitationAsTopUp',
+    [M, W, { identityId: I, outPointTxid: 'dc'.repeat(32), outPointVout: 1 }],
+    '12000000000',
+  ),
+  forward(
+    'reclaimInvitationAsNewIdentity',
+    [M, W, { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    'reclaimInvitationAsNewIdentity',
+    [M, W, { outPointTxid: 'dc'.repeat(32), outPointVout: 1, identityIndex: 3, keys: [claimKeys[0]] }],
+    C,
+  ),
+];

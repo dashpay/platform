@@ -23,6 +23,8 @@ use dpp::bincode::error::DecodeError;
 use dpp::dashcore::Network;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::IdentityNonce;
+#[cfg(feature = "mocks")]
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
@@ -1040,6 +1042,17 @@ impl Sdk {
         }
     }
 
+    #[cfg(feature = "mocks")]
+    pub(crate) async fn take_mock_batch_snapshot(
+        &self,
+        id: &[u8; 32],
+    ) -> Option<(StateTransitionProofOutcome, ResponseMetadata)> {
+        match &self.inner {
+            SdkInstance::Mock { mock, .. } => lock_mock(mock).await.batch_snapshots.remove(id),
+            SdkInstance::Dapi { .. } => None,
+        }
+    }
+
     /// The mock DAPI client, for tests that answer a request with an error, which
     /// [`MockDashPlatformSdk`] expectations cannot express.
     #[cfg(all(test, feature = "mocks"))]
@@ -1128,15 +1141,15 @@ impl Sdk {
     ///
     /// The whole operation is boxed: it holds `sign`, which owns what the builder signs, beside
     /// the nonce read, and every write of the SDK awaits it.
-    pub(crate) fn sign_with_identity_nonce<'a, F, Fut>(
+    pub(crate) fn sign_with_identity_nonce<'a, F, Fut, T: 'a>(
         &'a self,
         identity_id: Identifier,
         settings: Option<PutSettings>,
         sign: F,
-    ) -> Pin<Box<impl Future<Output = Result<StateTransition, Error>> + 'a>>
+    ) -> Pin<Box<impl Future<Output = Result<T, Error>> + 'a>>
     where
         F: FnOnce(IdentityNonce) -> Fut + 'a,
-        Fut: Future<Output = Result<StateTransition, Error>> + 'a,
+        Fut: Future<Output = Result<T, Error>> + 'a,
     {
         Box::pin(async move {
             let reservation = self

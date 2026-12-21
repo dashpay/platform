@@ -1787,14 +1787,15 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
 /// the result is the one
 /// [`platform_wallet_manager_shielded_shield_preflight`] gives.
 ///
-/// The wallet chooses the inputs: every address is tried as the one that pays
-/// the fee (input 0, the lowest in address order, in which P2PKH addresses
-/// sort before P2PQKH ones), the addresses above it join, those that add the
-/// most after their own bytes are paid for first, and the set that shields
-/// the most among those tried is kept: never less than the P2PKH addresses
-/// alone would. `fee_reserve_credits` is what that set leaves on input
+/// The wallet chooses the inputs as
+/// [`platform_wallet_manager_shielded_shield_preflight`] does, over both kinds
+/// of address: in address order, in which P2PKH addresses sort before P2PQKH
+/// ones, each while it pays for its own bytes, the fee payer (input 0) keeps
+/// the reserve, and the shield stays within the inputs and the bytes one
+/// transition takes. `fee_reserve_credits` is what that set leaves on input
 /// 0: the shared fee reserve and, from protocol version 16, the archive fee
-/// of the whole transition, which a P2PQKH witness of about 5.3 kB raises.
+/// of the whole transition, budgeted with the largest post-quantum witness
+/// (about 8 kB) for every P2PQKH input.
 /// No seed is read, nothing is signed and no DAPI request for balances is
 /// made; whether the network has the address type may be asked once.
 ///
@@ -1876,11 +1877,10 @@ unsafe fn shield_preflight(
 /// the bound shielded sub-wallet receives the new note.
 /// `payment_account` selects which Platform Payment account on
 /// the transparent side funds the shield (auto-selects input
-/// addresses, in the order of the plan
+/// addresses in lexicographic Platform-address order, as the plan
 /// [`platform_wallet_manager_shielded_shield_preflight`] describes, until
 /// the cumulative balance covers `amount` and the fee reserve that plan
-/// reports: lexicographic Platform-address order below protocol version 16,
-/// and from it the fee payer first, then the addresses that add the most).
+/// reports).
 ///
 /// `signer_address_handle` is a `*mut SignerHandle` produced by
 /// `dash_sdk_signer_create_with_ctx` (typically Swift's

@@ -1,0 +1,19 @@
+# Installed with npm from this folder; never part of the monorepo's Yarn install.
+node_modules/
+
+# TypeScript output, built by `npm run build` before packing.
+lib/
+
+# Placed by scripts/prepare-ios.mjs at pack time: the SwiftDashSDK sources
+# copied from ../swift-sdk and the DashSDKFFI.xcframework.
+ios/vendor/
+
+# Codegen output of `npm run codegen:check`.
+.codegen/
+
+# Android build output.
+android/build/
+android/.gradle/
+android/.cxx/
+
+*.tgz

@@ -6,6 +6,19 @@ fn make_loop() -> SyncLoop {
     SyncLoop::new(WalletWorker::DpnsSync, ThreadRegistry::new(), 60)
 }
 
+#[tokio::test]
+async fn should_keep_admission_sealed_if_shutdown_is_cancelled_during_a_pass() {
+    let sync = make_loop();
+    let pass = sync.admit();
+    assert!(matches!(pass, Admission::Admitted(_)));
+    {
+        let mut drain = Box::pin(sync.drain_sealed(|| {}, Duration::from_secs(1)));
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+    }
+    drop(pass);
+    assert!(matches!(sync.admit(), Admission::Closed));
+}
+
 #[test]
 fn should_admit_a_pass_and_release_the_slot_when_the_permit_drops() {
     let sync = make_loop();

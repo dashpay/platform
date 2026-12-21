@@ -9,6 +9,8 @@ struct KeyDetailView: View {
     @State private var validationError: String?
     @State private var showSuccessAlert = false
     @State private var showForgetKeyAlert = false
+    /// Why forgetting the private key failed (for example a locked Keychain).
+    @State private var forgetError: String?
     // Disable-key flow state.
     @State private var showDisableConfirm = false
     @State private var isDisabling = false
@@ -178,7 +180,18 @@ struct KeyDetailView: View {
                 forgetPrivateKey()
             }
         } message: {
-            Text("Are you sure you want to forget this private key? This action cannot be undone and you will need to re-enter the key to use it again.")
+            Text("Are you sure you want to forget this private key? Its stored copy is deleted from this device. A key the wallet derived can still sign from the recovery phrase; an imported key must be entered again to sign.")
+        }
+        .alert(
+            "Forget Failed",
+            isPresented: Binding(
+                get: { forgetError != nil },
+                set: { if !$0 { forgetError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) { forgetError = nil }
+        } message: {
+            Text(forgetError ?? "")
         }
         .alert("Disable Key #\(publicKey.id)?", isPresented: $showDisableConfirm) {
             Button("Cancel", role: .cancel) {}
@@ -458,57 +471,28 @@ struct KeyDetailView: View {
         // For now, we could show an alert or navigate to a secure view
     }
 
+    /// Hands the typed text to the SDK, which has Rust read it and check it is
+    /// this key's private key, stores it and records it on the key's row.
     private func validateAndStorePrivateKey() {
         isValidating = true
         validationError = nil
+        let text = privateKeyInput
+        let identityId = identity.identityId
+        let keyId = publicKey.id
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
         Task {
-            // Parse the private key using centralized parser
-            let parseResult = PrivateKeyParser.parse(privateKeyInput)
-
-            guard let privateKeyData = parseResult.data else {
-                await MainActor.run {
-                    validationError = parseResult.error ?? "Invalid private key format"
-                    isValidating = false
-                }
-                return
+            // Off the main actor: the call blocks for a Keychain write and a save.
+            let outcome = await Task.detached { () -> Result<String, Error> in
+                Result { try signer.importIdentityPrivateKey(text, identityId: identityId, keyId: keyId) }
+            }.value
+            switch outcome {
+            case .success:
+                showSuccessAlert = true
+            case .failure(let error):
+                validationError = error.localizedDescription
             }
-
-            // Ensure SDK exists
-            guard appState.sdk != nil else {
-                await MainActor.run {
-                    validationError = "SDK not initialized"
-                    isValidating = false
-                }
-                return
-            }
-
-            // Validate the private key matches the public key using centralized validator
-            let validationResult = KeyValidator.validatePrivateKey(
-                privateKeyData,
-                against: [publicKey]
-            )
-
-            if validationResult.isValid {
-                // Store the private key
-                print("🔑 Storing private key for identity: \(identity.identityId.toHexString()), keyId: \(publicKey.id)")
-                let stored = KeychainManager.shared.storePrivateKey(
-                    privateKeyData,
-                    identityId: identity.identityId,
-                    keyIndex: Int32(bitPattern: publicKey.id)
-                )
-                print("🔑 Storage result: \(stored != nil ? "Success" : "Failed")")
-
-                await MainActor.run {
-                    showSuccessAlert = true
-                    isValidating = false
-                }
-            } else {
-                await MainActor.run {
-                    validationError = validationResult.error ?? "Private key does not match the public key"
-                    isValidating = false
-                }
-            }
+            isValidating = false
         }
     }
 
@@ -571,21 +555,24 @@ struct KeyDetailView: View {
         }
     }
 
+    /// The SDK removes this key's stored private key under both storage
+    /// schemes and clears the key row's Keychain reference.
     private func forgetPrivateKey() {
-        // Remove from keychain
-        let removed = KeychainManager.shared.deletePrivateKey(identityId: identity.identityId, keyIndex: Int32(bitPattern: publicKey.id))
+        let identityId = identity.identityId
+        let keyId = publicKey.id
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
-        if removed {
-            // Clear the keychain reference on the matching
-            // PersistentPublicKey so the UI no longer thinks this
-            // key has a stored private key.
-            if let persistedKey = identity.publicKeys.first(
-                where: { $0.keyId == Int32(bitPattern: publicKey.id) }
-            ) {
-                persistedKey.privateKeyKeychainIdentifier = nil
-                try? modelContext.save()
+        Task {
+            // Off the main actor: the call blocks for Keychain reads and deletes.
+            let outcome = await Task.detached { () -> Result<Bool, Error> in
+                Result { try signer.forgetIdentityPrivateKey(identityId: identityId, keyId: keyId) }
+            }.value
+            switch outcome {
+            case .success:
+                dismiss()
+            case .failure(let error):
+                forgetError = error.localizedDescription
             }
-            dismiss()
         }
     }
 }

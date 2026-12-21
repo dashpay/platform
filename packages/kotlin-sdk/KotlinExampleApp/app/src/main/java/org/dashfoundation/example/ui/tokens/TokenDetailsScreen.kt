@@ -33,10 +33,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.TokenActionPermissions
-import org.dashfoundation.example.services.tokens.ChangeControlRules
+import org.dashfoundation.dashsdk.persistence.tokens.ChangeControlRules
 import org.dashfoundation.example.services.tokens.TokenAmounts
-import org.dashfoundation.example.services.tokens.TokenDistributionChangeRules
-import org.dashfoundation.example.services.tokens.TokenOncePerIdentityDistribution
+import org.dashfoundation.dashsdk.persistence.tokens.TokenDistributionChangeRules
+import org.dashfoundation.dashsdk.persistence.tokens.TokenOncePerIdentityDistribution
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle

@@ -154,10 +154,38 @@ extension PlatformWalletManager {
         public let registrationIndex: UInt32
         public let instantLockPresent: Bool
         public let chainLockHeight: UInt32
+        /// 32-byte identity an unbound identity top-up
+        /// (lock type 2) was built or assigned to pay, in this
+        /// wallet or not; a resume
+        /// (`ManagedPlatformWallet.resumeTopUpToRecordedRecipient`) pays it
+        /// and refuses another. `nil` when the lock records none.
+        public let identityRecipient: Data?
+        /// An unbound identity top-up at a live status (`built` through
+        /// `chainLocked`) that records no identity. No resume pays it: list it
+        /// for the user, who assigns it a recipient
+        /// (`ManagedPlatformWallet.assignTopUpRecipient`), acknowledging that
+        /// Platform may already have used it. `false` for a recipient-less
+        /// `recoveredFromChain` lock, which is assigned the same way. Rust
+        /// decides it; this only carries it.
+        public let identityRecipientUnassigned: Bool
     }
 
-    public func trackedAssetLocks(for walletId: Data) -> [TrackedAssetLockSnapshot] {
-        guard isConfigured, handle != NULL_HANDLE, walletId.count == 32 else { return [] }
+    /// The asset locks the wallet `walletId` tracks in memory, as Rust lists
+    /// them. An empty list means the read succeeded and the wallet tracks no
+    /// lock; a read that fails throws, so a caller deciding something from
+    /// the list (such as which identity slot an unfinished funded
+    /// registration still holds) never takes a failed read for "no locks".
+    ///
+    /// Throws `PlatformWalletError.invalidHandle` when the manager is not
+    /// configured or has been shut down, `.invalidParameter` when `walletId`
+    /// is not 32 bytes, and the mapped `PlatformWalletError` of a failed
+    /// native read.
+    public func trackedAssetLocks(for walletId: Data) throws -> [TrackedAssetLockSnapshot] {
+        try ensureConfigured()
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be 32 bytes, got \(walletId.count)")
+        }
         var outEntries: UnsafePointer<TrackedAssetLockEntryFFI>? = nil
         var outCount: UInt = 0
         let res = walletId.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> PlatformWalletFFIResult in
@@ -168,8 +196,13 @@ extension PlatformWalletManager {
                 &outCount
             )
         }
-        guard PlatformWalletResult(res).isSuccess, let ptr = outEntries, outCount > 0 else { return [] }
-        defer { platform_wallet_tracked_asset_locks_free(UnsafeMutablePointer(mutating: ptr), outCount) }
+        // Freed on every path, the failed one included: the free is a no-op
+        // for the null, empty list Rust hands out then.
+        defer {
+            platform_wallet_tracked_asset_locks_free(UnsafeMutablePointer(mutating: outEntries), outCount)
+        }
+        try res.check()
+        guard let ptr = outEntries, outCount > 0 else { return [] }
         return (0..<Int(outCount)).map { i in
             var entry = ptr[i]
             let txid = withUnsafeBytes(of: &entry.outpoint_txid) { Data($0) }
@@ -180,7 +213,11 @@ extension PlatformWalletManager {
                 status: entry.status,
                 registrationIndex: entry.registration_index,
                 instantLockPresent: entry.instant_lock_present,
-                chainLockHeight: entry.chain_lock_height
+                chainLockHeight: entry.chain_lock_height,
+                identityRecipient: entry.has_identity_recipient
+                    ? withUnsafeBytes(of: &entry.identity_recipient) { Data($0) }
+                    : nil,
+                identityRecipientUnassigned: entry.identity_recipient_unassigned
             )
         }
     }

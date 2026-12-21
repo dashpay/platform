@@ -58,6 +58,41 @@ internal object DashpayNative {
     external fun searchDpnsNames(walletHandle: Long, prefix: String, limit: Int): String?
 
     /**
+     * Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the 32-byte
+     * identity id that owns it, wallet-scoped; null when the name is
+     * unregistered. Blocking (network). Bridges
+     * `platform_wallet_resolve_dpns_name`.
+     * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
+     */
+    external fun resolveDpnsName(walletHandle: Long, name: String): ByteArray?
+
+    /**
+     * Reserve a fresh Core payout address of the established contact
+     * [toContactIdentityId] for [fromIdentityId]; the wallet persists the
+     * reservation before returning, so each successful call consumes an
+     * address. [coreSignerHandle] is the manager's `MnemonicResolverHandle`.
+     * Returns the address string; throws on failure. Bridges
+     * `platform_wallet_reserve_dashpay_payment_address`.
+     * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
+     */
+    external fun reservePaymentAddress(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        coreSignerHandle: Long,
+    ): String?
+
+    /**
+     * The DashPay profile [identityId] publishes on Platform now, fetched
+     * with proof through the manager's SDK (no wallet needed). Same JSON
+     * shape as [TokensNative.getDashPayProfile], or null when the identity
+     * has no profile. Blocking (network). Bridges
+     * `platform_wallet_manager_fetch_dashpay_profile`.
+     * ← Swift `PlatformWalletManager.fetchDashPayProfile(identityId:)`.
+     */
+    external fun walletManagerFetchDashPayProfile(managerHandle: Long, identityId: ByteArray): String?
+
+    /**
      * Per-account balance snapshot for [walletId] off the manager
      * handle. Returns a JSON array — per account: `typeTag`,
      * `standardTag`, `index`, `registrationIndex`, `keyClass`,
@@ -250,11 +285,21 @@ internal object DashpayNative {
     external fun invitationMaxDuffs(): Long
 
     /**
-     * Rust-enforced floor on an invitation voucher's amount, in duffs — a
-     * smaller voucher can fund neither a claim nor a reclaim.
+     * Fixed floor under every invitation voucher, in duffs. Not the minimum
+     * a new voucher needs: that is [invitationMinimumDuffs].
      * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
      */
     external fun invitationMinDuffs(): Long
+
+    /**
+     * The smallest amount, in duffs, [createInvitation] funds a voucher with
+     * from this wallet. JNI descriptor `(J)J`; thin marshaler over
+     * `platform_wallet_invitation_minimum_duffs`. Needs no seed. Blocks on
+     * the network, so it is called off the main thread. Throws
+     * [DashSDKException] with the platform-wallet code offset by 1000.
+     * ← Swift `ManagedPlatformWallet.invitationMinimumDuffs()`.
+     */
+    external fun invitationMinimumDuffs(walletHandle: Long): Long
 
     /**
      * Decode a `dashpay://invite` link into a read-only preview — no

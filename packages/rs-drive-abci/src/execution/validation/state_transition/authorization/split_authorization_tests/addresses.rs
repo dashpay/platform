@@ -202,7 +202,7 @@ async fn should_charge_the_transaction_length_for_split_address_hashing_even_aft
     commit_pair(&platforms, &complete, &pruned, true);
 }
 
-async fn sign_inputs(st: StateTransition, addresses: &Addresses) -> StateTransition {
+pub(super) async fn sign_inputs(st: StateTransition, addresses: &Addresses) -> StateTransition {
     let bytes = split_signed_part(&st, VERSION).unwrap();
     let mut witnesses = vec![];
     for address in st.inputs().unwrap().keys() {

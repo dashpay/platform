@@ -1,7 +1,9 @@
 //! Address top-up of any identity, the wallet's own or someone else's, and
 //! of the deprecated routes running on it, against mock DAPI expectations.
 
+use super::super::{batch::expect_inclusion, test_versions::split_version};
 use crate::test_support::{prelude::*, RecordingPersister};
+use drive_proof_verifier::block_proof::fixtures::TestQuorum;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dash_sdk::{
@@ -16,27 +18,58 @@ use dash_sdk::{
     },
     platform::transition::{
         asset_lock_submission::as_state_transition_max_size_exceeded,
-        broadcast_request::BroadcastRequestForStateTransition, put_settings::PutSettings,
+        batch::VerifiedTransactionReceipt,
+        broadcast_request::BroadcastRequestForStateTransition,
+        outcome::{CannotExecuteReason, TransitionOutcome},
+        put_settings::PutSettings,
     },
-    query_types::{AddressInfo, AddressInfos},
+    query_types::{AddressInfo, AddressInfos, IdentityBalance},
     RequestSettings, Sdk, SdkBuilder,
 };
 use dpp::{
-    address_funds::AddressWitness,
+    address_funds::{AddressFundsFeeStrategyStep, AddressWitness},
     consensus::{state::state_error::StateError, ConsensusError},
+    dashcore::signer,
     identity::{signer::Signer, IdentityV0},
-    state_transition::identity_topup_from_addresses_transition::{
-        methods::IdentityTopUpFromAddressesTransitionMethodsV0,
-        IdentityTopUpFromAddressesTransition,
+    state_transition::{
+        identity_topup_from_addresses_transition::{
+            methods::IdentityTopUpFromAddressesTransitionMethodsV0,
+            IdentityTopUpFromAddressesTransition,
+        },
+        split_form::{sign::AddressInput, RawStateTransition},
+        StateTransition,
     },
     ProtocolError,
 };
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
 use tokio::sync::{Notify, Semaphore};
 
-use crate::{events::EventHandler, wallet::identity::network::TopUpScope};
+use crate::{
+    changeset::PersistenceErrorKind,
+    error::PaymentDelivery,
+    events::EventHandler,
+    outbox::{
+        kind::{AddressTopUp, OperationKind},
+        now,
+        record::{
+            Attempt, CannotLandReason, DispatchState, Gate, LandedBy, NewOperation, OperationId,
+            OperationState, PendingOperation,
+        },
+        resolve::{OutcomeSource, ResolveError, ATTRIBUTION_WINDOW},
+        store::InsertOutcome,
+    },
+    wallet::{
+        identity::network::{top_up_intent_key, ConfirmedTopUp, TopUpScope},
+        platform_addresses::{InputSelection, WithdrawalPlan},
+    },
+};
 
-const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
+// The hash of the compressed public key for the test signer.
+const SECRET: [u8; 32] = [1; 32];
+const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([
+    0x79, 0xb0, 0x00, 0x88, 0x76, 0x26, 0xb2, 0x94, 0xa9, 0x14, 0x50, 0x1a, 0x4c, 0xd2, 0x26, 0xb5,
+    0x8b, 0x23, 0x59, 0x83,
+]);
 const AMOUNT: u64 = 100_000_000;
 const BALANCE: u64 = 123_000;
 const OWN_IDENTITY: [u8; 32] = [3; 32];
@@ -46,9 +79,9 @@ struct AddressSigner(AtomicUsize);
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for AddressSigner {
-    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+    async fn sign(&self, _: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![7; 65].into())
+        Ok(signer::sign(data, &SECRET)?.to_vec().into())
     }
 
     async fn sign_create_witness(
@@ -121,8 +154,16 @@ impl Fixture {
     }
 
     async fn build(on_platform: Option<bool>, address_balance: u64) -> Self {
+        Self::in_version(on_platform, address_balance, PlatformVersion::latest()).await
+    }
+
+    async fn in_version(
+        on_platform: Option<bool>,
+        address_balance: u64,
+        version: &'static PlatformVersion,
+    ) -> Self {
         let mut sdk = SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
+            .with_version(version)
             .with_time_tolerance(None)
             .with_settings(RequestSettings {
                 retries: Some(0),
@@ -130,6 +171,7 @@ impl Fixture {
             })
             .build()
             .unwrap();
+        sdk.set_context_provider(TestQuorum::new()).unwrap();
         let target = identity([9; 32]);
         let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
             &target,
@@ -141,6 +183,24 @@ impl Fixture {
         )
         .await
         .unwrap();
+        let transition = if version.consensus.segregated_witness_active {
+            transition
+                .sign_address_inputs_split(
+                    &BTreeMap::from([(ADDRESS, AddressInput::P2pkh(SECRET.as_slice()))]),
+                    version,
+                )
+                .unwrap()
+                .into_raw(version)
+                .unwrap()
+        } else {
+            RawStateTransition {
+                transaction: transition
+                    .broadcast_request_for_state_transition()
+                    .unwrap()
+                    .state_transition,
+                witness: None,
+            }
+        };
         let broadcast = transition.broadcast_request_for_state_transition().unwrap();
         let wait = transition
             .wait_for_state_transition_result_request()
@@ -158,7 +218,7 @@ impl Fixture {
                 version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
                     result: Some(WaitResult::Proof(Proof::default())),
                     metadata: Some(ResponseMetadata {
-                        protocol_version: PlatformVersion::latest().protocol_version,
+                        protocol_version: version.protocol_version,
                         ..Default::default()
                     }),
                     state_before_block: None,
@@ -643,12 +703,17 @@ async fn should_complete_a_removal_while_the_top_up_signer_is_pending() {
     }
 }
 
+/// The wait for a top-up's result holds no lifecycle gate (the send takes it for its dispatches
+/// only), so a removal does not wait for it. The removal purges the top-up's record with the
+/// wallet; a result that then confirms is still the caller's answer, never an error that would
+/// invite a second payment.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_hold_a_wallets_removal_until_its_top_up_is_sent() {
+async fn should_report_a_top_up_confirmed_after_its_wallet_was_removed() {
     let fixture = Fixture::new(true).await;
     let wallet_id = fixture.wallet.wallet_id();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Semaphore::new(0));
+    let operation = dispatched_top_up(&fixture.wallet, Identifier::from([9; 32]), ADDRESS);
     let top_up = {
         let wallet = Arc::clone(&fixture.wallet);
         let entered = Arc::clone(&entered);
@@ -658,14 +723,15 @@ async fn should_hold_a_wallets_removal_until_its_top_up_is_sent() {
                 .top_up_identity_with(
                     &Identifier::from([9; 32]),
                     async { Ok(()) },
-                    |()| async move {
+                    async move |()| {
                         entered.notify_one();
-                        release.acquire().await.unwrap().forget();
-                        Ok((
-                            AddressInfos::default(),
-                            BALANCE,
-                            ResponseMetadata::default(),
-                        ))
+                        release.acquire().await.expect("open").forget();
+                        Ok(ConfirmedTopUp {
+                            address_infos: AddressInfos::default(),
+                            new_balance: BALANCE,
+                            metadata: ResponseMetadata::default(),
+                            operation,
+                        })
                     },
                 )
                 .await
@@ -675,16 +741,18 @@ async fn should_hold_a_wallets_removal_until_its_top_up_is_sent() {
         .await
         .unwrap();
 
-    let mut removal = {
-        let manager = Arc::clone(&fixture.manager);
-        tokio::spawn(async move { manager.remove_wallet(&wallet_id).await.map(|_| ()) })
-    };
-    assert!(
-        tokio::time::timeout(Duration::from_millis(200), &mut removal)
-            .await
-            .is_err()
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.manager.remove_wallet(&wallet_id),
+    )
+    .await
+    .expect("the removal waited for the result of a top-up")
+    .unwrap();
+    assert!(!fixture.wallet.core().is_current_generation().await);
+    assert_eq!(
+        fixture.wallet.outbox().store().get(operation).unwrap(),
+        None
     );
-    assert!(fixture.wallet.core().is_current_generation().await);
 
     release.add_permits(1);
     let topped_up = tokio::time::timeout(Duration::from_secs(5), top_up)
@@ -692,12 +760,6 @@ async fn should_hold_a_wallets_removal_until_its_top_up_is_sent() {
         .unwrap()
         .unwrap();
     assert_eq!(topped_up.unwrap(), BALANCE);
-    tokio::time::timeout(Duration::from_secs(5), removal)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(!fixture.wallet.core().is_current_generation().await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -803,6 +865,17 @@ async fn confirm_top_up(
     identity_id: Identifier,
     spent: PlatformAddress,
 ) -> u64 {
+    let operation = dispatched_top_up(wallet, identity_id, spent);
+    confirm_top_up_of(wallet, identity_id, spent, operation).await
+}
+
+/// [`confirm_top_up`] for the pending operation `operation`.
+async fn confirm_top_up_of(
+    wallet: &PlatformWallet,
+    identity_id: Identifier,
+    spent: PlatformAddress,
+    operation: OperationId,
+) -> u64 {
     let confirmed = AddressInfos::from_iter([(
         spent,
         Some(AddressInfo {
@@ -817,11 +890,36 @@ async fn confirm_top_up(
         ..Default::default()
     };
     wallet
-        .top_up_identity_with(&identity_id, async { Ok(()) }, |()| async {
-            Ok((confirmed, NEW_BALANCE, metadata))
+        .top_up_identity_with(&identity_id, async { Ok(()) }, async |()| {
+            Ok(ConfirmedTopUp {
+                address_infos: confirmed,
+                new_balance: NEW_BALANCE,
+                metadata,
+                operation,
+            })
         })
         .await
         .unwrap()
+}
+
+/// A top-up of `identity_id` from `address`, signed with nonce 1 at
+/// [`BALANCE`], recorded and dispatched as a send leaves it.
+fn dispatched_top_up(
+    wallet: &PlatformWallet,
+    identity_id: Identifier,
+    address: PlatformAddress,
+) -> OperationId {
+    wallet.outbox().dispatched_for_test(
+        wallet.wallet_id(),
+        OperationKind::IdentityTopUpFromAddresses(AddressTopUp {
+            identity_id,
+            balance_before: BALANCE,
+            submitted: BTreeMap::from([(address, 1)]),
+        }),
+        top_up_intent_key(&identity_id),
+        vec![Gate::PlatformAddress(address)],
+        vec![1, 2, 3],
+    )
 }
 
 async fn assert_spent_address_reconciled(
@@ -1035,4 +1133,743 @@ async fn should_refuse_an_oversized_top_up_as_not_sent_on_every_route() {
         let waits = fixture.sdk.mock().request_count(&wait).await;
         assert_eq!((broadcasts, waits), (0, 0), "managed {managed}");
     }
+}
+
+/// Proved reads that answer what the test tells them to, for whatever
+/// transition they are asked about.
+struct ScriptedReads {
+    receipt: Option<([u8; 32], VerifiedTransactionReceipt)>,
+    outcome: Result<TransitionOutcome, &'static str>,
+}
+
+impl ScriptedReads {
+    /// A node that knows nothing of the transition, and inputs that answer
+    /// `outcome`.
+    fn inputs(outcome: TransitionOutcome) -> Self {
+        Self {
+            receipt: None,
+            outcome: Ok(outcome),
+        }
+    }
+
+    /// A proved block at `height` holding the transition with result `code`.
+    fn in_block(record: &PendingOperation, code: u32, height: u64) -> Self {
+        let attempt = record.attempts.last().expect("an attempt");
+        Self {
+            receipt: Some((
+                attempt.hash,
+                VerifiedTransactionReceipt {
+                    block_height: height,
+                    code,
+                    gas_used: 0,
+                },
+            )),
+            outcome: Err("the inputs are not asked once a block decided"),
+        }
+    }
+}
+
+impl OutcomeSource for ScriptedReads {
+    async fn receipt(
+        &self,
+        raw: &RawStateTransition,
+    ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
+        Ok(self.receipt.map(|(id, receipt)| {
+            assert_eq!(id, raw.id());
+            receipt
+        }))
+    }
+
+    async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
+        self.outcome
+            .map_err(|error| dash_sdk::Error::Generic(error.to_string()))
+    }
+}
+
+impl Fixture {
+    /// The wallet's one open pending operation.
+    fn pending(&self) -> PendingOperation {
+        let mut open = self
+            .wallet
+            .outbox()
+            .open_operations(self.wallet.wallet_id())
+            .expect("listed");
+        assert_eq!(open.len(), 1, "one open operation: {open:?}");
+        open.remove(0)
+    }
+
+    /// The operation `id` as the store holds it now.
+    fn stored(&self, id: OperationId) -> PendingOperation {
+        self.wallet
+            .outbox()
+            .store()
+            .get(id)
+            .expect("read")
+            .expect("still stored")
+    }
+
+    /// The dispatched operation `sent` recorded again as if `age` seconds ago, in place of the
+    /// original: the same kind, intent key, gates and bytes under a new id.
+    fn recorded_ago(&self, sent: PendingOperation, age: u64) -> OperationId {
+        let store = self.wallet.outbox().store();
+        store.purge_wallet(sent.wallet_id).expect("purged");
+        let inserted = store
+            .insert(NewOperation {
+                wallet_id: sent.wallet_id,
+                kind: sent.kind,
+                intent_key: sent.intent_key,
+                gates: sent.gates,
+                created_at: now() - age,
+            })
+            .expect("inserted");
+        let InsertOutcome::Inserted(id) = inserted else {
+            panic!("the aged operation was not recorded: {inserted:?}");
+        };
+        for attempt in sent.attempts {
+            store
+                .record_attempt(
+                    id,
+                    Attempt {
+                        dispatch: DispatchState::NotYet,
+                        ..attempt
+                    },
+                )
+                .expect("attempt recorded");
+        }
+        store.claim_dispatch(id, now()).expect("claimed");
+        id
+    }
+
+    /// A top-up that was sent and whose result the mock cannot prove: its
+    /// record, left dispatched.
+    async fn unconfirmed_top_up(&self) -> PendingOperation {
+        let error = self.top_up().await.expect_err("the mock cannot prove it");
+        assert!(matches!(
+            error,
+            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+        ));
+        self.pending()
+    }
+
+    /// What a second top-up of the same identity from the same address is
+    /// told, with the proved reads answering as `reads`.
+    async fn settle_before_a_second_top_up(
+        &self,
+        reads: &ScriptedReads,
+    ) -> Result<(), PlatformWalletError> {
+        self.wallet
+            .settle_earlier_operations_from(
+                reads,
+                Some(&top_up_intent_key(&self.target)),
+                &[Gate::PlatformAddress(ADDRESS)],
+            )
+            .await
+    }
+
+    /// Platform proves the identity topped up at `balance`.
+    async fn expect_balance_on_platform(&mut self, balance: u64) {
+        self.sdk
+            .mock()
+            .expect_fetch::<IdentityBalance, Identifier>(self.target, Some(balance))
+            .await
+            .unwrap();
+    }
+
+    fn address_is_held(&self) -> bool {
+        matches!(
+            self.wallet.platform().ensure_no_pending_spend([&ADDRESS]),
+            Err(PlatformWalletError::PendingOperationInProgress { .. })
+        )
+    }
+}
+
+fn still_possible() -> TransitionOutcome {
+    TransitionOutcome::StillPossible {
+        checked_at_height: 10,
+        anchors_recorded_at: None,
+        until_height: None,
+    }
+}
+
+/// A top-up that was sent and not confirmed stays recorded: its exact
+/// broadcast bytes, what it was signed over, and a hold on the address it
+/// spends from, so no other spend signs the same nonce.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_keep_an_unconfirmed_top_up_recorded_with_its_bytes() {
+    let fixture = Fixture::new(true).await;
+
+    let record = fixture.unconfirmed_top_up().await;
+
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(
+        record.kind,
+        OperationKind::IdentityTopUpFromAddresses(AddressTopUp {
+            identity_id: fixture.target,
+            balance_before: BALANCE,
+            submitted: BTreeMap::from([(ADDRESS, 1)]),
+        })
+    );
+    assert_eq!(record.attempts.len(), 1);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(record.attempts[0].witness, None);
+    assert_eq!(record.gates, vec![Gate::PlatformAddress(ADDRESS)]);
+    assert!(fixture.address_is_held());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_wait_for_and_replay_the_exact_split_top_up() {
+    let mut fixture = Fixture::in_version(Some(true), AMOUNT, split_version()).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let attempt = &record.attempts[0];
+    let raw = RawStateTransition {
+        transaction: fixture.broadcast.state_transition.clone(),
+        witness: Some(fixture.broadcast.witness.clone()),
+    };
+    assert!(!fixture.broadcast.witness.is_empty());
+    assert_eq!(attempt.hash, raw.id());
+    assert_eq!(attempt.bytes, raw.transaction);
+    assert_eq!(attempt.witness, raw.witness);
+    assert_eq!(attempt.protocol_version, split_version().protocol_version);
+    assert_eq!(fixture.submissions().await, (1, 1, 1));
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(still_possible()))
+        .await;
+    assert!(matches!(
+        refused,
+        Err(PlatformWalletError::PendingOperationInProgress { .. })
+    ));
+    assert_eq!(fixture.submissions().await, (2, 1, 1));
+
+    expect_inclusion(&fixture.sdk, &raw, PROOF_HEIGHT, 40_000);
+    fixture.wallet.settle_pending_operations().await;
+    let settled = fixture.stored(record.id);
+    assert_eq!(
+        settled.state,
+        OperationState::FailedPaid {
+            height: PROOF_HEIGHT,
+            code: 40_000
+        }
+    );
+    assert!(settled.applied);
+    assert!(!fixture.address_is_held());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_never_rebroadcast_a_split_top_up_with_a_missing_or_changed_witness() {
+    let mut fixture = Fixture::in_version(Some(true), AMOUNT, split_version()).await;
+    let mut record = fixture.unconfirmed_top_up().await;
+    record.attempts[0].witness.as_mut().unwrap()[0] ^= 1;
+    for witness in [record.attempts[0].witness.clone(), None] {
+        record.attempts[0].witness = witness;
+        let id = fixture.recorded_ago(record.clone(), 0);
+        let result = fixture
+            .wallet
+            .outbox()
+            .rebroadcast_once(&fixture.sdk, &fixture.wallet, id)
+            .await;
+        assert!(matches!(result, Err(ResolveError::NotReplayable(bad)) if bad == id));
+        assert_eq!(fixture.stored(id).rebroadcasts, 0);
+        assert!(fixture.address_is_held());
+    }
+    assert_eq!(fixture.submissions().await, (1, 1, 1));
+}
+
+/// A top-up that was never sent leaves no record: the address is free and
+/// the same request can be made again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_no_record_of_a_top_up_that_was_not_sent() {
+    // Platform does not know the identity: refused before signing.
+    let fixture = Fixture::new(false).await;
+
+    fixture.top_up().await.expect_err("refused");
+
+    assert!(fixture
+        .wallet
+        .outbox()
+        .open_operations(fixture.wallet.wallet_id())
+        .expect("listed")
+        .is_empty());
+    assert!(!fixture.address_is_held());
+}
+
+/// While the first top-up may still execute, a second one of the same
+/// identity is refused before anything is signed, and the first one's bytes
+/// are sent once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_top_up_while_the_first_may_still_execute() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let (broadcasts, _, signatures) = fixture.submissions().await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(still_possible()))
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    let after = fixture.stored(record.id);
+    assert_eq!(after.state, OperationState::Dispatched);
+    assert_eq!(after.rebroadcasts, 1);
+    assert!(fixture.address_is_held());
+    // The same bytes went out again, and nothing new was signed.
+    assert_eq!(fixture.submissions().await, (broadcasts + 1, 1, signatures));
+}
+
+/// A second top-up through the public route, while nothing proves what
+/// became of the first, signs nothing and waits for no new result: it is
+/// refused as in progress.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_sign_nothing_for_a_second_top_up_on_the_public_route() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let before = fixture.submissions().await;
+
+    // The mock proves nothing of the first top-up either way.
+    let refused = fixture.top_up().await.expect_err("refused");
+
+    assert_eq!(
+        refused.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{refused:?}"
+    );
+    let after = fixture.submissions().await;
+    // No new signature and no new result wait: at most the first one's own
+    // bytes went out again.
+    assert_eq!((after.1, after.2), (before.1, before.2), "{refused:?}");
+    assert!(after.0 <= before.0 + 1);
+    assert_eq!(fixture.stored(record.id).state, OperationState::Dispatched);
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+}
+
+/// Once the first top-up is proved never to execute, its record is closed
+/// and the identity and the address are free for a new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_free_the_identity_once_the_first_top_up_cannot_execute() {
+    let fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+
+    fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(TransitionOutcome::CannotExecute(
+            CannotExecuteReason::InputUsed,
+        )))
+        .await
+        .expect("free");
+
+    let after = fixture.stored(record.id);
+    assert_eq!(
+        after.state,
+        OperationState::CannotLand {
+            reason: CannotLandReason::InputUsed
+        }
+    );
+    assert!(after.applied);
+    assert!(!fixture.address_is_held());
+}
+
+/// A first top-up found in a proved block with an error code was charged
+/// and credited nothing: its record is closed and a new one may be made.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_free_the_identity_once_the_first_top_up_failed_in_a_block() {
+    let fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+
+    fixture
+        .settle_before_a_second_top_up(&ScriptedReads::in_block(&record, 40_000, PROOF_HEIGHT))
+        .await
+        .expect("free");
+
+    assert_eq!(
+        fixture.stored(record.id).state,
+        OperationState::FailedPaid {
+            height: PROOF_HEIGHT,
+            code: 40_000
+        }
+    );
+    assert!(!fixture.address_is_held());
+}
+
+/// A first top-up found executed in a proved block refuses the second one,
+/// which would pay twice, with nothing signed. Its record is closed once
+/// the identity's balance and the spent address were read again, proved.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_top_up_once_the_first_is_found_executed() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let signatures = fixture.submissions().await.2;
+    fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
+
+    let refused = fixture
+        // The mock proves the balance and the address at height 0.
+        .settle_before_a_second_top_up(&ScriptedReads::in_block(&record, 0, 0))
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::EarlierOperationExecuted { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    let after = fixture.stored(record.id);
+    assert_eq!(
+        after.state,
+        OperationState::Landed {
+            height: 0,
+            by: LandedBy::Hash
+        }
+    );
+    assert!(after.applied);
+    assert!(!fixture.address_is_held());
+    assert_eq!(fixture.submissions().await.2, signatures);
+    // Asked again, the request is a new one: nothing holds it back.
+    fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(still_possible()))
+        .await
+        .expect("a new request");
+}
+
+/// The first top-up is found executed in a proved block, and the node asked for the identity's
+/// balance is behind that block: what it proves is the state from before the top-up. Nothing is
+/// written from it. The outcome stays recorded and the record open, so a later settle writes
+/// the state once a node at or past the block answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_write_a_landed_top_up_from_a_proof_older_than_its_block() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    // The mock proves at height 0.
+    fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::in_block(&record, 0, PROOF_HEIGHT))
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    let after = fixture.stored(record.id);
+    assert_eq!(
+        after.state,
+        OperationState::Landed {
+            height: PROOF_HEIGHT,
+            by: LandedBy::Hash
+        }
+    );
+    assert!(!after.applied);
+    assert!(fixture.address_is_held());
+}
+
+/// A durable write of the spent address that fails leaves memory current and the disk stale.
+/// The same proof reconciled again finds nothing changed in memory, and must still write the
+/// row before it answers that it is stored: that answer closes the top-up's record.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_write_the_spent_address_again_after_a_durable_write_that_failed() {
+    let (_manager, wallet, persister, spent) = confirmed_top_up_wallet(false).await;
+    let proved = AddressInfos::from_iter([(
+        spent,
+        Some(AddressInfo {
+            address: spent,
+            nonce: 4,
+            balance: 5,
+        }),
+    )]);
+    persister.refuse_stores(Some(PersistenceErrorKind::Transient));
+    assert!(
+        !wallet
+            .platform()
+            .reconcile_address_infos_durably(&proved, PROOF_HEIGHT, "test")
+            .await
+    );
+    persister.refuse_stores(None);
+    persister.clear_stored();
+
+    assert!(
+        wallet
+            .platform()
+            .reconcile_address_infos_durably(&proved, PROOF_HEIGHT, "test")
+            .await
+    );
+
+    assert_spent_address_reconciled(&wallet, &persister, spent).await;
+}
+
+/// The signed nonces are used up and the node tells nothing by the hash:
+/// the identity's proved balance decides. Above what it was before signing,
+/// the top-up is taken to have executed, and a second one is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_take_a_risen_balance_as_the_first_top_up_once_its_nonces_are_used() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(
+            TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: 0,
+            },
+        ))
+        .await
+        .expect_err("refused");
+
+    assert!(matches!(
+        refused,
+        PlatformWalletError::EarlierOperationExecuted { .. }
+    ));
+    let after = fixture.stored(record.id);
+    assert!(
+        matches!(
+            after.state,
+            OperationState::Landed {
+                by: LandedBy::Handler,
+                ..
+            }
+        ),
+        "{:?}",
+        after.state
+    );
+    assert!(after.applied);
+}
+
+/// The signed nonces are used up and the identity's balance did not rise: nothing shows yet
+/// whether the first top-up executed (the identity may have spent since), so it is not known
+/// yet. A second top-up is refused as in progress, never told the first failed: the record
+/// keeps its hold on the identity and the address, and its bytes, which can no longer execute,
+/// are not sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_top_up_while_it_is_not_known_whether_the_first_executed() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let before = fixture.submissions().await;
+    fixture.expect_balance_on_platform(BALANCE).await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(
+            TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: 0,
+            },
+        ))
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    let after = fixture.stored(record.id);
+    assert_eq!(after.state, OperationState::Dispatched);
+    assert!(!after.applied);
+    assert_eq!(after.rebroadcasts, 0);
+    assert!(fixture.address_is_held());
+    assert_eq!(fixture.submissions().await, before);
+}
+
+/// The same reads a day after the top-up was recorded: the wallet stops asking. The stored
+/// bytes can never execute now, so the record is closed, as unattributed, and a new top-up may
+/// be made.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_close_as_unattributed_once_the_wait_for_an_attribution_is_over() {
+    let mut fixture = Fixture::new(true).await;
+    let sent = fixture.unconfirmed_top_up().await;
+    let record = fixture.recorded_ago(sent, ATTRIBUTION_WINDOW.as_secs());
+    fixture.expect_balance_on_platform(BALANCE).await;
+
+    fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(
+            TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: 0,
+            },
+        ))
+        .await
+        .expect("free");
+
+    assert_eq!(
+        fixture.stored(record).state,
+        OperationState::Unattributed {
+            consumed_by_height: 0
+        }
+    );
+    assert!(!fixture.address_is_held());
+}
+
+/// A balance read from a node behind the block that used the nonces up decides nothing, risen
+/// or not: the second top-up is refused as in progress, and the record stays dispatched and is
+/// asked about again.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_decide_from_a_balance_older_than_the_block_that_used_the_nonces() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    // The mock proves at height 0.
+    fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::inputs(
+            TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: 60,
+            },
+        ))
+        .await
+        .expect_err("undecided");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(fixture.stored(record.id).state, OperationState::Dispatched);
+    assert!(fixture.address_is_held());
+}
+
+/// A confirmed top-up closes its record once its result is in the wallet's
+/// state, freeing the address it spent from.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_close_the_record_of_a_confirmed_top_up() {
+    let (_manager, wallet, _persister, spent) = confirmed_top_up_wallet(true).await;
+
+    confirm_top_up(&wallet, Identifier::from(OWN_IDENTITY), spent).await;
+
+    assert!(wallet
+        .outbox()
+        .open_operations(wallet.wallet_id())
+        .expect("listed")
+        .is_empty());
+    wallet
+        .platform()
+        .ensure_no_pending_spend([&spent])
+        .expect("the address is free");
+}
+
+/// A spend from an address a pending top-up holds is refused before it is
+/// signed, on the transfer and the withdrawal alike; another address of the
+/// wallet is not held.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_spend_from_an_address_a_pending_top_up_holds() {
+    let (_manager, wallet, _persister, held) = confirmed_top_up_wallet(false).await;
+    let operation = dispatched_top_up(&wallet, Identifier::from([9; 32]), held);
+    let signer = AddressSigner::default();
+    let other = PlatformAddress::P2pkh([8; 20]);
+
+    let transfer = wallet
+        .platform()
+        .transfer(
+            0,
+            InputSelection::Explicit(BTreeMap::from([(held, AMOUNT)])),
+            BTreeMap::from([(other, AMOUNT)]),
+            vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            None,
+            &signer,
+        )
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&transfer, PlatformWalletError::PendingOperationInProgress { operation: by }
+            if *by == operation.to_string()),
+        "{transfer:?}"
+    );
+    assert_eq!(transfer.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+    wallet
+        .platform()
+        .ensure_no_pending_spend([&other])
+        .expect("another address is free");
+}
+
+/// A withdrawal preflight does not offer a plan the withdrawal would refuse: a plan spending
+/// from a held address is refused as the withdrawal is, and a plan from a free address stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_not_offer_a_withdrawal_plan_spending_from_a_held_address() {
+    let (_manager, wallet, _persister, held) = confirmed_top_up_wallet(false).await;
+    let operation = dispatched_top_up(&wallet, Identifier::from([9; 32]), held);
+    let plan_from = |address: PlatformAddress| WithdrawalPlan {
+        inputs: BTreeMap::from([(address, AMOUNT)]),
+        fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+        net_withdrawable: AMOUNT,
+        estimated_fee: 0,
+        min_withdrawable: 0,
+        max_withdrawable: AMOUNT,
+    };
+
+    let refused = wallet
+        .platform()
+        .not_held_by_a_pending_operation(plan_from(held))
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation: by }
+            if *by == operation.to_string()),
+        "{refused:?}"
+    );
+    wallet
+        .platform()
+        .not_held_by_a_pending_operation(plan_from(PlatformAddress::P2pkh([8; 20])))
+        .expect("another address is free");
+}
+
+/// A resolution running beside the sender can record the outcome first,
+/// from its own proved read. The sender's confirmed result still closes the
+/// record, and the outcome recorded first stands.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_close_a_record_whose_outcome_another_resolution_recorded_first() {
+    let (_manager, wallet, _persister, spent) = confirmed_top_up_wallet(true).await;
+    let own = Identifier::from(OWN_IDENTITY);
+    let operation = dispatched_top_up(&wallet, own, spent);
+    let by_hash = OperationState::Landed {
+        height: 7,
+        by: LandedBy::Hash,
+    };
+    wallet
+        .outbox()
+        .store()
+        .set_outcome(operation, by_hash)
+        .expect("recorded");
+
+    confirm_top_up_of(&wallet, own, spent, operation).await;
+
+    let record = wallet
+        .outbox()
+        .store()
+        .get(operation)
+        .expect("read")
+        .expect("kept");
+    assert_eq!(record.state, by_hash);
+    assert!(record.applied);
+    wallet
+        .platform()
+        .ensure_no_pending_spend([&spent])
+        .expect("the address is free");
+}
+
+/// The wallet looks for a pending top-up's outcome between requests too,
+/// after a pass of its address sync: while it may still execute, its bytes
+/// are sent once more and it stays recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_send_a_pending_top_up_again_between_requests() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let (broadcasts, waits, signatures) = fixture.submissions().await;
+
+    // The mock proves nothing of the top-up either way.
+    fixture.wallet.settle_pending_operations().await;
+
+    let after = fixture.stored(record.id);
+    assert_eq!(after.state, OperationState::Dispatched);
+    assert_eq!(after.rebroadcasts, 1);
+    assert_eq!(
+        fixture.submissions().await,
+        (broadcasts + 1, waits, signatures)
+    );
 }

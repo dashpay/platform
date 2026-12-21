@@ -71,6 +71,12 @@ node-key-file = "config/node_key.json"
 # so the app can decide if we should keep the connection or not
 filter-peers = false
 
+# Keep all witness sidecars unless pruning is enabled.
+sidecar-pruning = {{=it.platform.drive.tenderdash.storage?.sidecarPruning ?? false}}
+
+# Keep at least this many recent sidecars when pruning is enabled.
+sidecar-retention = {{=it.platform.drive.tenderdash.storage?.sidecarRetention ?? 0}}
+
 #######################################################
 ###       ABCI App Connection Options               ###
 #######################################################
@@ -274,7 +280,10 @@ bootstrap-peers = "{{~it.tenderdashBootstrapSeeds :seed:index}}{{? index }},{{?}
 # Comma separated list of nodes to keep persistent connections to
 persistent-peers = "{{~it.platform.drive.tenderdash.p2p.persistentPeers :peer:index}}{{? index }},{{?}}{{=peer.id}}@{{=peer.host}}:{{=peer.port}}{{~}}"
 
-# If true, only peers from persistent-peers and bootstrap-peers are allowed
+# Comma separated list of peers that can serve historical witness sidecars.
+witness-archive-peers = {{=JSON.stringify((it.platform.drive.tenderdash.p2p.witnessArchivePeers ?? []).map((peer) => `${peer.id}@${peer.host}:${peer.port}`).join(','))}}
+
+# If true, only peers from persistent-peers, bootstrap-peers and witness-archive-peers are allowed
 # to connect (inbound and outbound).
 allowlist-only = {{? it.platform.drive.tenderdash.p2p.allowlistOnly }}true{{??}}false{{?}}
 
@@ -583,3 +592,12 @@ max-open-connections = 3
 
 # Instrumentation namespace
 namespace = "drive_tenderdash"
+{{ const anchor = it.platform.drive.tenderdash.witnessTrustAnchor; }}
+{{? anchor }}
+[witness-trust-anchor]
+height = {{=anchor.height}}
+hash = {{=JSON.stringify(anchor.hash)}}
+parts-total = {{=anchor.partsTotal}}
+parts-hash = {{=JSON.stringify(anchor.partsHash)}}
+state-id = {{=JSON.stringify(anchor.stateId)}}
+{{?}}
