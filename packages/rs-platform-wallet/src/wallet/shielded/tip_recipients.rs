@@ -4,17 +4,20 @@
 //! resolution against it, so a name that now resolves to another identity or
 //! address is shown as changed before the user pays it.
 //!
-//! A recipient becomes confirmed only once the transfer that pays it executed.
-//! Until then it is staged: a staged row is written with the saved record of
-//! the transfer that pays it, in the same transaction, and keyed by that
-//! record's spend (its account and activity id). Whatever decides the record
-//! decides the staged row in the same transaction too: the spend executed
-//! (its notes are seen spent, or it is seen on chain) confirms the recipient
-//! and drops the name's staged rows; the spend proven unable to execute (never
-//! delivered, its anchor pruned, its notes spent by another transition) drops
-//! its staged row and leaves the confirmed one as it was. A staged row whose
-//! record is gone without being decided (a shielded Clear, a bind that dropped
-//! its account) is a payment that may have been made: a review reports it.
+//! A recipient becomes confirmed only once the transfer's own transition is
+//! proven executed. Until then it is staged: a staged row is written with the
+//! saved record of the transfer that pays it, in the same transaction, and
+//! keyed by that record's spend (its account and activity id). The send seeing
+//! its transfer execute, a chain confirmation of the transfer's outputs, or a
+//! scan reading the transfer's own action spending its note confirms the
+//! recipient and drops the name's staged rows; the spend proven unable to
+//! execute (never delivered, its anchor pruned while its notes are unspent,
+//! its note spent by another transition) drops its staged row and leaves the
+//! confirmed one as it was. A note merely seen spent (a scan, a restored
+//! snapshot) proves neither: the record goes and the row stays undecided. A
+//! staged row whose record is gone without being decided (that, a shielded
+//! Clear, a bind that dropped its account) is a payment that may have been
+//! made: a review reports it.
 //!
 //! The confirmed rows are keyed by wallet, payer and normalized DPNS label; the
 //! staged rows by wallet and spend, read by wallet, payer and label. All of
@@ -41,8 +44,8 @@ pub(super) struct StagedRow {
 /// The stored form of a payer: the 32-byte id of the paying identity, or the
 /// 4-byte big-endian number of the paying account. The lengths differ, so the
 /// two never collide, and neither is [`ANY_PAYER`]. The tip send and review
-/// key their rows by the canonical source
-/// (`PlatformWallet::canonical_tip_source`), so one paying account has one key.
+/// key their rows by the canonical payer (`PlatformWallet::tip_payer_key`), so
+/// one paying account has one key.
 pub(crate) fn payer_key(source: ShieldedTipSource) -> Vec<u8> {
     match source {
         ShieldedTipSource::Identity(identity_id) => identity_id.to_buffer().to_vec(),
