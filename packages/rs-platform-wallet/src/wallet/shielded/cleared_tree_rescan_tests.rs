@@ -2,6 +2,7 @@
 //! position is ahead of it: after a Clear, a host that kept its rows hands back the position it
 //! stored before the Clear (dashpay/platform#6184).
 
+use crate::manager::shielded_sync::{ShieldedSyncPassSummary, WalletShieldedOutcome};
 use crate::test_support::prelude::*;
 use std::collections::HashSet;
 
@@ -10,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     cancelled_scan_tests::{
-        cancelled_pass, chunked_pool, coordinator_over, note_to, opaque_note, RecordingPersistence,
-        WALLET,
+        cancelled_pass, chunked_pool, coordinator_over, host_note_values, note_to, opaque_note,
+        RecordingPersistence, WALLET,
     },
     keys::AccountViewingKeys,
     operations::select_recorded_spends,
@@ -85,6 +86,24 @@ async fn clear_and_restore_the_host_rows(
     assert_eq!(store.get_unspent_notes(sub).unwrap().len(), 2);
 }
 
+/// A sync pass after the Clear that only rebuilt the tree: it reports no new note and no scanned
+/// position past the restored scan position, and the host has been handed each receipt once, by
+/// the scan before the Clear.
+fn assert_no_receipt_replayed(summary: &ShieldedSyncPassSummary, host: &RecordingPersistence) {
+    match summary.wallet_results.get(&WALLET) {
+        Some(WalletShieldedOutcome::Ok(wallet)) => {
+            assert_eq!(wallet.notes_result.total_new_notes(), 0, "{wallet:?}");
+            assert_eq!(wallet.notes_result.total_scanned, 0, "{wallet:?}");
+        }
+        other => panic!("expected a completed pass, got {other:?}"),
+    }
+    assert_eq!(
+        host_note_values(host, SubwalletId::new(WALLET, 0)),
+        vec![EARLY_VALUE, LATE_VALUE],
+        "a receipt the host already holds is not handed to it again"
+    );
+}
+
 /// The tree holds every leaf of the pool at its own position: it has the root the first full scan
 /// built, and both notes are spendable against it as the only anchor Platform recorded.
 async fn assert_rebuilt(
@@ -132,10 +151,12 @@ async fn should_rebuild_the_whole_tree_when_the_host_restores_its_scan_position_
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1, "{summary:?}");
     assert_rebuilt(&coordinator, pool_size, scanned_root).await;
+    assert_no_receipt_replayed(&summary, &host);
 
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1, "{summary:?}");
     assert_rebuilt(&coordinator, pool_size, scanned_root).await;
+    assert_no_receipt_replayed(&summary, &host);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -166,6 +187,7 @@ async fn should_finish_a_rebuild_a_stop_cut_short_from_where_the_tree_ends() {
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1, "{summary:?}");
     assert_rebuilt(&coordinator, pool_size, scanned_root).await;
+    assert_no_receipt_replayed(&summary, &host);
 }
 
 /// The state a build without this bound left behind: every pass after a Clear appended the pool's
@@ -193,4 +215,5 @@ async fn should_rebuild_a_tree_of_misplaced_leaves_after_a_clear() {
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1, "{summary:?}");
     assert_rebuilt(&coordinator, pool_size, scanned_root).await;
+    assert_no_receipt_replayed(&summary, &host);
 }
