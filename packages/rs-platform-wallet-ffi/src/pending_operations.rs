@@ -1,0 +1,496 @@
+//! FFI bindings for the pending operations of a wallet: the operations that
+//! were sent with an outcome the wallet does not know yet, and the ones it
+//! closed lately.
+//!
+//! Everything a host shows or decides from is decided in `platform-wallet`
+//! and copied here: whether an operation still holds what it reserved,
+//! whether the wallet stopped sending it again, whether the user may give up
+//! on it.
+
+use std::ptr;
+
+use platform_wallet::{
+    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+};
+
+use crate::check_ptr;
+use crate::dpns_marketplace::publish_array;
+use crate::error::{catch_panic_to_code, PlatformWalletFFIResult, PlatformWalletFFIResultCode};
+use crate::handle::{Handle, PLATFORM_WALLET_MANAGER_STORAGE};
+use crate::{unwrap_option_or_return, unwrap_result_or_return};
+
+/// What kind of operation a pending operation is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingOperationKindFFI {
+    /// A kind this build does not know; `PendingOperationFFI::kind_tag` is
+    /// the tag it is stored under.
+    Unknown = 0,
+    /// A top-up of the identity `PendingOperationFFI::identity_id` from
+    /// Platform addresses.
+    IdentityTopUpFromAddresses = 1,
+}
+
+/// Where a pending operation stands.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingOperationStatusFFI {
+    /// Recorded, and nothing was sent: it is being signed now.
+    Recorded = 0,
+    /// Sent, or possibly sent, and its outcome is not known yet.
+    Dispatched = 1,
+    /// It executed, by `height`.
+    Landed = 2,
+    /// The block at `height` holds it with the error `error_code`, which it
+    /// paid for.
+    FailedPaid = 3,
+    /// It did not execute and never will.
+    CannotLand = 4,
+    /// Its inputs were used up by `height`, so it can no longer execute, and
+    /// the wallet could not tell whether it was the one that used them.
+    Unattributed = 5,
+    /// The user gave up on it. It may have executed, or may still execute.
+    Abandoned = 6,
+    /// This build cannot read where it stands.
+    Unreadable = 7,
+}
+
+/// One pending operation of a wallet. Plain data: nothing in it is owned, so
+/// a row can be copied and the array is released as a whole.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingOperationFFI {
+    /// Its id, which `ErrorPendingOperationInProgress` and
+    /// `ErrorEarlierOperationExecuted` name as 32 lowercase hex digits.
+    pub id: [u8; 16],
+    /// The wallet it belongs to.
+    pub wallet_id: [u8; 32],
+    pub kind: PendingOperationKindFFI,
+    /// The stored tag of an [`PendingOperationKindFFI::Unknown`] kind, 0
+    /// otherwise.
+    pub kind_tag: u16,
+    /// The identity of an
+    /// [`PendingOperationKindFFI::IdentityTopUpFromAddresses`], zeros
+    /// otherwise.
+    pub identity_id: [u8; 32],
+    pub status: PendingOperationStatusFFI,
+    /// The height of `Landed`, `FailedPaid` and `Unattributed`, 0 otherwise.
+    pub height: u64,
+    /// The error code of `FailedPaid`, 0 otherwise.
+    pub error_code: u32,
+    /// Whether it still holds what it reserved: while it does, the same
+    /// operation and any spend from its inputs are refused.
+    pub is_open: bool,
+    /// Whether its outcome is written to the wallet's state.
+    pub outcome_applied: bool,
+    /// Whether the wallet stopped sending it again. It still looks for its
+    /// outcome, and the operation still holds what it reserved.
+    pub is_stalled: bool,
+    /// Whether `platform_wallet_manager_abandon_pending_operation` takes it.
+    pub can_abandon: bool,
+    /// When it was recorded, in seconds since the Unix epoch.
+    pub created_at: u64,
+    /// Whether it was ever handed to the network.
+    pub has_last_attempt_at: bool,
+    /// When it was last handed to the network; valid with
+    /// `has_last_attempt_at`.
+    pub last_attempt_at: u64,
+    /// Whether it is closed.
+    pub has_closed_at: bool,
+    /// When it was closed; valid with `has_closed_at`.
+    pub closed_at: u64,
+    /// How many times it was sent again after the first send.
+    pub rebroadcasts: u32,
+}
+
+impl From<&PendingOperationInfo> for PendingOperationFFI {
+    fn from(info: &PendingOperationInfo) -> Self {
+        let (kind, kind_tag, identity_id) = match info.kind {
+            PendingOperationKind::IdentityTopUpFromAddresses { identity_id } => (
+                PendingOperationKindFFI::IdentityTopUpFromAddresses,
+                0,
+                identity_id.to_buffer(),
+            ),
+            PendingOperationKind::Unknown { tag } => {
+                (PendingOperationKindFFI::Unknown, tag, [0; 32])
+            }
+        };
+        let (status, height, error_code) = match info.status {
+            PendingOperationStatus::Recorded => (PendingOperationStatusFFI::Recorded, 0, 0),
+            PendingOperationStatus::Dispatched => (PendingOperationStatusFFI::Dispatched, 0, 0),
+            PendingOperationStatus::Landed { height } => {
+                (PendingOperationStatusFFI::Landed, height, 0)
+            }
+            PendingOperationStatus::FailedPaid { height, code } => {
+                (PendingOperationStatusFFI::FailedPaid, height, code)
+            }
+            PendingOperationStatus::CannotLand => (PendingOperationStatusFFI::CannotLand, 0, 0),
+            PendingOperationStatus::Unattributed { height } => {
+                (PendingOperationStatusFFI::Unattributed, height, 0)
+            }
+            PendingOperationStatus::Abandoned => (PendingOperationStatusFFI::Abandoned, 0, 0),
+            PendingOperationStatus::Unreadable => (PendingOperationStatusFFI::Unreadable, 0, 0),
+        };
+        Self {
+            id: info.id,
+            wallet_id: info.wallet_id,
+            kind,
+            kind_tag,
+            identity_id,
+            status,
+            height,
+            error_code,
+            is_open: info.is_open,
+            outcome_applied: info.outcome_applied,
+            is_stalled: info.is_stalled,
+            can_abandon: info.can_abandon,
+            created_at: info.created_at,
+            has_last_attempt_at: info.last_attempt_at.is_some(),
+            last_attempt_at: info.last_attempt_at.unwrap_or(0),
+            has_closed_at: info.closed_at.is_some(),
+            closed_at: info.closed_at.unwrap_or(0),
+            rebroadcasts: info.rebroadcasts,
+        }
+    }
+}
+
+/// Where a manager keeps its pending operations.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingOperationStoreStatusFFI {
+    /// In memory, because the manager was created without a store: a
+    /// restart forgets them.
+    InMemory = 0,
+    /// In a file Rust owns. No constructor of this library builds such a
+    /// manager.
+    File = 1,
+    /// In the host's storage, through the callbacks the manager was created
+    /// with. A callback that fails refuses what needed it with
+    /// `ErrorPendingOperationStore`: a new request is not sent, and for an
+    /// operation sent earlier it decides nothing.
+    Host = 2,
+}
+
+/// Every pending operation of the wallet the store holds, oldest first: the
+/// open ones, and the closed ones the store still keeps.
+///
+/// On success `*out_rows` / `*out_count` hold the rows (null and 0 when
+/// there are none); release them with
+/// [`platform_wallet_pending_operations_free`]. Both slots are reset before
+/// anything is checked, so an error leaves nothing to free. Fails with
+/// `ErrorPendingOperationStore` when the store cannot be read.
+///
+/// # Safety
+/// - `wallet_id`, when not null, must point to 32 readable bytes.
+/// - `out_rows` and `out_count`, when not null, must be valid and writable.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_pending_operations(
+    manager_handle: Handle,
+    wallet_id: *const u8,
+    out_rows: *mut *mut PendingOperationFFI,
+    out_count: *mut usize,
+) -> PlatformWalletFFIResult {
+    unsafe {
+        if !out_rows.is_null() {
+            *out_rows = ptr::null_mut();
+        }
+        if !out_count.is_null() {
+            *out_count = 0;
+        }
+    }
+    catch_panic_to_code(
+        "platform_wallet_manager_pending_operations",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Nothing was changed; read the pending operations again.",
+        || {
+            check_ptr!(wallet_id);
+            check_ptr!(out_rows);
+            check_ptr!(out_count);
+            let wallet_id: [u8; 32] = unsafe { ptr::read_unaligned(wallet_id.cast()) };
+            let listed = unwrap_option_or_return!(PLATFORM_WALLET_MANAGER_STORAGE
+                .with_item(manager_handle, |manager| manager
+                    .pending_operations(&wallet_id)));
+            let listed = unwrap_result_or_return!(listed);
+            let rows: Vec<PendingOperationFFI> =
+                listed.iter().map(PendingOperationFFI::from).collect();
+            unsafe { publish_array(rows, out_rows, out_count) };
+            PlatformWalletFFIResult::ok()
+        },
+    )
+}
+
+/// Release an array [`platform_wallet_manager_pending_operations`] returned.
+/// No-op on null or `count == 0`.
+///
+/// # Safety
+/// `rows` must be null or an array that function returned with exactly
+/// `count` elements, not previously freed.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_pending_operations_free(
+    rows: *mut PendingOperationFFI,
+    count: usize,
+) {
+    if rows.is_null() || count == 0 {
+        return;
+    }
+    drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(rows, count)) });
+}
+
+/// Give up on a pending operation of the wallet whose outcome is not known:
+/// it is closed without an outcome, the wallet stops sending and resolving
+/// it, and what it reserved is free again.
+///
+/// **This is not a cancel.** The operation may already have executed, and it
+/// may still execute later; a send of its bytes that had already started
+/// when it was given up on may still go out. Giving up does not make asking for the same
+/// thing again safe: a new spend from the same Platform addresses competes
+/// with the old one only while the old one has not executed, and one from
+/// other inputs never does, so both can execute. The user checks the
+/// balance before sending again. A host says so to the user first and passes `acknowledge_possible_execution` only once the
+/// user accepted it; without it the call changes nothing.
+///
+/// Taken only for an operation whose `can_abandon` is set. Every refusal
+/// changes nothing and returns `ErrorPendingOperationNotAbandoned`.
+///
+/// # Safety
+/// - `wallet_id`, when not null, must point to 32 readable bytes.
+/// - `operation_id`, when not null, must point to 16 readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_abandon_pending_operation(
+    manager_handle: Handle,
+    wallet_id: *const u8,
+    operation_id: *const u8,
+    acknowledge_possible_execution: bool,
+) -> PlatformWalletFFIResult {
+    catch_panic_to_code(
+        "platform_wallet_manager_abandon_pending_operation",
+        PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
+        "Read the pending operations again to see where this one stands.",
+        || {
+            check_ptr!(wallet_id);
+            check_ptr!(operation_id);
+            let wallet_id: [u8; 32] = unsafe { ptr::read_unaligned(wallet_id.cast()) };
+            let operation_id: [u8; 16] = unsafe { ptr::read_unaligned(operation_id.cast()) };
+            let abandoned = unwrap_option_or_return!(PLATFORM_WALLET_MANAGER_STORAGE.with_item(
+                manager_handle,
+                |manager| manager.abandon_pending_operation(
+                    &wallet_id,
+                    operation_id,
+                    acknowledge_possible_execution
+                )
+            ));
+            unwrap_result_or_return!(abandoned);
+            PlatformWalletFFIResult::ok()
+        },
+    )
+}
+
+/// Where the manager keeps its pending operations.
+///
+/// # Safety
+/// `out_status` must be valid and writable.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_pending_operation_store_status(
+    manager_handle: Handle,
+    out_status: *mut PendingOperationStoreStatusFFI,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_status);
+    let status = unwrap_option_or_return!(PLATFORM_WALLET_MANAGER_STORAGE
+        .with_item(manager_handle, |manager| manager
+            .pending_operation_store_status()));
+    unsafe {
+        *out_status = store_status(status);
+    }
+    PlatformWalletFFIResult::ok()
+}
+
+fn store_status(status: PendingOperationStoreStatus) -> PendingOperationStoreStatusFFI {
+    match status {
+        PendingOperationStoreStatus::InMemory => PendingOperationStoreStatusFFI::InMemory,
+        PendingOperationStoreStatus::File => PendingOperationStoreStatusFFI::File,
+        PendingOperationStoreStatus::Host => PendingOperationStoreStatusFFI::Host,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::prelude::Identifier;
+
+    fn info(kind: PendingOperationKind, status: PendingOperationStatus) -> PendingOperationInfo {
+        PendingOperationInfo {
+            id: [7; 16],
+            wallet_id: [9; 32],
+            kind,
+            status,
+            is_open: true,
+            outcome_applied: false,
+            is_stalled: true,
+            can_abandon: true,
+            created_at: 100,
+            last_attempt_at: Some(160),
+            closed_at: None,
+            rebroadcasts: 3,
+        }
+    }
+
+    #[test]
+    fn should_copy_every_field_of_a_dispatched_top_up() {
+        let row = PendingOperationFFI::from(&info(
+            PendingOperationKind::IdentityTopUpFromAddresses {
+                identity_id: Identifier::from([5; 32]),
+            },
+            PendingOperationStatus::Dispatched,
+        ));
+
+        assert_eq!(
+            row,
+            PendingOperationFFI {
+                id: [7; 16],
+                wallet_id: [9; 32],
+                kind: PendingOperationKindFFI::IdentityTopUpFromAddresses,
+                kind_tag: 0,
+                identity_id: [5; 32],
+                status: PendingOperationStatusFFI::Dispatched,
+                height: 0,
+                error_code: 0,
+                is_open: true,
+                outcome_applied: false,
+                is_stalled: true,
+                can_abandon: true,
+                created_at: 100,
+                has_last_attempt_at: true,
+                last_attempt_at: 160,
+                has_closed_at: false,
+                closed_at: 0,
+                rebroadcasts: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn should_carry_the_height_and_code_of_each_known_outcome() {
+        let top_up = PendingOperationKind::IdentityTopUpFromAddresses {
+            identity_id: Identifier::from([5; 32]),
+        };
+        let seen = |status| {
+            let row = PendingOperationFFI::from(&info(top_up, status));
+            (row.status, row.height, row.error_code)
+        };
+
+        assert_eq!(
+            seen(PendingOperationStatus::Recorded),
+            (PendingOperationStatusFFI::Recorded, 0, 0)
+        );
+        assert_eq!(
+            seen(PendingOperationStatus::Landed { height: 77 }),
+            (PendingOperationStatusFFI::Landed, 77, 0)
+        );
+        assert_eq!(
+            seen(PendingOperationStatus::FailedPaid {
+                height: 78,
+                code: 10_500
+            }),
+            (PendingOperationStatusFFI::FailedPaid, 78, 10_500)
+        );
+        assert_eq!(
+            seen(PendingOperationStatus::CannotLand),
+            (PendingOperationStatusFFI::CannotLand, 0, 0)
+        );
+        assert_eq!(
+            seen(PendingOperationStatus::Unattributed { height: 79 }),
+            (PendingOperationStatusFFI::Unattributed, 79, 0)
+        );
+        assert_eq!(
+            seen(PendingOperationStatus::Abandoned),
+            (PendingOperationStatusFFI::Abandoned, 0, 0)
+        );
+        assert_eq!(
+            seen(PendingOperationStatus::Unreadable),
+            (PendingOperationStatusFFI::Unreadable, 0, 0)
+        );
+    }
+
+    #[test]
+    fn should_carry_the_tag_of_a_kind_this_build_does_not_know() {
+        let mut unknown = info(
+            PendingOperationKind::Unknown { tag: 900 },
+            PendingOperationStatus::Unreadable,
+        );
+        unknown.last_attempt_at = None;
+        unknown.closed_at = Some(500);
+
+        let row = PendingOperationFFI::from(&unknown);
+
+        assert_eq!(row.kind, PendingOperationKindFFI::Unknown);
+        assert_eq!(row.kind_tag, 900);
+        assert_eq!(row.identity_id, [0; 32]);
+        assert!(!row.has_last_attempt_at);
+        assert!(row.has_closed_at);
+        assert_eq!(row.closed_at, 500);
+    }
+
+    #[test]
+    fn should_report_each_place_a_store_keeps_its_records() {
+        assert_eq!(
+            store_status(PendingOperationStoreStatus::InMemory),
+            PendingOperationStoreStatusFFI::InMemory
+        );
+        assert_eq!(
+            store_status(PendingOperationStoreStatus::File),
+            PendingOperationStoreStatusFFI::File
+        );
+        assert_eq!(
+            store_status(PendingOperationStoreStatus::Host),
+            PendingOperationStoreStatusFFI::Host
+        );
+    }
+
+    #[test]
+    fn should_reset_the_out_slots_and_refuse_null_pointers() {
+        let mut rows: *mut PendingOperationFFI = ptr::dangling_mut();
+        let mut count: usize = 4;
+
+        let mut result = unsafe {
+            platform_wallet_manager_pending_operations(0, ptr::null(), &mut rows, &mut count)
+        };
+
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert!(rows.is_null());
+        assert_eq!(count, 0);
+        unsafe { crate::error::platform_wallet_ffi_result_free(&mut result) };
+
+        let mut result = unsafe {
+            platform_wallet_manager_abandon_pending_operation(
+                0,
+                [1u8; 32].as_ptr(),
+                ptr::null(),
+                true,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        unsafe { crate::error::platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    #[test]
+    fn should_report_an_unknown_manager_handle() {
+        let mut rows: *mut PendingOperationFFI = ptr::null_mut();
+        let mut count: usize = 0;
+        let wallet = [1u8; 32];
+
+        let mut result = unsafe {
+            platform_wallet_manager_pending_operations(
+                u64::MAX,
+                wallet.as_ptr(),
+                &mut rows,
+                &mut count,
+            )
+        };
+
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        unsafe { crate::error::platform_wallet_ffi_result_free(&mut result) };
+        unsafe { platform_wallet_pending_operations_free(rows, count) };
+    }
+}
