@@ -106,10 +106,10 @@ struct AddContactView: View {
 
     /// ID mode: parsed base58, nil while invalid.
     ///
-    /// The 32-byte length gate is load-bearing: `Data.identifier(fromBase58:)`
-    /// decodes partial input to fewer bytes, and a short id reaching
-    /// `getDashPayProfile` trips `withFFIBytes`'s 32-byte precondition
-    /// (crash observed while typing into this field, 2026-06-12).
+    /// The 32-byte length gate keeps a partial id from becoming the
+    /// recipient: `Data.identifier(fromBase58:)` decodes partial input to
+    /// fewer bytes, which every wallet call refuses with
+    /// `PlatformWalletError.invalidParameter`.
     private var parsedIdentityId: Identifier? {
         let trimmed = idText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,

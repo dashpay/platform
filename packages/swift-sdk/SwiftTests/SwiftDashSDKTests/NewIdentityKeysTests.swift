@@ -369,6 +369,21 @@ final class NewIdentityKeysTests: XCTestCase {
         }
     }
 
+    /// The invitation minimum goes to `platform_wallet_invitation_minimum_duffs`
+    /// with the wallet's handle; a handle Rust does not know comes back as
+    /// `.notFound`, refused at the FFI boundary with no class.
+    func testTheInvitationMinimumOfAnUnknownWalletHandleIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.invitationMinimumDuffs()
+            XCTFail("an unknown wallet handle has no invitation minimum")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+    }
+
     /// Whether a new identity takes the classical DashPay pair goes to
     /// `platform_wallet_new_identity_takes_classical_dashpay_keys` with the
     /// wallet's handle; a handle Rust does not know comes back as

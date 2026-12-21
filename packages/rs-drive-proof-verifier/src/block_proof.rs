@@ -1,5 +1,5 @@
 //! Proofs of Tenderdash blocks: what `getBlocks` and `getOwnerTransactionsInBlock` return
-//! when asked to prove, and what `subscribeToStateTransitions` sends with every block it
+//! when asked to prove, and what `subscribeToEvents` sends with every block it
 //! names ([`check_state_transition_match`], [`check_checkpoint`]). Two of its checkpoints
 //! name no block it can prove and come without a proof: one at height 0, and the first
 //! checkpoint of a stream opened at a height when the node holds no block there (it pruned

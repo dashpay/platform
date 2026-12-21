@@ -49,7 +49,7 @@ mod tests {
     use grovedb_commitment_tree::{FullViewingKey, Scope, SpendingKey};
 
     fn viewing_key(seed: u8) -> FullViewingKey {
-        let spending_key = SpendingKey::from_bytes([seed; 32]).expect("a valid spending key");
+        let spending_key = SpendingKey::from_bytes([seed; 32]).unwrap();
         FullViewingKey::from(&spending_key)
     }
 

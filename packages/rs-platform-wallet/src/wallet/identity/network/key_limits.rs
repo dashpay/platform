@@ -1,5 +1,7 @@
 //! Raising the limits of one of an identity's authentication keys (protocol version 14).
 
+use super::signing_key::SignerRef;
+use crate::WalletResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
     raised_key_limits, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
@@ -14,9 +16,8 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, TimestampMillis};
 use dpp::prelude::Identifier;
 
-use super::contact_requests::{GatedSigner, SigningGate};
+use super::gated_signer::GatedSigner;
 use super::signing_key::SigningAttempts;
-use super::update::SignerRef;
 use super::*;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::with_raised_limits;
@@ -51,7 +52,7 @@ fn preview_key_limits_update<S>(
     expires_at: Option<TimestampMillis>,
     proved_time: Option<TimestampMillis>,
     signer: &S,
-) -> Result<IdentityKeyLimitsUpdatePreview, PlatformWalletError>
+) -> WalletResult<IdentityKeyLimitsUpdatePreview>
 where
     S: Signer<IdentityPublicKey>,
 {
@@ -104,7 +105,7 @@ fn preview_to_submit<S>(
     proved_time: Option<TimestampMillis>,
     reviewed: Option<&IdentityKeyLimitsUpdatePreview>,
     signer: &S,
-) -> Result<IdentityKeyLimitsUpdatePreview, PlatformWalletError>
+) -> WalletResult<IdentityKeyLimitsUpdatePreview>
 where
     S: Signer<IdentityPublicKey>,
 {
@@ -143,7 +144,7 @@ impl IdentityWallet {
         add_budget: Option<Credits>,
         expires_at: Option<TimestampMillis>,
         signer: &S,
-    ) -> Result<IdentityKeyLimitsUpdatePreview, PlatformWalletError>
+    ) -> WalletResult<IdentityKeyLimitsUpdatePreview>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -161,8 +162,8 @@ impl IdentityWallet {
     async fn held_identity(
         &self,
         identity_id: &Identifier,
-    ) -> Result<(Identity, Option<TimestampMillis>), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+    ) -> WalletResult<(Identity, Option<TimestampMillis>)> {
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         info.identity_manager
             .identity(identity_id)
@@ -198,7 +199,7 @@ impl IdentityWallet {
         expires_at: Option<TimestampMillis>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -273,7 +274,7 @@ impl IdentityWallet {
         reviewed: &IdentityKeyLimitsUpdatePreview,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -302,24 +303,16 @@ impl IdentityWallet {
         preview: IdentityKeyLimitsUpdatePreview,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let signing_key = identity.public_keys().get(&preview.signing_key_id);
 
-        // The host signs outside the wallet's lifecycle gate; the signature takes the gate
-        // and checks the wallet is still this generation before it can leave, and the gate
-        // is held through the broadcast and the local apply below (to the end of this call).
-        // A wallet removed or replaced while the host signed gets nothing broadcast.
-        let gated = GatedSigner {
-            signer,
-            wallet: self,
-            gate: std::sync::Mutex::new(SigningGate::Unsigned),
-        };
+        let gated = GatedSigner::new(signer, self);
         let updated_key = identity
             .update_key_limits(
-                &self.sdk,
+                &self.core.sdk,
                 key_id,
                 preview.new_total_budget,
                 preview.new_expires_at,
@@ -329,12 +322,14 @@ impl IdentityWallet {
             )
             .await
             .map_err(|error| match gated.removed() {
-                true => PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id)),
+                true => {
+                    PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+                }
                 false => PlatformWalletError::from(error),
             })?;
 
         {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             let info = self.current_wallet_info_mut(&mut wm)?;
             let managed = info
                 .identity_manager
@@ -349,11 +344,11 @@ impl IdentityWallet {
                 managed.identity.public_keys().get(&key_id),
                 updated_key.clone(),
             );
-            managed.replace_key(merged, &self.persister).map_err(|e| {
-                PlatformWalletError::Persistence(format!(
-                    "identity key not persisted after the key limits update: {e}"
-                ))
-            })?;
+            managed.replace_key(merged, &self.persister).map_err(
+                PlatformWalletError::persistence_failure(
+                    "identity key not persisted after the key limits update",
+                ),
+            )?;
         }
 
         Ok(updated_key)
@@ -363,7 +358,7 @@ impl IdentityWallet {
 fn reviewed_change(
     key_id: KeyID,
     reviewed: &IdentityKeyLimitsUpdatePreview,
-) -> Result<(Option<Credits>, Option<TimestampMillis>), PlatformWalletError> {
+) -> WalletResult<(Option<Credits>, Option<TimestampMillis>)> {
     let add_budget = reviewed
         .new_total_budget
         .map(|new_total| {

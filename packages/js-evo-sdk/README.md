@@ -172,8 +172,8 @@ const intent = await sdk.batch.builder({ ownerId, balance, identityKey, signer }
 await intent.submit();
 const wait = await intent.wait();
 if (wait.result instanceof VerifiedBatchFinalState) {
-  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.cells);
-  console.log(wait.result.batchCells);
+  for (const item of wait.result.items) console.log(item.itemIndex, item.kind.type, item.entries);
+  console.log(wait.result.batchEntries);
 }
 console.log(wait.metadata.height, wait.guarantee, wait.ownerBalance, wait.executionProved);
 console.log(wait.receipt?.blockHeight, wait.receipt?.code, wait.receipt?.gasUsed);
@@ -192,8 +192,8 @@ credits at `wait.metadata.height`. Check `wait.executionProved` for evidence
 from the state proof or a verified success receipt.
 
 A merged `VerifiedBatchFinalState` gives the affected state at `metadata.height`. Each
-`BatchItemResult` has its wire index, kind and cells. Shared cells appear in
-`batchCells`. A value may reflect a later item. Unknown kinds use `type: 'other'`
+`BatchItemResult` has its wire index, kind and entries. Shared entries appear in
+`batchEntries`. A value may reflect a later item. Unknown kinds use `type: 'other'`
 with the original numeric tag where available. Unknown keys retain their raw path
 and key. A single item keeps its ordinary proof under `result`.
 
@@ -880,6 +880,8 @@ const { root } = documentTypeLayout(contract, 'review', new PlatformVersion(14))
 - `storage`: the bytes the insert writes and their fee, exact, under two scenarios: `newValues` (the first document with these index values creates their trees) and `knownValues` (a later document with the same values adds only its own entries);
 - `indexes`: per index, the bytes of the layers it shares with other indexes and of its own, so its cost on its own is `sharedBytes + ownBytes`;
 - `processing`: the signature and identity fetch (exact) and the work of the writes (estimated for `existingDocuments` stored documents);
+- `archiveCredits`: the estimated archive fee for one signed legacy batch with one create, using the first contract nonce and key ID. Required token payments are modeled as payments from the identity's token balance. It is zero before protocol version 16 and undefined for unsupported signing key types when the fee is enabled;
+- `totalCredits`: storage, processing, any estimated archive fee, and action fees per storage scenario. Token costs and contest funds are listed separately;
 - `contractCharges`: the create's action fee, token cost and contest fund, when the type has them (a contested create is stored in the vote poll until the contest ends; that storage is not priced);
 - `refund`: what a delete refunds, in the same epoch and a year later;
 - `fields`: how the priced document was filled.

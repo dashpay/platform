@@ -1,5 +1,9 @@
 use crate::test_support::prelude::*;
 
+use dash_sdk::Sdk;
+use dpp::address_funds::AddressWitness;
+use dpp::identity::signer::Signer;
+use dpp::ProtocolError;
 use key_wallet::{
     bip32::{ChildNumber, DerivationPath},
     managed_account::{
@@ -10,7 +14,9 @@ use key_wallet::{
 };
 use tokio::sync::RwLock;
 
-use crate::test_support::platform_address_wallet_in;
+use super::{AddressFundsFeeStrategy, CoreScript, InputSelection};
+use crate::error::PaymentDelivery;
+use crate::test_support::{platform_address_wallet_in, TEST_PLATFORM_WALLET_MNEMONIC};
 
 fn address_for(byte: u8) -> dashcore::Address {
     PlatformP2PKHAddress::new([byte; 20]).to_address(Network::Testnet)
@@ -248,6 +254,108 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
         .copied()
         .unwrap();
     assert_eq!(planned, funded_balance - plan.estimated_fee);
+}
+
+#[derive(Debug)]
+struct UnusedAddressSigner;
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for UnusedAddressSigner {
+    async fn sign(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        unreachable!("a withdrawal whose planning read failed must not sign")
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        unreachable!("a withdrawal whose planning read failed must not sign")
+    }
+
+    fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
+        false
+    }
+}
+
+/// The balance read a withdrawal of a wallet-chosen input set plans from
+/// fails before anything is signed or broadcast, so the withdrawal ends
+/// `NotSent`; an unwrapped SDK error would read as possibly sent.
+#[tokio::test]
+async fn should_classify_a_failed_withdrawal_planning_read_as_not_sent() {
+    const ACCOUNT: u32 = 0;
+    let funded_byte = 0x44u8;
+
+    // No `fetch_many` expectation: the planner's balance read fails.
+    let sdk = Arc::new(Sdk::new_mock());
+
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(
+            TEST_PLATFORM_WALLET_MNEMONIC,
+            0,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("create wallet");
+    {
+        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let base_path = DerivationPath::from(vec![
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(17)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+        ]);
+        let mut pool = AddressPool::new_without_generation(
+            base_path,
+            AddressPoolType::Absent,
+            20,
+            Network::Testnet,
+        );
+        pool.insert(pool_entry(funded_byte, 0))
+            .expect("store funded row");
+        let mut platform_account = ManagedPlatformAccount::new(
+            ChildIndex::new_const(ACCOUNT),
+            ChildIndex::ZERO,
+            pool,
+            false,
+        );
+        platform_account.set_address_credit_balance(
+            PlatformP2PKHAddress::new([funded_byte; 20]),
+            dpp::dash_to_credits!(0.05),
+            None,
+        );
+        info.core_wallet
+            .accounts
+            .insert_platform_account(platform_account);
+    }
+    let wallet = platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id);
+
+    let error = wallet
+        .withdraw(
+            ACCOUNT,
+            InputSelection::AutoForAmount(dpp::dash_to_credits!(0.01)),
+            CoreScript::new_p2pkh([0x55; 20]),
+            1,
+            AddressFundsFeeStrategy::default(),
+            Some(PlatformVersion::latest()),
+            &UnusedAddressSigner,
+        )
+        .await
+        .expect_err("the planning read has no answer");
+
+    match &error {
+        PlatformWalletError::RefusedBeforeDispatch { source } => assert!(
+            matches!(**source, PlatformWalletError::Sdk(_)),
+            "the refusal keeps the SDK's read error, got {source:?}"
+        ),
+        other => panic!("expected a refusal before dispatch, got {other:?}"),
+    }
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 /// A wallet whose platform account holds one known address, and a mock SDK

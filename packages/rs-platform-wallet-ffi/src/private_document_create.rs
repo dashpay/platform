@@ -185,7 +185,9 @@ pub(crate) fn sender_auth(
 }
 
 /// The SDK of the manager `handle`, or the invalid-handle result.
-fn manager_sdk(handle: Handle) -> Result<std::sync::Arc<dash_sdk::Sdk>, PlatformWalletFFIResult> {
+pub(crate) fn manager_sdk(
+    handle: Handle,
+) -> Result<std::sync::Arc<dash_sdk::Sdk>, PlatformWalletFFIResult> {
     PLATFORM_WALLET_MANAGER_STORAGE
         .with_item(handle, |manager| manager.sdk_arc())
         .ok_or_else(|| {
@@ -198,7 +200,7 @@ fn manager_sdk(handle: Handle) -> Result<std::sync::Arc<dash_sdk::Sdk>, Platform
 
 /// What a host should know after a read here panicked: nothing was sent or
 /// kept, so asking again is safe.
-const READ_PANIC_GUIDANCE: &str = "Nothing was sent or kept; ask again.";
+pub(crate) const READ_PANIC_GUIDANCE: &str = "Nothing was sent or kept; ask again.";
 
 /// The keys of the identity `identity_id`, as the network proves it now,
 /// that an entry of any private document type may be sealed to: its enabled

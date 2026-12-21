@@ -213,7 +213,7 @@ mod tests {
     use dash_sdk::error::StateTransitionBroadcastError;
     use dash_sdk::platform::proto::ResponseMetadata;
     use dash_sdk::platform::transition::batch::{
-        BatchItemKind, BatchItemResult, BatchRefusal, CellState, StateCell, StateKey, StateValue,
+        BatchItemKind, BatchItemResult, BatchRefusal, EntryState, StateEntry, StateKey, StateValue,
         VerifiedBatchFinalState,
     };
     use dash_sdk::Error as SdkError;
@@ -264,20 +264,20 @@ mod tests {
                 .map(|(i, kind)| BatchItemResult {
                     item_index: i as u16,
                     kind,
-                    cells: vec![StateCell {
+                    entries: vec![StateEntry {
                         key: StateKey::Other {
                             path: vec![vec![4]],
                             key: vec![5],
                         },
-                        state: CellState::Absent,
+                        state: EntryState::Absent,
                     }],
                 })
                 .collect(),
-            batch_cells: vec![StateCell {
+            batch_entries: vec![StateEntry {
                 key: StateKey::IdentityCreditBalance {
                     identity_id: Identifier::default(),
                 },
-                state: CellState::Value(StateValue::Credits(u64::MAX)),
+                state: EntryState::Value(StateValue::Credits(u64::MAX)),
             }],
         };
         StateTransitionWaitResult {
@@ -310,8 +310,8 @@ mod tests {
             assert_eq!(result.owner_balance, Some(u64::MAX));
             assert_eq!(result.metadata.height(), 42);
             assert_eq!(result.receipt.unwrap().block_height, 41);
-            let cells = js_sys::Reflect::get(&result.result, &"batchCells".into()).unwrap();
-            assert_eq!(js_sys::Array::from(&cells).length(), 1);
+            let entries = js_sys::Reflect::get(&result.result, &"batchEntries".into()).unwrap();
+            assert_eq!(js_sys::Array::from(&entries).length(), 1);
         }
     }
 
@@ -378,12 +378,12 @@ mod tests {
         let item = BatchItemResultWasm::from(BatchItemResult {
             kind: BatchItemKind::Other(201),
             item_index: 1,
-            cells: vec![StateCell {
+            entries: vec![StateEntry {
                 key: StateKey::Other {
                     path: vec![vec![3]],
                     key: vec![4],
                 },
-                state: CellState::Value(StateValue::Other {
+                state: EntryState::Value(StateValue::Other {
                     tag: 202,
                     bytes: vec![5],
                 }),
@@ -391,9 +391,9 @@ mod tests {
         });
         assert_eq!(item.kind.kind(), "other");
         assert_eq!(item.kind.tag(), Some(201));
-        let cell = &item.cells[0];
-        assert_eq!(cell.key.kind(), "other");
-        assert_eq!(cell.state.value.as_ref().unwrap().tag(), Some(202));
+        let entry = &item.entries[0];
+        assert_eq!(entry.key.kind(), "other");
+        assert_eq!(entry.state.value.as_ref().unwrap().tag(), Some(202));
         #[cfg(target_arch = "wasm32")]
         {
             let js = JsValue::from(item);

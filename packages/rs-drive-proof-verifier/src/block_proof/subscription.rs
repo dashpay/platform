@@ -16,7 +16,7 @@
 use super::header::header_time_ms;
 use super::transaction::{result_leaf, transaction_hash, verify_transaction_proof};
 use super::BlockProofError;
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_response::subscribe_to_state_transitions_response_v0::StateTransitionMatch;
+use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::StateTransitionMatch;
 use dapi_grpc::platform::v0::tenderdash_block_proof::Header;
 
 /// The result code of a transaction that executed. A subscription delivers no other.

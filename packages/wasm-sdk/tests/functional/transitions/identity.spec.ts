@@ -113,7 +113,8 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
         temporaryKeyPair.publicKey.match(/.{2}/g).map((byte: string) => parseInt(byte, 16)),
       );
       // From protocol version 16 a secp256k1 AUTHENTICATION key may be added only as a
-      // temporary key, one with an expiry, so the keys expire in a year.
+      // temporary key: one that expires within 14 days of the block that adds it and has a
+      // budget of at most 10 Dash. So the keys expire in a week and may spend 1 Dash each.
       const publicKeysToAdd = [
         { data: newPublicKeyData, securityLevel: 'MEDIUM' },
         { data: temporaryPublicKeyData, securityLevel: 'HIGH' },
@@ -125,7 +126,8 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
           keyType: 'ECDSA_SECP256K1',
           isReadOnly: false,
           data,
-          expiresAt: BigInt(Date.now() + 365 * 24 * 60 * 60 * 1000),
+          totalBudget: BigInt(100_000_000_000),
+          expiresAt: BigInt(Date.now() + 7 * 24 * 60 * 60 * 1000),
         })
       ));
 
