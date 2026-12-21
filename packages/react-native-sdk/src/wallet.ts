@@ -83,7 +83,14 @@ export interface StoredAccountKey {
 /** One stored account row: `PersistentAccount` on iOS, `AccountEntity` on Android. */
 export interface StoredAccount extends StoredAccountKey {
   accountTypeName: string;
+  /**
+   * This wallet's confirmed balance in the account, in duffs, as the SDK
+   * stored it after the wallet's last round that brought a transaction or a
+   * block. `"0"` for an account that holds none of the wallet's own coins.
+   * The live value is `accountBalances`.
+   */
   balanceConfirmed: UInt64String;
+  /** This wallet's unconfirmed balance in the account, stored with `balanceConfirmed`. */
   balanceUnconfirmed: UInt64String;
   /** Highest used external (receive) address index; -1 when none. */
   externalHighestUsed: number;

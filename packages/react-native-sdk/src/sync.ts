@@ -368,6 +368,14 @@ export function spvTipUnixSeconds(managerId: ManagerId): Promise<UInt64String | 
  * Stop SPV first (both reference apps offer it only while SPV is stopped).
  * iOS refuses it while a start or a stop is running.
  *
+ * The wallets keep their scan heights: the next `startSpv` syncs headers,
+ * filter headers and the masternode list again, from the checkpoint at or
+ * below its `startFromHeight`, or without one below the lowest birth height
+ * of the manager's wallets, never lower on mainnet than the height HD
+ * wallets began at (on testnet, genesis for 0), and scans no filter again
+ * (`rescanSpvFilters` does). Headers download fast, so `spvSyncProgress` can
+ * read the tip again a few seconds after the start.
+ *
  * iOS: `PlatformWalletManager.clearSpvStorage()`, which the Swift SDK only
  * has as a blocking call on the main actor: the app's main thread waits
  * until the store is deleted (and a running client stopped), as it does in
