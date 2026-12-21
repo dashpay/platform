@@ -85,7 +85,10 @@ impl DashSDKSubscriptionEvent {
     }
 
     /// `event`, every field copied. The transition is serialized before any buffer is handed
-    /// out, so a failure leaks nothing.
+    /// out, so a failure leaks nothing. The host gets the transition serialized again, not the
+    /// event's `state_transition_bytes`: those are the bytes the block holds, which can be a
+    /// split envelope that the hosts' decoder (`platform_wallet_parse_state_transition`) does
+    /// not read.
     pub(super) fn from_event(event: SubscriptionEvent) -> Result<Self, FFIError> {
         Ok(match event {
             SubscriptionEvent::StateTransition(event) => {
@@ -205,6 +208,8 @@ mod tests {
             protocol_version: 16,
             state_transition_hash: [9; 32],
             state_transition: transition.clone(),
+            // Not what the host gets: see `from_event`.
+            state_transition_bytes: vec![0xff],
             matched_filters: vec![0, 15],
             matched_batch_positions: vec![2, 4, 6],
         }));
@@ -250,6 +255,7 @@ mod tests {
             protocol_version: 16,
             state_transition_hash: [1; 32],
             state_transition: transfer(),
+            state_transition_bytes: Vec::new(),
             matched_filters: vec![],
             matched_batch_positions: vec![],
         }));

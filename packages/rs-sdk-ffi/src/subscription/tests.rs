@@ -165,6 +165,7 @@ fn should_return_each_event_of_the_source_in_order() {
         state_transition: StateTransition::IdentityCreditTransfer(
             IdentityCreditTransferTransition::V0(Default::default()),
         ),
+        state_transition_bytes: Vec::new(),
         matched_filters: vec![0],
         matched_batch_positions: vec![],
     }));
