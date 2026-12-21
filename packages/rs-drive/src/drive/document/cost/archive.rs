@@ -125,7 +125,7 @@ pub fn document_type_create_cost_with_archive(
                 signable_len,
                 assumptions,
                 platform_version,
-            );
+            )?;
         }
     }
     Ok(DocumentCreateCostWithArchive {
@@ -147,17 +147,38 @@ fn charges_signed_bytes_hash(platform_version: &PlatformVersion) -> bool {
         >= 3
 }
 
-/// Adds to `processing` the charge for hashing `signable_len` bytes, as the node counts it (a
-/// double SHA-256 of their whole 64-byte blocks, held at `u16::MAX`), and raises the fee
-/// increase part by what the increase adds to it.
+/// The whole SHA-256 blocks the node charges a hash of `byte_len` bytes for, by the count
+/// `platform_version` selects (`drive_abci.validation_and_processing.sha256_block_count`):
+/// generation 0 narrows the length to 16 bits first, generation 1 divides first and holds the
+/// count at `u16::MAX`.
+fn sha256_block_count(byte_len: usize, platform_version: &PlatformVersion) -> Result<u64, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .sha256_block_count
+    {
+        0 => Ok(u64::from(byte_len as u16 / 64)),
+        1 => Ok((byte_len / 64).min(usize::from(u16::MAX)) as u64),
+        received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            method: "document create cost (sha256_block_count)".to_string(),
+            known_versions: vec![0, 1],
+            received,
+        })),
+    }
+}
+
+/// Adds to `processing` the charge for hashing `signable_len` bytes, as the node prices it (a
+/// double SHA-256 of their whole blocks), before the fee increase part, and computes that
+/// part again over every other part, as the node applies the increase to the whole
+/// processing fee.
 fn add_signed_bytes_hash(
     processing: &mut Vec<ProcessingCost>,
     signable_len: usize,
     assumptions: &CostAssumptions,
     platform_version: &PlatformVersion,
-) {
+) -> Result<(), Error> {
     let hashing = &platform_version.fee_version.hashing;
-    let blocks = (signable_len / 64).min(usize::from(u16::MAX)) as u64;
+    let blocks = sha256_block_count(signable_len, platform_version)?;
     let credits = hashing
         .single_sha256_base
         .saturating_add(hashing.sha256_per_block.saturating_mul(blocks));
@@ -170,20 +191,24 @@ fn add_signed_bytes_hash(
         },
         exact: true,
     };
-    match processing
+    let Some(index) = processing
         .iter()
         .position(|part| part.code == "feeIncrease")
-    {
-        Some(index) => {
-            let increase = credits.saturating_mul(u64::from(assumptions.user_fee_increase)) / 100;
-            processing[index].credits.add(Scenarios {
-                new_values: increase,
-                known_values: increase,
-            });
-            processing.insert(index, part);
-        }
-        None => processing.push(part),
+    else {
+        processing.push(part);
+        return Ok(());
+    };
+    processing.insert(index, part);
+    let mut subtotal = Scenarios::default();
+    for part in &processing[..=index] {
+        subtotal.add(part.credits);
     }
+    let increase = u64::from(assumptions.user_fee_increase);
+    processing[index + 1].credits = Scenarios {
+        new_values: subtotal.new_values.saturating_mul(increase) / 100,
+        known_values: subtotal.known_values.saturating_mul(increase) / 100,
+    };
+    Ok(())
 }
 
 /// The unsigned legacy batch that creates `document`, or `None` for a key type with no

@@ -617,7 +617,7 @@ fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
 }
 
 /// From protocol version 16 the node charges an identity signature for hashing the signable
-/// bytes it is checked over: 100 credits and 5,000 for each whole 64-byte block. The estimate
+/// bytes it is checked over: a double SHA-256 of their whole 64-byte blocks. The estimate
 /// prices it exactly, from the batch it builds, and a fee increase raises it with the rest of
 /// the processing. Protocol version 15 charges no such hash.
 #[test]
@@ -669,7 +669,8 @@ fn should_price_the_hash_of_the_signed_bytes_from_protocol_version_16() {
     .signable_bytes()
     .expect("signable bytes")
     .len() as u64;
-    let expected = 100 + 5_000 * (signable_len / 64);
+    let hashing = &latest.fee_version.hashing;
+    let expected = hashing.single_sha256_base + hashing.sha256_per_block * (signable_len / 64);
     assert!(signable_len >= 64);
 
     let plain = quote(0, latest);
