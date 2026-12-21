@@ -1,5 +1,6 @@
 use crate::error::Error;
 use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::{PubkeyHash, ScriptBuf};
@@ -43,7 +44,13 @@ where
         let mut identity = Identity::create_basic_identity(owner_identifier, platform_version)?;
         match effective_payout_address(&masternode.state) {
             Some(payout_address) => identity.add_public_keys([
-                Self::get_owner_identity_withdrawal_key(payout_address, 0, platform_version)?,
+                Self::get_owner_identity_withdrawal_key(
+                    // This generation treats payouts as key hashes. The shipped dispatcher
+                    // takes the same 20 bytes back out, so its inputs are unchanged.
+                    MasternodePayout::P2pkh(payout_address),
+                    0,
+                    platform_version,
+                )?,
                 Self::get_owner_identity_owner_key(owner_address, 1, platform_version)?,
             ]),
             None => {
@@ -175,7 +182,7 @@ mod tests {
                         reward: 10000,
                     }]),
                 ),
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("owner identity");
             assert_eq!(identity.public_keys().len(), 1);
@@ -208,7 +215,7 @@ mod tests {
         let shared = masternode(None, None, None);
 
         assert_eq!(
-            create_owner_identity(&shared, PlatformVersion::latest()),
+            create_owner_identity(&shared, PlatformVersion::get(15).expect("PV15")),
             None
         );
     }
@@ -218,7 +225,7 @@ mod tests {
     /// gives, which is the identity version 1 creates, byte for byte.
     #[test]
     fn should_create_the_same_owner_identity_for_a_single_payout_as_for_a_payout_address() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let single_payout = masternode(
             Some(OWNER_ADDRESS),
             None,
@@ -249,7 +256,7 @@ mod tests {
     /// free.
     #[test]
     fn should_create_an_owner_identity_with_only_the_owner_key_for_several_payouts() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let several_payouts = masternode(
             Some(OWNER_ADDRESS),
             None,

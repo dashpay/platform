@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -198,7 +199,9 @@ where
                 Identity::create_basic_identity(operator_identifier, platform_version)?;
             identity.add_public_keys(Self::get_operator_identity_keys(
                 pub_key_operator_change.clone(),
-                new_payout_address,
+                // This generation treats payouts as key hashes. The shipped dispatcher
+                // takes the same 20 bytes back out, so its inputs are unchanged.
+                new_payout_address.map(MasternodePayout::P2pkh),
                 new_platform_node_id,
                 platform_version,
             )?);
@@ -514,7 +517,7 @@ mod tests {
                 &BlockInfo::default(),
                 true,
                 None,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("expected to add the operator identity");
     }
@@ -532,7 +535,7 @@ mod tests {
         payout: Option<Option<[u8; 20]>>,
         platform_node_id: Option<[u8; 20]>,
     ) -> Result<usize, Error> {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let transaction = platform.drive.grove.start_transaction();
         let mut drive_operations = vec![];
         platform.update_operator_identity_v1(
@@ -576,7 +579,7 @@ mod tests {
             .fetch_full_identity(
                 Identifier::create_operator_identifier(&PRO_TX_HASH, pub_key_operator).to_buffer(),
                 None,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("expected to fetch the operator identity")
             .map(|identity| {
@@ -595,7 +598,7 @@ mod tests {
             .fetch_full_identity(
                 operator_identifier().to_buffer(),
                 None,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("expected to fetch the operator identity")
             .expect("expected the operator identity")
@@ -852,7 +855,7 @@ mod tests {
                 &BlockInfo::default(),
                 true,
                 None,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("expected to add the operator identity");
 

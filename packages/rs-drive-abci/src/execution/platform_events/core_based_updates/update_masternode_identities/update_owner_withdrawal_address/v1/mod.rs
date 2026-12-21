@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 
 use crate::rpc::core::CoreRPCLike;
@@ -112,7 +113,9 @@ where
 
             // add the new key
             let new_owner_withdrawal_key = Self::get_owner_identity_withdrawal_key(
-                new_withdrawal_address,
+                // This generation treats payouts as key hashes. The shipped dispatcher
+                // takes the same 20 bytes back out, so its inputs are unchanged.
+                MasternodePayout::P2pkh(new_withdrawal_address),
                 last_key_id + 1,
                 platform_version,
             )?;

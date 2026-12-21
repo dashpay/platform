@@ -1,7 +1,9 @@
 mod v0;
+mod v1;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 
@@ -19,7 +21,7 @@ where
     ///
     /// # Arguments
     ///
-    /// * payout_address - The payout address for the owner.
+    /// * payout - The payout address for the owner.
     /// * key_id - The KeyID for the identity public key.
     /// * platform_version - The version of the platform to determine which method to delegate to.
     ///
@@ -27,7 +29,7 @@ where
     ///
     /// * Result<IdentityPublicKey, Error> - Returns the derived identity public key if successful. Otherwise, returns an error.
     pub(crate) fn get_owner_identity_withdrawal_key(
-        payout_address: [u8; 20],
+        payout: MasternodePayout,
         key_id: KeyID,
         platform_version: &PlatformVersion,
     ) -> Result<IdentityPublicKey, Error> {
@@ -38,10 +40,11 @@ where
             .masternode_updates
             .get_owner_identity_withdrawal_key
         {
-            0 => Self::get_owner_identity_withdrawal_key_v0(payout_address, key_id),
+            0 => Self::get_owner_identity_withdrawal_key_v0(payout.hash(), key_id),
+            1 => Self::get_owner_identity_withdrawal_key_v1(payout, key_id),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "get_owner_identity_withdrawal_key".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

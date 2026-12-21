@@ -3,6 +3,7 @@ mod v1;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -47,7 +48,7 @@ where
         &self,
         masternode_pro_tx_hash: &ProTxHash,
         pub_key_operator_change: Option<&Vec<u8>>,
-        operator_payout_address_change: Option<Option<[u8; 20]>>,
+        operator_payout_change: Option<Option<MasternodePayout>>,
         platform_node_id_change: Option<[u8; 20]>,
         platform_state: &PlatformState,
         transaction: &Transaction,
@@ -64,7 +65,7 @@ where
             0 => self.update_operator_identity_v0(
                 masternode_pro_tx_hash,
                 pub_key_operator_change,
-                operator_payout_address_change,
+                operator_payout_change.map(|payout| payout.map(|payout| payout.hash())),
                 platform_node_id_change,
                 platform_state,
                 transaction,
@@ -74,7 +75,7 @@ where
             1 => self.update_operator_identity_v1(
                 masternode_pro_tx_hash,
                 pub_key_operator_change,
-                operator_payout_address_change,
+                operator_payout_change.map(|payout| payout.map(|payout| payout.hash())),
                 platform_node_id_change,
                 platform_state,
                 transaction,
