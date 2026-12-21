@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::broadcast::{convert_proof_result, BroadcastStateTransition};
 use super::broadcast_request::TransitionSubmission;
+use super::put_identity::identity_from_created_keys;
 use super::put_settings::PutSettings;
 use crate::platform::Fetch;
 use crate::Error;
@@ -12,7 +13,7 @@ use dpp::fee::Credits;
 use dpp::prelude::{DataContract, Identifier, Identity};
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::proof_result::{
-    StateTransitionProofGuarantee, StateTransitionProofOutcome,
+    StateTransitionProofGuarantee, StateTransitionProofOutcome, StateTransitionProofResult,
 };
 use dpp::state_transition::StateTransition;
 use dpp::state_transition::StateTransitionLike;
@@ -210,8 +211,21 @@ impl TransitionSubmission<'_> {
         sdk: &Sdk,
         settings: Option<PutSettings>,
     ) -> Result<Identity, Error> {
-        match self.wait_for_execution::<Identity>(sdk, settings).await {
-            Ok((identity, _)) => Ok(identity),
+        match self
+            .wait_for_outcome(
+                sdk,
+                StateTransitionProofGuarantee::ExecutionProved,
+                settings,
+            )
+            .await
+        {
+            Ok(wait) => match wait.outcome.into_result() {
+                // From protocol version 16: the keys the create names, not the whole identity
+                StateTransitionProofResult::VerifiedCreatedIdentity(created) => {
+                    identity_from_created_keys(sdk, created).await
+                }
+                result => convert_proof_result::<Identity>(result),
+            },
             // TODO: We need to refactor sdk Error to be able to retrieve gRPC error code and identify conflicts
             Err(Error::AlreadyExists(_)) => {
                 let identity_id = if let StateTransition::IdentityCreate(st) = self.transition {

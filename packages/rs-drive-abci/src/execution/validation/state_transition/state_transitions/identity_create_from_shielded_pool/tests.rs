@@ -1130,20 +1130,25 @@ fn executed_transition_result_proof_roundtrips() {
     );
     assert_ne!(root_hash, [0u8; 32], "root hash should not be zeroed");
 
-    let StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(identity, statuses) =
-        result
-    else {
-        panic!("expected VerifiedIdentityWithShieldedNullifiers, got {result:?}");
+    // From protocol version 16 the proof holds the keys the create names, returned as those
+    // rather than as the whole identity
+    let (identity_id, key_count, statuses) = match result {
+        StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+            identity,
+            statuses,
+        ) => (identity.id, identity.loaded_public_keys.len(), statuses),
+        StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(identity, statuses) => {
+            (identity.id(), identity.public_keys().len(), statuses)
+        }
+        result => panic!("expected the created identity with its nullifiers, got {result:?}"),
     };
 
     assert_eq!(
-        identity.id(),
-        expected_identity_id,
+        identity_id, expected_identity_id,
         "the proven identity must be the one derived from the published nullifiers"
     );
     assert_eq!(
-        identity.public_keys().len(),
-        1,
+        key_count, 1,
         "the proven identity must hold exactly the transition's declared key"
     );
 

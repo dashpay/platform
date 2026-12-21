@@ -81,7 +81,9 @@ pub trait IdentityCreateFromShieldedPool {
     /// identity is created holding `denomination - total_fee`.
     ///
     /// Like the other shielded spends, this **waits for proven execution** (not just relay-ACK) and
-    /// returns the `StateTransitionProofResult` (a `VerifiedIdentityWithShieldedNullifiers`), so a
+    /// returns the `StateTransitionProofResult` (a `VerifiedIdentityWithShieldedNullifiers`, or from
+    /// protocol version 16 a `VerifiedCreatedIdentityWithShieldedNullifiers`, which holds the keys
+    /// the create names rather than the identity's whole key set), so a
     /// caller's post-broadcast bookkeeping (e.g. the wallet marking notes spent) only runs after the
     /// transition is cryptographically proven included.
     async fn identity_create_from_shielded_pool(

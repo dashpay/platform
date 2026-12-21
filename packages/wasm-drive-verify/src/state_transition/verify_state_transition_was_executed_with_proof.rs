@@ -311,6 +311,24 @@ fn convert_proof_result_to_js(
             )
             .map_err(|_| JsValue::from_str("Failed to set partialIdentity"))?;
         }
+        // An identity create from a producer whose proof names the keys it creates: those
+        // keys, the balance and the revision, not the identity's whole key set
+        StateTransitionProofResult::VerifiedCreatedIdentity(created_identity) => {
+            Reflect::set(
+                &obj,
+                &JsValue::from_str("type"),
+                &JsValue::from_str("VerifiedCreatedIdentity"),
+            )
+            .map_err(|_| JsValue::from_str("Failed to set type"))?;
+
+            let partial_identity_js = partial_identity_to_js(created_identity)?;
+            Reflect::set(
+                &obj,
+                &JsValue::from_str("partialIdentity"),
+                &partial_identity_js,
+            )
+            .map_err(|_| JsValue::from_str("Failed to set partialIdentity"))?;
+        }
         _ => {
             Reflect::set(
                 &obj,

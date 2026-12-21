@@ -73,7 +73,7 @@ use dpp::identity::identity_nonce::{
 };
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType};
+use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{AddressNonce, Identifier, IdentityNonce};
 use dpp::shielded::builder::{
@@ -2995,6 +2995,31 @@ async fn await_identity_create(
             }
             identity
         }
+        // From protocol version 16 the proof holds the keys the create names, not the
+        // identity's whole key set, and this wait does not prove that this create executed:
+        // the identity is read whole, so that a key an update added since is kept. When it
+        // cannot be read, it is built from what the proof holds: the balance, the revision
+        // and the keys the create names, which are the submitted ones.
+        StateTransitionProofResult::VerifiedCreatedIdentityWithShieldedNullifiers(
+            created,
+            _nullifiers,
+        ) => match fetch_identity_with_retries(reader, created.id).await {
+            Some(identity) => identity,
+            None => {
+                warn!(
+                    derived_id = %identity_id,
+                    "IdentityCreateFromShieldedPool: the created identity could not be read \
+                     whole; keeping the balance, the revision and the keys the proof holds"
+                );
+                IdentityV0 {
+                    id: created.id,
+                    public_keys: created.loaded_public_keys,
+                    balance: created.balance.unwrap_or_default(),
+                    revision: created.revision.unwrap_or_default(),
+                }
+                .into()
+            }
+        },
         other => {
             warn!(
                 derived_id = %identity_id,

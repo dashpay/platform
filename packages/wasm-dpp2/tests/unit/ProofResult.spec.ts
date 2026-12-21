@@ -294,6 +294,78 @@ describe('StateTransitionProofResult types', () => {
     });
   });
 
+  describe('VerifiedCreatedIdentity', () => {
+    it('should round-trip the keys a create names with the balance and revision', () => {
+      // PartialIdentity.id is raw Identifier (expects bytes, not string)
+      const idBytes = new wasm.Identifier(identifier).toBytes();
+      const data = {
+        partialIdentity: {
+          id: idBytes,
+          loadedPublicKeys: {},
+          balance: BigInt(1000),
+          revision: BigInt(0),
+          notFoundPublicKeys: [],
+        },
+      };
+      const result = wasm.VerifiedCreatedIdentity.fromObject(data);
+
+      expect(result.partialIdentity.id.toBase58()).to.equal(identifier);
+      expect(result.partialIdentity.balance).to.equal(BigInt(1000));
+      expect(result.partialIdentity.revision).to.equal(BigInt(0));
+
+      const roundtrip = wasm.VerifiedCreatedIdentity.fromObject(result.toObject());
+      expect(roundtrip.partialIdentity.id.toBase58()).to.equal(identifier);
+      expect(roundtrip.partialIdentity.balance).to.equal(BigInt(1000));
+    });
+  });
+
+  describe('VerifiedCreatedIdentityWithShieldedNullifiers', () => {
+    const spent = 'aa'.repeat(32);
+
+    const build = () => {
+      const partialIdentity = new wasm.PartialIdentity({
+        id: identifier,
+        loadedPublicKeys: {},
+        balance: BigInt(1000),
+        revision: BigInt(0),
+      });
+      return wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromObject(
+        {
+          partialIdentity: partialIdentity.toObject(),
+          nullifiers: new Map([[spent, true]]),
+        },
+        wasm.PlatformVersion.latest(),
+      );
+    };
+
+    const expectTheCreate = (result: ReturnType<typeof build>) => {
+      expect(result.partialIdentity.id.toBase58()).to.equal(identifier);
+      expect(result.partialIdentity.balance).to.equal(BigInt(1000));
+      expect(result.partialIdentity.revision).to.equal(BigInt(0));
+      expect(result.nullifiers.size).to.equal(1);
+      expect(result.nullifiers.get(spent)).to.equal(true);
+    };
+
+    it('should round-trip through toObject/fromObject', () => {
+      const roundtrip = wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromObject(
+        build().toObject(),
+        wasm.PlatformVersion.latest(),
+      );
+
+      expectTheCreate(roundtrip);
+    });
+
+    it('should round-trip through toJSON/fromJSON as JSON text', () => {
+      const json = JSON.parse(JSON.stringify(build().toJSON()));
+      const roundtrip = wasm.VerifiedCreatedIdentityWithShieldedNullifiers.fromJSON(
+        json,
+        wasm.PlatformVersion.latest(),
+      );
+
+      expectTheCreate(roundtrip);
+    });
+  });
+
   describe('VerifiedBalanceTransfer', () => {
     it('should round-trip with minimal sender and recipient', () => {
       // PartialIdentity.id is raw Identifier (expects bytes, not string)
@@ -634,6 +706,35 @@ describe('StateTransitionProofResult types', () => {
 
       expect(parsed.addressInfos).to.have.property('cafebabe');
       expect(parsed.addressInfos.cafebabe).to.equal(null);
+    });
+  });
+
+  describe('VerifiedCreatedIdentityWithAddressInfos', () => {
+    it('should construct from object with the created keys + addressInfos', () => {
+      // PartialIdentity.id is raw Identifier (expects bytes, not string)
+      const idBytes = new wasm.Identifier(identifier).toBytes();
+      const piData = {
+        id: idBytes,
+        loadedPublicKeys: {},
+        balance: BigInt(1000),
+        revision: BigInt(0),
+        notFoundPublicKeys: [],
+      };
+      const infosMap = new Map();
+      infosMap.set('cafebabe', null);
+
+      const result = wasm.VerifiedCreatedIdentityWithAddressInfos.fromObject({
+        partialIdentity: piData,
+        addressInfos: infosMap,
+      });
+
+      expect(result.partialIdentity.balance).to.equal(BigInt(1000));
+      expect(result.addressInfos).to.be.instanceOf(Map);
+      expect(result.addressInfos.size).to.equal(1);
+
+      const parsed = JSON.parse(JSON.stringify(result.toJSON()));
+      expect(parsed).to.have.property('partialIdentity');
+      expect(parsed.addressInfos).to.have.property('cafebabe');
     });
   });
 });
