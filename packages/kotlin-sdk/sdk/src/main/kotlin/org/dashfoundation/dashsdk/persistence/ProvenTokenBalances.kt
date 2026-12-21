@@ -23,7 +23,10 @@ import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
  * [tokenPosition]), the identity id and this SDK's network. An existing row
  * is updated, a missing one created. Each row is linked to the stored token
  * row [tokenRowId] (`tokens.id`, the 36-byte local key, not the token id)
- * when that row exists and the balance row has no token link yet, and to the
+ * when that row is the token at [tokenPosition] of [contractId], stored for
+ * this SDK's network, and the balance row has no token link yet (a row that
+ * is not that token is never linked, so deleting it removes no balance of
+ * this token), and to the
  * stored identity when one exists (the identity link is a foreign key, so an
  * identity that is not stored keeps its balance by `identityId` alone).
  *
@@ -43,24 +46,29 @@ suspend fun Sdk.persistProvenTokenBalances(
     val canonicalTokenId = checkNotNull(
         tokenQueries.calculateTokenId(base58Encode(contractId), tokenPosition),
     ) { "the token id of the contract and position could not be computed" }
-    persistProvenTokenBalanceRows(database, canonicalTokenId, network.ffiValue, tokenRowId, balances)
+    persistProvenTokenBalanceRows(
+        database, canonicalTokenId, network.ffiValue, contractId, tokenPosition, tokenRowId, balances,
+    )
 }
 
 /**
  * The rows [persistProvenTokenBalances] writes for the token [canonicalTokenId]
- * on [networkRaw], in one transaction.
+ * (the token at [tokenPosition] of [contractId]) on [networkRaw], in one
+ * transaction.
  */
 internal suspend fun persistProvenTokenBalanceRows(
     database: DashDatabase,
     canonicalTokenId: String,
     networkRaw: Int,
+    contractId: ByteArray,
+    tokenPosition: Int,
     tokenRowId: ByteArray,
     balances: List<Pair<ByteArray, ULong>>,
 ) {
     val tokens = database.tokenDao()
     val identities = database.identityDao()
     database.withTransaction {
-        val tokenRow = tokens.getTokenById(tokenRowId)
+        val tokenRow = tokens.getTokenOfContractOnNetwork(tokenRowId, contractId, tokenPosition, networkRaw)
         val now = Date()
         for ((identityId, balance) in balances) {
             require(identityId.size == 32) { "identityId must be 32 bytes, got ${identityId.size}" }

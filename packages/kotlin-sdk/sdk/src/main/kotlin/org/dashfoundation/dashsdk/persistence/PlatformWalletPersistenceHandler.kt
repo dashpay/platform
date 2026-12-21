@@ -3462,7 +3462,7 @@ class PlatformWalletPersistenceHandler(
                         .map { PendingIdentityKeyDelete(it.publicKeyData.toHex(), owner) },
                 )
             }
-            deleteIdentityFootprint(db, identityId)
+            deleteIdentityFootprint(db, identityId, db.walletDao().getByWalletId(walletId)?.networkRaw)
         }
         // The identity delete cascades away all of its public-key rows, so
         // every pending-repair entry for this identity is now a phantom —
@@ -5865,21 +5865,27 @@ class PlatformWalletPersistenceHandler(
      * identity through [onPersistIdentityRemoval]. An open changeset round is
      * not discarded: it belongs to the whole wallet.
      */
-    internal suspend fun deleteIdentityDataLocked(identityId: ByteArray) = runBlockingCatching {
-        database.withTransaction { deleteIdentityFootprint(database, identityId) }
+    internal suspend fun deleteIdentityDataLocked(identityId: ByteArray, networkRaw: Int) = runBlockingCatching {
+        database.withTransaction { deleteIdentityFootprint(database, identityId, networkRaw) }
         publishPendingKeyDeltas(listOf(PendingKeyDelta.ClearIdentity(identityId.toBase58String())))
     }
 
     /**
      * An identity's Room footprint, in the caller's transaction: its token
-     * balances (SET_NULL children), its private contact scan state (a position
+     * balances on [networkRaw] (SET_NULL children, kept per network, so another
+     * network's manager keeps its rows for the same identity id; every network
+     * when [networkRaw] is unknown), its private contact scan state (a position
      * marked unresolved kept but rewound to the start), then the identity row,
      * whose delete cascades its public keys, DPNS names, documents and DashPay
      * rows. Shared by [deleteIdentityDataLocked] and [onPersistIdentityRemoval],
      * so a removal Rust persisted leaves no dependent row behind either.
      */
-    private suspend fun deleteIdentityFootprint(db: DashDatabase, identityId: ByteArray) {
-        db.tokenDao().deleteBalancesByIdentity(identityId)
+    private suspend fun deleteIdentityFootprint(db: DashDatabase, identityId: ByteArray, networkRaw: Int?) {
+        if (networkRaw != null) {
+            db.tokenDao().deleteBalancesByIdentityOnNetwork(identityId, networkRaw)
+        } else {
+            db.tokenDao().deleteBalancesByIdentity(identityId)
+        }
         db.privateContactScanStateDao().deleteUnmarkedPositionsOfIdentity(identityId)
         db.privateContactScanStateDao().rewindMarkedPositionsOfIdentity(identityId)
         db.privateContactScanStateDao().deleteAddressesOwnedBy(identityId)

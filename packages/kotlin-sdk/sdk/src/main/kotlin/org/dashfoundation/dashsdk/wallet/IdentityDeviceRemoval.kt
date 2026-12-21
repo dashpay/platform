@@ -87,7 +87,7 @@ internal suspend fun deleteIdentityFromDevice(
         settled: Collection<PendingIdentityKeyDelete>,
     ) -> Unit = { delete, settled -> settlePendingIdentityKeyDeletes(delete, settled) },
     // Test seam: the host's footprint pass of step 3.
-    hostPass: suspend () -> Unit = { persistenceHandler.deleteIdentityDataLocked(identityId) },
+    hostPass: suspend () -> Unit = { persistenceHandler.deleteIdentityDataLocked(identityId, network.ffiValue) },
 ): IdentityDeviceRemovalResult {
     require(identityId.size == 32) { "identityId must be 32 bytes, got ${identityId.size}" }
     database.identityDao().getByIdentityId(identityId)?.let { requireIdentityOnNetwork(it.networkRaw, network) }

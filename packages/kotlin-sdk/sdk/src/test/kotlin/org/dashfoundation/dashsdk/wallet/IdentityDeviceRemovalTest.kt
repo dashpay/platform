@@ -172,7 +172,7 @@ class IdentityDeviceRemovalTest {
             { delete, settled -> settlePendingIdentityKeyDeletes(delete, settled) },
     ) = deleteIdentityFromDevice(
         id, network, handler, db, storage, liveWallets, votingKeys, settleKeys,
-        hostPass ?: { handler.deleteIdentityDataLocked(id) },
+        hostPass ?: { handler.deleteIdentityDataLocked(id, network.ffiValue) },
     )
 
     @Test
@@ -240,6 +240,23 @@ class IdentityDeviceRemovalTest {
         assertTrue(remove(unknown, network = Network.MAINNET).wasManaged)
         assertTrue(unknown.contentEquals(asked))
         assertNotNull(db.identityDao().getByIdentityId(identityId))
+    }
+
+    @Test
+    fun `should keep another network's balances of an identity with no stored row`() = runBlocking {
+        val unknown = ByteArray(32) { 0x7d }
+        db.tokenDao().insertBalance(
+            TokenBalanceEntity(
+                tokenId = "token-unknown",
+                identityId = unknown,
+                balance = UInt64Value(7u),
+                networkRaw = testnet,
+            ),
+        )
+
+        remove(unknown, network = Network.MAINNET)
+
+        assertNotNull(db.tokenDao().getBalanceOnNetwork("token-unknown", unknown, testnet))
     }
 
     @Test
