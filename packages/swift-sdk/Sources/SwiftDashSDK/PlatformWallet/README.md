@@ -671,13 +671,17 @@ publishes. Rust decides everything; the screen only shows what it returns.
 1. Parse the typed amount with
    `PlatformWalletManager.parseShieldedTipAmount(_:)`, which returns credits.
    Show the parsed amount in the confirmation, not the typed text.
-2. Call `await manager.reviewShieldedTip(walletId:username:)`. Show the
-   recipient and the change: `.new` when no recipient was confirmed for the
-   name from this wallet before, `.unchanged`, or `.changed(previous:)` when
-   the name now pays another identity or address. A recipient is confirmed once
-   a send to it may have left the wallet; a send that sent nothing leaves the
-   recipient on file as it was, so none of these says a tip was paid. `unresolved` means an earlier payment to the recipient
-   may still execute, so a send would be refused.
+2. Call `await manager.reviewShieldedTip(walletId:source:username:)` with the
+   `source` the send will pay from. Show the recipient and the change: `.new`
+   when this payer confirmed no recipient for the name before, `.unchanged`,
+   `.changed(previous:)` when the name now pays another identity or address,
+   or `.maybePaid(recipient:)` when an earlier tip from this payer to the name
+   may have been paid and the wallet can no longer tell (its saved transfer is
+   gone, as after a shielded Clear): show that the earlier tip may have gone,
+   and send again only if the user confirms. A recipient is confirmed once a
+   tip to it executed; a tip proven unable to execute leaves the recipient on
+   file as it was. `unresolved` means an earlier payment to the recipient may
+   still execute, so a send would be refused.
 3. Send with `await manager.sendShieldedTip(walletId:source:username:expectedRecipient:amount:memo:resolver:)`,
    passing the review's `recipient` back unchanged. `source` is
    `.identity(id)` to pay from an identity's own shielded account, or

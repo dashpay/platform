@@ -18,19 +18,25 @@ public struct ShieldedTipRecipient: Sendable, Equatable {
     }
 }
 
-/// How a tip recipient compares with the one this wallet last confirmed for
-/// the same name.
+/// How a tip recipient compares with the one the paying identity (or
+/// account) last confirmed for the same name.
 public enum ShieldedTipRecipientChange: Sendable, Equatable {
-    /// No recipient was confirmed for the name from this wallet before. A
-    /// recipient is confirmed once a send to it may have left the wallet; a
-    /// send that throws an error saying nothing was sent leaves the
-    /// recipient on file as it was. None of these cases says a tip was paid.
+    /// No recipient was confirmed for the name from this payer before, and no
+    /// earlier tip to it may have been paid. A recipient is confirmed once a
+    /// tip to it executed; a tip proven unable to execute leaves the
+    /// recipient on file as it was.
     case new
     /// The same identity and address as last confirmed.
     case unchanged
     /// The name now resolves to another identity, or its profile publishes
     /// another address. `previous` is the recipient last confirmed.
     case changed(previous: ShieldedTipRecipient)
+    /// An earlier tip to the name from this payer may have been paid to
+    /// `recipient`, and the wallet can no longer tell whether it was (its
+    /// saved transfer is gone without its outcome being known). Show that the
+    /// earlier tip may have gone, and send again only on the user's
+    /// confirmation.
+    case maybePaid(recipient: ShieldedTipRecipient)
 }
 
 /// What the user confirms before tipping a name.
@@ -40,9 +46,10 @@ public struct ShieldedTipReview: Sendable, Equatable {
     /// How it compares with the recipient last confirmed for the name.
     public let change: ShieldedTipRecipientChange
     /// An earlier shielded payment from this wallet to the recipient (its
-    /// current address, or an address confirmed for the name or staged by a
-    /// send that did not finish) may still execute, so a send is refused
-    /// (`shieldedTipPending`) until a shielded sync resolves it.
+    /// current address, or an address confirmed or staged for the name by
+    /// this payer), or an earlier tip from this payer to the name, may still
+    /// execute, so a send is refused (`shieldedTipPending`) until a shielded
+    /// sync resolves it.
     public let unresolved: Bool
 
     public init(recipient: ShieldedTipRecipient, change: ShieldedTipRecipientChange, unresolved: Bool) {
@@ -60,6 +67,7 @@ public struct ShieldedTipReview: Sendable, Equatable {
         case SHIELDED_TIP_RECIPIENT_CHANGE_FFI_NEW: change = .new
         case SHIELDED_TIP_RECIPIENT_CHANGE_FFI_UNCHANGED: change = .unchanged
         case SHIELDED_TIP_RECIPIENT_CHANGE_FFI_CHANGED: change = .changed(previous: previous)
+        case SHIELDED_TIP_RECIPIENT_CHANGE_FFI_MAYBE_PAID: change = .maybePaid(recipient: previous)
         default:
             throw PlatformWalletError.deserialization("Unknown shielded tip recipient change")
         }
@@ -125,11 +133,13 @@ extension PlatformWalletManager {
         return credits
     }
 
-    /// Resolve `username` for the user to confirm a shielded tip: whom it
-    /// pays now, how that compares with the recipient this wallet last
-    /// confirmed for the name, and whether an earlier shielded payment to it
-    /// is still unresolved. Changes nothing; fetches the name and the
-    /// profile from the network with proof.
+    /// Resolve `username` for the user to confirm a shielded tip from
+    /// `source`: whom it pays now, how that compares with the recipient
+    /// `source` last confirmed for the name or may have paid (`maybePaid`),
+    /// and whether an earlier shielded payment to it is still unresolved.
+    /// Changes nothing; fetches the name and the profile from the network
+    /// with proof. Pass the `source` the send will pay from: the review only
+    /// reads what is on file for it.
     ///
     /// Throws `shieldedTipNameNotFound` for a name that does not exist;
     /// `shieldedTipNoShieldedAddress` for a profile that publishes no valid
@@ -146,6 +156,7 @@ extension PlatformWalletManager {
     /// identity. Pass `nil` when the user typed the name.
     public func reviewShieldedTip(
         walletId: Data,
+        source: ShieldedTipSource,
         username: String,
         contactIdentityId: Data? = nil
     ) async throws -> ShieldedTipReview {
@@ -156,19 +167,39 @@ extension PlatformWalletManager {
         if let contactIdentityId, contactIdentityId.count != 32 {
             throw PlatformWalletError.invalidParameter("contactIdentityId must be exactly 32 bytes")
         }
+        let (sourceIdentity, sourceAccount) = try Self.tipSourceArguments(source)
         try PlatformWalletManager.requireCString(username, "username")
         return try await withAdmittedNativeOperation("reviewShieldedTip") { handle in
             var out = ShieldedTipReviewFFI()
             try PlatformWalletManager.withBytes(walletId) { widPtr in
-                try PlatformWalletManager.withBytes(contactIdentityId) { contactPtr in
-                    try username.withCString { usernamePtr in
-                        try platform_wallet_manager_review_shielded_tip(
-                            handle, widPtr, usernamePtr, contactPtr, &out
-                        ).check()
+                try PlatformWalletManager.withBytes(sourceIdentity) { sourcePtr in
+                    try PlatformWalletManager.withBytes(contactIdentityId) { contactPtr in
+                        try username.withCString { usernamePtr in
+                            try platform_wallet_manager_review_shielded_tip(
+                                handle, widPtr, sourcePtr, sourceAccount, usernamePtr,
+                                contactPtr, &out
+                            ).check()
+                        }
                     }
                 }
             }
             return try ShieldedTipReview(ffi: out)
+        }
+    }
+
+    /// `source` as the C exports read it: `.identity` crosses as a non-null
+    /// id, `.account` as a null id with the account number.
+    private static func tipSourceArguments(
+        _ source: ShieldedTipSource
+    ) throws -> (Data?, UInt32) {
+        switch source {
+        case .identity(let identityId):
+            guard identityId.count == 32 else {
+                throw PlatformWalletError.invalidParameter("source identity id must be exactly 32 bytes")
+            }
+            return (identityId, 0)
+        case .account(let account):
+            return (nil, account)
         }
     }
 
@@ -282,21 +313,7 @@ extension PlatformWalletManager {
         if let contactIdentityId, contactIdentityId.count != 32 {
             throw PlatformWalletError.invalidParameter("contactIdentityId must be exactly 32 bytes")
         }
-        // `.identity` crosses as a non-null id and `.account` as a null id
-        // with the account number, which is how the C export reads them.
-        let sourceIdentity: Data?
-        let sourceAccount: UInt32
-        switch source {
-        case .identity(let identityId):
-            guard identityId.count == 32 else {
-                throw PlatformWalletError.invalidParameter("source identity id must be exactly 32 bytes")
-            }
-            sourceIdentity = identityId
-            sourceAccount = 0
-        case .account(let account):
-            sourceIdentity = nil
-            sourceAccount = account
-        }
+        let (sourceIdentity, sourceAccount) = try Self.tipSourceArguments(source)
         try PlatformWalletManager.requireCString(username, "username")
         if let memo {
             try PlatformWalletManager.requireCString(memo, "memo")
