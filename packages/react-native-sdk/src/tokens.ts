@@ -1636,12 +1636,41 @@ export interface BatchResponseMetadata {
 }
 
 /**
+ * What the node's answer says of the state the batch's keys held at the
+ * block before the one `BatchResult.metadata` names
+ * (`StateBeforeBlockVerification`). The native SDK verified it; a missing or
+ * unread before side is an ordinary result.
+ *
+ * - `notInResponse`: the node did not prove it (the wait reached the node
+ *   after the block was finalized, the node was at its limits, it was not
+ *   asked for, or the protocol version is before 16).
+ * - `notReadable`: the answer carried a proof the native SDK has no reader
+ *   for; nothing of it was verified.
+ * - `verified`: verified against its own block's quorum signature, in the
+ *   shape of the outcome's final state. `metadata` is of that block: its
+ *   height is one below `BatchResult.metadata.height`.
+ */
+export type BatchStateBeforeBlock =
+  | { type: 'notInResponse' }
+  | { type: 'notReadable' }
+  | {
+      type: 'verified';
+      items: BatchItemResult[];
+      batchEntries: BatchStateEntry[];
+      ownerBalance: UInt64String | null;
+      metadata: BatchResponseMetadata;
+    }
+  | BatchOtherValue;
+
+/**
  * The verified outcome of an executed batch (`BatchResult`), in two parts
  * that are never folded into one: the final state the merged proof shows at
  * `metadata.height` (one result per item in wire order, the batch's own
  * entries, the proof's guarantee and the signer's balance), which by itself
  * does not show that this batch executed; and the `receipt` that proves the
  * block holding it and its result code, `null` when the answer carried none.
+ * Beside them, `stateBeforeBlock` holds what the same keys held at the block
+ * before, when the node proved it.
  */
 export interface BatchResult {
   items: BatchItemResult[];
@@ -1658,6 +1687,8 @@ export interface BatchResult {
    * call; `null` only where the SDK's result has none.
    */
   intent: BatchIntent | null;
+  /** What the batch's keys held at the block before `metadata.height`, when the node proved it. */
+  stateBeforeBlock: BatchStateBeforeBlock;
 }
 
 /**

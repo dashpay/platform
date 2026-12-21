@@ -271,26 +271,50 @@ enum DashSdkBatchMarshal {
     /// `BatchResult` of `src/tokens.ts`.
     static func result(_ result: BatchResult) -> [String: Any] {
         [
-            "items": result.items.map { item -> [String: Any] in
-                [
-                    "itemIndex": NSNumber(value: item.itemIndex),
-                    "kind": itemKind(item.kind),
-                    "entries": item.entries.map(entry),
-                ]
-            },
+            "items": result.items.map(item),
             "batchEntries": result.batchEntries.map(entry),
             "guarantee": guarantee(result.guarantee),
             "ownerBalance": DashSdkMarshal.orNull(result.ownerBalance.map(decimal)),
-            "metadata": [
-                "height": decimal(result.metadata.height),
-                "coreChainLockedHeight": NSNumber(value: result.metadata.coreChainLockedHeight),
-                "epoch": NSNumber(value: result.metadata.epoch),
-                "timeMs": decimal(result.metadata.timeMs),
-                "protocolVersion": NSNumber(value: result.metadata.protocolVersion),
-                "chainId": result.metadata.chainId,
-            ] as [String: Any],
+            "metadata": metadata(result.metadata),
             "receipt": DashSdkMarshal.orNull(result.receipt.map(receipt)),
             "intent": DashSdkMarshal.orNull(result.intent.map(intent)),
+            "stateBeforeBlock": stateBeforeBlock(result.stateBeforeBlock),
+        ]
+    }
+
+    /// `BatchStateBeforeBlock` of `src/tokens.ts`.
+    private static func stateBeforeBlock(_ before: StateBeforeBlockVerification) -> [String: Any] {
+        switch before {
+        case .notInResponse: return ["type": "notInResponse"]
+        case .notReadable: return ["type": "notReadable"]
+        case .verified(let state):
+            return [
+                "type": "verified",
+                "items": state.items.map(item),
+                "batchEntries": state.batchEntries.map(entry),
+                "ownerBalance": DashSdkMarshal.orNull(state.ownerBalance.map(decimal)),
+                "metadata": metadata(state.metadata),
+            ]
+        case .other(let value): return other(value)
+        }
+    }
+
+    private static func item(_ item: BatchItemResult) -> [String: Any] {
+        [
+            "itemIndex": NSNumber(value: item.itemIndex),
+            "kind": itemKind(item.kind),
+            "entries": item.entries.map(entry),
+        ]
+    }
+
+    private static func metadata(_ metadata: BatchResponseMetadata) -> [String: Any] {
+        [
+            "height": decimal(metadata.height),
+            "coreChainLockedHeight": NSNumber(value: metadata.coreChainLockedHeight),
+            "epoch": NSNumber(value: metadata.epoch),
+            "timeMs": decimal(metadata.timeMs),
+            "protocolVersion": NSNumber(value: metadata.protocolVersion),
+            "chainId": metadata.chainId,
         ]
     }
 

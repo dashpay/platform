@@ -5,6 +5,8 @@ import kotlinx.serialization.json.JsonObject
 import org.dashfoundation.dashsdk.batch.BatchIntent
 import org.dashfoundation.dashsdk.batch.BatchItem
 import org.dashfoundation.dashsdk.batch.BatchItemKind
+import org.dashfoundation.dashsdk.batch.BatchItemResult
+import org.dashfoundation.dashsdk.batch.BatchResponseMetadata
 import org.dashfoundation.dashsdk.batch.BatchResult
 import org.dashfoundation.dashsdk.batch.EmergencyAction
 import org.dashfoundation.dashsdk.batch.EntryState
@@ -12,6 +14,7 @@ import org.dashfoundation.dashsdk.batch.GasFeesPaidBy
 import org.dashfoundation.dashsdk.batch.GroupActionInfo
 import org.dashfoundation.dashsdk.batch.GroupActionStatus
 import org.dashfoundation.dashsdk.batch.ProofGuarantee
+import org.dashfoundation.dashsdk.batch.StateBeforeBlockVerification
 import org.dashfoundation.dashsdk.batch.StateEntry
 import org.dashfoundation.dashsdk.batch.StateKey
 import org.dashfoundation.dashsdk.batch.StateValue
@@ -257,13 +260,7 @@ internal object BatchMarshal {
 
     /** `BatchResult` of `src/tokens.ts`. */
     fun result(result: BatchResult): Map<String, Any?> = mapOf(
-        "items" to result.items.map {
-            mapOf(
-                "itemIndex" to it.itemIndex.toDouble(),
-                "kind" to itemKind(it.kind),
-                "entries" to it.entries.map(::entry),
-            )
-        },
+        "items" to result.items.map(::item),
         "batchEntries" to result.batchEntries.map(::entry),
         "guarantee" to when (val guarantee = result.guarantee) {
             ProofGuarantee.ExecutionProved -> mapOf("type" to "executionProved")
@@ -271,16 +268,39 @@ internal object BatchMarshal {
             is ProofGuarantee.Other -> other(guarantee.tag, guarantee.payload)
         },
         "ownerBalance" to result.ownerBalance?.toString(),
-        "metadata" to mapOf(
-            "height" to result.metadata.height.toString(),
-            "coreChainLockedHeight" to result.metadata.coreChainLockedHeight.toDouble(),
-            "epoch" to result.metadata.epoch.toDouble(),
-            "timeMs" to result.metadata.timeMs.toString(),
-            "protocolVersion" to result.metadata.protocolVersion.toDouble(),
-            "chainId" to result.metadata.chainId,
-        ),
+        "metadata" to metadata(result.metadata),
         "receipt" to result.receipt?.let(::receipt),
         "intent" to result.intent?.let(::intent),
+        "stateBeforeBlock" to stateBeforeBlock(result.stateBeforeBlock),
+    )
+
+    /** `BatchStateBeforeBlock` of `src/tokens.ts`. */
+    private fun stateBeforeBlock(before: StateBeforeBlockVerification): Map<String, Any?> = when (before) {
+        StateBeforeBlockVerification.NotInResponse -> mapOf("type" to "notInResponse")
+        StateBeforeBlockVerification.NotReadable -> mapOf("type" to "notReadable")
+        is StateBeforeBlockVerification.Verified -> mapOf(
+            "type" to "verified",
+            "items" to before.state.items.map(::item),
+            "batchEntries" to before.state.batchEntries.map(::entry),
+            "ownerBalance" to before.state.ownerBalance?.toString(),
+            "metadata" to metadata(before.state.metadata),
+        )
+        is StateBeforeBlockVerification.Other -> other(before.tag, before.payload)
+    }
+
+    private fun item(item: BatchItemResult): Map<String, Any?> = mapOf(
+        "itemIndex" to item.itemIndex.toDouble(),
+        "kind" to itemKind(item.kind),
+        "entries" to item.entries.map(::entry),
+    )
+
+    private fun metadata(metadata: BatchResponseMetadata): Map<String, Any?> = mapOf(
+        "height" to metadata.height.toString(),
+        "coreChainLockedHeight" to metadata.coreChainLockedHeight.toDouble(),
+        "epoch" to metadata.epoch.toDouble(),
+        "timeMs" to metadata.timeMs.toString(),
+        "protocolVersion" to metadata.protocolVersion.toDouble(),
+        "chainId" to metadata.chainId,
     )
 
     /** `BatchItemKind`: a typed kind by its name. */

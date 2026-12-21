@@ -13,7 +13,10 @@ import Foundation
 /// - the execution: the `receipt` that proves the block holding the batch and
 ///   its result code, or `nil` when the node's answer carried none.
 ///
-/// Rust verifies both parts; this type only carries them.
+/// Beside them, `stateBeforeBlock` holds what the same keys held at the block
+/// before, when the node proved it.
+///
+/// Rust verifies every part; this type only carries them.
 public struct BatchResult: Sendable, Equatable {
     /// One result per item, in wire order. Each names its kind, so a new kind
     /// of item adds results here and never a new field.
@@ -34,6 +37,9 @@ public struct BatchResult: Sendable, Equatable {
     public let receipt: VerifiedTransactionReceipt?
     /// Signed attempts when supplied by the SDK, with wallet fields on wallet calls.
     public let intent: BatchIntent?
+    /// What the batch's keys held at the block before the one `metadata`
+    /// names, when the node proved it.
+    public let stateBeforeBlock: StateBeforeBlockVerification
 
     public init(
         items: [BatchItemResult],
@@ -42,7 +48,8 @@ public struct BatchResult: Sendable, Equatable {
         ownerBalance: UInt64?,
         metadata: BatchResponseMetadata,
         receipt: VerifiedTransactionReceipt?,
-        intent: BatchIntent? = nil
+        intent: BatchIntent? = nil,
+        stateBeforeBlock: StateBeforeBlockVerification = .notInResponse
     ) {
         self.items = items
         self.batchEntries = batchEntries
@@ -51,6 +58,61 @@ public struct BatchResult: Sendable, Equatable {
         self.metadata = metadata
         self.receipt = receipt
         self.intent = intent
+        self.stateBeforeBlock = stateBeforeBlock
+    }
+}
+
+/// What the node's answer says of the state the batch's keys held at the
+/// block before the one `BatchResult.metadata` names. Rust verified it; this
+/// type only carries it. A missing or unread before side is an ordinary
+/// result.
+public enum StateBeforeBlockVerification: Sendable, Equatable {
+    /// The node did not prove it: the wait reached the node after the block
+    /// was finalized, the node was at its limits, it was not asked for, or
+    /// the protocol version is before 16.
+    case notInResponse
+    /// The answer carried a proof this build has no reader for. Nothing of
+    /// it was verified.
+    case notReadable
+    /// Verified against its own block's quorum signature.
+    case verified(BatchStateBeforeBlock)
+    /// A value this SDK version does not model. Rust's own `other` carries
+    /// the verified state's debug form in `fields["debug"]`.
+    case other(BatchOtherValue)
+
+    private static let names: [UInt16: String] = [0: "not_in_response", 1: "not_readable", 2: "verified"]
+
+    init(json value: BatchJSONValue, path: String) throws {
+        self = try readTagged(value, path: path, known: Self.names, typed: { tag, o in
+            switch tag {
+            case 0: return .notInResponse
+            case 1: return .notReadable
+            default: return .verified(try BatchStateBeforeBlock(o))
+            }
+        }, other: { .other($0) })
+    }
+}
+
+/// The keys of a batch at the block before the one that executed it, in the
+/// shape of `BatchResult`'s final state: one result per item in wire order,
+/// the batch's own entries and the signer's balance. `metadata` is of that
+/// block: its height is one below `BatchResult.metadata.height`.
+public struct BatchStateBeforeBlock: Sendable, Equatable {
+    public let items: [BatchItemResult]
+    public let batchEntries: [StateEntry]
+    public let ownerBalance: UInt64?
+    public let metadata: BatchResponseMetadata
+
+    public init(
+        items: [BatchItemResult],
+        batchEntries: [StateEntry],
+        ownerBalance: UInt64?,
+        metadata: BatchResponseMetadata
+    ) {
+        self.items = items
+        self.batchEntries = batchEntries
+        self.ownerBalance = ownerBalance
+        self.metadata = metadata
     }
 }
 
@@ -484,23 +546,39 @@ extension StateEntry {
     }
 }
 
+extension BatchItemResult {
+    init(_ item: BatchJSONObject) throws {
+        self.init(
+            itemIndex: try item.uint16("item_index"),
+            kind: try BatchItemKind(json: item.value("kind"), path: "\(item.path).kind"),
+            entries: try item.objects("entries").map(StateEntry.init))
+    }
+}
+
+extension BatchStateBeforeBlock {
+    init(_ o: BatchJSONObject) throws {
+        self.init(
+            items: try o.objects("items").map(BatchItemResult.init),
+            batchEntries: try o.objects("batch_entries").map(StateEntry.init),
+            ownerBalance: try o.optionalUInt64("owner_balance"),
+            metadata: try BatchResponseMetadata(o.object("metadata")))
+    }
+}
+
 extension BatchResult {
     /// The outcome `dash_sdk_batch_execute` returns, with the wallet's record
     /// when the wallet's call returned one beside it.
     init(_ o: BatchJSONObject, intent: BatchIntent?) throws {
         self.init(
-            items: try o.objects("items").map { item in
-                BatchItemResult(
-                    itemIndex: try item.uint16("item_index"),
-                    kind: try BatchItemKind(json: item.value("kind"), path: "\(item.path).kind"),
-                    entries: try item.objects("entries").map(StateEntry.init))
-            },
+            items: try o.objects("items").map(BatchItemResult.init),
             batchEntries: try o.objects("batch_entries").map(StateEntry.init),
             guarantee: try ProofGuarantee(json: o.value("guarantee"), path: "\(o.path).guarantee"),
             ownerBalance: try o.optionalUInt64("owner_balance"),
             metadata: try BatchResponseMetadata(o.object("metadata")),
             receipt: try o.optionalObject("receipt").map(VerifiedTransactionReceipt.init),
-            intent: intent)
+            intent: intent,
+            stateBeforeBlock: try StateBeforeBlockVerification(
+                json: o.value("state_before_block"), path: "\(o.path).state_before_block"))
     }
 
     /// The success JSON of `dash_sdk_batch_execute`: the outcome and any signed attempts.

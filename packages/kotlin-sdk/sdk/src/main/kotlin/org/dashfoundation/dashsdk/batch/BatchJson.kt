@@ -45,22 +45,39 @@ internal object BatchJson {
         val result = root["result"]?.jsonObject ?: root
         return with(result) {
             BatchResult(
-                items = getValue("items").jsonArray.map { element ->
-                    val item = element.jsonObject
-                    BatchItemResult(
-                        item.field("item_index"),
-                        item.field<JsonObject>("kind").itemKind(),
-                        item.stateEntries("entries"),
-                    )
-                },
+                items = items(),
                 batchEntries = stateEntries("batch_entries"),
                 guarantee = field<JsonObject>("guarantee").guarantee(),
                 ownerBalance = field("owner_balance"),
                 metadata = field("metadata"),
                 receipt = field("receipt"),
                 intent = root.intent(),
+                stateBeforeBlock = field<JsonObject>("state_before_block").stateBeforeBlock(),
             )
         }
+    }
+
+    private fun JsonObject.items() = getValue("items").jsonArray.map { element ->
+        val item = element.jsonObject
+        BatchItemResult(
+            item.field("item_index"),
+            item.field<JsonObject>("kind").itemKind(),
+            item.stateEntries("entries"),
+        )
+    }
+
+    private fun JsonObject.stateBeforeBlock(): StateBeforeBlockVerification = when (val id = kind) {
+        0 to "not_in_response" -> StateBeforeBlockVerification.NotInResponse
+        1 to "not_readable" -> StateBeforeBlockVerification.NotReadable
+        2 to "verified" -> StateBeforeBlockVerification.Verified(
+            BatchStateBeforeBlock(
+                items = items(),
+                batchEntries = stateEntries("batch_entries"),
+                ownerBalance = field("owner_balance"),
+                metadata = field("metadata"),
+            ),
+        )
+        else -> StateBeforeBlockVerification.Other(id.first, this)
     }
 
     // Even with no intent, BatchException.underlying.delivery == MAYBE_SENT

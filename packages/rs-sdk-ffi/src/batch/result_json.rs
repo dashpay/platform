@@ -9,7 +9,9 @@
 //!
 //! The outcome has two parts that are never folded into one: the final state the merged
 //! proof shows at `metadata.height` (`items`, `batch_entries`, `guarantee`, `owner_balance`),
-//! and the execution, proved by `receipt` when the node sent one.
+//! and the execution, proved by `receipt` when the node sent one. Beside them,
+//! `state_before_block` says what the batch's keys held at the block before, when the node
+//! proved it.
 
 use super::intent_json::{signed_batch_to_json, SignedBatch};
 use crate::document::document_to_json;
@@ -26,7 +28,9 @@ use dash_sdk::platform::transition::batch::{
     BatchItemKind, BatchItemResult, EntryState, ProofGuarantee, StateEntry, StateKey, StateValue,
     VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
-use dash_sdk::platform::transition::broadcast::StateTransitionWaitResult;
+use dash_sdk::platform::transition::broadcast::{
+    StateBeforeBlockVerification, StateTransitionWaitResult,
+};
 use dash_sdk::Error;
 use serde_json::{json, Map, Value};
 
@@ -98,6 +102,7 @@ pub const OTHER_ITEM_KIND_TAG: u16 = 255;
 pub const OTHER_STATE_KEY_TAG: u16 = 255;
 pub const OTHER_ENTRY_STATE_TAG: u16 = 255;
 pub const OTHER_STATE_VALUE_TAG: u16 = 255;
+pub const OTHER_STATE_BEFORE_BLOCK_TAG: u16 = 255;
 
 /// A value of a type this build has no mapping for: `other`, with its debug form.
 fn unknown(tag: u16, value: &impl std::fmt::Debug) -> Value {
@@ -384,16 +389,64 @@ pub(super) fn merged_batch_state(
     Ok(state)
 }
 
-/// The whole outcome of a batch, in its two parts.
+fn items_to_json(state: &VerifiedBatchFinalState) -> Value {
+    state.items.iter().map(item_to_json).collect()
+}
+
+fn batch_entries_to_json(state: &VerifiedBatchFinalState) -> Value {
+    state
+        .batch_entries
+        .iter()
+        .map(state_entry_to_json)
+        .collect()
+}
+
+/// What the answer says of the state the batch's keys held at the block before the one
+/// `metadata` names:
+/// - `not_in_response` (tag 0): the node did not prove it (the wait reached it after the
+///   block was finalized, it was at its limits, the caller did not ask, or the protocol
+///   version is before 16). An ordinary result.
+/// - `not_readable` (tag 1): the answer carried a proof this build has no reader for. An
+///   ordinary result; nothing of that proof was verified.
+/// - `verified` (tag 2): verified against its own block's quorum signature, in the shape of
+///   the outcome's final state: `items` (one result per item in wire order), `batch_entries`,
+///   `owner_balance`, and the `metadata` of that block, the one right before the outcome's.
+///
+/// A verified state of a shape this build has no mapping for arrives as `other`
+/// ([`OTHER_STATE_BEFORE_BLOCK_TAG`]) with its debug form.
+fn state_before_block_to_json(before: &StateBeforeBlockVerification) -> Value {
+    match before {
+        StateBeforeBlockVerification::NotInResponse => tagged("not_in_response", 0, json!({})),
+        StateBeforeBlockVerification::NotReadable => tagged("not_readable", 1, json!({})),
+        StateBeforeBlockVerification::Verified(before) => {
+            let StateTransitionProofResult::VerifiedBatchFinalState(state) = &before.state else {
+                return unknown(OTHER_STATE_BEFORE_BLOCK_TAG, &before.state);
+            };
+            tagged(
+                "verified",
+                2,
+                json!({
+                    "items": items_to_json(state),
+                    "batch_entries": batch_entries_to_json(state),
+                    "owner_balance": before.owner_balance,
+                    "metadata": metadata_to_json(&before.metadata),
+                }),
+            )
+        }
+    }
+}
+
+/// The whole outcome of a batch, in its two parts, with the state before its block.
 pub fn batch_result_to_json(wait: &StateTransitionWaitResult) -> Result<Value, FFIError> {
     let state = merged_batch_state(wait)?;
     Ok(json!({
-        "items": state.items.iter().map(item_to_json).collect::<Vec<_>>(),
-        "batch_entries": state.batch_entries.iter().map(state_entry_to_json).collect::<Vec<_>>(),
+        "items": items_to_json(state),
+        "batch_entries": batch_entries_to_json(state),
         "guarantee": guarantee(wait.outcome.guarantee()),
         "owner_balance": wait.outcome.owner_balance(),
         "metadata": metadata_to_json(&wait.metadata),
         "receipt": receipt_to_json(&wait.receipt),
+        "state_before_block": state_before_block_to_json(&wait.state_before_block),
     }))
 }
 

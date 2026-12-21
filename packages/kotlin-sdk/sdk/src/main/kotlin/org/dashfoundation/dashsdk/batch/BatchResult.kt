@@ -7,6 +7,8 @@ import kotlinx.serialization.json.JsonObject
  * Final values at [metadata]'s height, in wire order. Several items may
  * report the same final value. Only [receipt] proves inclusion and execution.
  * Its absence leaves execution unproved, even with an affected-state proof.
+ * [stateBeforeBlock] holds what the same keys held at the block before, when
+ * the node proved it.
  */
 data class BatchResult(
     val items: List<BatchItemResult>,
@@ -16,6 +18,43 @@ data class BatchResult(
     val metadata: BatchResponseMetadata,
     val receipt: VerifiedTransactionReceipt?,
     val intent: BatchIntent?,
+    val stateBeforeBlock: StateBeforeBlockVerification = StateBeforeBlockVerification.NotInResponse,
+)
+
+/**
+ * What the node's answer says of the state the batch's keys held at the
+ * block before the one [BatchResult.metadata] names. Rust verified it; this
+ * type only carries it. A missing or unread before side is an ordinary result.
+ */
+sealed interface StateBeforeBlockVerification {
+    /**
+     * The node did not prove it: the wait reached the node after the block
+     * was finalized, the node was at its limits, it was not asked for, or the
+     * protocol version is before 16.
+     */
+    data object NotInResponse : StateBeforeBlockVerification
+
+    /** The answer carried a proof this build has no reader for. Nothing of it was verified. */
+    data object NotReadable : StateBeforeBlockVerification
+
+    /** Verified against its own block's quorum signature. */
+    data class Verified(val state: BatchStateBeforeBlock) : StateBeforeBlockVerification
+
+    /** A value this SDK version does not model, with its whole native object. */
+    data class Other(val tag: Int, val payload: JsonObject) : StateBeforeBlockVerification
+}
+
+/**
+ * The keys of a batch at the block before the one that executed it, in the
+ * shape of [BatchResult]'s final state: one result per item in wire order,
+ * the batch's own entries and the signer's balance. [metadata] is of that
+ * block: its height is one below [BatchResult.metadata]'s.
+ */
+data class BatchStateBeforeBlock(
+    val items: List<BatchItemResult>,
+    val batchEntries: List<StateEntry>,
+    val ownerBalance: ULong?,
+    val metadata: BatchResponseMetadata,
 )
 
 @Serializable
