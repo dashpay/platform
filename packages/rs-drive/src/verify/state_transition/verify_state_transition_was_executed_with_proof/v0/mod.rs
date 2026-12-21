@@ -23,7 +23,7 @@ use dpp::data_contract::associated_token::token_configuration::accessors::v0::To
 use dpp::data_contract::associated_token::token_keeps_history_rules::accessors::v0::TokenKeepsHistoryRulesV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::document_type::{DecodedValueBudget, DocumentTypeRef};
 use dpp::data_contract::serialized_version::{
     DataContractInSerializationFormat, DataContractMismatch,
 };
@@ -537,6 +537,11 @@ impl Drive {
                             .methods
                             .document
                             .document_history_storage_layout = proof_document_history_layout;
+                        // The proved document's bytes, where the proof is read as items. Only
+                        // the comparison of generation 2 reads them: those of generations 0 and
+                        // 1 leave them unread, so what protocol versions 1 to 15 verify is
+                        // unchanged.
+                        let mut stored_document: Option<Vec<u8>> = None;
                         let (root_hash, document, owner_balance) = if carries_owner_balance {
                             // One strict verification of the prover's merged query:
                             // the document (present or proven absent) and the
@@ -578,14 +583,16 @@ impl Drive {
                                 .map(|element| element.into_item_bytes().map_err(Error::from))
                                 .transpose()?
                                 .map(|serialized| {
-                                    Document::from_bytes_bounded(
+                                    let document = Document::from_bytes_bounded(
                                         serialized.as_slice(),
                                         document_type,
                                         platform_version,
                                     )
                                     .map_err(|error| {
                                         with_proved_root_on_budget_exceeded(root_hash, error.into())
-                                    })
+                                    });
+                                    stored_document = Some(serialized);
+                                    document
                                 })
                                 .transpose()?;
                             (root_hash, document, Some(owner_balance))
@@ -622,6 +629,7 @@ impl Drive {
 
                                 if !is_the_document_written(
                                     &document,
+                                    stored_document.as_deref(),
                                     &expected_document,
                                     document_type,
                                     platform_version,
@@ -689,6 +697,7 @@ impl Drive {
 
                                 if !is_the_document_written(
                                     &document,
+                                    stored_document.as_deref(),
                                     &expected_document,
                                     document_type,
                                     platform_version,
@@ -4023,11 +4032,14 @@ fn verify_contract_document_change_execution(
 }
 
 /// Whether `proved` is the document `expected`, rebuilt from a create or a replace of a
-/// document of `document_type`, describes, its time-based fields left out. Each verifier
+/// document of `document_type`, describes, its time-based fields left out. `stored` are the
+/// bytes `proved` was read from, when the proof was read as items: a proof that carries the
+/// owner's balance, which a producer makes from protocol version 14. Each verifier
 /// generation's dispatcher arm passes its own: [`written_document_by_value`] or
 /// [`written_document_as_stored`].
 pub(super) type WrittenDocumentComparison = fn(
     proved: &Document,
+    stored: Option<&[u8]>,
     expected: &Document,
     document_type: DocumentTypeRef,
     platform_version: &PlatformVersion,
@@ -4037,24 +4049,40 @@ pub(super) type WrittenDocumentComparison = fn(
 /// and the same properties as `document_type` stores each one
 /// ([`DocumentTypeBasicMethods::stores_the_same_properties`]): an integer a `number` property
 /// stores as the same float is the value written, and a negative zero is not zero.
+///
+/// A document stores an object none of whose members is present apart from an absent one, and
+/// `proved`, read as any document is, holds neither. So the properties compared are those of
+/// `stored`, read again with such objects kept: a create or a replace carrying `{}` is the
+/// write of a document that stores `{}`, and of no other. Without `stored`, `proved` is
+/// compared as it was read.
 pub(super) fn written_document_as_stored(
     proved: &Document,
+    stored: Option<&[u8]>,
     expected: &Document,
     document_type: DocumentTypeRef,
-    _platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
 ) -> Result<bool, Error> {
+    let as_stored = stored
+        .map(|stored| {
+            let mut budget = DecodedValueBudget::for_encoded_payload(stored.len(), document_type)
+                .keeping_objects_without_members();
+            Document::from_bytes_with_budget(stored, document_type, &mut budget, platform_version)
+        })
+        .transpose()?;
+    let proved_properties = as_stored.as_ref().unwrap_or(proved).properties();
     Ok(proved.id() == expected.id()
         && proved.owner_id() == expected.owner_id()
         && proved.revision() == expected.revision()
-        && document_type.stores_the_same_properties(proved.properties(), expected.properties()))
+        && document_type.stores_the_same_properties(proved_properties, expected.properties()))
 }
 
 /// The [`WrittenDocumentComparison`] of verifier generations 0 and 1: by value, the type's
 /// transient properties left out (`is_equal_ignoring_time_based_fields`), as they shipped. The
 /// create and replace arms made this call inline before; moving it here leaves their outcome
-/// unchanged.
+/// unchanged. The stored bytes are not read.
 pub(super) fn written_document_by_value(
     proved: &Document,
+    _stored: Option<&[u8]>,
     expected: &Document,
     document_type: DocumentTypeRef,
     platform_version: &PlatformVersion,

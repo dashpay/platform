@@ -12,6 +12,7 @@ use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethod
 use dpp::document::DocumentV0;
 use dpp::identity::Identity;
 use dpp::platform_value;
+use dpp::platform_value::platform_value;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
@@ -463,4 +464,192 @@ fn should_refuse_a_member_the_callers_copy_of_the_contract_does_not_declare() {
         fixture.verify_with(&create, latest, latest, &before_the_update),
         Err(Error::Proof(ProofError::IncorrectProof(_)))
     ));
+}
+
+/// A reading type with an optional `meta` object, none of whose members is required, one of
+/// them an object itself.
+fn fixture_with_meta() -> Fixture {
+    fixture_with(reading_contract(
+        1,
+        json!({
+            "type": "object",
+            "documentsMutable": true,
+            "properties": {
+                "value": { "type": "number", "position": 0 },
+                "meta": {
+                    "type": "object",
+                    "position": 1,
+                    "properties": {
+                        "tag": { "type": "string", "maxLength": 10, "position": 0 },
+                        "inner": {
+                            "type": "object",
+                            "position": 1,
+                            "properties": {
+                                "note": { "type": "string", "maxLength": 10, "position": 0 }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "required": ["value"],
+            "additionalProperties": false
+        }),
+    ))
+}
+
+/// The properties of a reading whose `meta` is `meta`, or that has none.
+fn reading_with_meta(meta: Option<Value>) -> BTreeMap<String, Value> {
+    let mut data = BTreeMap::from([("value".to_string(), Value::Float(5.0))]);
+    if let Some(meta) = meta {
+        data.insert("meta".to_string(), meta);
+    }
+    data
+}
+
+/// The forms of a `meta` that holds no value: none at all, an object without members, and an
+/// object whose only member is an object without members. A document stores the three apart,
+/// and reads all of them back as no `meta`.
+fn metas_without_a_value() -> [Option<Value>; 3] {
+    [
+        None,
+        Some(platform_value!({})),
+        Some(platform_value!({ "inner": {} })),
+    ]
+}
+
+/// A create or a replace carrying an object without members is stored with the object, which
+/// reads back as no property at all. Its proof is of the write that stored it, and the proved
+/// document is returned as any read gives it, without the object.
+#[test]
+fn should_verify_a_create_or_a_replace_carrying_an_object_without_members() {
+    for meta in metas_without_a_value() {
+        let fixture = fixture_with_meta();
+        let (create, create_transition) = fixture.create_with(reading_with_meta(meta.clone()));
+        fixture.store_created(&create_transition);
+        let (_, outcome) = fixture
+            .verify(&create, PlatformVersion::latest())
+            .unwrap_or_else(|error| panic!("the create of {meta:?} verifies: {error:?}"));
+        assert!(outcome.is_execution_proved(), "{outcome:?}");
+        let VerifiedDocuments(documents) = outcome.into_result() else {
+            panic!("expected the documents");
+        };
+        let proved = documents[&Identifier::from(DOCUMENT)]
+            .as_ref()
+            .expect("the reading is proved");
+        assert_eq!(proved.properties().get("meta"), None, "{meta:?}");
+
+        let fixture = fixture_with_meta();
+        fixture.store_at(
+            &Document::V0(DocumentV0 {
+                id: Identifier::from(DOCUMENT),
+                owner_id: fixture.owner.id(),
+                properties: reading_with_meta(meta.clone()),
+                revision: Some(2),
+                ..Default::default()
+            }),
+            PlatformVersion::latest(),
+        );
+        let replace = fixture.batch(DocumentTransition::Replace(DocumentReplaceTransition::V0(
+            DocumentReplaceTransitionV0 {
+                base: fixture.base(),
+                revision: 2,
+                data: reading_with_meta(meta.clone()),
+            },
+        )));
+        let (_, outcome) = fixture
+            .verify(&replace, PlatformVersion::latest())
+            .unwrap_or_else(|error| panic!("the replace of {meta:?} verifies: {error:?}"));
+        assert!(outcome.is_execution_proved(), "{outcome:?}");
+    }
+}
+
+/// The three forms are stored apart, so a proved document that stores one is not what a create
+/// carrying another wrote, though all three read back the same.
+#[test]
+fn should_refuse_a_document_storing_another_form_of_an_object_without_members() {
+    for (stored_index, stored) in metas_without_a_value().into_iter().enumerate() {
+        for (carried_index, carried) in metas_without_a_value().into_iter().enumerate() {
+            if stored_index == carried_index {
+                continue;
+            }
+            let fixture = fixture_with_meta();
+            let (_, stored_create) = fixture.create_with(reading_with_meta(stored.clone()));
+            fixture.store_created(&stored_create);
+            let (create, _) = fixture.create_with(reading_with_meta(carried.clone()));
+            assert!(
+                matches!(
+                    fixture.verify(&create, PlatformVersion::latest()),
+                    Err(Error::Proof(ProofError::IncorrectProof(_)))
+                ),
+                "a create of {carried:?} over a stored {stored:?}"
+            );
+        }
+    }
+}
+
+/// Generation 1, which protocol versions 14 and 15 select, compares the document as it reads
+/// back, as it shipped: a create carrying an object without members is refused, and one
+/// carrying no object is taken for the write of a document that stores an empty one.
+#[test]
+fn should_compare_an_object_without_members_as_read_in_the_generations_released_versions_select() {
+    for caller_version in [14, 15] {
+        let caller = PlatformVersion::get(caller_version).expect("a released version");
+
+        let fixture = fixture_with_meta();
+        let (create, create_transition) =
+            fixture.create_with(reading_with_meta(Some(platform_value!({}))));
+        fixture.store_created(&create_transition);
+        assert!(
+            matches!(
+                fixture.verify(&create, caller),
+                Err(Error::Proof(ProofError::IncorrectProof(_)))
+            ),
+            "protocol version {caller_version}"
+        );
+
+        let (create_without_meta, _) = fixture.create_with(reading_with_meta(None));
+        let (_, outcome) = fixture
+            .verify(&create_without_meta, caller)
+            .unwrap_or_else(|error| {
+                panic!("protocol version {caller_version} compares as read: {error:?}")
+            });
+        assert!(outcome.is_execution_proved());
+    }
+}
+
+/// The stored bytes are compared wherever the proof is read as items, which is every proof that
+/// carries the owner's balance: one a node at protocol version 15 makes verifies as the latest
+/// node's does. A proof made before protocol version 14 carries no balance and is read as a
+/// document, so it is compared as read, as before.
+#[test]
+fn should_compare_an_object_without_members_as_stored_in_a_proof_read_as_items() {
+    let latest = PlatformVersion::latest();
+    let with_an_empty_meta = reading_with_meta(Some(platform_value!({})));
+
+    let fixture = fixture_with_meta();
+    let (create, create_transition) = fixture.create_with(with_an_empty_meta);
+    fixture.store_created(&create_transition);
+    let (create_without_meta, _) = fixture.create_with(reading_with_meta(None));
+
+    let producer = PlatformVersion::get(15).expect("a released version");
+    let (_, outcome) = fixture
+        .verify_with(&create, producer, latest, &fixture.contract)
+        .expect("the create's proof verifies");
+    assert!(outcome.is_execution_proved(), "{outcome:?}");
+    assert!(matches!(
+        fixture.verify_with(&create_without_meta, producer, latest, &fixture.contract),
+        Err(Error::Proof(ProofError::IncorrectProof(_)))
+    ));
+
+    let producer = PlatformVersion::get(13).expect("a released version");
+    assert!(matches!(
+        fixture.verify_with(&create, producer, latest, &fixture.contract),
+        Err(Error::Proof(ProofError::IncorrectProof(_)))
+    ));
+    let (_, outcome) = fixture
+        .verify_with(&create_without_meta, producer, latest, &fixture.contract)
+        .expect("a proof made before protocol version 14 is compared as read");
+    assert!(outcome.is_execution_proved(), "{outcome:?}");
 }
