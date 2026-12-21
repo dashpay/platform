@@ -1334,7 +1334,7 @@ async fn wait_for_snapshot(
             sdk,
             None,
             WaitPolicy::for_intent(sdk.version()),
-            |request, response| async move {
+            |request, response, _arrival| async move {
                 assert_eq!(
                     request,
                     attempt

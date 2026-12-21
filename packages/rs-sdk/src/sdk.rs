@@ -811,7 +811,7 @@ impl Sdk {
     }
 
     /// The SDK's height and clock anchors now, for a response that has just arrived.
-    fn metadata_arrival(&self) -> MetadataArrival {
+    pub(crate) fn metadata_arrival(&self) -> MetadataArrival {
         MetadataArrival {
             height: self.metadata_last_seen_height.load(Ordering::Acquire),
             time_ms: chrono::Utc::now().timestamp_millis() as u64,

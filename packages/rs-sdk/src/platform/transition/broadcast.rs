@@ -10,6 +10,7 @@ use crate::error::{StateTransitionBroadcastError, WaitRefusal};
 use crate::mock::MockDashPlatformSdk;
 use crate::platform::ProtocolRequirement;
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
+use crate::sdk::MetadataArrival;
 use crate::sync::retry;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
@@ -1244,19 +1245,24 @@ impl TransitionSubmission<'_> {
         settings: Option<PutSettings>,
         policy: WaitPolicy,
     ) -> Result<StateTransitionWaitResult, E> {
-        self.wait_with_verifier(sdk, settings, policy, |request, response| async move {
-            #[cfg(feature = "mocks")]
-            if let Some((outcome, metadata)) = sdk.take_mock_batch_snapshot(&self.id()).await {
-                return Ok(StateTransitionResultAroundBlock {
-                    outcome,
-                    metadata,
-                    state_before_block: StateBeforeBlockVerification::NotInResponse,
-                });
-            }
-            let provider = sdk.context_provider_arc();
-            sdk.verify_wait_fetching_quorum_keys(request, response, provider.as_ref())
-                .await
-        })
+        self.wait_with_verifier(
+            sdk,
+            settings,
+            policy,
+            |request, response, arrival| async move {
+                #[cfg(feature = "mocks")]
+                if let Some((outcome, metadata)) = sdk.take_mock_batch_snapshot(&self.id()).await {
+                    return Ok(StateTransitionResultAroundBlock {
+                        outcome,
+                        metadata,
+                        state_before_block: StateBeforeBlockVerification::NotInResponse,
+                    });
+                }
+                let provider = sdk.context_provider_arc();
+                sdk.verify_wait_fetching_quorum_keys(request, response, provider.as_ref(), arrival)
+                    .await
+            },
+        )
         .await
     }
 
@@ -1268,7 +1274,12 @@ impl TransitionSubmission<'_> {
         verify: F,
     ) -> Result<StateTransitionWaitResult, E>
     where
-        F: Fn(BroadcastStateTransitionRequest, WaitForStateTransitionResultResponse) -> Fut + Sync,
+        F: Fn(
+                BroadcastStateTransitionRequest,
+                WaitForStateTransitionResultResponse,
+                MetadataArrival,
+            ) -> Fut
+            + Sync,
         Fut: Future<Output = Result<StateTransitionResultAroundBlock, Error>> + Send,
     {
         let verify = &verify;
@@ -1291,6 +1302,9 @@ impl TransitionSubmission<'_> {
                 .await
                 .inner_into()?;
             trace!("wait: received response");
+            // The answer is judged as fresh as it was when it arrived, not after the quorum key
+            // of its receipt was fetched, which other requests may outrun
+            let arrival = sdk.metadata_arrival();
 
             let grpc_response: &WaitForStateTransitionResultResponse = &response.inner;
             // A valid RPC reply ends transport retries. Its payload is still a
@@ -1416,7 +1430,7 @@ impl TransitionSubmission<'_> {
                 outcome,
                 metadata,
                 state_before_block,
-            } = verify(state_request, state_response)
+            } = verify(state_request, state_response, arrival)
                 .await
                 .wrap_to_execution_result(&response)?
                 .inner;

@@ -170,7 +170,7 @@ async fn wait_verified_as(
             sdk,
             None,
             WaitPolicy::new(require, PlatformVersion::latest()),
-            |_request, response| async move {
+            |_request, response, _arrival| async move {
                 let Some(WaitVersion::V1(wait)) = response.version else {
                     panic!("expected a version 1 answer")
                 };
@@ -351,7 +351,7 @@ async fn should_not_ask_for_the_state_before_the_block_when_the_settings_say_not
             &sdk,
             Some(settings),
             WaitPolicy::new(AffectedState, PlatformVersion::latest()),
-            |_request, response| async move {
+            |_request, response, _arrival| async move {
                 let metadata = match response.version {
                     Some(WaitVersion::V1(wait)) => wait.metadata.unwrap(),
                     _ => panic!("expected a version 1 answer"),
