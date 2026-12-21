@@ -1320,6 +1320,39 @@ class PlatformWalletPersistenceHandlerTest {
         assertNull(db.identityDao().getByIdentityId(identityId))
     }
 
+    @Test
+    fun shouldDeleteNoOtherNetworksBalancesOnAPersistedRemovalWithoutAWalletRow() = runTest {
+        val scoped = PlatformWalletPersistenceHandler(
+            db, Dispatchers.Unconfined, network = org.dashfoundation.dashsdk.Network.TESTNET,
+        )
+        val unscoped = PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined)
+        val identityId = ByteArray(32) { 27 }
+        val noWallet = ByteArray(32) { 28 }
+        for (networkRaw in listOf(0, testnet)) {
+            db.tokenDao().insertBalance(
+                TokenBalanceEntity(
+                    tokenId = "token",
+                    identityId = identityId,
+                    balance = UInt64Value(3u),
+                    networkRaw = networkRaw,
+                ),
+            )
+        }
+
+        // No wallet row: the manager's network scopes the delete.
+        scoped.onChangesetBegin(noWallet)
+        scoped.onPersistIdentityRemoval(noWallet, identityId)
+        scoped.onChangesetEnd(noWallet, success = true)
+        assertNull(db.tokenDao().getBalanceOnNetwork("token", identityId, testnet))
+        assertNotNull(db.tokenDao().getBalanceOnNetwork("token", identityId, 0))
+
+        // No network known at all: no balance is deleted.
+        unscoped.onChangesetBegin(noWallet)
+        unscoped.onPersistIdentityRemoval(noWallet, identityId)
+        unscoped.onChangesetEnd(noWallet, success = true)
+        assertNotNull(db.tokenDao().getBalanceOnNetwork("token", identityId, 0))
+    }
+
     // ── Identity-key private-key derivation (item 1) ──────────────────
 
     /**

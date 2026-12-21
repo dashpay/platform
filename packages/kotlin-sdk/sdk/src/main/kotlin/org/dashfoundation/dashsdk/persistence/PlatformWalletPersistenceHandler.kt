@@ -3462,7 +3462,7 @@ class PlatformWalletPersistenceHandler(
                         .map { PendingIdentityKeyDelete(it.publicKeyData.toHex(), owner) },
                 )
             }
-            deleteIdentityFootprint(db, identityId, db.walletDao().getByWalletId(walletId)?.networkRaw)
+            deleteIdentityFootprint(db, identityId, balanceNetwork(db, walletId))
         }
         // The identity delete cascades away all of its public-key rows, so
         // every pending-repair entry for this identity is now a phantom —
@@ -5873,19 +5873,16 @@ class PlatformWalletPersistenceHandler(
     /**
      * An identity's Room footprint, in the caller's transaction: its token
      * balances on [networkRaw] (SET_NULL children, kept per network, so another
-     * network's manager keeps its rows for the same identity id; every network
-     * when [networkRaw] is unknown), its private contact scan state (a position
+     * network's manager keeps its rows for the same identity id; none when
+     * [networkRaw] is unknown, which never deletes another network's rows),
+     * its private contact scan state (a position
      * marked unresolved kept but rewound to the start), then the identity row,
      * whose delete cascades its public keys, DPNS names, documents and DashPay
      * rows. Shared by [deleteIdentityDataLocked] and [onPersistIdentityRemoval],
      * so a removal Rust persisted leaves no dependent row behind either.
      */
     private suspend fun deleteIdentityFootprint(db: DashDatabase, identityId: ByteArray, networkRaw: Int?) {
-        if (networkRaw != null) {
-            db.tokenDao().deleteBalancesByIdentityOnNetwork(identityId, networkRaw)
-        } else {
-            db.tokenDao().deleteBalancesByIdentity(identityId)
-        }
+        if (networkRaw != null) db.tokenDao().deleteBalancesByIdentityOnNetwork(identityId, networkRaw)
         db.privateContactScanStateDao().deleteUnmarkedPositionsOfIdentity(identityId)
         db.privateContactScanStateDao().rewindMarkedPositionsOfIdentity(identityId)
         db.privateContactScanStateDao().deleteAddressesOwnedBy(identityId)
@@ -6670,11 +6667,17 @@ class PlatformWalletPersistenceHandler(
      * column-scoped update of those rows, and the clear run in one hold of the
      * callback exclusion, one step against a persist round's write of these
      * rows, a repair's, and [recordSigningKeyRefused]; the verification point
-     * is taken inside it.
+     * is taken inside it. [holdStoredEntry] wraps the check of the copy and
+     * the record, inside that exclusion: a caller that passes the secure
+     * storage's private-key exclusion makes them one step against any write
+     * of the copy too, so a copy written between the check and the record is
+     * never taken as verified. The record calls no secure-storage locking
+     * entry point.
      */
     internal suspend fun recordSigningKeyAccepted(
         pubkeyHex: String,
         keyType: Int,
+        holdStoredEntry: suspend (suspend () -> Unit) -> Unit = { it() },
         isStillStored: suspend () -> Boolean,
     ) {
         val publicKeyData = pubkeyHex.hexToByteArray()
@@ -6683,37 +6686,49 @@ class PlatformWalletPersistenceHandler(
         val listed = _pendingIdentityKeys.value.values.any { it.publicKeyHex == pubkeyHex && it.keyType == keyType }
         if (!listed && dao.getIdsAwaitingVerification(publicKeyData, keyTypeText).isEmpty()) return
         withCallbackExclusion {
-            val verifiedAt = pendingKeyRecordSequence.incrementAndGet()
-            if (!isStillStored()) return@withCallbackExclusion
-            val recorded = database.withTransaction {
-                val ids = dao.getIdsAwaitingVerification(publicKeyData, keyTypeText)
-                if (ids.isNotEmpty()) {
-                    dao.recordVerifiedAtSigning(
-                        ids,
-                        IdentityKeyPrivateKeyDeriver.PRIVKEY_IDENTIFIER_PREFIX + pubkeyHex,
-                    )
-                }
-                ids.size
-            }
-            if (recorded > 0) {
-                Log.i(
-                    TAG,
-                    "stored copy ${pubkeyHex.take(16)}… signed as the key type $keyType key: " +
-                        "$recorded row(s) recorded as verified",
+            holdStoredEntry { recordAcceptedLocked(pubkeyHex, publicKeyData, keyType, keyTypeText, isStillStored) }
+        }
+    }
+
+    /** [recordSigningKeyAccepted]'s check and record, run under its exclusions. */
+    private suspend fun recordAcceptedLocked(
+        pubkeyHex: String,
+        publicKeyData: ByteArray,
+        keyType: Int,
+        keyTypeText: String,
+        isStillStored: suspend () -> Boolean,
+    ) {
+        val dao = database.publicKeyDao()
+        val verifiedAt = pendingKeyRecordSequence.incrementAndGet()
+        if (!isStillStored()) return
+        val recorded = database.withTransaction {
+            val ids = dao.getIdsAwaitingVerification(publicKeyData, keyTypeText)
+            if (ids.isNotEmpty()) {
+                dao.recordVerifiedAtSigning(
+                    ids,
+                    IdentityKeyPrivateKeyDeriver.PRIVKEY_IDENTIFIER_PREFIX + pubkeyHex,
                 )
             }
-            val published = _pendingIdentityKeys.value.keys
-            for (row in dao.getByPublicKeyDataAndKeyType(publicKeyData, keyTypeText)) {
-                val key = keyRowOf(row) ?: continue
-                durableVerdicts[key] = DurableVerdict(verifiedAt, refused = false)
-                // The key's own record, and any entry of the same key that a
-                // record of another wallet names.
-                val refs = published.filterTo(mutableSetOf()) {
-                    it.identityIdBase58 == key.identityIdBase58 && it.keyId == key.keyId && it.keyType == key.keyType
-                }
-                repairRefOf(row)?.let(refs::add)
-                for (ref in refs) markIdentityKeyRepaired(ref, recordedUpTo = verifiedAt)
+            ids.size
+        }
+        if (recorded > 0) {
+            Log.i(
+                TAG,
+                "stored copy ${pubkeyHex.take(16)}… signed as the key type $keyType key: " +
+                    "$recorded row(s) recorded as verified",
+            )
+        }
+        val published = _pendingIdentityKeys.value.keys
+        for (row in dao.getByPublicKeyDataAndKeyType(publicKeyData, keyTypeText)) {
+            val key = keyRowOf(row) ?: continue
+            durableVerdicts[key] = DurableVerdict(verifiedAt, refused = false)
+            // The key's own record, and any entry of the same key that a
+            // record of another wallet names.
+            val refs = published.filterTo(mutableSetOf()) {
+                it.identityIdBase58 == key.identityIdBase58 && it.keyId == key.keyId && it.keyType == key.keyType
             }
+            repairRefOf(row)?.let(refs::add)
+            for (ref in refs) markIdentityKeyRepaired(ref, recordedUpTo = verifiedAt)
         }
     }
 

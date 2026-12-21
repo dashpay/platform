@@ -73,9 +73,14 @@ suspend fun PlatformWalletManager.importIdentityPrivateKey(
             val matched = candidates.first { it.id == keyId }
             val pubkeyHex = matched.data.toHex()
             val storedBlob = walletStorage.storePrivateKeyReturningBlob(pubkeyHex, secret, ownerWalletId = row.walletId)
-            // Rust's match is a verdict on this write only: a copy another
-            // write put in its place since is not recorded as verified.
-            persistenceHandler.recordSigningKeyAccepted(pubkeyHex, matched.keyType) {
+            // Rust's match is a verdict on this write only: the check that the
+            // entry still holds it and the record run under the private-key
+            // exclusion, so no other write of the copy lands between them.
+            persistenceHandler.recordSigningKeyAccepted(
+                pubkeyHex,
+                matched.keyType,
+                holdStoredEntry = { record -> walletStorage.withPrivateKeyExclusion { record() } },
+            ) {
                 walletStorage.holdsStoredBlob(pubkeyHex, storedBlob)
             }
             ImportedIdentityPrivateKey(
