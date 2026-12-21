@@ -7,6 +7,7 @@
 import React, { useMemo } from 'react';
 import { StyleSheet, View } from 'react-native';
 import qrcode from 'qrcode-generator';
+import { IdView } from '../../components/identified';
 
 /** The dark/light runs of each row of the QR code of `text`, error correction level M. */
 export function qrRows(text: string): { dark: boolean; length: number }[][] {
@@ -39,13 +40,13 @@ export function QrCode({
   text: string;
   /** The side in points, quiet zone included. */
   size?: number;
-  testID?: string;
+  testID: string;
 }) {
   const rows = useMemo(() => qrRows(text), [text]);
   // Four modules of quiet zone on each side, as the QR standard asks.
   const module = size / (rows.length + 8);
   return (
-    <View
+    <IdView
       testID={testID}
       accessibilityLabel={`QR code of ${text}`}
       style={[styles.frame, { width: size, height: size, padding: module * 4 }]}
@@ -63,7 +64,7 @@ export function QrCode({
           ))}
         </View>
       ))}
-    </View>
+    </IdView>
   );
 }
 

@@ -3763,6 +3763,52 @@ mod tests {
         }
     }
 
+    /// A refusal the SDK settled with a proved receipt (returned as Platform's refusal, not
+    /// unconfirmed) reaches the host with its consensus code and is not code 20, whether a token
+    /// operation, a DPNS registration or a signed write ends with it. It paid its fee, so its
+    /// delivery stays `MaybeSent`.
+    #[test]
+    fn should_stamp_the_consensus_code_of_a_settled_refusal_and_not_report_it_unconfirmed() {
+        use dpp::consensus::state::token::NewTokensDestinationIdentityDoesNotExistError;
+
+        let cause: dpp::consensus::ConsensusError =
+            NewTokensDestinationIdentityDoesNotExistError::new(dpp::prelude::Identifier::from(
+                [7; 32],
+            ))
+            .into();
+        let refusal = || {
+            SdkError::StateTransitionBroadcastError(StateTransitionBroadcastError {
+                code: 40706,
+                message: cause.to_string(),
+                cause: Some(cause.clone()),
+            })
+        };
+        for error in [
+            PlatformWalletError::TokenOperationFailed {
+                operation: "config update",
+                source: refusal(),
+            },
+            PlatformWalletError::Sdk(refusal()),
+        ] {
+            let result = PlatformWalletFFIResult::from(error);
+
+            assert_ne!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+            );
+            assert_eq!(result.consensus_code, 40706);
+            assert_eq!(
+                result.consensus_kind,
+                PlatformWalletFFIConsensusErrorKind::State
+            );
+            // Platform charged its fee: settled, but not "not sent".
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::MaybeSent
+            );
+        }
+    }
+
     #[test]
     fn should_preserve_shielded_identity_debit_pending_code_and_message() {
         let error = PlatformWalletError::ShieldedIdentityDebitPending {

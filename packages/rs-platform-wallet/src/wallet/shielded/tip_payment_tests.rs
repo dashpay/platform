@@ -75,6 +75,17 @@ pub(super) fn output_to(
     recipient: PaymentAddress,
     ovk: Option<OutgoingViewingKey>,
 ) -> SerializedAction {
+    output_with_memo(recipient, ovk, 1_000, [0u8; 36])
+}
+
+/// An output action paying `value` credits to `recipient` with `memo`, encrypted to `ovk` when
+/// given (the sender can then recover it), with no proof or spend.
+pub(super) fn output_with_memo(
+    recipient: PaymentAddress,
+    ovk: Option<OutgoingViewingKey>,
+    value: u64,
+    memo: [u8; 36],
+) -> SerializedAction {
     let mut rng = output_rng(&recipient, ovk.is_some());
     let (nullifier, rho) = loop {
         let bytes = random_bytes(&mut rng);
@@ -90,7 +101,7 @@ pub(super) fn output_to(
             break rseed;
         }
     };
-    let value = NoteValue::from_raw(1_000);
+    let value = NoteValue::from_raw(value);
     let note = Note::from_parts(recipient, value, rho, rseed)
         .into_option()
         .unwrap();
@@ -101,7 +112,7 @@ pub(super) fn output_to(
         }
     };
     let cv = ValueCommitment::derive(value - NoteValue::from_raw(0), rcv);
-    let encryption = OrchardNoteEncryption::new(ovk, note, [0u8; 36]);
+    let encryption = OrchardNoteEncryption::new(ovk, note, memo);
     let epk = OrchardDomain::<DashMemo>::epk_bytes(encryption.epk());
     let enc = encryption.encrypt_note_plaintext();
     let out = encryption.encrypt_outgoing_plaintext(&cv, &cmx, &mut rng);

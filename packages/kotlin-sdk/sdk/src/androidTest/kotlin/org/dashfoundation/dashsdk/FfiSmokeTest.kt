@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.Dispatchers
+import org.dashfoundation.dashsdk.batch.TransitionPair
 import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
@@ -35,6 +36,7 @@ import org.dashfoundation.dashsdk.ffi.PlatformInfoNative
 import org.dashfoundation.dashsdk.ffi.QueriesNative
 import org.dashfoundation.dashsdk.ffi.SdkNative
 import org.dashfoundation.dashsdk.ffi.TransactionsNative
+import org.dashfoundation.dashsdk.ffi.TransitionNative
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.ffi.WalletDpnsNative
 import org.dashfoundation.dashsdk.ffi.TokenGroupQueriesNative
@@ -75,6 +77,23 @@ import org.junit.runner.RunWith
 class FfiSmokeTest {
 
     @Test
+    fun should_round_trip_opaque_transition_pairs_and_keep_the_native_id() {
+        val tx = byteArrayOf(-1, 0, -128)
+        val witness = byteArrayOf(0, -1, 1)
+        val pair = TransitionPair.fromBytes(tx, witness)
+        assertArrayEquals(tx, pair.transaction)
+        assertArrayEquals(witness, pair.witness)
+        assertEquals(32, pair.id.size)
+        for (absent in listOf(null, byteArrayOf())) {
+            val pruned = TransitionPair.fromBytes(tx, absent)
+            assertNull(pruned.witness)
+            assertArrayEquals(pair.id, pruned.id)
+        }
+        assertThrows(DashSDKException::class.java) { TransitionNative.broadcast(0L, tx, witness) }
+        assertThrows(DashSDKException::class.java) { TransitionNative.verifiedReceipt(0L, tx, null) }
+    }
+
+    @Test
     fun should_bind_pending_batch_exports_and_reject_invalid_ids_and_slots() {
         NativeLoader.ensureLoaded()
         val id = ByteArray(32)
@@ -93,6 +112,9 @@ class FfiSmokeTest {
         }.code)
         assertEquals(DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND, assertThrows(DashSDKException::class.java) {
             BatchNative.resolvePendingBatch(-1L, id, id, error)
+        }.code)
+        assertEquals(DashSDKException.CODE_PLATFORM_WALLET_NOT_FOUND, assertThrows(DashSDKException::class.java) {
+            BatchNative.retryPendingBatch(-1L, id, id, error)
         }.code)
         assertNull(error.single())
     }
@@ -1171,6 +1193,33 @@ class FfiSmokeTest {
                 unknownManager, id, 0L, id, 0, "alice", id, address, id, 1L, "thanks",
             )
         } >= 1000)
+    }
+
+    /**
+     * The shielded memo text export binds with the descriptor `FundingNative`
+     * declares, through the loaded library: the stored memo bytes reach Rust
+     * as they are, its text comes back as a Java string and no text as null.
+     * The rule itself is tested in Rust.
+     */
+    @Test
+    fun shieldedMemoTextSymbolBindsAndReadsTheMemo() {
+        NativeLoader.ensureLoaded()
+        // The export exists only in a build with shielded support.
+        assumeTrue("the native library has no shielded support", Sdk.hasShielded())
+        // A 36-byte memo of `kind` (4 bytes, little-endian) and `text`, zero-padded.
+        fun memo(kind: Int, text: String): ByteArray = ByteArray(36).also {
+            it[0] = kind.toByte()
+            text.toByteArray(Charsets.UTF_8).copyInto(it, destinationOffset = 4)
+        }
+
+        assertEquals("qa-ios-a", FundingNative.shieldedMemoText(memo(1, "qa-ios-a")))
+        // A supplementary character crosses intact.
+        assertEquals("thanks 🍕", FundingNative.shieldedMemoText(memo(1, "thanks 🍕")))
+        assertEquals("INV-2026-0042", FundingNative.shieldedMemoText(memo(2, "INV-2026-0042")))
+        assertNull(FundingNative.shieldedMemoText(ByteArray(0)))
+        assertNull(FundingNative.shieldedMemoText(ByteArray(36)))
+        assertNull(FundingNative.shieldedMemoText(memo(1, "qa").copyOf(35)))
+        assertNull(FundingNative.shieldedMemoText(memo(9, "qa")))
     }
 
     /**

@@ -16,9 +16,10 @@ package org.dashfoundation.dashsdk.ffi
 internal object ContractQueriesNative {
 
     /**
-     * `{"entries":[{"block_height","contract":{"id","owner_id"}}]}`
+     * `{"entries":[{"time_ms","version","contract":{"id","owner_id"}}]}`
      * (`dash_sdk_data_contract_fetch_history`). [limit] and [offset] must
-     * fit a `u32`; 0 is passed as it is (no bound, no offset). [startAtMs]
+     * fit a `u32`; 0 is passed as it is (Platform's default count, no
+     * offset). [startAtMs]
      * is an unsigned 64-bit time as its two's-complement `Long`.
      */
     external fun dataContractFetchHistory(

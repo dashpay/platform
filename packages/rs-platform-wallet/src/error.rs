@@ -97,7 +97,11 @@ pub enum PlatformWalletError {
     #[error("No primary identity set")]
     NoPrimaryIdentity,
 
-    #[error("Invalid identity data: {0}")]
+    /// A wallet operation failed; the message says which one and why. Despite its name this is
+    /// the general failure of operations on identities, documents, contracts, names, contacts
+    /// and invitations, so it adds no prefix of its own: every message starts with its own
+    /// subject ("Failed to put document to platform: ...", "Invalid documents JSON: ...").
+    #[error("{0}")]
     InvalidIdentityData(String),
 
     /// No key of the identity can sign `transition`: none has one of `purposes`, one of
@@ -1864,7 +1868,8 @@ fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> 
 impl From<InvitationError> for PlatformWalletError {
     fn from(error: InvitationError) -> Self {
         match error {
-            InvitationError::Invalid(message) => Self::InvalidIdentityData(message),
+            // Keeps the SDK's "invalid invitation: " subject.
+            invalid @ InvitationError::Invalid(_) => Self::InvalidIdentityData(invalid.to_string()),
             InvitationError::NetworkMismatch { invitation, wallet } => {
                 Self::InvitationNetworkMismatch { invitation, wallet }
             }
@@ -1916,8 +1921,11 @@ impl PlatformWalletError {
         move |error| Self::InvalidIdentityData(format!("{context}: {error}"))
     }
 
+    /// The error a signed write's SDK failure ends with: the SDK error itself when it carries
+    /// Platform's verdict, an unconfirmed submission or a signer's key-unavailable report
+    /// ([`preserve_platform_verdict_or`]), otherwise `context` and the SDK error as text.
     pub(crate) fn signed_write_failure(context: &'static str) -> impl Fn(dash_sdk::Error) -> Self {
-        move |error| preserve_signer_key_unavailable_or(error, Self::identity_failure(context))
+        move |error| preserve_platform_verdict_or(error, Self::identity_failure(context))
     }
 
     pub(crate) fn persistence_failure<Source: Display>(
@@ -2800,7 +2808,7 @@ pub fn promote_document_trade_error_or(
     if let Some(promoted) = promote_document_trade_error(&error) {
         return promoted;
     }
-    preserve_signer_key_unavailable_or(error, wrap)
+    preserve_platform_verdict_or(error, wrap)
 }
 
 /// The reserved machine prefix that a typed `SigningKeyUnavailable` signer
@@ -2848,6 +2856,73 @@ pub fn preserve_signer_key_unavailable_or(
         PlatformWalletError::Sdk(error)
     } else {
         wrap(error)
+    }
+}
+
+/// [`preserve_signer_key_unavailable_or`] that also keeps Platform's verdict: an SDK error
+/// carrying a consensus error stays under [`PlatformWalletError::Sdk`], so the FFI stamps its
+/// consensus code beside the result code instead of losing it in an operation-specific string.
+/// Its payment class is unchanged: both shapes are `MaybeSent`.
+pub(crate) fn preserve_platform_verdict_or(
+    error: dash_sdk::Error,
+    wrap: impl FnOnce(dash_sdk::Error) -> PlatformWalletError,
+) -> PlatformWalletError {
+    if error.consensus_error().is_some() {
+        PlatformWalletError::Sdk(error)
+    } else {
+        preserve_signer_key_unavailable_or(error, wrap)
+    }
+}
+
+#[cfg(test)]
+mod platform_verdict_tests {
+    use super::*;
+    use dash_sdk::error::StateTransitionBroadcastError;
+    use dpp::consensus::codes::ErrorWithCode;
+    use dpp::consensus::state::token::NewTokensDestinationIdentityDoesNotExistError;
+
+    fn missing_destination() -> ConsensusError {
+        ConsensusError::from(NewTokensDestinationIdentityDoesNotExistError::new(
+            Identifier::from([7u8; 32]),
+        ))
+    }
+
+    /// A signed write that Platform refused keeps the SDK error, so its consensus code reaches
+    /// the host beside the result code; the delivery stays `MaybeSent`, as for the text it had.
+    #[test]
+    fn should_keep_platform_s_verdict_of_a_signed_write() {
+        let cause = missing_destination();
+        let refusals = [
+            dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+                code: cause.code(),
+                message: cause.to_string(),
+                cause: Some(cause.clone()),
+            }),
+            dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause.clone()))),
+        ];
+
+        for refusal in refusals {
+            let error =
+                PlatformWalletError::signed_write_failure("Failed to put document")(refusal);
+
+            std::assert_matches!(&error, PlatformWalletError::Sdk(_));
+            assert_eq!(
+                error.consensus_error().map(ErrorWithCode::code),
+                Some(40706)
+            );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        }
+    }
+
+    /// An SDK error that carries no verdict, phase or signer report keeps its context as text.
+    #[test]
+    fn should_keep_the_context_of_a_signed_write_failure_without_a_verdict() {
+        let error = PlatformWalletError::signed_write_failure("Failed to put document")(
+            dash_sdk::Error::Generic("no node answered".to_string()),
+        );
+
+        std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
+            if message == "Failed to put document: SDK error: no node answered");
     }
 }
 
@@ -3015,6 +3090,17 @@ mod signer_key_unavailable_tests {
         );
         std::assert_matches!(mapped, PlatformWalletError::InvalidIdentityData(_));
     }
+
+    #[test]
+    fn should_start_an_operation_failure_with_its_operation_not_an_identity_prefix() {
+        let mapped = PlatformWalletError::signed_write_failure(
+            "Failed to put document to platform",
+        )(dash_sdk::Error::Generic("boom".to_string()));
+        assert_eq!(
+            mapped.to_string(),
+            "Failed to put document to platform: SDK error: boom"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -3111,7 +3197,8 @@ mod invitation_error_mapping_tests {
     fn should_map_each_invitation_error_to_its_wallet_variant() {
         std::assert_matches!(
             PlatformWalletError::from(InvitationError::Invalid("bad link".to_string())),
-            PlatformWalletError::InvalidIdentityData(message) if message == "bad link");
+            PlatformWalletError::InvalidIdentityData(message)
+                if message == "invalid invitation: bad link");
         std::assert_matches!(
             PlatformWalletError::from(InvitationError::NotChainLocked {
                 message: "later".to_string(),

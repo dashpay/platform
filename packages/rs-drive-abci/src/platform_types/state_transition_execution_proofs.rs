@@ -30,7 +30,6 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
@@ -696,18 +695,20 @@ impl<C> Platform<C> {
             if !waiting.contains(&hash) {
                 continue;
             }
-            let state_transition =
-                match StateTransition::deserialize_from_bytes_untrusted(raw_state_transition) {
-                    Ok(state_transition) => state_transition,
-                    Err(error) => {
-                        tracing::warn!(
-                            state_transition_hash = hex::encode(hash),
-                            ?error,
-                            "cannot decode a registered state transition to prove it"
-                        );
-                        continue;
-                    }
-                };
+            let state_transition = match StateTransition::deserialize_committed_for_proof(
+                raw_state_transition,
+                platform_version,
+            ) {
+                Ok(state_transition) => state_transition,
+                Err(error) => {
+                    tracing::warn!(
+                        state_transition_hash = hex::encode(hash),
+                        ?error,
+                        "cannot decode a registered state transition to prove it"
+                    );
+                    continue;
+                }
+            };
             if !is_captured(&state_transition, platform_version) {
                 tracing::debug!(
                     state_transition_hash = hex::encode(hash),

@@ -1047,3 +1047,25 @@ mod classical_dashpay_pair {
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }
+
+/// A malformed invitation link is refused before a claim looks anything up or sends anything:
+/// not sent, with the parser's reason.
+#[test]
+fn should_refuse_a_malformed_invitation_link_as_not_sent() {
+    for link in ["not a link", "dashpay://invite?assetlocktx=aa"] {
+        let error = parse_invitation_link_for_claim(link).unwrap_err();
+
+        assert_eq!(
+            error.payment_delivery(),
+            crate::PaymentDelivery::NotSent,
+            "{link}: {error:?}"
+        );
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::InvalidIdentityData(_)
+            ),
+            "{link}: {error:?}"
+        );
+    }
+}

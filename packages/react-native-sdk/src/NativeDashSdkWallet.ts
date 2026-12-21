@@ -87,7 +87,7 @@ export type NativeStoredCoreAddress = {
 
 /** Plain shape of `StoredTxo`. */
 export type NativeStoredTxo = {
-  outpoint: string;
+  outPointHex: string;
   txid: string | null;
   vout: number;
   amount: string;

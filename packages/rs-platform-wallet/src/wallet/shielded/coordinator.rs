@@ -1865,7 +1865,11 @@ impl NetworkShieldedCoordinator {
         // confirm, never extend.
         let mut notes = notes;
         if let Err(e) = self
-            .derive_activity_into_changeset(&subwallets, &mut notes.changeset)
+            .derive_activity_into_changeset(
+                &subwallets,
+                &notes.received_memos,
+                &mut notes.changeset,
+            )
             .await
         {
             tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
@@ -2424,6 +2428,7 @@ impl NetworkShieldedCoordinator {
     async fn derive_activity_into_changeset(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
+        received_memos: &BTreeMap<SubwalletId, BTreeMap<[u8; 32], Vec<u8>>>,
         changeset: &mut crate::changeset::ShieldedChangeSet,
     ) -> WalletResult<()> {
         use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
@@ -2484,6 +2489,7 @@ impl NetworkShieldedCoordinator {
                         notes,
                         outgoing,
                         own_addresses,
+                        received_memos: received_memos.get(id).cloned().unwrap_or_default(),
                     },
                     existing_cmxs,
                     store.pending_redrives(*id).map_err(|e| {
