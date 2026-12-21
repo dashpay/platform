@@ -201,6 +201,8 @@ pub(crate) fn drive_payout_script(identity: &Identity) -> Option<CoreScript> {
     }
 }
 
+/// Default provider-key scan window when the owner pool has no deeper
+/// watermark — the same floor the operator derive-and-compare uses.
 const PROVIDER_KEY_WINDOW: u32 = 20;
 
 impl PlatformWallet {
