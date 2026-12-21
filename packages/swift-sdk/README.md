@@ -262,6 +262,63 @@ if let document = swift_dash_document_fetch(
 }
 ```
 
+## Event Subscriptions
+
+From protocol version 16, `SDK.subscribeToEvents(filters:fromBlockHeight:config:)` delivers
+committed state transitions that match any of up to 16 filters, as an `AsyncSequence` of
+`PlatformEvent`s (bindings over the Rust SDK's `StateTransitionSubscription`, which decides
+the sources, reconnects and proofs):
+
+```swift
+let subscription = try await sdk.subscribeToEvents(
+    filters: [
+        .documents(DocumentEventFilter(
+            dataContractId: contractId,
+            documentTypeName: "note",
+            actions: [DocumentEventActionMatch(
+                action: .create,
+                newDocumentWhereJSON: #"[{"field": "label", "operator": "==", "value": "a"}]"#)])),
+        .addresses(AddressEventFilter(addresses: ["tdash1..."], role: .recipient)),
+    ],
+    fromBlockHeight: savedResumeHeight  // nil starts live
+)
+
+for try await event in subscription {
+    switch event {
+    case .stateTransition(let transition):
+        // transition.blockHeight, .stateTransitionHash, .stateTransition (serialized bytes),
+        // .matchedFilters (the node's word, unproved); parsedStateTransition() decodes it.
+        handle(transition)
+    case .checkpoint:
+        // Every match through this height was delivered.
+        save(try subscription.resumeHeight)
+    case .interrupted:
+        // No source can stream: read what you watch another way until .resumed.
+        break
+    case .resumed:
+        break
+    }
+}
+```
+
+- Each element is one blocking `dash_sdk_subscription_next`, run on the subscription's own
+  serial queue, never on the cooperative pool. Nothing is read ahead, so a slow consumer slows
+  the read.
+- `subscription.cancel()`, cancelling the reading task, or leaving the loop early cancels the
+  subscription; the sequence then ends without an error. An error of the Rust SDK ends it by
+  throwing `SDKError` with its code kept: below protocol version 16 that is the Rust SDK's
+  `ProtocolVersionNotActive` refusal, `.protocolError` (code 5).
+- `subscription.resumeHeight` (the highest checkpoint + 1) is readable at any time, after a
+  cancel or an error included. Save it and pass it as `fromBlockHeight` after a restart.
+- Delivery is at least once, and a transition that failed is never delivered.
+- Where clauses (`newDocumentWhereJSON`, `originalDocumentWhereJSON`) and the price clause
+  (`priceJSON`) are JSON text in the form `documentCount(whereJSON:)` takes; they go into the
+  request as written. `PlatformEventSubscriptionConfig` changes only the settings it is given;
+  the others keep the Rust SDK's defaults.
+
+The wallet manager runs its own subscription to wake its sync coordinators; see "State
+transition watch" in `Sources/SwiftDashSDK/PlatformWallet/README.md`.
+
 ## Put Settings
 
 Configure how state transitions are submitted:
