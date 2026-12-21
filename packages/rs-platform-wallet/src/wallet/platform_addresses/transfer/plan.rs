@@ -95,7 +95,7 @@ impl PlatformAddressWallet {
             Ok(plan)
         };
         Ok(TransferPreflight {
-            max_sendable: max_sendable(&candidates, outputs, |raised| {
+            max_sendable: max_sendable(&candidates, outputs, platform_version, |raised| {
                 plan_auto_transfer(
                     candidates.clone(),
                     raised,
@@ -328,16 +328,23 @@ fn require_valid_structure(
 /// `accepts` says whether the transfer of the outputs it is handed can be planned: the
 /// selection is asked, so that no amount is promised that the transfer would then refuse.
 ///
-/// The amounts a transfer accepts are not one range. Each further input raises the fee, and
-/// an output below the minimum, or under `[ReduceOutput(0)]` below the fee, is refused: an
+/// The amounts a transfer accepts are not one range. Each further input raises the fee, so an
 /// amount one input pays for can be accepted where a larger one, which needs a second input
 /// and its fee, is not. So the amounts are searched in stretches, one for each number of
-/// inputs with the largest balances first, from the stretch that sends most downwards; within
-/// a stretch the top is tried first, then the largest accepted amount below it is narrowed
-/// down. Every answer was accepted by `accepts`; 0 when no stretch has one.
+/// inputs the version allows with the largest balances first, from the stretch that sends
+/// most downwards.
+///
+/// Within a stretch an amount is refused for one of two reasons: too large, when the inputs
+/// do not hold it with the fee, or too small, when the output is below the version's minimum
+/// or, with the fee taken from it, below the fee. So the two ends are asked. The top is the
+/// answer where the fee comes out of the output. Otherwise the bottom, the smallest amount
+/// the stretch and the minimum allow, is the amount the inputs afford most easily: where it
+/// is accepted, the largest accepted amount above it is narrowed down, with nothing below it
+/// asked. Every answer was accepted by `accepts`; 0 when no stretch has one.
 fn max_sendable(
     candidates: &AutoSelectCandidates,
     outputs: &BTreeMap<PlatformAddress, Credits>,
+    platform_version: &PlatformVersion,
     accepts: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> bool,
 ) -> Credits {
     let Some((first, first_amount)) = outputs.iter().next() else {
@@ -349,12 +356,15 @@ fn max_sendable(
         raised.insert(*first, amount);
         accepts(&raised)
     };
+    let limits = &platform_version.dpp.state_transitions;
+    let min_output = limits.address_funds.min_output_amount;
     let mut balances: Vec<Credits> = candidates.iter().map(|(_, balance)| *balance).collect();
     balances.sort_unstable_by(|a, b| b.cmp(a));
     // What the largest balances hold together, less the other outputs: no transfer from that
     // many inputs sends more through output 0.
     let mut ceilings: Vec<Credits> = balances
         .iter()
+        .take(usize::from(limits.max_address_inputs))
         .scan(0, |held: &mut Credits, balance| {
             *held = held.saturating_add(*balance);
             Some(held.saturating_sub(others))
@@ -362,27 +372,29 @@ fn max_sendable(
         .collect();
     ceilings.dedup();
     for (stretch, ceiling) in ceilings.iter().copied().enumerate().rev() {
-        let floor = if stretch == 0 {
+        if accepts(ceiling) {
+            return ceiling;
+        }
+        let above = if stretch == 0 {
             0
         } else {
             ceilings[stretch - 1]
         };
-        if accepts(ceiling) {
-            return ceiling;
+        let bottom = above.saturating_add(1).max(min_output);
+        if bottom >= ceiling || !accepts(bottom) {
+            continue;
         }
-        // The largest accepted amount in (floor, ceiling), if the stretch has one.
-        let (mut below, mut refused) = (floor, ceiling);
-        while refused - below > 1 {
-            let amount = below + (refused - below) / 2;
+        // The largest accepted amount in [bottom, ceiling).
+        let (mut accepted, mut refused) = (bottom, ceiling);
+        while refused - accepted > 1 {
+            let amount = accepted + (refused - accepted) / 2;
             if accepts(amount) {
-                below = amount;
+                accepted = amount;
             } else {
                 refused = amount;
             }
         }
-        if below > floor {
-            return below;
-        }
+        return accepted;
     }
     0
 }

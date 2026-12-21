@@ -308,7 +308,8 @@ impl PlatformAddressWallet {
                         address_signer,
                         platform_version,
                     )
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 self.ensure_no_pending_spend(plan.inputs.keys())?;
                 self.sdk
                     .transfer_address_funds(
@@ -387,7 +388,8 @@ impl PlatformAddressWallet {
                 require_auto_fee_strategy(&fee_strategy)?;
                 let plan = self
                     .plan_transfer(account_index, &outputs, &fee_strategy, address_signer, None)
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
                 let planned_at = self.sdk.version().protocol_version;
                 self.ensure_no_pending_spend(plan.inputs.keys())?;
                 refuse_fee_above_limit(plan.fee_reserve, Some(max_fee_credits))?;

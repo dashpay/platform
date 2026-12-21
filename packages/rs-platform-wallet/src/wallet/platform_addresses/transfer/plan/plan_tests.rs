@@ -46,7 +46,7 @@ fn most_sendable(
     key_types: &BTreeMap<PlatformAddress, KeyType>,
     version: &PlatformVersion,
 ) -> Credits {
-    max_sendable(candidates, outputs, |raised| {
+    max_sendable(candidates, outputs, version, |raised| {
         plan_auto_transfer(candidates.clone(), raised, fee_strategy, key_types, version).is_ok()
     })
 }
@@ -272,6 +272,31 @@ fn should_find_the_most_one_input_sends_where_more_inputs_cost_too_much() {
         assert_eq!(sends(most).unwrap().inputs.len(), 1, "{strategy:?}");
         sends(most + 1).unwrap_err();
     }
+}
+
+/// An address that holds the fee and a little more sends that little: the amounts below the
+/// smallest output the version allows are refused too, and are not taken for too large.
+#[test]
+fn should_find_the_most_where_it_is_just_above_the_smallest_output() {
+    let latest = PlatformVersion::latest();
+    let rich = vec![(p2pqkh(1), 2 * DASH)];
+    let outputs = BTreeMap::from([(p2pqkh(0xEE), DASH)]);
+    let fee = plan_auto_transfer(rich.clone(), &outputs, &DEDUCT, &ml_dsa_65(&rich), latest)
+        .unwrap()
+        .fee_reserve;
+    let candidates = vec![(p2pqkh(1), fee + 600_000)];
+    let key_types = ml_dsa_65(&candidates);
+
+    let most = most_sendable(&candidates, &outputs, &DEDUCT, &key_types, latest);
+
+    // A smaller amount is fewer bytes, so the fee kept for it is a little under `fee`.
+    assert!((600_000..700_000).contains(&most), "{most}");
+    let sends = |amount| {
+        let raised = BTreeMap::from([(p2pqkh(0xEE), amount)]);
+        plan_auto_transfer(candidates.clone(), &raised, &DEDUCT, &key_types, latest)
+    };
+    sends(most).unwrap();
+    sends(most + 1).unwrap_err();
 }
 
 /// A recipient of a type the version does not have yet is refused, as the node refuses it.
