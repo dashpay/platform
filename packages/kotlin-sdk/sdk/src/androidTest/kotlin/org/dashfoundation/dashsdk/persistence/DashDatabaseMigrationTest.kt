@@ -1106,13 +1106,40 @@ class DashDatabaseMigrationTest {
         db.close()
     }
 
+    /**
+     * v23 -> v24 (post-quantum Platform addresses, dashpay/platform#7236):
+     * the `platform_p2pqkh_addresses` table, created empty. One row per slot
+     * of a wallet, and an address hash at one slot of a wallet only.
+     */
+    @Test
+    fun shouldAddThePostQuantumAddressTableMigrating23To24() {
+        helper.createDatabase(dbName, 23).close()
+
+        val db = helper.runMigrationsAndValidate(dbName, 24, true, DashDatabase.MIGRATION_23_24)
+
+        db.query("SELECT COUNT(*) FROM platform_p2pqkh_addresses").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(0L, c.getLong(0))
+        }
+        val insert = "INSERT INTO platform_p2pqkh_addresses (walletId, accountIndex, keyClass, " +
+            "keyType, addressIndex, addressHash, isUsed, createdAtMillis, lastUpdatedMillis) VALUES "
+        db.execSQL(insert + "(x'01', 0, 0, 5, 0, x'0A', 0, 0, 0)")
+        // The same hash at another slot of the wallet is refused.
+        assertThrows(SQLException::class.java) {
+            db.execSQL(insert + "(x'01', 0, 0, 5, 1, x'0A', 0, 0, 0)")
+        }
+        // Another wallet may hold it.
+        db.execSQL(insert + "(x'02', 0, 0, 5, 1, x'0A', 0, 0, 0)")
+        db.close()
+    }
+
     /** The requested contiguous path from the pre-u64 v4 schema to latest. */
     @Test
     fun migrate4ToLatest() {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            23,
+            24,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1133,16 +1160,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_20_21,
             DashDatabase.MIGRATION_21_22,
             DashDatabase.MIGRATION_22_23,
+            DashDatabase.MIGRATION_23_24,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v23 schema. */
+    /** The full chain from v1 must also land on a valid v24 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            23,
+            24,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1166,6 +1194,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_20_21,
             DashDatabase.MIGRATION_21_22,
             DashDatabase.MIGRATION_22_23,
+            DashDatabase.MIGRATION_23_24,
         ).close()
     }
 }

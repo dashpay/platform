@@ -6,6 +6,7 @@ use std::fmt::{Debug, Display};
 use std::sync::Arc;
 
 use dashcore::Network;
+use dpp::identity::core_script::CoreScript;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Wallet;
 
@@ -181,6 +182,7 @@ fn tracked_masternode(byte: u8, label: &str) -> TrackedMasternode {
         snapshot: TrackedMasternodeSnapshot {
             platform: Some(PlatformKeySnapshot {
                 owner_key_hash: Some([byte; 20]),
+                payout_script: Some(CoreScript::new_p2pkh([byte ^ 0xFF; 20]).to_bytes()),
                 payout_key_hash: Some([byte ^ 0xFF; 20]),
                 operator_payout_key_hash: None,
                 owner_identity_balance: Some(1_000 + u64::from(byte)),

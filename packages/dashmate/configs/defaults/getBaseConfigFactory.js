@@ -381,10 +381,16 @@ export default function getBaseConfigFactory() {
             docker: {
               image: 'dashpay/tenderdash:2.0',
             },
+            storage: {
+              sidecarPruning: false,
+              sidecarRetention: 0,
+            },
+            witnessTrustAnchor: null,
             p2p: {
               host: '0.0.0.0',
               port: 26656,
               persistentPeers: [],
+              witnessArchivePeers: [],
               seeds: [],
               allowlistOnly: false,
               flushThrottleTimeout: '100ms',

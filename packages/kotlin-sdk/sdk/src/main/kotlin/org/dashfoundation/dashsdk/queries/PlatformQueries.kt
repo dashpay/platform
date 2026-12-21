@@ -12,6 +12,8 @@ import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.AddressPublicKeysNative
+import org.dashfoundation.dashsdk.ffi.ContractQueriesNative
+import org.dashfoundation.dashsdk.ffi.DpnsContestsNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.QueriesNative
@@ -270,6 +272,7 @@ class Voting internal constructor(private val sdk: Sdk) {
                         votingAddress?.bytes,
                     )
                 },
+                votingAddress,
             )
         }
     }
@@ -603,7 +606,8 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
 }
 
 /** Group (multi-party control) read queries — mirrors the iOS catalog. */
-class Groups internal constructor(private val sdk: Sdk) {
+// `sdk` is internal for the calls kept in `TokenGroupQueries.kt`.
+class Groups internal constructor(internal val sdk: Sdk) {
 
     /** Group info (required power + members) at a position, as JSON, or null. */
     suspend fun info(contractId: String, groupContractPosition: Int): String? =
@@ -635,7 +639,10 @@ class Groups internal constructor(private val sdk: Sdk) {
 
     /**
      * Group actions at a position filtered by [status] (u8 enum discriminant).
-     * [startAtActionId] may be null. Returns JSON, or null.
+     * [startAtActionId] may be null; [startAtActionIdIncluded] says whether
+     * that action belongs to the page (`false` reads the page after it), as
+     * Swift's `startActionIdIncluded` does. A position, status or limit that
+     * does not fit the FFI's width throws. Returns JSON, or null.
      */
     suspend fun actions(
         contractId: String,
@@ -643,10 +650,12 @@ class Groups internal constructor(private val sdk: Sdk) {
         status: Int,
         startAtActionId: String? = null,
         limit: Int = 0,
+        startAtActionIdIncluded: Boolean = true,
     ): String? = sdk.queryGate.op {
         mapNativeErrors {
             QueriesNative.groupGetActions(
-                sdk.handle, contractId, groupContractPosition, status, startAtActionId, limit,
+                sdk.handle, contractId, groupContractPosition, status, startAtActionId,
+                startAtActionIdIncluded, limit,
             )
         }
     }
@@ -699,9 +708,90 @@ class Dpns internal constructor(private val sdk: Sdk) {
     suspend fun search(prefix: String, limit: Int = 0): String? = sdk.queryGate.op {
         mapNativeErrors { QueriesNative.dpnsSearch(sdk.handle, prefix, limit) }
     }
+
+    /**
+     * The fund, in credits, a registration of [name] pays to join the name's
+     * contest now, or null when the name joins no contest (it is not
+     * contested, or empty). Port of Swift `SDK.dpnsContestFundToJoin(name:)`
+     * (`SDK+DPNSContests.swift`).
+     *
+     * Rust decides whether the name is contested and what its contest costs
+     * (`Sdk::dpns_contest_fund_to_join`, one proved request for the DPNS
+     * contract and one per 100 contenders), through
+     * `dash_sdk_dpns_get_contest_fund_to_join`. It is what
+     * `IdentityRegistration.registerDpnsName` charges when its
+     * `maxContestFund` is null; pass the value read here as `maxContestFund`
+     * to pay no more than the figure shown. A registration signed later may
+     * need more: the contest grows.
+     *
+     * @param name a label or a full name, in any case (`"alice"`,
+     *   `"Alice.DASH"`); Rust strips the `.dash` suffix and normalizes it.
+     */
+    suspend fun contestFundToJoin(name: String): Long? = sdk.queryGate.op {
+        DpnsContestCodec.contestFund(
+            mapNativeErrors { DpnsContestsNative.contestFundToJoin(sdk.handle, name) },
+        )
+    }
+
+    /**
+     * The contested DPNS usernames: the normalized labels with a contest on
+     * record, in ascending order. Rust reads them in pages until [limit]
+     * labels are read or none are left. Port of Swift
+     * `SDK.dpnsGetAllContestedUsernames(limit:startAfter:)`.
+     *
+     * @param limit the most labels; 0 returns every label. A negative value
+     *   is refused.
+     * @param startAfter a normalized label to list after (exclusive), or null
+     *   to start from the first.
+     */
+    suspend fun allContestedUsernames(limit: Int = 0, startAfter: String? = null): List<String> =
+        sdk.queryGate.op {
+            DpnsContestCodec.labels(
+                mapNativeErrors { DpnsContestsNative.allContestedUsernames(sdk.handle, limit, startAfter) },
+            )
+        }
+
+    /**
+     * The vote state of the contest for the DPNS username [name], as the JSON
+     * object Rust writes (`dash_sdk_dpns_get_contested_vote_state`):
+     * `{"winner"?, "blockInfo"?, "contenders": [{"identifier", "votes",
+     * "voteCount"?}], "abstainVotes"?, "lockVotes"?}`. `blockInfo`
+     * (`{"height", "coreHeight", "timeMs"}`) and `winner` are present once the
+     * contest ended. Port of Swift `SDK.dpnsGetContestedVoteState(name:limit:)`,
+     * which returns the same object parsed.
+     *
+     * @param name a label or a full name in any case; Rust normalizes it.
+     * @param limit the most contenders returned; 0 returns every contender.
+     *   The Swift SDK's default, 100, is kept.
+     */
+    suspend fun contestedVoteState(name: String, limit: Int = 100): String = sdk.queryGate.op {
+        mapNativeErrors { DpnsContestsNative.contestedVoteState(sdk.handle, name, limit) }
+    }
+
+    /**
+     * The masternodes that voted for [contestantId] (base58) in the contest
+     * for the DPNS username [name], as the JSON array Rust writes
+     * (`dash_sdk_dpns_get_contested_voters_for_identity`): `[{"voter_id":
+     * base58}]` in voter id order. Port of Swift
+     * `SDK.dpnsGetContestedVotersForIdentity(name:contestantId:limit:)`.
+     *
+     * Live contests only: a contest that has ended is Rust's error, never
+     * `[]`. `[]` means no live voter entries were found; the contest or the
+     * contestant may not exist.
+     *
+     * @param limit the most voters; 0 (the Swift SDK's default) returns every
+     *   voter, read in pages by Rust.
+     */
+    suspend fun contestedVotersForIdentity(name: String, contestantId: String, limit: Int = 0): String =
+        sdk.queryGate.op {
+            mapNativeErrors {
+                DpnsContestsNative.contestedVotersForIdentity(sdk.handle, name, contestantId, limit)
+            }
+        }
 }
 
-class TokenQueries internal constructor(private val sdk: Sdk) {
+// `sdk` is internal for the calls kept in `TokenGroupQueries.kt`.
+class TokenQueries internal constructor(internal val sdk: Sdk) {
 
     /**
      * Canonical base58 token id for a contract id + token position. Pure
@@ -779,12 +869,14 @@ class TokenQueries internal constructor(private val sdk: Sdk) {
         }
 
     /**
-     * Pre-programmed distributions for a token, paginated. [startRecipient]
-     * (base58) may be null. Returns JSON, or null.
+     * Pre-programmed distributions for a token, paginated. [startTimeMs] is
+     * Unix milliseconds over the full `u64` range, as Swift's `UInt64`
+     * (0 is no start point). [startRecipient] (base58) may be null. Returns
+     * JSON, or null.
      */
     suspend fun preProgrammedDistributions(
         tokenId: String,
-        startTimeMs: Long = 0,
+        startTimeMs: ULong = 0u,
         startRecipient: String? = null,
         startRecipientIncluded: Boolean = true,
         limit: Int = 0,
@@ -793,7 +885,7 @@ class TokenQueries internal constructor(private val sdk: Sdk) {
             QueriesNative.tokenGetPreProgrammedDistributions(
                 sdk.handle,
                 tokenId,
-                startTimeMs,
+                startTimeMs.toLong(),
                 startRecipient,
                 startRecipientIncluded,
                 limit,
@@ -826,6 +918,54 @@ class Contracts internal constructor(private val sdk: Sdk) {
                 sdk.handle, limit, startAfter, startAt, idsOnly,
             )
         }
+    }
+
+    /**
+     * The history of the keep-history contract [contractId] (base58), as the
+     * JSON text of its entries array: the newest [limit] versions stored after
+     * [startAtMs], listed oldest first, `[{"time_ms", "version", "contract":
+     * {"id", "owner_id"}}]`, read with proofs. `time_ms` is when that version
+     * was stored (milliseconds since the Unix epoch) and `version` is the
+     * contract's version. Port of Swift's
+     * `SDK.dataContractGetHistory(id:limit:offset:startAtMs:)`
+     * (`PlatformQueryExtensions.swift`), with the same defaults: a null
+     * [limit] leaves the count to Platform (10, also the most it accepts), a
+     * null [startAtMs] is 0 (no time filter). [offset] must be null or 0: the
+     * read asks for proofs, and Platform refuses an offset on a proved read.
+     * Returns `[]` for a verified empty history, for example of a contract
+     * that does not keep history; a failed read throws.
+     */
+    suspend fun fetchHistory(
+        contractId: String,
+        limit: UInt? = null,
+        offset: UInt? = null,
+        startAtMs: ULong? = null,
+    ): String = sdk.queryGate.op {
+        val json = mapNativeErrors {
+            ContractQueriesNative.dataContractFetchHistory(
+                sdk.handle,
+                contractId,
+                (limit ?: 0u).toLong(),
+                (offset ?: 0u).toLong(),
+                (startAtMs ?: 0uL).toLong(),
+            )
+        }
+        ContractQueriesJson.historyEntries(json)
+    }
+
+    /**
+     * The contracts [contractIds] (base58), fetched with proofs in one
+     * request: each id Platform answered for, in the answer's order, mapped
+     * to its contract JSON (the shape [fetchJson] returns), or to null when
+     * Platform proved it absent. The request fails as a whole: one error
+     * throws for every id. Kotlin counterpart of Swift's
+     * `SDK.dataContractGetMultiple(ids:)`, over the same C function.
+     */
+    suspend fun fetchMany(contractIds: List<String>): Map<String, String?> = sdk.queryGate.op {
+        val json = mapNativeErrors {
+            ContractQueriesNative.dataContractsFetchMany(sdk.handle, contractIds.toTypedArray())
+        }
+        ContractQueriesJson.contracts(json)
     }
 
     /**

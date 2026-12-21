@@ -31,4 +31,5 @@ pub const FEE_VERSION2: FeeVersion = FeeVersion {
     // Unread before protocol version 15: no private document entry is admitted there.
     private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
     archive: FEE_ARCHIVE_VERSION1,
+    batch_rewind_fee: 0,
 };

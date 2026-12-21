@@ -1,7 +1,7 @@
 //! Mutate an identity's public-key set.
 
-use async_trait::async_trait;
-use dpp::address_funds::AddressWitness;
+use super::signing_key::SignerRef;
+use crate::WalletResult;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::accessors::IdentitySettersV0;
@@ -11,9 +11,7 @@ use dpp::identity::identity_public_key::accessors::v0::{
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
 use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
-use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use dpp::ProtocolError;
 use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,38 +29,6 @@ use super::signing_key::{
 use super::*;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 
-// Borrowed-signer adapter — see `dpns.rs` for the same pattern.
-pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
-
 impl IdentityWallet {
     /// Update an identity using an externally-supplied signer.
     pub async fn update_identity_with_external_signer<S>(
@@ -72,7 +38,7 @@ impl IdentityWallet {
         disable_public_keys: Vec<u32>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -84,8 +50,8 @@ impl IdentityWallet {
         self.refresh_identity(identity_id).await?;
 
         let (mut identity, identity_index) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -111,8 +77,8 @@ impl IdentityWallet {
         identity.set_revision(transition_revision);
 
         let signer = &SigningAttempts::new(signer);
-        let select_master_key = || -> Result<IdentityPublicKey, PlatformWalletError> {
-            master_signing_key(&identity, signer, &self.sdk.stopped_key_types())?
+        let select_master_key = || -> WalletResult<IdentityPublicKey> {
+            master_signing_key(&identity, signer, &self.core.sdk.stopped_key_types())?
                 .cloned()
                 .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
                     identity_id: *identity_id,
@@ -125,6 +91,7 @@ impl IdentityWallet {
         let first_master_key = select_master_key()?;
 
         let identity_nonce = self
+            .core
             .sdk
             .get_identity_nonce(identity.id(), true, settings)
             .await?;
@@ -155,7 +122,7 @@ impl IdentityWallet {
                         identity_nonce,
                         user_fee_increase,
                         &SignerRef(signer),
-                        self.sdk.version(),
+                        self.core.sdk.version(),
                         None,
                     )
                     .await
@@ -174,7 +141,7 @@ impl IdentityWallet {
             .await?;
 
         if let Err(e) = state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(&self.sdk, settings)
+            .broadcast_and_wait::<StateTransitionProofResult>(&self.core.sdk, settings)
             .await
         {
             if e.is_state_transition_result_unconfirmed() {
@@ -205,13 +172,15 @@ impl IdentityWallet {
         transition_revision: u64,
         added_keys: Vec<IdentityPublicKey>,
         disabled_ids: Vec<u32>,
-    ) -> Result<(), PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-            PlatformWalletError::WalletNotFound(
-                "Wallet info not found in wallet manager".to_string(),
-            )
-        })?;
+    ) -> WalletResult<()> {
+        let mut wm = self.core.wallet_manager.write().await;
+        let info = wm
+            .get_wallet_info_mut(&self.core.wallet_id)
+            .ok_or_else(|| {
+                PlatformWalletError::WalletNotFound(
+                    "Wallet info not found in wallet manager".to_string(),
+                )
+            })?;
         let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
             return Ok(());
         };
@@ -223,7 +192,7 @@ impl IdentityWallet {
                 .map(|key| KeyWithBreadcrumb {
                     breadcrumb: identity_index
                         .filter(|_| takes_a_derivation_breadcrumb(key.key_type()))
-                        .map(|idx| (self.wallet_id, idx, key.id())),
+                        .map(|idx| (self.core.wallet_id, idx, key.id())),
                     key: managed
                         .identity
                         .public_keys()
@@ -257,7 +226,7 @@ impl IdentityWallet {
             .map(|key| KeyWithBreadcrumb {
                 breadcrumb: identity_index
                     .filter(|_| takes_a_derivation_breadcrumb(key.key_type()))
-                    .map(|idx| (self.wallet_id, idx, key.id())),
+                    .map(|idx| (self.core.wallet_id, idx, key.id())),
                 key,
             })
             .collect();
@@ -296,9 +265,9 @@ impl IdentityWallet {
             return;
         }
         let current = *rejection.current_revision();
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let Some(managed) = wm
-            .get_wallet_info_mut(&self.wallet_id)
+            .get_wallet_info_mut(&self.core.wallet_id)
             .and_then(|info| info.identity_manager.managed_identity_mut(identity_id))
         else {
             return;
@@ -338,6 +307,7 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
         let identity_nonce = self
+            .core
             .sdk
             .get_identity_nonce(identity.id(), true, settings)
             .await?;
@@ -354,14 +324,14 @@ impl IdentityWallet {
             identity_nonce,
             user_fee_increase,
             signer,
-            self.sdk.version(),
+            self.core.sdk.version(),
             None,
         )
         .await
         .map_err(dash_sdk::Error::Protocol)?;
 
         let result = state_transition
-            .broadcast_and_wait(&self.sdk, settings)
+            .broadcast_and_wait(&self.core.sdk, settings)
             .await?;
 
         Ok(result)
@@ -376,7 +346,7 @@ impl IdentityWallet {
 fn refuse_keys_the_identity_already_holds(
     identity: &Identity,
     add_public_keys: &[IdentityPublicKey],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let held = identity.public_keys();
     let held_hashes: Vec<[u8; 20]> = held
         .values()
@@ -404,9 +374,7 @@ fn refuse_keys_the_identity_already_holds(
     })
 }
 
-/// The revision an update of an identity cached at `cached` carries: one
-/// above it, refused at the last revision rather than wrapped.
-fn update_revision(identity_id: &Identifier, cached: u64) -> Result<u64, PlatformWalletError> {
+fn update_revision(identity_id: &Identifier, cached: u64) -> WalletResult<u64> {
     cached.checked_add(1).ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(format!(
             "identity {identity_id} is at the last revision"
@@ -436,10 +404,10 @@ mod update_revision_tests {
     #[test]
     fn should_refuse_an_identity_at_the_last_revision() {
         let id = Identifier::from([7u8; 32]);
-        assert!(matches!(
+        std::assert_matches!(
             update_revision(&id, u64::MAX),
             Err(PlatformWalletError::InvalidIdentityData(_))
-        ));
+        );
     }
 }
 

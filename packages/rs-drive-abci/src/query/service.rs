@@ -88,9 +88,9 @@ use dapi_grpc::platform::v0::{
     GetTokenStatusesRequest, GetTokenStatusesResponse, GetTokenTotalSupplyRequest,
     GetTokenTotalSupplyResponse, GetTotalCreditsInPlatformRequest,
     GetTotalCreditsInPlatformResponse, GetVotePollsByEndDateRequest, GetVotePollsByEndDateResponse,
-    GetYesNoVotePollStateRequest, GetYesNoVotePollStateResponse,
-    SubscribeToStateTransitionsRequest, SubscribeToStateTransitionsResponse,
-    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+    GetYesNoVotePollStateRequest, GetYesNoVotePollStateResponse, SubscribeToEventsRequest,
+    SubscribeToEventsResponse, WaitForStateTransitionResultRequest,
+    WaitForStateTransitionResultResponse,
 };
 use dapi_grpc::tonic::codegen::BoxStream;
 use dapi_grpc::tonic::{Code, Request, Response, Status};
@@ -294,13 +294,13 @@ fn respond_with_unimplemented<RS>(name: &str) -> Result<Response<RS>, Status> {
 #[async_trait]
 impl PlatformService for QueryService {
     // Served by DAPI from the Tenderdash block store, not by Drive.
-    type subscribeToStateTransitionsStream = BoxStream<SubscribeToStateTransitionsResponse>;
+    type subscribeToEventsStream = BoxStream<SubscribeToEventsResponse>;
 
-    async fn subscribe_to_state_transitions(
+    async fn subscribe_to_events(
         &self,
-        _request: Request<SubscribeToStateTransitionsRequest>,
-    ) -> Result<Response<Self::subscribeToStateTransitionsStream>, Status> {
-        respond_with_unimplemented("subscribe_to_state_transitions")
+        _request: Request<SubscribeToEventsRequest>,
+    ) -> Result<Response<Self::subscribeToEventsStream>, Status> {
+        respond_with_unimplemented("subscribe_to_events")
     }
 
     async fn broadcast_state_transition(

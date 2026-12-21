@@ -1,0 +1,419 @@
+name: React Native example smoke
+
+# The example app of @dashevo/react-native-sdk, built in Release, on an
+# Android emulator and an iOS simulator against testnet: the Maestro flow
+# packages/react-native-sdk/example/e2e/smoke.yaml (its README's "Smoke test"
+# section). Nightly and by hand only, never on pull requests: each job builds
+# a native SDK from source, and the flow depends on testnet. No trigger runs
+# code from a fork, so the self-hosted macOS job needs no fork guard.
+
+'on':
+  schedule:
+    # 04:45 UTC daily: off-peak, after the Kotlin SDK nightly (03:15), whose
+    # Cargo cache the Android job restores.
+    - cron: '45 4 * * *'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: Platforms to run the smoke test on
+        type: choice
+        options:
+          - all
+          - android
+          - ios
+        default: all
+      android-rust-profile:
+        description: Rust profile of the Android native library (release is a cold build)
+        type: choice
+        options:
+          - dev
+          - release
+        default: dev
+
+permissions:
+  contents: read
+
+concurrency:
+  group: react-native-example-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # No usage reports and no update check from Maestro (it reads the first as
+  # set to anything, the other two only as `true`).
+  MAESTRO_CLI_NO_ANALYTICS: '1'
+  MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
+  MAESTRO_DISABLE_UPDATE_CHECK: 'true'
+  # The Kotlin SDK version the example app resolves from the local Maven
+  # repository (its android/gradle.properties).
+  DASH_SDK_ANDROID_VERSION: 5.2.0-local
+
+jobs:
+  android-smoke:
+    name: Android smoke (API 35 emulator, testnet)
+    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'android'
+    runs-on: ubuntu-latest
+    # The dev build restores the Kotlin SDK nightly's Cargo cache and takes
+    # about ten minutes; a release build starts cold.
+    timeout-minutes: ${{ inputs.android-rust-profile == 'release' && 180 || 120 }}
+    env:
+      # dev by default, as kotlin-sdk-nightly.yml builds: its warm Cargo cache
+      # is reused read-only, and the repository's Actions cache is full, so a
+      # cache of release objects would evict others. The Android profiles keep
+      # panic = unwind (Cargo.toml), so a debug assertion that fires is a Java
+      # exception and a call that fails, not an aborted app.
+      RUST_PROFILE: ${{ inputs.android-rust-profile || 'dev' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk /opt/ghc
+          df -h /
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+
+      - name: Install the package's and the example's npm dependencies
+        working-directory: packages/react-native-sdk
+        run: |
+          set -euo pipefail
+          npm ci
+          cd example
+          npm ci
+
+      # The checks below run before the native builds, so a flow that names
+      # a testID the app no longer renders (SmokeFlow.test.tsx) or that
+      # Maestro cannot read fails in a minute rather than after the builds.
+      - name: Run the example's tests (the smoke flow's testID check included)
+        working-directory: packages/react-native-sdk/example
+        run: npm test
+
+      - name: Install Maestro and check the flow's syntax
+        working-directory: packages/react-native-sdk/example
+        run: |
+          set -euo pipefail
+          MAESTRO_DIR="$(bash e2e/install-maestro.sh "$RUNNER_TEMP/maestro")"
+          echo "$MAESTRO_DIR" >> "$GITHUB_PATH"
+          for flow in e2e/smoke.yaml e2e/subflows/*.yaml; do
+            "$MAESTRO_DIR/maestro" check-syntax "$flow"
+          done
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          # The Kotlin SDK builds with platform 35 and NDK 28.1, the example
+          # app with platform 36, build-tools 36, NDK 27.1 and CMake 3.22.1.
+          packages: >-
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;28.1.13356709
+            platforms;android-36
+            build-tools;36.0.0
+            ndk;27.1.12297006
+            cmake;3.22.1
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: x86_64-linux-android
+
+      # Read-only: the same key and paths as kotlin-sdk-nightly.yml, which
+      # builds the same library in the dev profile and saves the cache.
+      - name: Restore the Kotlin SDK nightly's cargo cache
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: kotlin-sdk-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            kotlin-sdk-cargo-
+
+      - name: Install pinned cargo-ndk v4.1.2
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Install protoc v32.0 (apt's 3.21 breaks tenderdash-proto)
+        env:
+          PROTOC_SHA256: 7ca037bfe5e5cabd4255ccd21dd265f79eb82d3c010117994f5dc81d2140ee88
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
+            https://github.com/protocolbuffers/protobuf/releases/download/v32.0/protoc-32.0-linux-x86_64.zip
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | sha256sum -c -
+          sudo unzip -o "$RUNNER_TEMP/protoc.zip" -d /usr/local 'bin/protoc' 'include/*'
+          protoc --version
+
+      - name: Build the Kotlin SDK's native library (x86_64)
+        working-directory: packages/kotlin-sdk
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_SDK_ROOT }}/ndk/28.1.13356709
+        run: ./build_android.sh --abi x86_64 --profile "$RUST_PROFILE" --verify
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          # Reads the Gradle caches other jobs save and writes none: the
+          # repository's Actions cache is full.
+          cache-read-only: true
+
+      # Only the emulator's x86_64 library is built, so the publish guard is
+      # told the arm64-v8a one may be missing. The check after it makes sure
+      # the x86_64 one is in the published AAR.
+      - name: Publish the Kotlin SDK to the local Maven repository
+        working-directory: packages/kotlin-sdk
+        run: |
+          set -euo pipefail
+          ./gradlew :sdk:publishToMavenLocal -PsdkVersion="$DASH_SDK_ANDROID_VERSION" -PallowMissingJni
+          AAR="$HOME/.m2/repository/org/dashj/dash-sdk-android/$DASH_SDK_ANDROID_VERSION/dash-sdk-android-$DASH_SDK_ANDROID_VERSION.aar"
+          unzip -l "$AAR" | grep -E ' jni/x86_64/libdash_sdk_jni\.so$'
+
+      # Release bundles the JavaScript into the APK, so no Metro runs. It is
+      # signed with the Android SDK's debug key (app/build.gradle), which
+      # installs on an emulator.
+      - name: Build the example app (Release, x86_64)
+        working-directory: packages/react-native-sdk/example/android
+        run: |
+          set -euo pipefail
+          ./gradlew :app:assembleRelease \
+            -PreactNativeArchitectures=x86_64 \
+            -PdashSdkAndroidVersion="$DASH_SDK_ANDROID_VERSION"
+          APK=app/build/outputs/apk/release/app-release.apk
+          unzip -l "$APK" | grep -E ' lib/x86_64/libdash_sdk_jni\.so$'
+          unzip -l "$APK" | grep -E ' assets/index\.android\.bundle$'
+
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # The flow opens its manager with the deviceBound key policy, so no
+      # screen lock or biometric prompt is needed.
+      - name: Run the smoke test on an API 35 emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        timeout-minutes: 60
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -no-audio -no-boot-anim -camera-back none -dns-server 8.8.8.8,1.1.1.1
+          working-directory: packages/react-native-sdk/example
+          script: npm run e2e:smoke -- android --app android/app/build/outputs/apk/release/app-release.apk --output "${{ runner.temp }}/rn-smoke-android"
+
+      - name: Upload the smoke test's reports on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: react-native-example-smoke-android
+          path: ${{ runner.temp }}/rn-smoke-android
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ios-smoke:
+    name: iOS smoke (simulator, testnet)
+    if: github.event_name == 'schedule' || inputs.platform == 'all' || inputs.platform == 'ios'
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 120
+    defaults:
+      run:
+        # The runner's work and temp folders can be on a volume with spaces.
+        shell: bash --noprofile --norc -e -o pipefail "{0}"
+    env:
+      SIM_NAME: RNExampleSmoke-${{ github.run_id }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: false
+
+      # As swift-sdk-build.yml does on this runner: a clean tree, but the
+      # Rust target/ is kept between jobs.
+      - name: Clean the working directory, keeping the Rust build cache
+        run: |
+          git reset --hard HEAD
+          git clean -ffdx -e target/
+
+      - name: Show Xcode and macOS versions
+        run: |
+          xcodebuild -version
+          sw_vers
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+
+      # Fails in seconds, before the builds, when simctl would hang: a
+      # CoreSimulator that does not match this Xcode makes every simctl call
+      # wait until the job times out. Every simctl call below goes through
+      # e2e/ios-simulator.js, which kills it after a time limit; the steps
+      # that start Maestro, which calls simctl itself, have their own limit.
+      - name: Check that the simulator service answers
+        working-directory: packages/react-native-sdk/example
+        timeout-minutes: 5
+        run: node e2e/ios-simulator.js preflight
+
+      - name: Install the package's and the example's npm dependencies
+        working-directory: packages/react-native-sdk/example
+        run: |
+          (cd .. && npm ci)
+          npm ci
+
+      # Before the native builds, as in the Android job: a flow that names a
+      # testID the app no longer renders fails here in a minute.
+      - name: Run the example's tests (the smoke flow's testID check included)
+        working-directory: packages/react-native-sdk/example
+        run: npm test
+
+      - name: Set up JDK 17 (Maestro)
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Maestro and check the flow's syntax
+        working-directory: packages/react-native-sdk/example
+        run: |
+          MAESTRO_DIR="$(bash e2e/install-maestro.sh "$RUNNER_TEMP/maestro")"
+          echo "$MAESTRO_DIR" >> "$GITHUB_PATH"
+          for flow in e2e/smoke.yaml e2e/subflows/*.yaml; do
+            "$MAESTRO_DIR/maestro" check-syntax "$flow"
+          done
+
+      # Inline, as in swift-sdk-build.yml: composite actions choose their own
+      # shell and do not take the quoted script path above. No cargo cache:
+      # the persistent runner keeps ~/.cargo between jobs.
+      - name: Set up Rust toolchain (stable, iOS simulator target)
+        env:
+          RUSTUP_PERMIT_COPY_RENAME: '1'
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          export PATH="$CARGO_HOME/bin:$PATH"
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused \
+              --location --silent --show-error --fail https://sh.rustup.rs \
+              | sh -s -- --default-toolchain none --no-modify-path -y
+          fi
+          rustup toolchain install stable --profile minimal --no-self-update \
+            --target aarch64-apple-ios-sim
+          {
+            echo "CARGO_HOME=$CARGO_HOME"
+            echo "RUSTUP_TOOLCHAIN=stable"
+            echo "CARGO_INCREMENTAL=${CARGO_INCREMENTAL-0}"
+            echo "CARGO_TERM_COLOR=${CARGO_TERM_COLOR-always}"
+          } >> "$GITHUB_ENV"
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+          rustc +stable --version --verbose
+
+      # A fresh, checksum-verified copy in this job's temp folder, as
+      # release-swift-sdk.yml installs it. cbindgen needs no install: the FFI
+      # crates run it as a build dependency.
+      - name: Install protoc v32.0
+        env:
+          PROTOC_SHA256: 09a2c729cc821215cc0d4c564b761760961fe338c52f24b302fd7e18e7b675d1
+        run: |
+          PROTOC_DIR="$RUNNER_TEMP/protoc-32.0"
+          curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
+            https://github.com/protocolbuffers/protobuf/releases/download/v32.0/protoc-32.0-osx-aarch_64.zip
+          echo "$PROTOC_SHA256  $RUNNER_TEMP/protoc.zip" | shasum -a 256 -c -
+          rm -rf "$PROTOC_DIR"
+          unzip -q "$RUNNER_TEMP/protoc.zip" -d "$PROTOC_DIR"
+          echo "PROTOC=$PROTOC_DIR/bin/protoc" >> "$GITHUB_ENV"
+          echo "$PROTOC_DIR/bin" >> "$GITHUB_PATH"
+          "$PROTOC_DIR/bin/protoc" --version
+
+      # The release profile, never dev: dev-ios keeps debug assertions with
+      # panic = abort, so one that fires ends the app (build_ios.sh).
+      - name: Build DashSDKFFI.xcframework (simulator, release profile)
+        env:
+          # The runner keeps target/ between jobs: hold one Apple target's
+          # intermediates at a time, as swift-sdk-build.yml does.
+          PRUNE_CARGO_TARGETS: '1'
+        run: bash packages/swift-sdk/build_ios.sh --target sim --profile release
+
+      - name: Set up CocoaPods
+        run: |
+          if ! command -v pod >/dev/null 2>&1; then
+            brew install cocoapods
+          fi
+          pod --version
+
+      - name: Vendor the Swift SDK and install the pods
+        working-directory: packages/react-native-sdk/example
+        env:
+          LANG: en_US.UTF-8
+        run: |
+          # The Swift SDK sources and the xcframework built above, into the
+          # package's ios/vendor/, which its pod vendors.
+          npm run prepare:ios:local
+          cd ios
+          pod install
+
+      # Release bundles the JavaScript into the app, so no Metro runs.
+      - name: Build the example app (Release, simulator)
+        working-directory: packages/react-native-sdk/example/ios
+        timeout-minutes: 45
+        env:
+          DERIVED_DATA: ${{ runner.temp }}/rn-smoke-derived-data
+        run: |
+          xcodebuild -workspace DashSdkExample.xcworkspace -scheme DashSdkExample \
+            -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 \
+            -derivedDataPath "$DERIVED_DATA" -quiet build
+          APP="$DERIVED_DATA/Build/Products/Release-iphonesimulator/DashSdkExample.app"
+          test -f "$APP/main.jsbundle"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+
+      - name: Create a disposable iOS simulator
+        id: simulator
+        working-directory: packages/react-native-sdk/example
+        timeout-minutes: 5
+        run: |
+          UDID="$(node e2e/ios-simulator.js create "$SIM_NAME")"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Boot the simulator
+        working-directory: packages/react-native-sdk/example
+        timeout-minutes: 15
+        env:
+          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+        run: node e2e/ios-simulator.js boot "$SIM_UDID"
+
+      - name: Run the smoke test on the simulator
+        working-directory: packages/react-native-sdk/example
+        timeout-minutes: 60
+        env:
+          SIM_UDID: ${{ steps.simulator.outputs.udid }}
+        run: npm run e2e:smoke -- ios --device "$SIM_UDID" --app "$APP" --output "$RUNNER_TEMP/rn-smoke-ios"
+
+      - name: Upload the smoke test's reports on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: react-native-example-smoke-ios
+          path: ${{ runner.temp }}/rn-smoke-ios
+          if-no-files-found: ignore
+          retention-days: 14
+
+      # By name, not UDID: a create that was killed before it printed the
+      # UDID leaves no simulator behind on the persistent runner either.
+      - name: Delete the disposable simulator
+        if: always()
+        working-directory: packages/react-native-sdk/example
+        timeout-minutes: 5
+        run: node e2e/ios-simulator.js delete "$SIM_NAME"

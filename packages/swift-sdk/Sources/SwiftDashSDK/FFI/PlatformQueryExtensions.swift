@@ -738,12 +738,23 @@ extension SDK {
     }
 
     /// Get data contract history
+    ///
+    /// The stored versions of the keep-history contract `id` (base58): the
+    /// newest `limit` versions stored after `startAtMs`, listed oldest first,
+    /// each `["time_ms": ..., "version": ..., "contract": ["id": ..., "owner_id": ...]]`:
+    /// `time_ms` is when that version was stored (milliseconds since the Unix
+    /// epoch) and `version` is the contract's version. A nil `limit` leaves
+    /// the count to Platform (10, also the most it accepts); a nil
+    /// `startAtMs` is 0 (no time filter). `offset` must be nil or 0: the read
+    /// asks for proofs, and Platform refuses an offset on a proved read. An
+    /// empty array is a verified empty history, for example of a contract
+    /// that does not keep history.
     public func dataContractGetHistory(id: String, limit: UInt32?, offset: UInt32?, startAtMs: UInt64? = nil) async throws -> [[String: Any]] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
-        let result = dash_sdk_data_contract_fetch_history(handle, id, limit ?? 100, offset ?? 0, startAtMs ?? 0)
+        let result = dash_sdk_data_contract_fetch_history(handle, id, limit ?? 0, offset ?? 0, startAtMs ?? 0)
 
         // The result is a JSON object with an "entries" field containing the array
         let jsonObject = try processJSONResult(result)
@@ -757,20 +768,46 @@ extension SDK {
     }
 
     /// Get multiple data contracts
+    ///
+    /// The contracts `ids` (base58), fetched with proofs in one request over
+    /// `dash_sdk_data_contracts_fetch_many`, in the order asked, each as its
+    /// contract JSON object. A contract Platform proves absent is left out.
+    /// The request fails as a whole: an error throws for every id.
+    ///
+    /// The fetch blocks on the network inside Rust, so it runs on the shared
+    /// Platform query queue (see ``performBlockingQuery(_:)``) instead of on
+    /// the caller's actor.
     public func dataContractGetMultiple(ids: [String]) async throws -> [[String: Any]] {
-        // Call fetch for each contract ID
-        var contracts: [[String: Any]] = []
-
-        for id in ids {
-            do {
-                let contract = try await dataContractGet(id: id)
-                contracts.append(contract)
-            } catch {
-                // Skip failed fetches
-                continue
-            }
+        // A JSON array, so no id is split or trimmed on the way.
+        let idsData = try JSONSerialization.data(withJSONObject: ids)
+        guard let idsJSON = String(data: idsData, encoding: .utf8) else {
+            throw SDKError.serializationError("Failed to encode the contract ids")
         }
 
+        let json = try await performBlockingQuery { handle in
+            try Self.consumeStringResult(dash_sdk_data_contracts_fetch_many(handle, idsJSON))
+        }
+        return try Self.parseDataContracts(json, ids: ids)
+    }
+
+    /// The contracts of a `dash_sdk_data_contracts_fetch_many` answer (a JSON
+    /// object mapping each base58 id to its contract JSON, or to `null` when
+    /// Platform proved it absent), in the order of `ids`. An id the answer
+    /// maps to `null` or does not carry is left out. An answer that is not
+    /// that object, or a contract that is not an object, is a
+    /// `SDKError.serializationError`.
+    nonisolated static func parseDataContracts(_ json: String, ids: [String]) throws -> [[String: Any]] {
+        let answer = try parseJSONObject(json)
+        var contracts: [[String: Any]] = []
+        for id in ids {
+            guard let value = answer[id], !(value is NSNull) else {
+                continue
+            }
+            guard let contract = value as? [String: Any] else {
+                throw SDKError.serializationError("Contract \(id) in the data contracts response is not an object")
+            }
+            contracts.append(contract)
+        }
         return contracts
     }
 
@@ -849,6 +886,32 @@ extension SDK {
 
     /// List documents
     ///
+    /// One page of the `documentType` documents of contract `dataContractId`
+    /// (base58). `whereClause` and `orderByClause` are JSON arrays of
+    /// `{"field", "operator", "value"}` and `{"field", "ascending"}`
+    /// objects; `nil` or empty for none. Each is passed whatever the others
+    /// are. `limit` is the page size; `nil` asks for 100.
+    ///
+    /// To page, pass the base58 id of the last document of the previous page
+    /// as `startAfter` (`nil` for the first page). The page starts after that
+    /// document in the query's index order, so a page can resume inside a run
+    /// of documents that share the ordered field's value. The cursor is placed
+    /// at that document's current stored values: if the document changes on
+    /// an ordered field between pages, the next page starts from its new
+    /// position without an error (moved forward, it skips the documents in
+    /// between; moved back, it repeats documents already returned). If it is
+    /// deleted, the search fails with "startAfter document not found". Order
+    /// by a field that never changes and that the index supports, such as
+    /// `$createdAt`, or restart from the first page when the cursor is gone.
+    ///
+    /// `startAt` is a position, as decimal text. Platform does not implement
+    /// it: Rust refuses any value above 0 with `SDKError.invalidParameter`.
+    /// Page with `startAfter` instead.
+    ///
+    /// Throws `SDKError.invalidParameter` before any request for a `startAt`
+    /// that is not a decimal number from 0 to `UInt32.max`, and for a string
+    /// holding a NUL character (C would read only the part before it).
+    ///
     /// `nonisolated`: the contract fetch and the search both block on the
     /// network inside Rust, so they run on the shared Platform query queue
     /// (see ``performBlockingQuery(_:)``) instead of on the caller's actor.
@@ -861,6 +924,15 @@ extension SDK {
         startAfter: String? = nil,
         startAt: String? = nil
     ) async throws -> sending [String: Any] {
+        // Checked here, before any FFI call
+        let startAtPosition = try Self.documentSearchStartAt(startAt)
+        try Self.refuseEmbeddedNul([
+            ("dataContractId", dataContractId),
+            ("documentType", documentType),
+            ("whereClause", whereClause),
+            ("orderByClause", orderByClause),
+            ("startAfter", startAfter),
+        ])
         let json = try await performBlockingQuery { handle in
             try Self.documentListJSON(
                 handle: handle,
@@ -870,9 +942,23 @@ extension SDK {
                 orderByClause: orderByClause,
                 limit: limit,
                 startAfter: startAfter,
-                startAt: startAt)
+                startAt: startAtPosition)
         }
         return try Self.parseJSONObject(json)
+    }
+
+    /// `startAt` of ``documentList(dataContractId:documentType:whereClause:orderByClause:limit:startAfter:startAt:)``
+    /// as the FFI's `start_at`: `nil` is 0 (none). Text that is not a
+    /// decimal number from 0 to `UInt32.max` is refused with
+    /// `SDKError.invalidParameter`, never read as 0 or wrapped.
+    nonisolated static func documentSearchStartAt(_ startAt: String?) throws -> UInt32 {
+        guard let startAt else { return 0 }
+        guard let position = UInt32(startAt) else {
+            throw SDKError.invalidParameter(
+                "startAt must be a decimal number from 0 to \(UInt32.max), got \"\(startAt)\"; "
+                    + "page with startAfter, the id of the last document of the previous page")
+        }
+        return position
     }
 
     /// The blocking half of ``documentList(dataContractId:documentType:whereClause:orderByClause:limit:startAfter:startAt:)``.
@@ -888,7 +974,7 @@ extension SDK {
         orderByClause: String?,
         limit: UInt32?,
         startAfter: String?,
-        startAt: String?
+        startAt: UInt32
     ) throws -> String {
         // First fetch the data contract
         let contractResult = dash_sdk_data_contract_fetch(handle, dataContractId)
@@ -908,66 +994,24 @@ extension SDK {
             dash_sdk_data_contract_destroy(contractPtr)
         }
 
-        // Create search parameters struct with proper string handling
-        let documentTypeCString = documentType.cString(using: .utf8)!
-        let whereClauseCString = whereClause?.cString(using: .utf8)
-        let orderByClauseCString = orderByClause?.cString(using: .utf8)
-
-        let result = documentTypeCString.withUnsafeBufferPointer { documentTypePtr in
-            if let whereClause = whereClauseCString {
-                return whereClause.withUnsafeBufferPointer { wherePtr in
-                    if let orderByClause = orderByClauseCString {
-                        return orderByClause.withUnsafeBufferPointer { orderByPtr in
-                            var searchParams = DashSDKDocumentSearchParams()
-                            searchParams.data_contract_handle = OpaquePointer(contractHandle)
-                            searchParams.document_type = documentTypePtr.baseAddress
-                            searchParams.where_json = wherePtr.baseAddress
-                            searchParams.order_by_json = orderByPtr.baseAddress
-                            searchParams.limit = limit ?? 100
-                            // Handle pagination - startAt takes precedence over startAfter
-                            if let startAt = startAt {
-                                // startAt is inclusive - start from this exact position
-                                searchParams.start_at = UInt32(startAt) ?? 0
-                            } else if let startAfter = startAfter {
-                                // startAfter is exclusive - start from the next position
-                                searchParams.start_at = (UInt32(startAfter) ?? 0) + 1
-                            } else {
-                                searchParams.start_at = 0
-                            }
-
-                            return dash_sdk_document_search(handle, &searchParams)
-                        }
-                    } else {
+        // Every argument is passed in every combination; each C string lives
+        // until the search returns. Rust validates the `startAfter` id and
+        // refuses a `startAt` above 0.
+        let result = documentType.withCString { documentTypePtr in
+            KeyDerivation.withOptionalCString(whereClause) { wherePtr in
+                KeyDerivation.withOptionalCString(orderByClause) { orderByPtr in
+                    KeyDerivation.withOptionalCString(startAfter) { startAfterPtr in
                         var searchParams = DashSDKDocumentSearchParams()
                         searchParams.data_contract_handle = OpaquePointer(contractHandle)
-                        searchParams.document_type = documentTypePtr.baseAddress
-                        searchParams.where_json = wherePtr.baseAddress
-                        searchParams.order_by_json = nil
+                        searchParams.document_type = documentTypePtr
+                        searchParams.where_json = wherePtr
+                        searchParams.order_by_json = orderByPtr
                         searchParams.limit = limit ?? 100
-                        // Handle pagination - startAt takes precedence over startAfter
-                        if let startAt = startAt {
-                            // startAt is inclusive - start from this exact position
-                            searchParams.start_at = UInt32(startAt) ?? 0
-                        } else if let startAfter = startAfter {
-                            // startAfter is exclusive - start from the next position
-                            searchParams.start_at = (UInt32(startAfter) ?? 0) + 1
-                        } else {
-                            searchParams.start_at = 0
-                        }
-
+                        searchParams.start_at = startAt
+                        searchParams.start_after = startAfterPtr
                         return dash_sdk_document_search(handle, &searchParams)
                     }
                 }
-            } else {
-                var searchParams = DashSDKDocumentSearchParams()
-                searchParams.data_contract_handle = OpaquePointer(contractHandle)
-                searchParams.document_type = documentTypePtr.baseAddress
-                searchParams.where_json = nil
-                searchParams.order_by_json = nil
-                searchParams.limit = limit ?? 100
-                searchParams.start_at = 0
-
-                return dash_sdk_document_search(handle, &searchParams)
             }
         }
 
@@ -2202,7 +2246,10 @@ extension SDK {
         }
     }
 
-    /// Get vote polls by end date
+    /// Get vote polls by end date.
+    ///
+    /// Both bounds are included. An omitted (`nil`) `startTimeMs` or
+    /// `endTimeMs` is no bound on that side.
     public func getVotePollsByEndDate(
         startTimeMs: UInt64?,
         endTimeMs: UInt64?,
@@ -2214,17 +2261,32 @@ extension SDK {
             throw SDKError.invalidState("SDK not initialized")
         }
 
+        let bounds = Self.votePollsByEndDateFFIBounds(startTimeMs: startTimeMs, endTimeMs: endTimeMs)
         let result = dash_sdk_voting_get_vote_polls_by_end_date(
             handle,
-            startTimeMs ?? 0,
+            bounds.startTimeMs,
             true, // start_time_included
-            endTimeMs ?? UInt64.max,
+            bounds.endTimeMs,
             true, // end_time_included
             limit ?? 100,
             offset ?? 0,
             orderAscending
         )
         return try processJSONArrayResult(result)
+    }
+
+    /// The start and end of ``getVotePollsByEndDate(startTimeMs:endTimeMs:limit:offset:orderAscending:)``
+    /// as the FFI's `start_time_ms` and `end_time_ms`. An omitted bound is 0,
+    /// which is how the FFI reads "no bound". `UInt64.max` is not "no bound":
+    /// Drive's key for a time flips its top bit, so the key for `UInt64.max`
+    /// sorts below every real time and an end of `UInt64.max` matches nothing.
+    ///
+    /// `nonisolated`: the unit tests call it off the main actor.
+    nonisolated static func votePollsByEndDateFFIBounds(
+        startTimeMs: UInt64?,
+        endTimeMs: UInt64?
+    ) -> (startTimeMs: UInt64, endTimeMs: UInt64) {
+        (startTimeMs ?? 0, endTimeMs ?? 0)
     }
 
 
@@ -2477,12 +2539,20 @@ extension SDK {
     }
 
     /// Get identity token infos
+    ///
+    /// Platform's identity token infos query takes no page, so `limit` and
+    /// `offset` must be `nil`: either one given throws
+    /// `SDKError.invalidParameter` before any request is sent.
     public func getIdentityTokenInfos(
         identityId: String,
         tokenIds: [String]?,
         limit: UInt32?,
         offset: UInt32?
     ) async throws -> [[String: Any]] {
+        if limit != nil || offset != nil {
+            throw SDKError.invalidParameter(
+                "getIdentityTokenInfos takes no limit or offset: Platform's identity token infos query has no page")
+        }
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
@@ -2692,12 +2762,16 @@ extension SDK {
     // MARK: - Group Queries
 
     /// Get group info
+    ///
+    /// Throws `SDKError.invalidParameter` when `groupContractPosition` is
+    /// above 65535, the largest position a contract can have.
     public func getGroupInfo(contractId: String, groupContractPosition: UInt32) async throws -> [String: Any] {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
+        let position: UInt16 = try Self.narrowedFFIArgument(groupContractPosition, "groupContractPosition")
 
-        let result = dash_sdk_group_get_info(handle, contractId, UInt16(groupContractPosition))
+        let result = dash_sdk_group_get_info(handle, contractId, position)
         return try processJSONResult(result)
     }
 
@@ -2725,26 +2799,66 @@ extension SDK {
         return try Self.parseJSONObject(json)
     }
 
-    /// Get group infos
+    /// The groups of a data contract, read with a proof, one page at a time.
+    ///
+    /// - Parameters:
+    ///   - contractId: base58 data contract id.
+    ///   - startAtGroupContractPosition: the group position the page starts
+    ///     at, or `nil` to start at the contract's first group.
+    ///   - startGroupContractPositionIncluded: whether the group at
+    ///     `startAtGroupContractPosition` belongs to the page; pass `false` to
+    ///     read the page after it. Read only with a start position.
+    ///   - count: the most groups to return; `nil` asks for 100, `0` lets
+    ///     Platform use its default.
+    /// - Returns: one entry per group in ascending position, in the FFI's
+    ///   JSON shape: `["group_contract_position": <UInt16>, "required_power":
+    ///   <UInt32>, "members": [["id": <base58>, "power": <UInt32>]]]`. Empty
+    ///   when the page holds no group.
+    /// - Throws: `SDKError.invalidParameter` when
+    ///   `startAtGroupContractPosition` or `count` is above 65535 (the FFI
+    ///   takes both as `UInt16`); the FFI's error when the fetch fails.
+    ///
+    /// The fetch blocks on the network inside Rust, so it runs on the shared
+    /// Platform query queue (see ``performBlockingQuery(_:)``) instead of on
+    /// the caller's actor.
     public func getGroupInfos(
         contractId: String,
         startAtGroupContractPosition: UInt32?,
         startGroupContractPositionIncluded: Bool,
         count: UInt32?
     ) async throws -> [[String: Any]] {
-        guard let handle = handle else {
-            throw SDKError.invalidState("SDK not initialized")
+        let startPosition: UInt16? = try startAtGroupContractPosition.map {
+            try Self.narrowedFFIArgument($0, "startAtGroupContractPosition")
         }
+        let limit: UInt16 = try Self.narrowedFFIArgument(count ?? 100, "count")
 
-        let result = dash_sdk_group_get_infos(
-            handle,
-            startAtGroupContractPosition.map { String($0) },  // Convert UInt32 to String
-            UInt32(count ?? 100)
-        )
-        return try processJSONArrayResult(result)
+        let json = try await performBlockingQuery { handle in
+            // No data and no error is the FFI's empty page.
+            try Self.consumeOptionalStringResult(
+                dash_sdk_group_get_infos(
+                    handle,
+                    contractId,
+                    startPosition != nil,
+                    startPosition ?? 0,
+                    startGroupContractPositionIncluded,
+                    limit
+                ))
+        }
+        guard let json else {
+            return []
+        }
+        return try Self.parseJSONArray(json)
     }
 
     /// Get group actions
+    ///
+    /// `startActionIdIncluded` says whether the action `startActionId` belongs
+    /// to the page (`false` reads the page after it); it is read only with a
+    /// `startActionId`. `count` `nil` asks for 100, `0` lets Platform use its
+    /// default.
+    ///
+    /// Throws `SDKError.invalidParameter` when `groupContractPosition` or
+    /// `count` is above 65535 (the FFI takes both as `UInt16`).
     public func getGroupActions(
         contractId: String,
         groupContractPosition: UInt32,
@@ -2756,6 +2870,8 @@ extension SDK {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
+        let position: UInt16 = try Self.narrowedFFIArgument(groupContractPosition, "groupContractPosition")
+        let limit: UInt16 = try Self.narrowedFFIArgument(count ?? 100, "count")
 
         // Convert status string to enum value
         let statusValue: UInt8 = status == "ACTIVE" ? 0 : 1
@@ -2763,15 +2879,19 @@ extension SDK {
         let result = dash_sdk_group_get_actions(
             handle,
             contractId,
-            UInt16(groupContractPosition),
+            position,
             statusValue,
             startActionId,  // Pass the string directly
-            UInt16(count ?? 100)
+            startActionIdIncluded,
+            limit
         )
         return try processJSONArrayResult(result)
     }
 
     /// Get group action signers
+    ///
+    /// Throws `SDKError.invalidParameter` when `groupContractPosition` is
+    /// above 65535, the largest position a contract can have.
     public func getGroupActionSigners(
         contractId: String,
         groupContractPosition: UInt32,
@@ -2781,6 +2901,7 @@ extension SDK {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
+        let position: UInt16 = try Self.narrowedFFIArgument(groupContractPosition, "groupContractPosition")
 
         // Convert status string to enum value
         let statusValue: UInt8 = status == "ACTIVE" ? 0 : 1
@@ -2788,7 +2909,7 @@ extension SDK {
         let result = dash_sdk_group_get_action_signers(
             handle,
             contractId,
-            UInt16(groupContractPosition),
+            position,
             statusValue,
             actionId
         )
@@ -2828,13 +2949,38 @@ extension SDK {
     }
 
     /// Get prefunded specialized balance
-    public func getPrefundedSpecializedBalance(id: String) async throws -> UInt64 {
+    ///
+    /// The credits of the prefunded specialized balance `id` (base58), or
+    /// `nil` when Platform holds no balance at that id. Throws
+    /// `SDKError.serializationError` when the FFI's `{"balance": N}` answer
+    /// does not carry `balance` as an unsigned 64-bit integer.
+    public func getPrefundedSpecializedBalance(id: String) async throws -> UInt64? {
         guard let handle = handle else {
             throw SDKError.invalidState("SDK not initialized")
         }
 
         let result = dash_sdk_system_get_prefunded_specialized_balance(handle, id)
-        return try processUInt64Result(result)
+        // No data and no error is the FFI's "no such balance".
+        guard let json = try Self.consumeOptionalStringResult(result) else {
+            return nil
+        }
+        return try Self.parsePrefundedSpecializedBalance(json)
+    }
+
+    /// The `balance` of the FFI's `{"balance": N}` answer. A missing,
+    /// negative, fractional or too-large value, or JSON that is not that
+    /// object, is a `SDKError.serializationError`; nothing is rounded or
+    /// wrapped.
+    nonisolated static func parsePrefundedSpecializedBalance(_ json: String) throws -> UInt64 {
+        struct Answer: Decodable {
+            let balance: UInt64
+        }
+        do {
+            return try JSONDecoder().decode(Answer.self, from: Data(json.utf8)).balance
+        } catch {
+            throw SDKError.serializationError(
+                "Failed to read the prefunded specialized balance from \(json): \(error)")
+        }
     }
 
     /// Fetch the raw GroveDB elements stored under `keys` within `path`.

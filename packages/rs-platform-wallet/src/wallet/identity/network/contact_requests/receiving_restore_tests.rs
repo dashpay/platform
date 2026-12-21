@@ -175,7 +175,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         }
     );
     {
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let (core_wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(
@@ -232,7 +232,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         "mock must answer both query directions: {report:?}"
     );
     {
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).unwrap();
         let managed = info.managed(&owner);
         assert_eq!(
@@ -273,7 +273,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         iw.dashpay().reconcile_dashpay_rescan().await.unwrap(),
         Some(200)
     );
-    let wm = iw.wallet_manager.read().await;
+    let wm = iw.core.wallet_manager.read().await;
     let info = wm.get_wallet_info(&wallet_id).unwrap();
     assert_eq!(info.core_wallet.synced_height(), 200);
     assert!(info
