@@ -12,8 +12,10 @@ use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::GetOwnerT
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v1::{
     Result as WaitResult, TransactionReceipt,
 };
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v0::Result as WaitV0Result;
 use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    StateBeforeBlock, Version as WaitVersion, WaitForStateTransitionResultResponseV1,
+    StateBeforeBlock, Version as WaitVersion, WaitForStateTransitionResultResponseV0,
+    WaitForStateTransitionResultResponseV1,
 };
 use dapi_grpc::platform::v0::{
     Proof, ResponseMetadata, TenderdashBlockProof, WaitForStateTransitionResultResponse,
@@ -22,6 +24,7 @@ use dpp::identity::PartialIdentity;
 use dpp::prelude::Identifier;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee::AffectedState;
 use dpp::state_transition::proof_result::{StateTransitionProofOutcome, StateTransitionProofResult};
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -124,20 +127,47 @@ fn state_proof(wait: &mut WaitForStateTransitionResultResponseV1) -> &mut Proof 
     proof
 }
 
-/// Answer the transfer's wait with `wait`, from the one node the wait asks, and return what
-/// the wait makes of it and whether it went on to read the state proofs.
+/// Answer the transfer's version 1 wait with `wait`, from the one node the wait asks, and
+/// return what the wait makes of it and whether it went on to read the state proofs.
 async fn wait_answered_with(
     wait: WaitForStateTransitionResultResponseV1,
+) -> (Result<StateTransitionWaitResult, Error>, bool) {
+    wait_of_version_answered_with(true, wait.into()).await
+}
+
+/// The same answer as a version 0 wait gets it.
+fn as_version_0(
+    wait: WaitForStateTransitionResultResponseV1,
+) -> WaitForStateTransitionResultResponse {
+    let Some(WaitResult::Proof(proof)) = wait.result else {
+        panic!("expected a proved answer")
+    };
+    WaitForStateTransitionResultResponseV0 {
+        result: Some(WaitV0Result::Proof(proof)),
+        metadata: wait.metadata,
+        state_before_block: wait.state_before_block,
+        transaction_receipt: wait.transaction_receipt,
+    }
+    .into()
+}
+
+async fn wait_of_version_answered_with(
+    v1: bool,
+    wire: WaitForStateTransitionResultResponse,
 ) -> (Result<StateTransitionWaitResult, Error>, bool) {
     let sdk = sdk();
     let transition = transfer();
     let submission = TransitionSubmission::for_legacy_wait(&transition).unwrap();
-    let wire: WaitForStateTransitionResultResponse = wait.into();
+    let request = if v1 {
+        submission.wait_request_v1()
+    } else {
+        submission.wait_request()
+    };
     sdk.mock_dapi()
         .lock()
         .await
         .expect(
-            &submission.wait_request_v1(),
+            &request,
             &Ok(ExecutionResponse {
                 inner: wire,
                 retries: 0,
@@ -159,16 +189,18 @@ async fn wait_answered_with(
         .wait_with_verifier::<_, _, Error>(
             &sdk,
             Some(settings),
-            WaitPolicy::for_intent(PlatformVersion::latest()),
+            WaitPolicy::new(AffectedState, v1, PlatformVersion::latest()),
             |_request, response| {
                 read_state_proofs.store(true, Ordering::SeqCst);
                 async move {
-                    let Some(WaitVersion::V1(wait)) = response.version else {
-                        panic!("expected a version 1 answer")
-                    };
                     // The receipt was verified on its own, before the state proofs are read
-                    assert!(wait.transaction_receipt.is_none());
-                    Ok((transfer_outcome(), wait.metadata.unwrap()))
+                    let (receipt, metadata) = match response.version {
+                        Some(WaitVersion::V0(wait)) => (wait.transaction_receipt, wait.metadata),
+                        Some(WaitVersion::V1(wait)) => (wait.transaction_receipt, wait.metadata),
+                        None => panic!("expected a versioned answer"),
+                    };
+                    assert!(receipt.is_none());
+                    Ok((transfer_outcome(), metadata.unwrap()))
                 }
             },
         )
@@ -391,4 +423,59 @@ async fn should_accept_an_answer_without_the_state_before_the_block_with_or_with
     let (result, read_state_proofs) = wait_answered_with(wait).await;
     assert!(result.unwrap().receipt.is_none());
     assert!(read_state_proofs);
+}
+
+/// A version 0 answer carries the receipt in the same field, and is held to the same rule.
+#[tokio::test]
+async fn should_hold_a_version_0_answer_to_the_receipt_of_its_block() {
+    let answer = pair_answer(&transfer());
+    let (result, read_state_proofs) =
+        wait_of_version_answered_with(false, as_version_0(answer.clone())).await;
+    let verified = result.unwrap().receipt.expect("the receipt is verified");
+    assert_eq!((verified.block_height, verified.code), (HEIGHT, 0));
+    assert!(read_state_proofs);
+
+    type Change = (
+        fn(&mut WaitForStateTransitionResultResponseV1),
+        BlockProofError,
+    );
+    let changes: [Change; 4] = [
+        (
+            |wait| wait.transaction_receipt = None,
+            BlockProofError::StateBeforeBlockWithoutReceipt,
+        ),
+        (
+            |wait| state_proof(wait).block_id_hash[0] ^= 1,
+            BlockProofError::ReceiptBlockMismatch { height: HEIGHT },
+        ),
+        (
+            |wait| receipt_block(wait).header.as_mut().unwrap().data_hash[0] ^= 1,
+            BlockProofError::HeaderHashMismatch { height: HEIGHT },
+        ),
+        (
+            |wait| {
+                let paths = receipt(wait).transaction_proof.as_mut().unwrap();
+                paths.result_path[0][0] ^= 1
+            },
+            BlockProofError::ResultNotInBlock {
+                height: HEIGHT,
+                index: 1,
+            },
+        ),
+    ];
+    for (change, expected) in changes {
+        let mut wait = answer.clone();
+        change(&mut wait);
+
+        let (result, read_state_proofs) =
+            wait_of_version_answered_with(false, as_version_0(wait)).await;
+
+        assert!(!read_state_proofs, "{expected:?}");
+        match result {
+            Err(Error::Proof(drive_proof_verifier::Error::InvalidBlockProof(error))) => {
+                assert_eq!(error, expected)
+            }
+            other => panic!("expected {expected:?}, got {other:?}"),
+        }
+    }
 }

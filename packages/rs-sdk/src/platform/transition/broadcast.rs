@@ -1129,6 +1129,32 @@ impl TransitionSubmission<'_> {
         }).await
     }
 
+    /// What `answer` proves of this transaction's inclusion in a block: its receipt, verified
+    /// against the exact bytes submitted, fetching the key of a quorum the provider has not
+    /// cached.
+    ///
+    /// The state before the block is read only beside the receipt: the two state proofs say
+    /// what a block changed, and the receipt that it is the block which holds this
+    /// transaction. An answer that carries the first without the second is refused, as is
+    /// one whose receipt is of another block than the two proofs name
+    /// ([`verify_wait_inclusion`]). `answer` is the answer as it arrived.
+    async fn verified_inclusion(
+        &self,
+        sdk: &Sdk,
+        answer: &WaitForStateTransitionResultResponse,
+    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
+        let provider = sdk.context_provider_arc();
+        let verified = verify_fetching_quorum_keys(provider.as_ref(), 1, || {
+            verify_wait_inclusion(&self.request().state_transition, answer, provider.as_ref())
+        })
+        .await
+        .map_err(|failure| match failure {
+            KeyFetchFailure::Refused(e) => Error::from(*e),
+            KeyFetchFailure::Decided(e) => *e,
+        })?;
+        Ok(verified.map(Into::into))
+    }
+
     pub(super) async fn wait_with_verifier<F, Fut, E: From<Error> + From<WaitRefusal>>(
         &self,
         sdk: &Sdk,
@@ -1181,6 +1207,18 @@ impl TransitionSubmission<'_> {
             let mut receipt = None;
             let refusal = match &mut state_response.version {
                 Some(wait_for_state_transition_result_response::Version::V0(result)) if !v1 => {
+                    // A version 0 answer carries a receipt, and the state before the block,
+                    // only for a wait that asked for that state. It is held to the same rule
+                    // as a version 1 answer.
+                    if result.transaction_receipt.take().is_some()
+                        || result.state_before_block.is_some()
+                    {
+                        receipt = self
+                            .verified_inclusion(sdk, grpc_response)
+                            .await
+                            .wrap_to_execution_result(&response)?
+                            .inner;
+                    }
                     match &result.result {
                         Some(wait_for_state_transition_result_response_v0::Result::Error(e)) => {
                             Some(e.clone())
@@ -1191,32 +1229,14 @@ impl TransitionSubmission<'_> {
                 Some(wait_for_state_transition_result_response::Version::V1(result)) if v1 => {
                     // Verify once over the exact transaction (without the sidecar). FromProof
                     // below receives only the snapshot and the locally joined transition.
-                    //
-                    // The state before the block is read only beside the receipt: the two
-                    // state proofs say what a block changed, and the receipt that it is the
-                    // block which holds this transaction. An answer that carries the first
-                    // without the second is refused, as one whose receipt is of another
-                    // block than the two proofs name.
                     if result.transaction_receipt.take().is_some()
                         || result.state_before_block.is_some()
                     {
-                        let provider = sdk.context_provider_arc();
-                        let verified: Option<drive_proof_verifier::VerifiedTransactionReceipt> =
-                            verify_fetching_quorum_keys(provider.as_ref(), 1, || {
-                                verify_wait_inclusion(
-                                    &self.request().state_transition,
-                                    grpc_response,
-                                    provider.as_ref(),
-                                )
-                            })
+                        receipt = self
+                            .verified_inclusion(sdk, grpc_response)
                             .await
-                            .map_err(|failure| match failure {
-                                KeyFetchFailure::Refused(e) => Error::from(*e),
-                                KeyFetchFailure::Decided(e) => *e,
-                            })
                             .wrap_to_execution_result(&response)?
                             .inner;
-                        receipt = verified.map(Into::into);
                     }
                     match &result.result {
                         Some(wait_for_state_transition_result_response_v1::Result::Error(e)) => {
