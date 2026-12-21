@@ -95,6 +95,8 @@ use crate::version::drive_versions::{
 ///   `pre_programmed_distributions` 1 leaves a token's last pre-programmed claims out of the
 ///   schedule it reads, where generation 0 refused the token once a recipient had claimed.
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_token_pre_programmed_distributions` 1.
+/// * **Withdrawal destination** (protocol v16 note 42): `fetch_withdrawal_destination_key`
+///   1 selects the enabled TRANSFER key with the highest numeric id and charges for the read.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {

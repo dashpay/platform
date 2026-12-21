@@ -162,12 +162,6 @@ mod tests {
     #[test]
     fn should_resolve_the_destination_at_protocol_version_15_as_before_the_lookup_moved() {
         let version = PlatformVersion::get(15).unwrap();
-        let max = u32::from(
-            PlatformVersion::latest()
-                .system_limits
-                .max_transfer_keys_read_for_withdrawal
-                .expect("withdrawal limit"),
-        );
         let p2pkh = |id| Destination::Script(CoreScript::new_p2pkh(hash(id)).to_bytes());
         for (ids, enabled, expected) in [
             (0..=6, vec![1], p2pkh(1)),
@@ -176,9 +170,9 @@ mod tests {
             (249..=256, vec![256], Destination::Disabled(255)),
             (255..=256, vec![255, 256], p2pkh(255)),
             (255..=256, vec![256], p2pkh(256)),
-            (256 - max..=255, vec![255], p2pkh(255)),
-            (256 - max..=256, vec![256], Destination::Disabled(255)),
-            (256 - max..=256, vec![255], p2pkh(255)),
+            (0..=255, vec![255], p2pkh(255)),
+            (0..=256, vec![256], Destination::Disabled(255)),
+            (0..=256, vec![255], p2pkh(255)),
             (0..=3, vec![], Destination::Disabled(3)),
             (0..=0, vec![0], p2pkh(0)),
         ] {
@@ -188,7 +182,7 @@ mod tests {
             );
         }
         assert_eq!(
-            resolve([3, 9, 200], &[3, 9, 200], KeyType::ECDSA_HASH160, version),
+            resolve(0..=200, &[3, 9, 200], KeyType::ECDSA_HASH160, version),
             p2pkh(200)
         );
         assert_eq!(

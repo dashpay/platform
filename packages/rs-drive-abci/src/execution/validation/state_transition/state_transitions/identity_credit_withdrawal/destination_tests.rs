@@ -88,14 +88,22 @@ impl Withdrawal {
             .returning(|_| Ok(Some(3)));
         platform.core_rpc = rpc;
         let mut rng = StdRng::seed_from_u64(55);
+        // Use two-byte TRANSFER ids in both fee fixtures so the GroveDB root key
+        // has the same encoded length with one key and with the full set.
+        // Id 511 also sorts last by encoded bytes in the over-limit fixture.
+        let transfer_id = match keys {
+            Keys::Enabled(_) | Keys::Disabled(_) | Keys::Explicit(_) => 511,
+            _ => 0,
+        };
         let (identity, signer, owner, transfer) = setup_masternode_owner_identity_with_keys(
             &mut platform,
             529,
             balance,
+            transfer_id,
             None,
             |map| {
                 // Keep owner 1 available to sign even when every TRANSFER key is disabled.
-                let transfer = map.remove(&0).unwrap();
+                let transfer = map.remove(&transfer_id).unwrap();
                 let (count, kind) = match keys {
                     Keys::Missing => return,
                     Keys::Enabled(n) | Keys::Disabled(n) | Keys::Explicit(n) => {
@@ -106,13 +114,9 @@ impl Withdrawal {
                     Keys::Largest(n) => (n, KeyType::ML_DSA_65_ECDSA_P384),
                 };
                 for index in 0..count {
-                    // Keep the root key width in GroveDB constant when comparing fees.
-                    // The payout stays at the same id above the disabled keys. With too
-                    // many keys it must also be in the legacy window (last in byte order).
                     let id = match (keys, index) {
-                        (Keys::Enabled(_), 0) => 511,
-                        (Keys::Enabled(_), i) => 128 + i,
-                        (_, 0) => 0,
+                        (_, 0) => transfer_id,
+                        (Keys::Enabled(_) | Keys::Disabled(_) | Keys::Explicit(_), i) => 128 + i,
                         _ => index + 1,
                     };
                     if index == 0 && matches!(keys, Keys::OldPayout | Keys::Explicit(_)) {
@@ -472,7 +476,7 @@ async fn fees(keys: Keys) -> (FeeResult, FeeResult) {
 async fn should_charge_exactly_the_transfer_key_read_on_success_and_refusal() {
     for make in [Keys::Enabled, Keys::Disabled] {
         let (one, small) = fees(make(1)).await;
-        let (many, large) = fees(make(limit().min(200))).await;
+        let (many, large) = fees(make(limit())).await;
         assert!(large.processing_fee > small.processing_fee);
         assert_eq!(
             many.processing_fee - one.processing_fee,
@@ -483,7 +487,7 @@ async fn should_charge_exactly_the_transfer_key_read_on_success_and_refusal() {
     }
     assert_eq!(
         fees(Keys::Explicit(1)).await.0,
-        fees(Keys::Explicit(limit().min(200))).await.0
+        fees(Keys::Explicit(limit())).await.0
     );
 }
 

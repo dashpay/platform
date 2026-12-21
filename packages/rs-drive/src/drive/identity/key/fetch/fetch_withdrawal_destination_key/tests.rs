@@ -144,10 +144,10 @@ fn should_resolve_the_window_numeric_order_and_limit_on_both_versions() {
             Answer::OverLimit,
         ),
         (
-            vec![3, 9, 200],
-            vec![3, 9, 200],
-            Answer::Pay(200),
-            Answer::Pay(200),
+            (0..max).collect(),
+            vec![3, 9, last],
+            Answer::Pay(last),
+            Answer::Pay(last),
         ),
         (
             (0..=3).collect(),
