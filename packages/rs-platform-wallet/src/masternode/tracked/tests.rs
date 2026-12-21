@@ -20,7 +20,7 @@ fn snapshot_full() -> TrackedMasternodeSnapshot {
             owner_key_hash: [1u8; 20],
             voting_key_hash: [2u8; 20],
             operator_public_key: [3u8; 48],
-            payout_script: p2pkh_script(&[4u8; 20]),
+            payout_script: CoreScript::new_p2pkh([4; 20]).to_bytes(),
             service_address: Some("1.2.3.4:9999".to_string()),
             is_evonode: true,
             platform_node_id: Some([5u8; 20]),
@@ -28,7 +28,7 @@ fn snapshot_full() -> TrackedMasternodeSnapshot {
         }),
         platform: Some(PlatformKeySnapshot {
             owner_key_hash: Some([1u8; 20]),
-            payout_script: Some(p2pkh_script(&[6; 20])),
+            payout_script: Some(CoreScript::new_p2pkh([6; 20]).to_bytes()),
             payout_key_hash: Some([6u8; 20]),
             operator_payout_key_hash: Some([7u8; 20]),
             owner_identity_balance: Some(123_456_789_000),
@@ -54,8 +54,10 @@ fn snapshot_json_round_trips() {
 }
 
 #[test]
-fn should_read_a_snapshot_without_a_platform_payout_script() {
+fn should_not_infer_a_payout_script_from_a_legacy_untyped_hash() {
     let mut row = tracked();
+    row.snapshot.registration.as_mut().unwrap().payout_script =
+        CoreScript::new_p2sh([6; 20]).to_bytes();
     let mut json: Value = serde_json::from_str(&snapshot_to_json(&row.snapshot)).unwrap();
     json["platform"]
         .as_object_mut()
@@ -63,8 +65,10 @@ fn should_read_a_snapshot_without_a_platform_payout_script() {
         .remove("payoutScript");
     row.snapshot = snapshot_from_json(&json.to_string());
     let platform = row.snapshot.platform.as_ref().unwrap();
+    assert!(platform.owner_identity_balance.is_some());
+    assert_eq!(platform.payout_key_hash, Some([6; 20]));
     assert_eq!(platform.payout_script, None);
-    assert_eq!(row.record(None).payout_script, Some(p2pkh_script(&[6; 20])));
+    assert_eq!(row.record(None).payout_script, None);
     assert_eq!(
         snapshot_from_json(&snapshot_to_json(&row.snapshot)),
         row.snapshot
@@ -325,7 +329,10 @@ fn record_prefers_live_list_then_snapshot_then_registration() {
     assert_eq!(record.platform_http_port, Some(1443));
     assert_eq!(record.source, MasternodeSource::Tracked);
     assert_eq!(record.label.as_deref(), Some("my node"));
-    assert_eq!(record.payout_script, Some(p2pkh_script(&[6u8; 20])));
+    assert_eq!(
+        record.payout_script,
+        Some(CoreScript::new_p2pkh([6; 20]).to_bytes())
+    );
     assert_eq!(record.owner_key_hash, Some([1u8; 20]));
     assert!(record.has_registration);
     assert_eq!(record.registration_height, 1000);
@@ -482,12 +489,9 @@ fn registration_details_lift_from_a_core_v24_proregtx() {
     assert_eq!(details.platform_http_port, Some(1443));
 }
 
-#[test]
-fn should_refresh_payout_hashes_from_only_the_active_p2pkh_key() {
-    let mut row = tracked();
-    let platform = row.snapshot.platform.as_mut().unwrap();
-    let mut identity = bare_identity(identifier(1));
-    for id in 1..=3 {
+fn payout_identity(ids: impl IntoIterator<Item = u32>, enabled: &[u32]) -> Identity {
+    let mut identity = bare_identity(identifier(7));
+    for id in ids {
         identity.public_keys_mut().insert(
             id,
             IdentityPublicKeyV0 {
@@ -498,11 +502,45 @@ fn should_refresh_payout_hashes_from_only_the_active_p2pkh_key() {
                 key_type: KeyType::ECDSA_HASH160,
                 read_only: true,
                 data: BinaryData::new(vec![id as u8; 20]),
-                disabled_at: (id != 2).then_some(1),
+                disabled_at: (!enabled.contains(&id)).then_some(1),
             }
             .into(),
         );
     }
+    identity
+}
+
+#[test]
+fn should_keep_an_explicit_payout_key_outside_the_default_withdrawal_window() {
+    let mut row = tracked();
+    let identity = payout_identity([0, 2, 3, 4, 5, 6, 7], &[0]);
+    let platform = row.snapshot.platform.as_mut().unwrap();
+    platform.update_owner(&identity);
+    platform.update_operator(&identity);
+    assert_eq!(platform.payout_script, None);
+    assert_eq!(platform.payout_key_hash, Some([0; 20]));
+    assert_eq!(platform.operator_payout_key_hash, Some([0; 20]));
+    assert_eq!(row.key_reference().payout_key_hash, Some([0; 20]));
+    assert_eq!(row.record(None).payout_script, None);
+}
+
+#[test]
+fn should_select_the_highest_numeric_transfer_id_for_signing() {
+    let identity = payout_identity([255, 256], &[255, 256]);
+    let mut platform = PlatformKeySnapshot::default();
+    platform.update_owner(&identity);
+    assert_eq!(platform.payout_key_hash, Some([0; 20]));
+    assert_eq!(
+        platform.payout_script,
+        Some(CoreScript::new_p2pkh([255; 20]).to_bytes())
+    );
+}
+
+#[test]
+fn should_refresh_payout_hashes_from_only_the_active_p2pkh_key() {
+    let mut row = tracked();
+    let platform = row.snapshot.platform.as_mut().unwrap();
+    let mut identity = payout_identity(1..=3, &[2]);
     platform.update_owner(&identity);
     platform.update_operator(&identity);
     assert_eq!(platform.payout_key_hash, Some([2; 20]));

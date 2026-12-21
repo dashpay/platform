@@ -76,6 +76,11 @@ pub struct PlatformKeySnapshot {
 }
 
 impl PlatformKeySnapshot {
+    /// A successful owner fetch records the balance even when there is no payout key.
+    fn owner_fetched(&self) -> bool {
+        self.owner_identity_balance.is_some()
+    }
+
     fn update_owner(&mut self, identity: &Identity) {
         self.owner_key_hash = identity
             .public_keys()
@@ -87,18 +92,29 @@ impl PlatformKeySnapshot {
                     && key.key_type() == KeyType::ECDSA_HASH160
             })
             .and_then(|key| key.data().as_slice().try_into().ok());
-        let payout = drive_payout_script(identity);
-        self.payout_key_hash = payout
-            .as_ref()
-            .and_then(|script| p2pkh_script_hash(script.as_bytes()));
-        self.payout_script = payout.map(|script| script.to_bytes());
+        self.payout_key_hash = active_p2pkh_transfer_key_hash(identity);
+        self.payout_script = drive_payout_script(identity).map(|script| script.to_bytes());
         self.owner_identity_balance = Some(identity.balance());
     }
 
     fn update_operator(&mut self, identity: &Identity) {
-        self.operator_payout_key_hash =
-            drive_payout_script(identity).and_then(|script| p2pkh_script_hash(script.as_bytes()));
+        self.operator_payout_key_hash = active_p2pkh_transfer_key_hash(identity);
     }
+}
+
+/// An explicit output can be signed by a re-enabled key outside Drive's default
+/// payout window. The identity map orders keys by numeric ID.
+fn active_p2pkh_transfer_key_hash(identity: &Identity) -> Option<[u8; 20]> {
+    identity
+        .public_keys()
+        .values()
+        .rev()
+        .find(|key| {
+            key.purpose() == Purpose::TRANSFER
+                && !key.is_disabled()
+                && key.key_type() == KeyType::ECDSA_HASH160
+        })
+        .and_then(|key| key.data().as_slice().try_into().ok())
 }
 
 /// Everything learned about a tracked masternode so far.
@@ -148,12 +164,8 @@ impl TrackedMasternode {
             platform_node_id: list
                 .and_then(|l| l.platform_node_id)
                 .or(reg.and_then(|r| r.platform_node_id)),
-            // A successful owner fetch always records the balance. After that, a missing
-            // signing hash means the registration's P2PKH key must not be resurrected.
             payout_key_hash: match platform {
-                Some(p) if p.owner_identity_balance.is_some() || p.payout_key_hash.is_some() => {
-                    p.payout_key_hash
-                }
+                Some(p) if p.owner_fetched() => p.payout_key_hash,
                 _ => reg.and_then(|r| p2pkh_script_hash(&r.payout_script)),
             },
             operator_payout_key_hash: platform.and_then(|p| p.operator_payout_key_hash),
@@ -180,13 +192,10 @@ impl TrackedMasternode {
             }
         };
 
-        // Once the owner identity has been fetched, even the absence of a payout
-        // supersedes registration. Older snapshots only stored the P2PKH hash.
+        // Older snapshots stored an untyped hash that could belong to a P2SH script.
+        // Only a refresh can establish the current payout when the script is missing.
         let payout_script = match platform {
-            Some(p) if p.owner_identity_balance.is_some() => p
-                .payout_script
-                .clone()
-                .or_else(|| p.payout_key_hash.map(|hash| p2pkh_script(&hash))),
+            Some(p) if p.owner_fetched() => p.payout_script.clone(),
             _ => reg
                 .filter(|r| !r.payout_script.is_empty())
                 .map(|r| r.payout_script.clone()),
@@ -237,14 +246,6 @@ impl TrackedMasternode {
             payout_height: 0,
         }
     }
-}
-
-fn p2pkh_script(hash: &[u8; 20]) -> Vec<u8> {
-    let mut script = Vec::with_capacity(25);
-    script.extend_from_slice(&[0x76, 0xa9, 0x14]);
-    script.extend_from_slice(hash);
-    script.extend_from_slice(&[0x88, 0xac]);
-    script
 }
 
 /// What a host can do with a masternode given the key roles it holds for it. Pure policy shared by
