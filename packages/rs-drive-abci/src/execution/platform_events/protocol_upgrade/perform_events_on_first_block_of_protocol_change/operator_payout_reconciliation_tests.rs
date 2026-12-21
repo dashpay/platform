@@ -42,13 +42,13 @@ use std::sync::{Arc, Mutex};
 /// The Core height the masternodes are first listed at, and the last committed one, which the
 /// upgrade block reconciles at.
 const LISTED_AT: u32 = 999;
-const COMMITTED_AT: u32 = 1000;
+pub(super) const COMMITTED_AT: u32 = 1000;
 /// The core height the upgrade block moves to.
-const UPGRADE_AT: u32 = 1001;
+pub(super) const UPGRADE_AT: u32 = 1001;
 
 /// A Regular masternode named by `id` with an operator reward, operator key `[key; 48]` and
 /// `operator_payout`.
-fn masternode(id: u8, key: u8, operator_payout: Option<u8>) -> MasternodeListItem {
+pub(super) fn masternode(id: u8, key: u8, operator_payout: Option<u8>) -> MasternodeListItem {
     MasternodeListItem {
         node_type: MasternodeType::Regular,
         pro_tx_hash: ProTxHash::from_byte_array([id; 32]),
@@ -84,7 +84,7 @@ fn diff_entry(fields: serde_json::Value) -> DMNStateDiff {
 }
 
 /// The masternode list calls Platform made to Core, as (base height, height).
-type CoreCalls = Arc<Mutex<Vec<(Option<u32>, u32)>>>;
+pub(super) type CoreCalls = Arc<Mutex<Vec<(Option<u32>, u32)>>>;
 
 /// Three masternodes, as Core lists them at `LISTED_AT` and at `COMMITTED_AT`, and the diff Core
 /// prints between the two: 0x61's operator sets another payout in place of 0x61, and 0x62's
@@ -212,7 +212,7 @@ fn platform_after_history(
 
 /// `platform_after_history` with `config`, and with Core printing `upgrade_diff` after
 /// `COMMITTED_AT`.
-fn platform_with_config_after_history(
+pub(super) fn platform_with_config_after_history(
     config: PlatformConfig,
     previous: ProtocolVersion,
     listed: Vec<MasternodeListItem>,
@@ -327,7 +327,7 @@ fn platform_with_config_after_history(
     (platform, state, calls)
 }
 
-fn committed_block(height: u64, core_height: u32) -> ExtendedBlockInfo {
+pub(super) fn committed_block(height: u64, core_height: u32) -> ExtendedBlockInfo {
     ExtendedBlockInfoV0 {
         basic_info: BlockInfo {
             height,
@@ -413,7 +413,7 @@ fn should_reconcile_operator_payouts_with_core_in_the_first_block_of_protocol_ve
         let context = format!("from PV{previous}");
         assert_eq!(
             *calls.lock().unwrap(),
-            vec![(None, COMMITTED_AT)],
+            vec![(None, COMMITTED_AT); 2],
             "{context}"
         );
         let stored_payout = |id: u8| {
@@ -529,7 +529,11 @@ fn should_apply_the_upgrade_blocks_own_diff_after_the_reconciliation() {
 
     assert_eq!(
         *calls.lock().unwrap(),
-        vec![(None, COMMITTED_AT), (Some(COMMITTED_AT), UPGRADE_AT)]
+        vec![
+            (None, COMMITTED_AT),
+            (None, COMMITTED_AT),
+            (Some(COMMITTED_AT), UPGRADE_AT)
+        ]
     );
     let stored = |id: u8| {
         block_state
@@ -587,10 +591,7 @@ fn should_reconcile_the_same_way_when_a_round_of_the_upgrade_block_is_retried() 
     let transaction = platform.drive.grove.start_transaction();
     let block_state = run_upgrade_events(&platform, &committed, 14, &transaction);
 
-    assert_eq!(
-        *calls.lock().unwrap(),
-        vec![(None, COMMITTED_AT), (None, COMMITTED_AT)]
-    );
+    assert_eq!(*calls.lock().unwrap(), vec![(None, COMMITTED_AT); 4]);
     let (_, _, at_committed) = core_history();
     assert_eq!(
         payout_hash(
@@ -735,7 +736,7 @@ fn should_reconcile_masternodes_that_share_a_new_payout_in_one_batch() {
 
 /// A diff whose entries each change a masternode's operator key, the masternode named by the
 /// entry's first byte to `[key; 48]`, printed without a payout as Core prints a key change.
-fn operator_key_changes(changes: &[(u8, u8)]) -> MasternodeListDiff {
+pub(super) fn operator_key_changes(changes: &[(u8, u8)]) -> MasternodeListDiff {
     MasternodeListDiff {
         base_height: 0,
         block_height: 0,
