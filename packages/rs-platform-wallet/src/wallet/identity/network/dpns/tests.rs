@@ -195,6 +195,81 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
     );
 }
 
+/// What `register_name_with_external_signer` records once `label`'s registration is confirmed,
+/// with the registration prepared against the latest DPNS contract: the identity's owned and
+/// contested labels, and those of the last identity snapshot handed to the persister.
+async fn recorded_after_registering(label: &str) -> [(Vec<String>, Vec<String>); 2] {
+    use super::super::signing_key::tests::wallet_with_signing_keys_on;
+    use crate::test_support::persisters::RecordingPersister;
+
+    let owner = Identifier::default();
+    let persister = Arc::new(RecordingPersister::new());
+    let wallet =
+        wallet_with_signing_keys_on(registration_sdk(false).await, Arc::clone(&persister)).await;
+    let identity = wallet.identity();
+    let registration = identity
+        .core
+        .sdk
+        .prepare_dpns_name_registration(label, owner)
+        .await
+        .unwrap();
+    persister.clear_stored();
+
+    identity
+        .record_registered_dpns_name(&owner, label, &registration)
+        .await;
+
+    let held = {
+        let wm = identity.core.wallet_manager.read().await;
+        let managed = wm
+            .get_wallet_info(&identity.core.wallet_id)
+            .unwrap()
+            .identity_manager
+            .identity(&owner)
+            .unwrap();
+        (
+            managed.dpns_names.iter().map(|n| n.label.clone()).collect(),
+            managed.contested_dpns_names.clone(),
+        )
+    };
+    let snapshot = persister
+        .stored_changesets()
+        .into_iter()
+        .rev()
+        .find_map(|changeset| changeset.identities?.identities.remove(&owner))
+        .expect("the registration queues an identity snapshot");
+    let stored = (
+        snapshot.dpns_names.into_iter().map(|n| n.label).collect(),
+        snapshot.contested_dpns_names,
+    );
+    [held, stored]
+}
+
+/// A contested name the identity has joined is not owned until the contest awards it, so the
+/// wallet lists it as a contest (by its normalized label, as a contest sync does) and the
+/// snapshot the SDKs store owned-name rows from does not carry it.
+#[tokio::test]
+async fn should_record_a_contested_registration_as_a_contest_and_not_as_owned() {
+    for (held_or_stored, (owned, contested)) in ["held", "stored"]
+        .into_iter()
+        .zip(recorded_after_registering("Bob").await)
+    {
+        assert_eq!(owned, Vec::<String>::new(), "{held_or_stored}");
+        assert_eq!(contested, vec!["b0b".to_string()], "{held_or_stored}");
+    }
+}
+
+#[tokio::test]
+async fn should_record_an_uncontested_registration_as_owned() {
+    for (held_or_stored, (owned, contested)) in ["held", "stored"]
+        .into_iter()
+        .zip(recorded_after_registering("abc2025").await)
+    {
+        assert_eq!(owned, vec!["abc2025".to_string()], "{held_or_stored}");
+        assert_eq!(contested, Vec::<String>::new(), "{held_or_stored}");
+    }
+}
+
 #[tokio::test]
 async fn should_reveal_a_pending_preorder_with_the_next_key_the_signer_holds() {
     use super::super::signing_key::tests::{
