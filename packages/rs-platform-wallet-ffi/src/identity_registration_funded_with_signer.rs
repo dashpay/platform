@@ -14,11 +14,14 @@
 //!   Keychain-resolver vtable so the credit-output private key never
 //!   crosses the FFI boundary as raw bytes — see
 //!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`]. The registrations also
-//!   hand it to the wallet as the seed to check the accepted identity's
-//!   keys against: once Platform accepted, a key of a type not stamped with
-//!   a derivation breadcrumb by type alone (`ML_DSA_65` among them) takes
-//!   one when the wallet derives it from that seed at its slot. The seed is
-//!   read then, only when such a key was registered, and wiped after.
+//!   hand it to the wallet as the seed to check the identity's keys
+//!   against: once Platform accepted, a key of a type not stamped with a
+//!   derivation breadcrumb by type alone (`ML_DSA_65` among them) takes one
+//!   when the wallet derives it from that seed at its slot. A registration
+//!   from wallet balance reads the seed then, only when such a key was
+//!   registered; a resume from a tracked lock reads it once before
+//!   submitting, to refuse keys not derived at the lock's slot. It is wiped
+//!   after.
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
@@ -40,8 +43,10 @@ use rs_sdk_ffi::MnemonicResolverHandle;
 
 /// The wallet's BIP39 seed, read through the resolver at `resolver_addr` (a
 /// `*mut MnemonicResolverHandle` carried as an address) keyed by `wallet_id`,
-/// for a registration to check the keys of the identity Platform accepted
-/// (`IdentityKeySeedResolver`). A failure is reported by its result code only.
+/// for a registration to check the identity's keys against
+/// (`IdentityKeySeedResolver`): after Platform accepted for a new lock,
+/// before submitting for a resumed one. A failure is reported by its result
+/// code only.
 ///
 /// # Safety
 /// `resolver_addr` must be the address of a valid `MnemonicResolverHandle` for
@@ -243,6 +248,29 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// surface — the resolver then refuses invitation locks, so a shared voucher
 /// can never be silently consumed into an unrelated local identity. Only the
 /// invitation reclaim flow passes `true`.
+///
+/// A lock pays the registration of the identity slot it was built for, with
+/// the keys the wallet derives at that slot. Before anything is relayed or
+/// signed, Rust refuses:
+/// - an `identity_index` other than the tracked registration lock's recorded
+///   registration index, with `ErrorAssetLockRegistrationSlotMismatch` (114):
+///   not sent, not retryable, the lock stays tracked; resume it with its
+///   recorded slot. An invitation lock reclaimed with
+///   `consume_invitation_voucher` registers at any slot. Such a resume
+///   returned `ErrorAssetLockFundingMismatch` (25) before.
+/// - keys that are not all the keys the wallet derives from its seed at
+///   `identity_index` for their key ids and types, with
+///   `ErrorIdentityKeysNotDerivedAtSlot` (115): not retryable, the lock
+///   named as held (`LockHeld`, in `held_asset_lock`) while a resume can
+///   still take it on; derive the keys at the lock's slot again and resume
+///   with them.
+///
+/// For that check the seed is read through `core_signer_handle`'s resolver
+/// before submitting, once; a resolver that cannot give it, or gives another
+/// wallet's seed, refuses the resume the same way, before anything is
+/// relayed or signed. (It was read only after Platform accepted before, and
+/// only for a key that needed it; a registration from wallet balance still
+/// reads it then.)
 ///
 /// Before this call relays a lock that has no finality proof (`Built`, or
 /// `Broadcast` after an attempt whose outcome was unknown), Rust checks the

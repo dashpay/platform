@@ -357,6 +357,9 @@ impl MockDashPlatformSdk {
                 "GetBlocksRequest" => {
                     load_expectation::<proto::GetBlocksRequest>(&mut dapi, filename)?
                 }
+                "GetRecentStateTransitionStatusRequest" => load_expectation::<
+                    proto::GetRecentStateTransitionStatusRequest,
+                >(&mut dapi, filename)?,
                 "GetDocumentHistoryRequest" => {
                     load_expectation::<proto::GetDocumentHistoryRequest>(&mut dapi, filename)?
                 }

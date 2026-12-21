@@ -269,7 +269,7 @@ async fn should_hold_removal_and_clear_admission_until_a_credit_pool_spend_retur
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-        let keys = wallet.shielded_keys.write().await;
+        let keys = wallet.shielded().keys.write().await;
         let running = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
@@ -285,7 +285,7 @@ async fn should_hold_removal_and_clear_admission_until_a_credit_pool_spend_retur
         // bind of this wallet, and another of its spends, do not wait for
         // the proof and the result of this one.
         assert!(
-            wallet.shielded_config_lock.try_lock().is_ok(),
+            wallet.shielded().config.try_lock().is_ok(),
             "{spend:?}: the configuration lock is free while the spend runs"
         );
 
@@ -327,7 +327,7 @@ async fn should_hold_a_wallets_removal_until_a_transfer_held_at_the_store_return
         })
     };
     admitted(&coordinator, "transfer").await;
-    let keys = tokio::time::timeout(REACHED, wallet.shielded_keys.write())
+    let keys = tokio::time::timeout(REACHED, wallet.shielded().keys.write())
         .await
         .unwrap();
     drop(keys);
@@ -369,7 +369,7 @@ async fn should_hold_nothing_while_a_shield_class_spend_waits_for_another() {
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-        let in_flight = wallet.shield_guard.lock().await;
+        let in_flight = wallet.shielded().funding.lock().await;
         let queued = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
@@ -412,7 +412,7 @@ async fn should_refuse_a_queued_shield_class_spend_whose_wallet_was_removed_mean
         let wallet = add_bound_wallet(&manager, &coordinator).await;
         let wallet_id = wallet.wallet_id();
 
-        let in_flight = wallet.shield_guard.lock().await;
+        let in_flight = wallet.shielded().funding.lock().await;
         let queued = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
@@ -447,7 +447,7 @@ async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-        let config = wallet.shielded_config_lock.lock().await;
+        let config = wallet.shielded().config.lock().await;
         let running = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
@@ -457,7 +457,7 @@ async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
         let wallet_manager = wallet.wallet_manager().write().await;
         drop(config);
         let deadline = tokio::time::Instant::now() + REACHED;
-        while wallet.shield_guard.try_lock().is_ok() {
+        while wallet.shielded().funding.try_lock().is_ok() {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "{spend:?}: never took its turn"
@@ -502,7 +502,7 @@ async fn should_run_every_shield_class_spend_that_waited_for_another() {
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-    let in_flight = wallet.shield_guard.lock().await;
+    let in_flight = wallet.shielded().funding.lock().await;
     let mut queued: Vec<_> = [
         CreditPoolSpend::IdentityTopUp,
         CreditPoolSpend::IdentityTopUp,
@@ -581,7 +581,7 @@ async fn should_tell_a_spend_queued_after_a_clear_that_the_wallet_is_not_bound()
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-    let in_flight = wallet.shield_guard.lock().await;
+    let in_flight = wallet.shielded().funding.lock().await;
     let mut waiting = Box::pin(spend_from_credit_pool(
         CreditPoolSpend::IdentityTopUp,
         &wallet,

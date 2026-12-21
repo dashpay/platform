@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.keywallet
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
+import org.dashfoundation.dashsdk.ffi.WalletUtilitiesNative
 
 /**
  * BIP-39 mnemonic operations — port of `SwiftDashSDK/KeyWallet/Mnemonic.swift`.
@@ -32,5 +33,16 @@ object Mnemonic {
     fun generate(wordCount: Int = 12, language: Language = Language.ENGLISH): String {
         Sdk.initialize()
         return mapNativeErrors { MnemonicNative.generateMnemonic(wordCount, language.ffiValue) }
+    }
+
+    /**
+     * Whether [phrase] is a valid BIP-39 mnemonic in any supported language, as
+     * Rust's `platform_wallet_mnemonic_validate` decides (port of Swift
+     * `Mnemonic.validate(_:)`). Text holding a NUL character is not valid: a C
+     * string would end at it.
+     */
+    fun validate(phrase: String): Boolean {
+        Sdk.initialize()
+        return WalletUtilitiesNative.mnemonicValidate(phrase)
     }
 }

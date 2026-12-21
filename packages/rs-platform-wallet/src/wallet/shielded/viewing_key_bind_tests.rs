@@ -242,7 +242,7 @@ mod zero_amount_tests {
                 _ => None,
             };
             let _shield_guard = match held {
-                Held::ShieldGuard => Some(wallet.shield_guard.lock().await),
+                Held::ShieldGuard => Some(wallet.shielded().funding.lock().await),
                 _ => None,
             };
             let result = async {
@@ -1040,7 +1040,7 @@ async fn should_refuse_a_second_coordinator_after_a_bind_dropped_once_it_registe
     let second = coordinator_at(&temp_dir("bind_dropped_second_coordinator"));
     let seed = [0x42u8; 64];
 
-    let reader = wallet.shielded_keys.read().await;
+    let reader = wallet.shielded().keys.read().await;
     let mut bind = Box::pin(wallet.bind_shielded(&seed, &[0], &first));
     assert!(futures::poll!(bind.as_mut()).is_pending());
     drop(bind);
@@ -2348,8 +2348,6 @@ async fn should_not_report_a_prepared_account_for_an_identity_that_left_its_slot
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
-/// A removed wallet is no longer registered or persisted, so a handle that
-/// outlives the removal must not report an account as prepared.
 #[tokio::test]
 async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_wallet_removed").await;
@@ -2362,8 +2360,17 @@ async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
         .await
         .is_some());
 
-    let teardown = wallet.generation().teardown_guard().await;
+    let funding = wallet.shielded().funding.lock().await;
+    let mut prepare = Box::pin(wallet.prepare_shielded_identity_address(&seed, &id, &coordinator));
+    assert!(futures::poll!(prepare.as_mut()).is_pending());
+    assert!(!coordinator.has_admitted_operation());
+    let teardown =
+        tokio::time::timeout(Duration::from_secs(1), wallet.generation().teardown_guard())
+            .await
+            .expect("queued tip preparation must not delay removal");
     finish_removal(&wallet, &coordinator, teardown).await;
+    drop(funding);
+    assert_matches!(prepare.await, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 

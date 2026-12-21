@@ -280,8 +280,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      for the full group registration, memberships and a post-quantum signature.
 ///    - A shielded transition can carry the 16 actions of `max_shielded_transition_actions`
 ///      and an identity transition the 6 keys of `max_public_keys_in_creation` of any type.
-///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
-///      stored, and each signature and each shielded action is paid per check. Where a
+///    - The archive fee charges 6,750 credits per transaction byte (note 32). Storage is
+///      charged per stored byte, and each signature and each shielded action per check. Where a
 ///      transition's processing hashes something (the signable bytes of an asset lock funded
 ///      transition, a stored document a moderator's deletion or restore hashes), it is charged
 ///      for the SHA-256 blocks of the full length (`sha256_block_count` 1,
@@ -998,7 +998,41 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - The network cap remains one item and `process_batch` is `None`.
 ///       The limit of four paid rewinds per block is therefore unused.
 ///
-/// 35. **The identity builders refuse a disabled key**: a key in creation carries no
+/// 35. **Batch signer floor and fee settlement**. Batch `identity_minimum_balance_pre_check`
+///     2 retains the single-item sponsorship rules. For multiple items the signer must cover
+///     the unsponsored floor, including bundle verification, the flat rewind and the archive
+///     charge for transaction and declared witness bytes. On success a sole sponsor covering
+///     every item can also pay shared processing and archive charges together. The signer
+///     pays any bid. The batch settlement in `execute_event` 3 stays inactive
+///     with `max_transitions_in_documents_batch: 1` and `process_batch: None`.
+///     Archive fees are active under `FEE_VERSION5` with `archive_fee: Some(0)`.
+///
+/// 36. **State before a block**. Not consensus: it selects what a node proves for a waiting
+///     client and what that client reads. `verify_state_transition_prior_state_with_proof`
+///     `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`, `None` in every earlier table) reads the
+///     state a state transition's keys held at the block before the one that executed it, for
+///     every kind whose proof names keys that can be listed: the balances a credit transfer, a
+///     top-up and a credit withdrawal move; for a batch of one document or token item each key
+///     the item names; and as entries, each key a value or absent, for every other kind. The
+///     credit balance of the transition's owner is reported beside them when the proof carries
+///     it. Not read: a batch of several items. A node proves the state before a block for the
+///     kinds the generation of the block's protocol version reads, so a node at protocol
+///     version 15 or earlier proves none, and a client reads none from it.
+///
+/// 37. **An identity's proof names its keys**. Not consensus: it selects what a node proves
+///     for a client. `prove_state_transition` 2 (`DRIVE_VERSION_V11`) proves a state transition
+///     that creates an identity (from an asset lock, from addresses or from the shielded
+///     pool), updates one or tops one up from the shielded pool as the keys the transition
+///     names, with the identity's balance and revision where the transition changes them.
+///     Generation 1 proved every key the identity holds, a proof that grew with the identity
+///     and whose keys cannot be listed. The proof then says nothing of the identity's other
+///     keys: an identity update is answered with the keys it added or disabled, and a top-up
+///     from the shielded pool with the balance and the revision
+///     (`VerifiedPartialIdentityWithShieldedNullifiers`). A client reads either layout by the
+///     producer's generation, and with the named keys the state before these kinds is read
+///     too (note 36).
+///
+/// 38. **The identity builders refuse a disabled key**: a key in creation carries no
 ///     `disabled_at`, so a disabled key given to the identity create, create from addresses or
 ///     update builder was registered as an enabled one. Their conversion versions 1
 ///     (`STATE_TRANSITION_CONVERSION_VERSIONS_V3`) refuse it with `PublicKeyIsDisabledError`
@@ -1014,7 +1048,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         // generations for unshield 1, identity_top_up_from_shielded_pool 1, shielded_withdrawal 2
         // and shield_from_asset_lock 3 include the byte charge. identity_create_from_shielded_pool.state
         // 2 includes it in the fallback penalty before the denomination cap.
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29). Batch revision 1 checks the item count before reading contract nonces and matches Drive's merge rules and refusal reasons (note 34). Batch identity_minimum_balance_pre_check 2 applies the signer floor to multi-item batches (note 35)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },

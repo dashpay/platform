@@ -79,7 +79,7 @@ impl DashSDKConsensusErrorKind {
     /// for any other number: `ConsensusError::DefaultError` (1) names no
     /// rejection, and a wait-for-result failure that is not a consensus
     /// rejection carries a gRPC status code (1 to 16) instead.
-    fn of_code(code: u32) -> Self {
+    pub(crate) fn of_code(code: u32) -> Self {
         match code {
             10_000..=19_999 => Self::ConsensusErrorKindBasic,
             20_000..=29_999 => Self::ConsensusErrorKindSignature,

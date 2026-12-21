@@ -1,5 +1,6 @@
 //! Find a masternode from whatever the user has in hand.
 
+use crate::WalletResult;
 use dashcore::base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use dashcore::base64::{alphabet, Engine};
 use dashcore::eddsa::{EddsaPkBytes, EddsaPkHash};
@@ -23,7 +24,6 @@ use zeroize::Zeroizing;
 
 use super::list::{find_in_summaries, MasternodeListQuery, MasternodeListSummary};
 use super::record::MasternodeRecord;
-use crate::error::PlatformWalletError;
 use crate::spv::SpvRuntime;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -782,9 +782,9 @@ impl MasternodeKeyReference {
     /// node's entry, `None` when the list does not hold it, or the reason the list was refused) and
     /// what the wallet records and the tracked registry know (`local`).
     pub fn resolve(
-        from_list: Result<Option<Self>, PlatformWalletError>,
+        from_list: WalletResult<Option<Self>>,
         local: Option<Self>,
-    ) -> Result<Option<Self>, PlatformWalletError> {
+    ) -> WalletResult<Option<Self>> {
         match (from_list, local) {
             (Ok(from_list), local) => Ok([from_list, local]
                 .into_iter()

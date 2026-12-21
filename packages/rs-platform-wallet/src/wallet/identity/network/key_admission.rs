@@ -8,6 +8,7 @@
 //! ([`refuse_classical_dashpay_keys`]). Platform still admits the pair; DashPay contacts move to
 //! key exchanges there.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::future::Future;
 
@@ -114,7 +115,7 @@ pub(crate) async fn refuse_claimed_identity_keys(
 
 async fn proved_network_version(
     network_version: impl Future<Output = Result<u32, dash_sdk::Error>>,
-) -> Result<u32, PlatformWalletError> {
+) -> WalletResult<u32> {
     network_version.await.map_err(|error| {
         identity_create_keys_refusal(IdentityCreateKeysError::NetworkVersion(Box::new(error)))
     })
@@ -194,7 +195,7 @@ pub(crate) fn refuse_keys_the_sdk_cannot_build<'a>(
     sdk_version: u32,
     network_version: u32,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let keys: Vec<IdentityPublicKeyInCreation> = keys
         .into_iter()
         .map(IdentityPublicKeyInCreation::from)
@@ -220,7 +221,7 @@ pub(crate) async fn refuse_new_identity_keys(
     sdk: &Sdk,
     keys: &BTreeMap<KeyID, IdentityPublicKey>,
     policy: &CreationKeyPolicy,
-) -> Result<u32, PlatformWalletError> {
+) -> WalletResult<u32> {
     let network_version = proved_network_version(sdk.network_protocol_version_now()).await?;
     refuse_new_identity_keys_at(sdk, keys, policy, network_version)?;
     Ok(network_version)

@@ -1,6 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::validation::state_transition::batch::{transform_batch_into_action, validate_batch_basic_structure, validate_batch_state};
+use crate::execution::validation::state_transition::batch::{prepare_batch_action, transform_batch, validate_batch_basic_structure, validate_batch_state};
 use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
@@ -71,7 +71,7 @@ pub(in crate::execution::validation::state_transition) mod address_witness_and_p
 #[cfg(test)]
 pub(in crate::execution::validation::state_transition) mod shielded_tests;
 #[cfg(test)]
-pub(in crate::execution::validation::state_transition) mod tests;
+pub(in crate::execution) mod tests;
 
 /// Processes a state transition in the legacy form, which carries its witness: the transition
 /// itself is the input of the authorization step, and its copy without the witness the input
@@ -274,8 +274,11 @@ pub(in crate::execution::validation::state_transition) fn validate_before_proofs
             .ok_or(ProtocolError::CorruptedCodeExecution(
                 "identity must be known to validate the balance".to_string(),
             ))?;
-        let result = state_transition
-            .validate_identity_minimum_balance_pre_check(identity, platform_version)?;
+        let result = state_transition.validate_identity_minimum_balance_pre_check(
+            identity,
+            execution_input.identity_archive_bytes(identity)?,
+            platform_version,
+        )?;
 
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::new_with_errors(result.errors));
@@ -479,9 +482,12 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
 
     // An identity top up validates no state and returns the action that tops up
     let result = if let StateTransition::Batch(batch) = state_transition {
+        let mut action = action;
+        let positions = prepare_batch_action(batch, execution_input, action.as_mut())?;
         validate_batch_state(
             batch,
-            execution_input,
+            execution_input.form(),
+            &positions,
             authorization,
             action,
             &platform.into(),
@@ -769,12 +775,13 @@ pub(in crate::execution::validation::state_transition) fn transform_into_action<
             None,
             transaction,
         ),
-        StateTransition::Batch(batch) => transform_batch_into_action(
+        StateTransition::Batch(batch) => transform_batch(
             batch,
             execution_input.form(),
             platform,
             block_info,
             signer_identity,
+            None,
             validation_mode,
             execution_context,
             transaction,
