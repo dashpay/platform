@@ -116,6 +116,10 @@ Requirements, all set by the SDKs underneath:
 Then install the package and run `pod install`. Autolinking adds the pod
 `react-native-sdk` and the Android library.
 
+An iOS app built with the iOS 27 SDK or later must also adopt the UIScene
+lifecycle, which React Native 0.86's template does not, or it stops at
+launch: see [iOS: adopt the UIScene lifecycle](#ios-adopt-the-uiscene-lifecycle).
+
 ### Android: exclude the wallet secrets from backup
 
 The Kotlin SDK stores the mnemonic and identity keys encrypted under Android
@@ -261,6 +265,47 @@ Then, in the host app:
 
 Without `dashSdkAndroidVersion`, the module depends on
 `org.dashj:dash-sdk-android` at this package's version, as a release will.
+
+### iOS: adopt the UIScene lifecycle
+
+Since the iOS 27 SDK, UIKit stops an app built with it at launch, before any
+screen shows, when the app does not adopt the UIScene lifecycle (an
+`EXC_BREAKPOINT` in `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`).
+React Native 0.86's template does not adopt it: it makes its window in
+`application(_:didFinishLaunchingWithOptions:)` and has no scene delegate.
+This module uses no window and no launch options, so it works under either
+lifecycle; the host app adopts scenes itself. The example app does it with
+React Native 0.86, in `example/ios/DashSdkExample/AppDelegate.swift` and
+`Info.plist`:
+
+- `Info.plist` has a `UIApplicationSceneManifest` with one
+  `UIWindowSceneSessionRoleApplication` configuration, whose
+  `UISceneDelegateClassName` is `$(PRODUCT_MODULE_NAME).SceneDelegate`, no
+  storyboard, and `UIApplicationSupportsMultipleScenes` `false`: React Native
+  runs one scene.
+- The app delegate makes the `RCTReactNativeFactory` and keeps it and its
+  launch options. It makes no window and starts nothing.
+- The scene delegate's `scene(_:willConnectTo:options:)` makes the window
+  with `UIWindow(windowScene:)` and calls
+  `startReactNative(withModuleName:in:initialProperties:launchOptions:)` in
+  it. It also sets that window as the app delegate's `window`: React Native
+  0.86's LogBox makes the app delegate's window key again when it closes.
+- UIKit gives the URL or user activity the app was opened with to the
+  scene's connection options, not to the app delegate, while React Native
+  reads them from its launch options (`Linking.getInitialURL()`). The scene
+  delegate adds the first URL context's `url` under `.url` and the first user
+  activity under `.userActivityDictionary`, as the example's
+  `reactLaunchOptions` does.
+- A link that arrives while the app runs reaches the scene delegate's
+  `scene(_:openURLContexts:)` and `scene(_:continue:)`, not the app
+  delegate's `application(_:open:options:)` or
+  `application(_:continue:restorationHandler:)`. An app that handles links
+  forwards those two to `RCTLinkingManager`. The example registers no URL
+  scheme, so it has neither.
+
+From React Native 0.88 the template has a scene delegate, and
+`startReactNative(withModuleName:in:connectionOptions:)` passes the URL and
+user activity itself.
 
 ### iOS: `use_frameworks!`
 
