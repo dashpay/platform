@@ -159,11 +159,7 @@ impl IdentityWallet {
 
             let data_contract = DataContract::fetch(&self.core.sdk, *contract_id)
                 .await
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to fetch contract {contract_id} for document create: {e}"
-                    ))
-                })?
+                .map_err(PlatformWalletError::Sdk)?
                 .ok_or_else(|| {
                     PlatformWalletError::InvalidIdentityData(format!(
                         "Data contract {contract_id} not found on Platform; cannot create document"
@@ -338,11 +334,7 @@ impl IdentityWallet {
     ) -> WalletResult<Arc<DataContract>> {
         let data_contract = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch contract {contract_id} for document operation: {e}"
-                ))
-            })?
+            .map_err(PlatformWalletError::Sdk)?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Data contract {contract_id} not found on Platform; cannot operate on document"

@@ -363,7 +363,7 @@ async fn should_refuse_a_token_write_whose_contract_cannot_be_read_as_not_sent()
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent, "{what}");
         assert_matches!(
             error.dispatched_source(),
-            PlatformWalletError::TokenError(_),
+            PlatformWalletError::TokenError(_) | PlatformWalletError::Sdk(_),
             "{what}"
         );
     }

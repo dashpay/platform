@@ -239,8 +239,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(chosen?.cloned())
     }
 
-    /// The token contract a token write reads before it signs anything, so a failed read or a
-    /// missing contract is refused before dispatch (`NotSent`).
+    /// The token contract a token write reads before it signs anything, so a failed read (the SDK
+    /// error kept) or a missing contract is refused before dispatch (`NotSent`).
     pub(super) async fn token_fetch_data_contract(
         &self,
         contract_id: Identifier,
@@ -249,7 +249,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
         let contract = DataContract::fetch(&self.core.sdk, contract_id)
             .await
-            .map_err(|e| PlatformWalletError::TokenError(format!("Fetch contract failed: {}", e)))
+            .map_err(PlatformWalletError::Sdk)
             .and_then(|contract| {
                 contract.ok_or_else(|| {
                     PlatformWalletError::TokenError(format!(
