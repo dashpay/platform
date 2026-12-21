@@ -80,14 +80,16 @@ mod tests {
 
     /// A valid identity create funded by an instant asset lock, with its identity id changed
     /// when `change_identity_id` is set. The identity id is not part of the signable bytes, so
-    /// the asset lock signature still verifies either way.
+    /// the asset lock signature still verifies either way. The identity's keys are of types the
+    /// latest protocol version lets a new identity register (post-quantum from 16); the asset
+    /// lock key stays secp256k1.
     async fn identity_create(change_identity_id: bool) -> Vec<u8> {
         let platform_version = PlatformVersion::latest();
         let mut signer = SimpleSigner::default();
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(
+            IdentityPublicKey::random_addable_master_authentication_key(
                 0,
                 Some(58),
                 platform_version,
@@ -95,12 +97,13 @@ mod tests {
             .expect("expected to get key pair");
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(999),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(999),
+                platform_version,
+            )
+            .expect("expected to get key pair");
         signer.add_identity_public_key(key.clone(), private_key);
 
         let (_, pk) = ECDSA_SECP256K1
@@ -181,8 +184,9 @@ mod tests {
         }
     }
 
-    /// Runs a fresh test chain and has it process a proposal holding only `transition`.
-    async fn process_proposal_holding(transition: Vec<u8>) -> i32 {
+    /// Runs a fresh test chain and has it process a proposal holding only `transition`: the
+    /// proposal's status, and the result code of each transition it executed.
+    async fn process_proposal_holding(transition: Vec<u8>) -> (i32, Vec<u32>) {
         let config = config();
         let mut platform = TestPlatformBuilder::new()
             .with_config(config.clone())
@@ -198,25 +202,35 @@ mod tests {
         )
         .await;
 
-        outcome
+        let response = outcome
             .abci_app
             .process_proposal(next_block_from_another_proposer(&outcome, vec![transition]))
-            .expect("expected to process the proposal")
-            .status
+            .expect("expected to process the proposal");
+        (
+            response.status,
+            response
+                .tx_results
+                .iter()
+                .map(|result| result.code)
+                .collect(),
+        )
     }
 
     #[tokio::test]
     async fn should_reject_a_proposal_holding_an_identity_create_whose_identity_id_does_not_match_its_asset_lock(
     ) {
-        // The same proposal with the identity id the asset lock derives is accepted, so the
-        // rejection comes from the identity id alone
+        // The same proposal with the identity id the asset lock derives is accepted and creates
+        // the identity (a paid refusal would also be accepted, so the result code is checked
+        // too), so the rejection comes from the identity id alone
         assert_eq!(
             process_proposal_holding(identity_create(false).await).await,
-            ProposalStatus::Accept as i32
+            (ProposalStatus::Accept as i32, vec![0])
         );
 
         assert_eq!(
-            process_proposal_holding(identity_create(true).await).await,
+            process_proposal_holding(identity_create(true).await)
+                .await
+                .0,
             ProposalStatus::Reject as i32
         );
     }

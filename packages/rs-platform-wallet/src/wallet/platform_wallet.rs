@@ -8,6 +8,8 @@ use std::sync::Arc;
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
 use key_wallet::account::AccountType;
+#[cfg(feature = "shielded")]
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 #[cfg(feature = "shielded")]
@@ -55,6 +57,8 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
 #[cfg(feature = "shielded")]
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+#[cfg(feature = "shielded")]
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, JournaledPrivatePayment,
@@ -68,9 +72,12 @@ use {
         PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord,
     },
     super::shielded::tips::PreparedTipAccount,
+    super::shielded::token_pool_identity::{
+        token_direct_purchase_to_pool_from_identity, token_shield_from_identity, TokenPoolDepositor,
+    },
     super::shielded::{
-        is_shielded_identity_account, FileBackedShieldedStore, NetworkShieldedCoordinator,
-        OrchardKeySet, ShieldedStore,
+        is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
+        NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore,
     },
     crate::{
         AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
@@ -1136,6 +1143,7 @@ impl PlatformWallet {
             wallet_id,
             Arc::clone(&asset_locks),
             wallet_persister.clone(),
+            Arc::clone(&generation),
         );
 
         Self {
@@ -2934,6 +2942,215 @@ impl PlatformWallet {
         .await
     }
 
+    /// Move `amount` of `identity_id`'s balance of the token at
+    /// `token_contract_position` of `data_contract_id` into the token's
+    /// shielded pool (`TokenTransition::Shield`), as one note to
+    /// `shielded_account`'s default Orchard address. `identity_id` must be an
+    /// identity this wallet manages; `signer` signs with its AUTHENTICATION
+    /// key at CRITICAL level, as its other token transitions do, and the
+    /// identity pays the fee in credits. No seed is needed: the note is
+    /// addressed with the account's viewing keys.
+    ///
+    /// Returns the identity's token balance the result proof shows. That
+    /// proof does not show the shield executed, so the note appears once a
+    /// shielded sync finds it; the manager's
+    /// [`ShieldedTokenPurchaser::shield_from_identity`](crate::manager::shielded_token_purchase::ShieldedTokenPurchaser::shield_from_identity)
+    /// requests that sync. A shield whose outcome is unknown
+    /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]) is settled by the
+    /// next shield of the same token from the same identity. While the
+    /// outcome is still unknown, that one is built on the same nonce, so at
+    /// most one of the two lands, or refused with
+    /// [`PlatformWalletError::ShieldedIdentityDebitPending`] until a sync has
+    /// looked for the first. Once a sync has found the first shield's note,
+    /// the next call is a new shield that moves `amount` again: read the
+    /// balances after the sync before offering it.
+    ///
+    /// Everything before the operation's own steps (admission, the account's
+    /// keys, the signing key) is refused as not sent.
+    ///
+    /// Admitted for its whole run and one at a time on a wallet, as
+    /// [`Self::shielded_shield_from_identity`] is: the identity contract
+    /// nonce is read inside the operation, and two builds would race it. A
+    /// caller must hold neither the wallet generation's lifecycle gate nor
+    /// `coordinator`'s operation admission.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_shield_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        signer: &S,
+        prover: P,
+    ) -> Result<TokenAmount, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let (_admission, _shield_guard) =
+            self.admit_single_flight_shielded_spend(coordinator).await?;
+        let (keys, signing_key) = self
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::Shield,
+                signer,
+            )
+            .await?;
+        token_shield_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolDepositor {
+                wallet_id: self.wallet_id,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keys,
+            &signing_key,
+            amount,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
+    /// Buy `token_count` of the token at `token_contract_position` of
+    /// `data_contract_id` at its direct purchase price, straight into the
+    /// token's shielded pool (`TokenTransition::DirectPurchaseToPool`): one
+    /// note to `shielded_account`'s default Orchard address. `identity_id`
+    /// must be an identity this wallet manages; `signer` signs with its
+    /// AUTHENTICATION key at CRITICAL level, as its other token transitions
+    /// do, and the identity pays the price and the fee in credits. Its token
+    /// balance does not change. No seed is needed: the note is addressed with
+    /// the account's viewing keys.
+    ///
+    /// `total_agreed_price` is the most the buyer agrees to pay for the whole
+    /// count, passed on as given: Platform resolves the price from the
+    /// token's schedule, charges it when it is no more than the agreed one
+    /// and refuses the purchase otherwise. The wallet only requires the
+    /// identity to hold the agreed price and the fee floor before it proves.
+    ///
+    /// Returns once the result proof shows the token's pool. That proof does
+    /// not show the purchase executed, so the note appears once a shielded
+    /// sync finds it; the manager's
+    /// [`ShieldedTokenPurchaser::purchase_to_pool_from_identity`](crate::manager::shielded_token_purchase::ShieldedTokenPurchaser::purchase_to_pool_from_identity)
+    /// requests that sync. A purchase whose outcome is unknown
+    /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`]), a refusal by
+    /// Platform after the broadcast included, is settled as a shield is
+    /// ([`Self::shielded_token_shield_from_identity`]): by the next deposit
+    /// of the same identity into the same pool, built on the same nonce or
+    /// refused with [`PlatformWalletError::ShieldedIdentityDebitPending`]
+    /// until a sync has looked for the first. Once a sync has found the
+    /// note, the next call is a new purchase that pays again: read the price
+    /// and the balances after the sync before offering it.
+    ///
+    /// Refused as not sent, admitted and single-flight as
+    /// [`Self::shielded_token_shield_from_identity`] is.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_purchase_to_pool_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        shielded_account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        token_count: TokenAmount,
+        total_agreed_price: Credits,
+        signer: &S,
+        prover: P,
+    ) -> Result<(), PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let (_admission, _shield_guard) =
+            self.admit_single_flight_shielded_spend(coordinator).await?;
+        let (keys, signing_key) = self
+            .token_pool_deposit_keys(
+                shielded_account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::DirectPurchaseToPool,
+                signer,
+            )
+            .await?;
+        token_direct_purchase_to_pool_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolDepositor {
+                wallet_id: self.wallet_id,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keys,
+            &signing_key,
+            token_count,
+            total_agreed_price,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
+    /// What a deposit `identity_id` signs into a token's shielded pool needs
+    /// of this wallet: the viewing keys of `shielded_account`, which address
+    /// the note, and the key the identity signs its token transitions with
+    /// through `signer` for `action`.
+    ///
+    /// The key is chosen for the token being deposited, the one at
+    /// `token_contract_position` of `data_contract_id`: which keys may sign
+    /// depends on the token (a key bound to another contract may not).
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn token_pool_deposit_keys<S>(
+        &self,
+        shielded_account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        action: TokenTransitionActionType,
+        signer: &S,
+    ) -> Result<(AccountViewingKeys, IdentityPublicKey), PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
+        let keys = {
+            let guard = self.shielded_keys.read().await;
+            guard
+                .as_ref()
+                .ok_or(PlatformWalletError::ShieldedNotBound)?
+                .get(&shielded_account)
+                .ok_or_else(|| {
+                    PlatformWalletError::ShieldedKeyDerivation(format!(
+                        "shielded account {shielded_account} not bound"
+                    ))
+                })?
+                .clone()
+        };
+        // A wallet or key that is missing is found before anything is built:
+        // those variants alone do not say so.
+        let signing_key = self
+            .identity()
+            .token_resolve_signing_key(
+                identity_id,
+                *data_contract_id,
+                token_contract_position,
+                signer,
+                action,
+            )
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        Ok((keys, signing_key))
+    }
+
     /// Send a DashPay private contact request (protocol version 15) from
     /// `sender_identity_id` to `recipient_identity_id`, paying for it from
     /// `account`'s shielded notes: nothing on chain names either identity. The
@@ -3683,9 +3900,13 @@ impl PlatformWallet {
         let wallet_info = wallet_manager
             .get_wallet_info(&self.wallet_id)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-        let account = wallet_info
-            .core_wallet
-            .platform_payment_managed_account_at_index(payment_account)
+        let account = ChildIndex::new(payment_account)
+            .ok()
+            .and_then(|index| {
+                wallet_info
+                    .core_wallet
+                    .platform_payment_managed_account_at_index(index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::AddressOperation(format!(
                     "no platform payment account at index {payment_account}"
@@ -4241,7 +4462,9 @@ impl PlatformWallet {
     ///
     /// Returns [`ApplyError::WalletNotFound`](crate::wallet::ApplyError::WalletNotFound)
     /// if the wallet has been removed from the manager between handle
-    /// acquisition and this call.
+    /// acquisition and this call, also when a wallet has been registered
+    /// again under the same id: that one is another wallet to this handle,
+    /// and nothing of the changeset is applied to it.
     ///
     /// Consumes the changeset by value — `apply_changeset` drains
     /// every map straight into the wallet maps with no clones.
@@ -4260,15 +4483,29 @@ impl PlatformWallet {
                 pa.last_known_recent_block,
             )
         });
+        // The `P2pqkh` addresses live with the platform address wallet too.
+        let p2pqkh_addresses = changeset
+            .platform_addresses
+            .as_ref()
+            .map(|pa| pa.p2pqkh_addresses.clone())
+            .unwrap_or_default();
 
         {
             let mut wm = self.wallet_manager.write().await;
+            // A wallet registered again under the id is another wallet to
+            // this handle: its state is not this changeset's to write.
+            if !self.platform.is_registered(&wm) {
+                return Err(crate::wallet::ApplyError::WalletNotFound(self.wallet_id));
+            }
             let (wallet, info) = wm
                 .get_wallet_mut_and_info_mut(&self.wallet_id)
                 .ok_or(crate::wallet::ApplyError::WalletNotFound(self.wallet_id))?;
             info.apply_changeset(wallet, changeset)?;
         }
 
+        // Before the cursor: a wallet resumed from a replayed cursor must already hold the
+        // addresses it is to keep watching.
+        self.platform.apply_p2pqkh_entries(&p2pqkh_addresses);
         if let Some((height, timestamp, recent_block)) = pa_sync_state {
             self.platform
                 .apply_sync_state(height, timestamp, recent_block)
@@ -4297,9 +4534,38 @@ impl PlatformWallet {
     ///
     /// Inherits [`load_persisted`](Self::load_persisted)'s inline read with no
     /// offload. A host that wants one must wrap this call itself.
+    ///
+    /// # Platform address state
+    ///
+    /// The platform address part is not merged: the stored state replaces
+    /// what the wallet holds. Each stored `P2pkh` balance is written as it
+    /// is stored and the sync cursor becomes the stored one, without
+    /// comparing heights. The store is read under the lock the state is
+    /// loaded under, so no balance sync can store a newer state between
+    /// the read and the load. A store that is itself older than the
+    /// wallet (a write that failed, or one not yet flushed) is loaded as
+    /// it is, and can move a balance or the cursor back until the next
+    /// sync.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::PlatformAddressStateBusy`] (boxed) when the
+    /// wallet's platform address state is in use, by a balance sync pass
+    /// for instance. This call does not wait for a pass, which can take as
+    /// long as its network requests do: nothing is loaded, and the caller
+    /// loads again later. `PlatformWalletError::is_retryable` is `true`
+    /// for it.
     pub async fn load_and_apply_persisted(
         &self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        // The provider lock before the store is read, and without waiting:
+        // a balance sync pass holds it while it stores, and the store's
+        // read can wait for that write. Refused here, the reload has not
+        // entered the store at all.
+        let provider = self
+            .platform
+            .try_lock_for_reload()
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         let ClientStartState {
             mut platform_addresses,
             wallets: _,
@@ -4310,7 +4576,7 @@ impl PlatformWallet {
 
         if let Some(persisted) = platform_addresses.remove(&self.wallet_id) {
             self.platform
-                .initialize_from_persisted(persisted)
+                .take_persisted(provider, persisted)
                 .await
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?;
         }

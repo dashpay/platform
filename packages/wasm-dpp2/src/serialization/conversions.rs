@@ -720,8 +720,17 @@ macro_rules! impl_wasm_conversions_inner {
         }
     };
 
-    // Five-argument form: with typed Object and JSON return types
-    ($wasm_ty:ty, $inner_ty:ty, $js_class:ident, $object_type:ty, $json_type:ty) => {
+    // Six-argument form: the five-argument form, with `fromObject` reading its own input type,
+    // for a type whose reader takes less than `toObject` writes (fields it defaults or takes as
+    // absent)
+    (
+        $wasm_ty:ty,
+        $inner_ty:ty,
+        $js_class:ident,
+        $object_type:ty,
+        $json_type:ty,
+        $object_input_type:ty
+    ) => {
         #[wasm_bindgen::prelude::wasm_bindgen(js_class = $js_class)]
         impl $wasm_ty {
             #[wasm_bindgen::prelude::wasm_bindgen(js_name = "toObject")]
@@ -735,7 +744,9 @@ macro_rules! impl_wasm_conversions_inner {
             }
 
             #[wasm_bindgen::prelude::wasm_bindgen(js_name = "fromObject")]
-            pub fn from_object(obj: $object_type) -> Result<$wasm_ty, $crate::error::WasmDppError> {
+            pub fn from_object(
+                obj: $object_input_type,
+            ) -> Result<$wasm_ty, $crate::error::WasmDppError> {
                 use dpp::serialization::ValueConvertible;
                 let pv =
                     $crate::serialization::conversions::platform_value_from_object(&obj.into())?;
@@ -764,6 +775,19 @@ macro_rules! impl_wasm_conversions_inner {
                 Ok(Self(inner))
             }
         }
+    };
+
+    // Five-argument form: with typed Object and JSON return types, `fromObject` reading what
+    // `toObject` writes
+    ($wasm_ty:ty, $inner_ty:ty, $js_class:ident, $object_type:ty, $json_type:ty) => {
+        $crate::impl_wasm_conversions_inner!(
+            $wasm_ty,
+            $inner_ty,
+            $js_class,
+            $object_type,
+            $json_type,
+            $object_type
+        );
     };
 }
 

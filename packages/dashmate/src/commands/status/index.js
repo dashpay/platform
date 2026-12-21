@@ -5,6 +5,7 @@ import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import { MasternodeStateEnum } from '../../status/enums/masternodeState.js';
 import { ServiceStatusEnum } from '../../status/enums/serviceStatus.js';
 import printObject from '../../printers/printObject.js';
+import { emergencySwitchStatusRows } from '../../status/emergencySwitches.js';
 
 export default class StatusCommand extends ConfigBaseCommand {
   static description = 'Show status overview';
@@ -121,6 +122,8 @@ export default class StatusCommand extends ConfigBaseCommand {
           plain['Platform Peers'] = platform.tenderdash.peers || 'n/a';
           plain['Platform Network'] = platform.tenderdash.network || 'n/a';
         }
+
+        Object.assign(plain, emergencySwitchStatusRows(platform.emergencySwitches));
       }
 
       return printObject(plain, flags.format);

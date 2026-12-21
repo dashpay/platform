@@ -60,6 +60,7 @@ where
 mod tests {
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::rpc::core::MockCoreRPCLike;
     use dpp::dashcore::hashes::Hash;
@@ -99,7 +100,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address,
                 voting_address: [0x23; 20],
-                payout_address,
+                payout_address: payout_address.map(stored_payout_address),
                 payouts,
                 pub_key_operator: vec![0x26; 48],
                 operator_payout_address: None,
@@ -115,7 +116,7 @@ mod tests {
 
     fn p2pkh_payout(key_hash: [u8; 20], reward: u16) -> DMNPayout {
         DMNPayout {
-            address: key_hash,
+            address: Some(stored_payout_address(key_hash)),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(key_hash)),
             reward,
         }

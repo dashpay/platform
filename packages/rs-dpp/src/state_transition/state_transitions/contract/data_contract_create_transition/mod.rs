@@ -15,13 +15,17 @@ use crate::serialization::ValueConvertible;
 use fields::*;
 
 use crate::data_contract::DataContract;
+use crate::serialization::PlatformDeserializableUntrusted;
+use crate::state_transition::state_transitions::ensure_carried_definitions_in_one_form;
 use crate::state_transition::{StateTransition, StateTransitionFieldTypes};
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use accessors::DataContractCreateTransitionAccessorsV0;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
+use platform_serialization::PLATFORM_BINCODE_CONFIG;
 use platform_serialization_derive::{
-    PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformDeserializeTrusted, PlatformSerialize, PlatformSignable,
 };
 
 use platform_version::{TryFromPlatformVersioned, TryIntoPlatformVersioned};
@@ -47,7 +51,6 @@ pub type DataContractCreateTransitionLatest = DataContractCreateTransitionV1;
     Encode,
     Decode,
     PlatformDeserializeTrusted,
-    PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
     PlatformVersioned,
@@ -70,6 +73,36 @@ pub enum DataContractCreateTransition {
     V0(DataContractCreateTransitionV0),
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
     V1(DataContractCreateTransitionV1),
+}
+
+/// The decoders `PlatformDeserializeUntrusted` derives, also holding a transition carrying typed
+/// definitions to the one form it encodes to, on the bytes it was read from
+/// ([`ensure_carried_definitions_in_one_form`]). A transition carrying any other format decodes
+/// as the derive decoded it, bytes after it included.
+impl PlatformDeserializableUntrusted for DataContractCreateTransition {
+    fn deserialize_from_bytes_untrusted_with_bytes_len(
+        data: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
+        Self::deserialize_from_bytes_untrusted_no_limit_with_bytes_len(data)
+    }
+
+    fn deserialize_from_bytes_untrusted_no_limit_with_bytes_len(
+        data: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
+        let (transition, consumed): (Self, usize) =
+            bincode::decode_from_slice_untrusted(data, PLATFORM_BINCODE_CONFIG).map_err(|e| {
+                ProtocolError::PlatformDeserializationError(format!(
+                    "unable to deserialize DataContractCreateTransition : {}",
+                    e
+                ))
+            })?;
+        ensure_carried_definitions_in_one_form(
+            &transition,
+            Some(transition.data_contract()),
+            data.get(..consumed).unwrap_or_default(),
+        )?;
+        Ok((transition, consumed))
+    }
 }
 
 impl TryFromPlatformVersioned<CreatedDataContract> for DataContractCreateTransition {

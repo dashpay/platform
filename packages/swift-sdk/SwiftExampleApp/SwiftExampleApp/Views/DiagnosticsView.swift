@@ -368,7 +368,7 @@ struct DiagnosticsView: View {
                     )
                 }),
 
-                // Token Queries (9 queries)
+                // Token Queries (10 queries)
                 ("getIdentityTokenBalances", "Get Identity Token Balances", "Token", {
                     try await sdk.getIdentityTokenBalances(
                         identityId: TestData.testIdentityId,
@@ -420,6 +420,13 @@ struct DiagnosticsView: View {
 
                 ("getTokenTotalSupply", "Get Token Total Supply", "Token", {
                     try await sdk.getTokenTotalSupply(tokenId: TestData.testTokenId)
+                }),
+
+                ("getTokenPreProgrammedDistributions", "Get Token Pre-Programmed Distributions", "Token", {
+                    try await sdk.getTokenPreProgrammedDistributions(
+                        tokenId: TestData.testTokenId,
+                        limit: 5
+                    )
                 }),
 
                 // Group Queries (4 queries)

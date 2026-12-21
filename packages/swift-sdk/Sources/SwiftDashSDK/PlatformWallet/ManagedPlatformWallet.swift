@@ -235,6 +235,11 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     }
 
     /// Optional refund output paired with the address inputs.
+    ///
+    /// The 20-byte hash names a P2PKH or P2SH address only, and from
+    /// protocol version 16 neither may be credited. Pass a change output
+    /// through the `outputDestination:` overloads, whose
+    /// `PlatformAddressDestinationCredit` names an address of any type.
     public struct IdentityAddressOutput: Sendable {
         public let addressType: UInt8
         public let hash: Data
@@ -668,7 +673,83 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
                 "output hash must be 20 bytes, got \(output.hash.count)"
             )
         }
+        return try await registerIdentityFromAddresses(
+            inputs: inputs,
+            changeOutput: .fixed(output),
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: identitySigner,
+            addressSigner: addressSigner
+        )
+    }
 
+    /// Register a new identity funded by Platform-address balances, with a
+    /// change output of any address type.
+    ///
+    /// The typed sibling of
+    /// `registerIdentityFromAddresses(inputs:output:identityIndex:identityPubkeys:identitySigner:addressSigner:)`:
+    /// the change output, when there is one, is a
+    /// `PlatformAddressDestinationCredit` whose destination (storage bytes,
+    /// 21 or 33) can name a P2PQKH or P2PQSH address. An
+    /// `IdentityAddressOutput` holds a 20-byte hash and so a P2PKH or P2SH
+    /// address only, which protocol version 16 no longer credits. Bridges
+    /// `platform_wallet_register_identity_with_signer_typed`; Rust decodes
+    /// the destination and refuses a malformed one, and the protocol decides
+    /// which address types may be credited. Inputs, keys and signers as for
+    /// the fixed-size overload.
+    public func registerIdentityFromAddresses(
+        inputs: [IdentityAddressInput],
+        outputDestination: PlatformAddressDestinationCredit?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner
+    ) async throws -> CreatedIdentity {
+        guard !inputs.isEmpty else {
+            throw PlatformWalletError.invalidParameter("inputs is empty")
+        }
+        guard !identityPubkeys.isEmpty else {
+            throw PlatformWalletError.invalidParameter("identityPubkeys is empty")
+        }
+        // The inputs are fixed-size rows: a hash of another length would be
+        // truncated or zero-padded into the 20-byte field (see the
+        // fixed-size overload).
+        for input in inputs {
+            guard input.hash.count == 20 else {
+                throw PlatformWalletError.invalidParameter(
+                    "input hash must be 20 bytes, got \(input.hash.count)"
+                )
+            }
+        }
+        return try await registerIdentityFromAddresses(
+            inputs: inputs,
+            changeOutput: .typed(outputDestination),
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: identitySigner,
+            addressSigner: addressSigner
+        )
+    }
+
+    /// The change output of an address-funded registration, by the entry
+    /// point that takes it.
+    private enum RegistrationChangeOutput: Sendable {
+        /// A 20-byte hash: `platform_wallet_register_identity_with_signer`.
+        case fixed(IdentityAddressOutput?)
+        /// A typed destination:
+        /// `platform_wallet_register_identity_with_signer_typed`.
+        case typed(PlatformAddressDestinationCredit?)
+    }
+
+    /// Shared body of the registration wrappers, after their validation.
+    private func registerIdentityFromAddresses(
+        inputs: [IdentityAddressInput],
+        changeOutput: RegistrationChangeOutput,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        identitySigner: KeychainSigner,
+        addressSigner: KeychainSigner
+    ) async throws -> CreatedIdentity {
         let handle = self.handle
         let identitySignerHandle = identitySigner.handle
         let addressSignerHandle = addressSigner.handle
@@ -676,15 +757,6 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         let (idData, identityHandle): (Data, Handle) = try await Task.detached(
             priority: .userInitiated
         ) { () -> (Data, Handle) in
-            // Keepalive — KeychainSigner now uses
-            // `passUnretained`, so the Rust ctx pointer dangles
-            // unless we keep the Swift owners alive across this
-            // detached work. Implicit-capturing `identitySigner`
-            // and `addressSigner` here forces strong references
-            // for the duration of the task; the trampoline can
-            // safely deref the ctx until this closure returns.
-            _ = identitySigner
-            _ = addressSigner
             let ffiInputs = inputs.map { input -> IdentityFundingInputFFI in
                 var hashTuple = hashTupleInit()
                 withUnsafeMutableBytes(of: &hashTuple) { raw in
@@ -701,7 +773,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             }
 
             var outputFFI: IdentityFundingOutputFFI = {
-                if let output {
+                if case .fixed(let output?) = changeOutput {
                     var hashTuple = hashTupleInit()
                     withUnsafeMutableBytes(of: &hashTuple) { raw in
                         let src = output.hash.prefix(20)
@@ -748,32 +820,62 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
             // matches the Rust side's borrow-for-the-call contract.
             let pubkeyBuffers: [Data] = identityPubkeys.map { $0.pubkeyBytes }
 
-            let result = ffiInputs.withUnsafeBufferPointer { inputsBuf in
-                withUnsafePointer(to: &outputFFI) { outputPtr in
-                    pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
-                        // For each row, withUnsafeBytes pins ONE Data
-                        // at a time, so we have to assemble the FFI
-                        // row array under nested pinning. We use a
-                        // recursive helper-via-fold by building the
-                        // array of FFI rows lazily through nested
-                        // `withUnsafeBytes` calls.
-                        return Self.withPubkeyFFIArray(
-                            identityPubkeys,
-                            buffers: pubkeyBuffers
-                        ) { ffiRowsPtr, ffiRowsCount in
-                            platform_wallet_register_identity_with_signer(
-                                handle,
-                                identityIndex,
-                                ffiRowsPtr,
-                                UInt(ffiRowsCount),
-                                identitySignerHandle,
-                                addressSignerHandle,
-                                inputsBuf.baseAddress,
-                                UInt(inputsBuf.count),
-                                outputPtr,
-                                &outIdentityId,
-                                &outIdentityHandle
-                            )
+            // `KeychainSigner` registers itself with the Rust signer as a
+            // `passUnretained` ctx and destroys the handle in `deinit`, and
+            // Swift lifetimes end at last use, not at scope end: capturing
+            // the signers, or a bare `_ = identitySigner`, is no fence.
+            // `withExtendedLifetime` pins both signers across the whole
+            // synchronous FFI call (either entry point, signing, broadcast
+            // and wait), and the wallet with them: its `deinit` destroys
+            // `handle`.
+            let result = withExtendedLifetime((self, identitySigner, addressSigner)) {
+                ffiInputs.withUnsafeBufferPointer { inputsBuf in
+                    withUnsafePointer(to: &outputFFI) { outputPtr in
+                        pubkeyBuffers.withUnsafeBufferPointer { _ -> PlatformWalletFFIResult in
+                            // For each row, withUnsafeBytes pins ONE Data
+                            // at a time, so we have to assemble the FFI
+                            // row array under nested pinning. We use a
+                            // recursive helper-via-fold by building the
+                            // array of FFI rows lazily through nested
+                            // `withUnsafeBytes` calls.
+                            return Self.withPubkeyFFIArray(
+                                identityPubkeys,
+                                buffers: pubkeyBuffers
+                            ) { ffiRowsPtr, ffiRowsCount in
+                                switch changeOutput {
+                                case .fixed:
+                                    return platform_wallet_register_identity_with_signer(
+                                        handle,
+                                        identityIndex,
+                                        ffiRowsPtr,
+                                        UInt(ffiRowsCount),
+                                        identitySignerHandle,
+                                        addressSignerHandle,
+                                        inputsBuf.baseAddress,
+                                        UInt(inputsBuf.count),
+                                        outputPtr,
+                                        &outIdentityId,
+                                        &outIdentityHandle
+                                    )
+                                case .typed(let destination):
+                                    return PlatformAddressDestinationMarshalling
+                                        .withOptionalCreditRow(destination) { destinationPtr in
+                                            platform_wallet_register_identity_with_signer_typed(
+                                                handle,
+                                                identityIndex,
+                                                ffiRowsPtr,
+                                                UInt(ffiRowsCount),
+                                                identitySignerHandle,
+                                                addressSignerHandle,
+                                                inputsBuf.baseAddress,
+                                                UInt(inputsBuf.count),
+                                                destinationPtr,
+                                                &outIdentityId,
+                                                &outIdentityHandle
+                                            )
+                                        }
+                                }
+                            }
                         }
                     }
                 }
@@ -781,7 +883,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
             try result.check()
             guard outIdentityHandle != NULL_HANDLE else {
-                throw PlatformWalletError.walletOperation("identity handle not returned")
+                throw PlatformWalletError.walletOperation("identity handle not returned", payment: .handbackFailure)
             }
 
             let idData = withUnsafeBytes(of: outIdentityId) { Data($0) }
@@ -797,7 +899,7 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     /// Convenience overload — uses the same `KeychainSigner` for both
     /// the identity-key role and the platform-address role. The
     /// trampoline dispatches by `key_type` byte (KeyType discriminants
-    /// 0–4 → `PersistentPublicKey` lookup; `0xFF` → 20-byte address
+    /// 0–12 → `PersistentPublicKey` lookup; `0xFF` → 20-byte address
     /// hash lookup), so a single Swift signer can serve both. This
     /// matches today's iOS wallet shape; the two-signer overload
     /// above is the building block for future watch-only / hardware
@@ -812,6 +914,25 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         try await registerIdentityFromAddresses(
             inputs: inputs,
             output: output,
+            identityIndex: identityIndex,
+            identityPubkeys: identityPubkeys,
+            identitySigner: signer,
+            addressSigner: signer
+        )
+    }
+
+    /// Convenience overload of the typed registration: one `KeychainSigner`
+    /// for both signing roles, as the fixed-size convenience overload does.
+    public func registerIdentityFromAddresses(
+        inputs: [IdentityAddressInput],
+        outputDestination: PlatformAddressDestinationCredit?,
+        identityIndex: UInt32,
+        identityPubkeys: [IdentityPubkey],
+        signer: KeychainSigner
+    ) async throws -> CreatedIdentity {
+        try await registerIdentityFromAddresses(
+            inputs: inputs,
+            outputDestination: outputDestination,
             identityIndex: identityIndex,
             identityPubkeys: identityPubkeys,
             identitySigner: signer,
@@ -1652,24 +1773,79 @@ extension ManagedPlatformWallet {
         return ok ? out : nil
     }
 
-    /// Derive a single ECDSA identity-authentication keypair at an
-    /// arbitrary `(identityIndex, keyId)` slot — the building block
-    /// the "add key to existing identity" flow runs on.
+    /// An identity key derived from this wallet's seed at a slot by
+    /// ``deriveIdentityAuthKeyAtSlot(identityIndex:keyId:keyType:expectedPublicKeyData:network:storage:)``.
+    public struct DerivedIdentityKey: Sendable {
+        /// The key's type, as asked for.
+        public let keyType: KeyType
+        /// Identity index (position under the identity branch).
+        public let identityIndex: UInt32
+        /// Key index at the slot.
+        public let keyIndex: UInt32
+        /// The key's derivation path as Rust formats it for the key type,
+        /// e.g. `m/9'/1'/5'/0'/0'/0'/0'` for an ECDSA key and
+        /// `m/9'/1'/5'/0'/5'/0'/0'` for an ML_DSA_65 key; the key's
+        /// derivation breadcrumb.
+        public let derivationPath: String
+        /// The key's data as an identity holds it: the secp256k1 key for
+        /// `ECDSA_SECP256K1`, its 20-byte HASH160 for `ECDSA_HASH160`, the
+        /// 20-byte HASH160 of an Ed25519 key for `EDDSA_25519_HASH160`, the
+        /// public key (or its hash) of a post-quantum key, the encapsulation
+        /// key of an ML-KEM key, the compressed point of an `ECDSA_P384` key,
+        /// or the ML-DSA-65 key then the compressed P-384 point of an
+        /// `ML_DSA_65_ECDSA_P384` key.
+        ///
+        /// A checked derive (`expectedPublicKeyData` given) returns the
+        /// expected data verbatim, so an `ECDSA_SECP256K1` key comes back in
+        /// the encoding the identity holds it in: 33 bytes compressed, or the
+        /// 65-byte uncompressed form when the identity holds it so. An
+        /// unchecked derive returns the 33-byte compressed key.
+        public let publicKeyData: Data
+        /// The key's 20-byte public key hash as Rust defines it (dpp's
+        /// `IdentityPublicKey::public_key_hash`), the hash an identity is found
+        /// by: ``publicKeyData`` itself, unchanged, for `ECDSA_HASH160` and
+        /// `EDDSA_25519_HASH160` (their 20 bytes are already a HASH160), and
+        /// RIPEMD160(SHA256) of it for every other type. Do not hash
+        /// ``publicKeyData`` again.
+        public let publicKeyHash: Data
+        /// The private key in the form Rust takes it for the key's type: 32
+        /// bytes for a secp256k1 scalar or an ML-DSA or SLH-DSA seed, 48 for
+        /// a P-384 scalar, 64 for an ML-KEM seed, 80 for an
+        /// `ML_DSA_65_ECDSA_P384` key (the ML-DSA-65 seed, then the P-384
+        /// scalar). Its length is whatever Rust handed back for the type.
+        /// Sensitive material: persist it into the Keychain and drop the
+        /// reference.
+        public let privateKeyData: Data
+
+        /// ``publicKeyData`` as lowercase hex.
+        public var publicKeyHex: String { publicKeyData.toHexString() }
+
+        /// ``publicKeyHash`` as lowercase hex.
+        public var publicKeyHashHex: String { publicKeyHash.toHexString() }
+    }
+
+    /// Derive the identity key of `keyType` at an arbitrary
+    /// `(identityIndex, keyId)` slot, as the wallet derives that key type —
+    /// the building block the "add key to existing identity" flow and the
+    /// key-health repair run on.
     ///
     /// Routes through the resolver-based FFI
-    /// `dash_sdk_derive_identity_key_at_slot_with_resolver`. Rust
+    /// `dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`. Rust
     /// pulls the BIP-39 mnemonic across the FFI on demand via the
     /// `MnemonicResolver` callback (whose `resolve` function reads
     /// from iOS Keychain through `WalletStorage`); the seed never
     /// lives in a Swift `String` outside the resolver trampoline's
     /// stack frame, satisfying the `swift-sdk/CLAUDE.md` "no
-    /// mnemonic round-tripping" rule. Earlier revisions pulled the
-    /// mnemonic into Swift, handed it back to a stateless FFI as a
-    /// `withCString` scope, and looped over the result — that
-    /// shape is the canonical anti-precedent the rule cites.
+    /// mnemonic round-tripping" rule. Rust picks the derivation (DIP-9's
+    /// ECDSA path, the hardened tree for a post-quantum, ML-KEM or composite
+    /// type, the P-384 tree for `ECDSA_P384`) from the key type; Swift passes
+    /// the byte through.
     ///
-    /// The returned `IdentityRegistrationKeyPreview` carries the
-    /// derived public key bytes + the 32-byte private scalar.
+    /// With `expectedPublicKeyData` (the identity key's data as stored),
+    /// Rust hands the key back only when the derived key is that key, and
+    /// throws `PlatformWalletError.notFound` when the wallet derives another
+    /// key at the slot, so a mismatched key is never returned to be stored.
+    ///
     /// Callers building the `addPublicKeys` payload for
     /// `updateIdentity(...)` should:
     ///   1. Call `KeychainManager.storeIdentityPrivateKey(_:
@@ -1682,23 +1858,35 @@ extension ManagedPlatformWallet {
     ///      signer:)`.
     ///
     /// - Parameters:
-    ///   - identityIndex: BIP-9 identity index in the HD tree.
+    ///   - identityIndex: identity index in the HD tree.
     ///   - keyId: hardened key index. Caller picks
     ///     `max(existingKeyIds) + 1` to extend an existing identity.
-    ///   - network: the wallet's network — selects the DIP-9
-    ///     coin-type slot in the derivation path AND the WIF version.
+    ///   - keyType: the key's DPP key type; ECDSA secp256k1 by default.
+    ///   - expectedPublicKeyData: the identity key's data to check the
+    ///     derived key against, or `nil` for no check. Must not be empty.
+    ///   - network: the wallet's network — selects the coin-type slot in
+    ///     the derivation path.
     ///   - storage: defaults to a fresh `WalletStorage()` —
     ///     overridable for tests. Used by the resolver vtable.
     ///
-    /// - Throws: `PlatformWalletError` from the FFI on any failure
-    ///   (mnemonic missing, bad slot, derivation failure).
-    @MainActor
+    /// - Throws: `PlatformWalletError` from the FFI on any failure:
+    ///   `invalidParameter` for a key type the wallet does not derive (BLS,
+    ///   a script hash) or a bad slot, `notFound` when the derived
+    ///   key is not `expectedPublicKeyData`'s key, `walletOperation` when the
+    ///   mnemonic is missing or the derivation fails.
+    ///
+    /// Not tied to the main actor: it touches no UI state, the resolver it
+    /// makes reads the Keychain through `WalletStorage`, and the call is
+    /// synchronous, so a caller that runs many derivations (the key health
+    /// check) runs them off the main actor.
     public func deriveIdentityAuthKeyAtSlot(
         identityIndex: UInt32,
         keyId: UInt32,
+        keyType: KeyType = .ecdsaSecp256k1,
+        expectedPublicKeyData: Data? = nil,
         network: Network,
         storage: WalletStorage = WalletStorage()
-    ) throws -> IdentityRegistrationKeyPreview {
+    ) throws -> DerivedIdentityKey {
         // The FFI takes a 32-byte wallet id which the resolver uses
         // to look up the mnemonic in iOS Keychain. Pin to
         // `self.walletId` here — the method is already scoped to
@@ -1713,9 +1901,16 @@ extension ManagedPlatformWallet {
                 "walletId must be 32 bytes, got \(self.walletId.count)"
             )
         }
+        // An empty buffer has no address to hand over, and passing none
+        // would turn the requested check into no check.
+        if let expectedPublicKeyData, expectedPublicKeyData.isEmpty {
+            throw PlatformWalletError.invalidParameter("expectedPublicKeyData must not be empty")
+        }
         let resolver = MnemonicResolver(storage: storage)
 
-        var row = IdentityKeyPreviewFFI()
+        var key = DerivedIdentityKeyFFI()
+        // Frees on every path; the free wipes the private key first.
+        defer { dash_sdk_derived_identity_key_free(&key) }
 
         // `withExtendedLifetime` pins the resolver across the synchronous
         // FFI call so ARC cannot deallocate its `passUnretained` ctx while
@@ -1724,45 +1919,41 @@ extension ManagedPlatformWallet {
         let result = withExtendedLifetime(resolver) {
             self.walletId.withUnsafeBytes { walletBytes -> PlatformWalletFFIResult in
                 let walletPtr = walletBytes.bindMemory(to: UInt8.self).baseAddress!
-                return dash_sdk_derive_identity_key_at_slot_with_resolver(
-                    network.ffiValue,
-                    walletPtr,
-                    resolver.handle,
-                    identityIndex,
-                    keyId,
-                    &row
-                )
+                guard let expected = expectedPublicKeyData else {
+                    return dash_sdk_derive_identity_key_of_type_at_slot_with_resolver(
+                        network.ffiValue, walletPtr, resolver.handle, keyType.rawValue,
+                        identityIndex, keyId, nil, 0, &key
+                    )
+                }
+                return expected.withUnsafeBytes { expectedRaw -> PlatformWalletFFIResult in
+                    dash_sdk_derive_identity_key_of_type_at_slot_with_resolver(
+                        network.ffiValue, walletPtr, resolver.handle, keyType.rawValue,
+                        identityIndex, keyId,
+                        expectedRaw.bindMemory(to: UInt8.self).baseAddress,
+                        UInt(expectedRaw.count), &key
+                    )
+                }
             }
         }
-        defer { dash_sdk_derive_identity_key_at_slot_free(&row) }
-
         try result.check()
 
-        let path: String = row.derivation_path.map { String(cString: $0) } ?? ""
-        let wif: String = row.private_key_wif.map { String(cString: $0) } ?? ""
-
-        let pubData: Data
-        let pubHex: String
-        if let pubPtr = row.public_key, row.public_key_len > 0 {
-            pubData = Data(bytes: pubPtr, count: Int(row.public_key_len))
-            pubHex = pubData.map { String(format: "%02x", $0) }.joined()
-        } else {
-            pubData = Data()
-            pubHex = ""
+        guard let privatePtr = key.private_key, key.private_key_len > 0,
+              let publicPtr = key.public_key_data, key.public_key_data_len > 0,
+              let pathPtr = key.derivation_path
+        else {
+            throw PlatformWalletError.nullPointer(
+                "dash_sdk_derive_identity_key_of_type_at_slot_with_resolver returned an empty key"
+            )
         }
-
-        // Inline tuple → owned `Data`. Copy because the underlying
-        // tuple is zeroed by the deferred free call on scope exit.
-        var pkTuple = row.private_key_bytes
-        let pkData = withUnsafeBytes(of: &pkTuple) { Data($0) }
-
-        return IdentityRegistrationKeyPreview(
-            identityIndex: row.identity_index,
-            derivationPath: path,
-            publicKeyData: pubData,
-            publicKeyHex: pubHex,
-            privateKeyWIF: wif,
-            privateKeyData: pkData
+        // Copied before the deferred free wipes and releases the Rust bytes.
+        return DerivedIdentityKey(
+            keyType: keyType,
+            identityIndex: identityIndex,
+            keyIndex: keyId,
+            derivationPath: String(cString: pathPtr),
+            publicKeyData: Data(bytes: publicPtr, count: Int(key.public_key_data_len)),
+            publicKeyHash: withUnsafeBytes(of: key.public_key_hash) { Data($0) },
+            privateKeyData: Data(bytes: privatePtr, count: Int(key.private_key_len))
         )
     }
 
@@ -2447,7 +2638,8 @@ extension ManagedPlatformWallet {
             defer { if let p = outPtr { platform_wallet_string_free(p) } }
             guard let p = outPtr else {
                 throw PlatformWalletError.walletOperation(
-                    "register_dpns_name_with_signer returned a null full-domain-name pointer"
+                    "register_dpns_name_with_signer returned a null full-domain-name pointer",
+                    payment: .handbackFailure
                 )
             }
             return String(cString: p)
@@ -3001,9 +3193,10 @@ extension ManagedPlatformWallet {
         let username = inviterUsername
         return try await Task.detached(priority: .userInitiated) { () -> String in
             var outURI: UnsafeMutablePointer<CChar>?
-            // `out_outpoint` is required by the FFI but the funding outpoint is
-            // not surfaced through this wrapper (the persistence layer tracks it
-            // via the asset-lock manager); pass a scratch struct.
+            // `out_outpoint` is required by the FFI. The funding outpoint is not
+            // returned by this wrapper (the persistence layer tracks it via the
+            // asset-lock manager), and nothing here reads it: a successful call
+            // that hands back no URI throws Rust's handback class, never a held lock.
             var outOutpoint = OutPointFFI()
             let result: PlatformWalletFFIResult = withExtendedLifetime(coreSigner) {
                 () -> PlatformWalletFFIResult in
@@ -3035,7 +3228,14 @@ extension ManagedPlatformWallet {
             }
             try result.check()
             guard let outURI else {
-                throw PlatformWalletError.nullPointer("createInvitation returned a null URI")
+                // The call succeeded, so the voucher lock was funded and
+                // recorded (reclaimable from Sent invitations). Only the
+                // wallet knows whether it is still resumable, and this guard
+                // cannot ask it: Rust's handback class, never a held lock.
+                throw PlatformWalletError.nullPointer(
+                    "createInvitation returned a null URI",
+                    payment: .handbackFailure
+                )
             }
             let uri = String(cString: outURI)
             platform_wallet_string_free(outURI)
@@ -3073,11 +3273,19 @@ extension ManagedPlatformWallet {
     /// `.invitationKeysAlreadyRegistered` carrying a consensus error is
     /// different: a key was registered after the lookup, Platform refused
     /// the broadcast, and the voucher may have been charged.
-    /// `.assetLockNotChainLocked` means retry later. A node that has not seen an earlier landed claim
+    /// `.assetLockNotChainLocked` with a `.notSent` payment means nothing was
+    /// sent: retry once the funding transaction propagates or is
+    /// chain-locked. With `.maybeSent`, the claim submitted with its islock
+    /// proof was refused (stale islock, input cap, or a size verdict that may
+    /// be a node's) and no ChainLock fallback could be built yet: the claim
+    /// may have been sent, so check whether the invitation's identity exists
+    /// before claiming again. A node that has not seen an earlier landed claim
     /// lets the retry through; Platform then refuses it, and the identity is
     /// returned as the claim's result when it carries exactly these keys, or
     /// reported as `.invitationClaimedByThisWallet` / `.assetLockAlreadyConsumed`
-    /// as above when it does not.
+    /// as above when it does not. Those two carry `.notSent` when the
+    /// preflight found the identity and `.maybeSent` when Platform refused
+    /// the claim; neither is retryable.
     ///
     /// Returns the freshly-registered invitee `ManagedIdentity`.
     public func claimInvitation(
@@ -3131,7 +3339,8 @@ extension ManagedPlatformWallet {
             // NULL_HANDLE would defer the failure to a harder-to-debug point.
             guard outManagedHandle != NULL_HANDLE else {
                 throw PlatformWalletError.walletOperation(
-                    "FFI returned success but managed-identity handle was NULL"
+                    "FFI returned success but managed-identity handle was NULL",
+                    payment: .handbackFailure
                 )
             }
             return ManagedIdentity(handle: outManagedHandle)
@@ -4044,7 +4253,13 @@ private func invokeWithOptionalCStrings<R>(
 
 // MARK: - Identity transfer / withdraw / update — external-signer wrappers
 
-/// One recipient row for `transferCreditsToAddresses(...)`.
+/// One recipient row for
+/// `transferCreditsToAddresses(fromIdentityId:recipients:signer:)`.
+///
+/// The 20-byte hash names a P2PKH or P2SH address only, and from protocol
+/// version 16 neither may be credited. Pay through
+/// `transferCreditsToAddresses(fromIdentityId:destinations:signer:)`, whose
+/// `PlatformAddressDestinationCredit` names an address of any type.
 public struct PlatformAddressCreditOutput: Sendable {
     /// Discriminant: `0 = P2PKH`, `1 = P2SH`. Mirrors the Rust-side
     /// `PlatformAddress` enum variant tag.
@@ -4168,9 +4383,68 @@ extension ManagedPlatformWallet {
         }.value
     }
 
+    /// Transfer credits from `fromIdentityId` to one or more platform
+    /// addresses of any address type, using the supplied `KeychainSigner`.
+    ///
+    /// The typed sibling of
+    /// `transferCreditsToAddresses(fromIdentityId:recipients:signer:)`: each
+    /// recipient is a `PlatformAddressDestinationCredit` whose destination
+    /// (storage bytes, 21 or 33) can name a P2PQKH or P2PQSH address. A
+    /// `PlatformAddressCreditOutput` holds a 20-byte hash and so a P2PKH or
+    /// P2SH address only, which protocol version 16 no longer credits.
+    /// Bridges `platform_wallet_transfer_credits_to_addresses_with_signer_typed`;
+    /// Rust decodes every destination and refuses a malformed or repeated
+    /// one, and the protocol decides which address types may be credited.
+    /// How many recipients a transfer needs is Rust's rule too: an empty
+    /// list goes over as it is and the payment API refuses it.
+    ///
+    /// Returns the sender's remaining balance after the transfer.
+    @discardableResult
+    public func transferCreditsToAddresses(
+        fromIdentityId: Identifier,
+        destinations: [PlatformAddressDestinationCredit],
+        signer: KeychainSigner
+    ) async throws -> UInt64 {
+        let handle = self.handle
+        let signerHandle = signer.handle
+        let fromBytes: [UInt8] = fromIdentityId.withFFIBytes { ptr in
+            Array(UnsafeBufferPointer(start: ptr, count: 32))
+        }
+        let rows = destinations
+        return try await Task.detached(priority: .userInitiated) { () -> UInt64 in
+            var newBalance: UInt64 = 0
+            // Pins the signer (a `passUnretained` ctx, destroyed in its
+            // `deinit`) and the wallet (whose `deinit` destroys `handle`)
+            // across the whole synchronous FFI call.
+            let result = withExtendedLifetime((self, signer)) {
+                fromBytes.withUnsafeBufferPointer { fromBp -> PlatformWalletFFIResult in
+                    PlatformAddressDestinationMarshalling.withCreditRows(rows) { rowsBp in
+                        platform_wallet_transfer_credits_to_addresses_with_signer_typed(
+                            handle,
+                            fromBp.baseAddress,
+                            rowsBp.baseAddress,
+                            UInt(rowsBp.count),
+                            signerHandle,
+                            &newBalance
+                        )
+                    }
+                }
+            }
+            try result.check()
+            return newBalance
+        }.value
+    }
+
     /// Withdraw `amount` credits from `identityId` to `toAddress` (a
     /// network-aware Dash P2PKH address string) using the supplied
     /// `KeychainSigner` for the identity-state-transition signature.
+    ///
+    /// The Core fee rate is fixed at `WithdrawalFees.defaultCoreFeePerByte`
+    /// (144 duffs/byte); this method takes no rate. From protocol version 14
+    /// the Core fee is taken out of `amount`, so at that rate the minimum
+    /// withdrawal is 28,360,000 credits (versions 12 and 13: 1,000,000).
+    /// Nothing here checks the minimum: a smaller amount is signed and
+    /// broadcast, and the node refuses it.
     public func withdrawCredits(
         identityId: Identifier,
         amount: UInt64,
@@ -5344,7 +5618,8 @@ extension ManagedPlatformWallet {
             // if it were the canonical document.
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
-                    "create_document_with_signer returned no canonical document JSON"
+                    "create_document_with_signer returned no canonical document JSON",
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -5431,7 +5706,8 @@ extension ManagedPlatformWallet {
             defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
-                    "document_replace returned no canonical document JSON"
+                    "document_replace returned no canonical document JSON",
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -5674,7 +5950,8 @@ extension ManagedPlatformWallet {
             defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
-                    "document_transfer returned no canonical document JSON"
+                    "document_transfer returned no canonical document JSON",
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -5746,7 +6023,8 @@ extension ManagedPlatformWallet {
             defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
-                    "document_set_price returned no canonical document JSON"
+                    "document_set_price returned no canonical document JSON",
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -5818,7 +6096,8 @@ extension ManagedPlatformWallet {
             defer { if let p = documentJsonPtr { platform_wallet_string_free(p) } }
             guard let jsonPtr = documentJsonPtr else {
                 throw PlatformWalletError.walletOperation(
-                    "document_purchase returned no canonical document JSON"
+                    "document_purchase returned no canonical document JSON",
+                    payment: .handbackFailure
                 )
             }
             let canonicalJSON = String(cString: jsonPtr)
@@ -5932,7 +6211,8 @@ extension ManagedPlatformWallet {
             // accessor crashing on a NULL slot).
             guard outManagedHandle != NULL_HANDLE else {
                 throw PlatformWalletError.walletOperation(
-                    "FFI returned success but managed-identity handle was NULL"
+                    "FFI returned success but managed-identity handle was NULL",
+                    payment: .handbackFailure
                 )
             }
             // Copy the 32-byte tuple into a Data via withUnsafeBytes.
@@ -6057,7 +6337,8 @@ extension ManagedPlatformWallet {
             // Same defense as `registerIdentityWithFunding`.
             guard outManagedHandle != NULL_HANDLE else {
                 throw PlatformWalletError.walletOperation(
-                    "FFI returned success but managed-identity handle was NULL"
+                    "FFI returned success but managed-identity handle was NULL",
+                    payment: .handbackFailure
                 )
             }
             let identityId = Swift.withUnsafeBytes(of: idTuple) { Data($0) }

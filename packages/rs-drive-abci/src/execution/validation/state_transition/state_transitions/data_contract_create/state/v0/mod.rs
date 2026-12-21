@@ -4,6 +4,7 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 use dpp::consensus::ConsensusError;
+use dpp::consensus::basic::BasicError;
 use dpp::block::block_info::BlockInfo;
 use std::collections::BTreeSet;
 
@@ -427,14 +428,28 @@ impl DataContractCreateStateTransitionStateValidationV0 for DataContractCreateTr
             validation_mode,
             platform_version,
         )
-        .and_then(|()| {
-            DataContractCreateTransitionAction::try_from_borrowed_transition(
-                self,
-                block_info,
-                full_validation,
-                &mut validation_operations,
-                platform_version,
-            )
+        .and_then(|()| match validation_mode {
+            // A mempool builds the contract without validation, and stops once its document
+            // types compile past the cap a block holds it to, which a block refuses after
+            // building it whole. Edited in place: check_tx and recheck decide no block, and
+            // where a block holds no contract to a compiled size the build is whole, as before
+            ValidationMode::CheckTx | ValidationMode::RecheckTx => {
+                DataContractCreateTransitionAction::try_from_borrowed_transition_for_mempool(
+                    self,
+                    block_info,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
+            ValidationMode::Validator | ValidationMode::NoValidation => {
+                DataContractCreateTransitionAction::try_from_borrowed_transition(
+                    self,
+                    block_info,
+                    full_validation,
+                    &mut validation_operations,
+                    platform_version,
+                )
+            }
         })
         .and_then(|action| {
             // A parse that does not validate (check tx) skips the cap on a private type's
@@ -467,6 +482,22 @@ impl DataContractCreateStateTransitionStateValidationV0 for DataContractCreateTr
         // Return validation result if any consensus errors happened
         // during data contract validation
         match result {
+            // Refused by `check_tx` too, from the transition alone: a block holding it is
+            // refused, not paid for, so that no proposer is paid to include what every mempool
+            // refuses. Edited in place: the refusal exists from protocol version 16 alone,
+            // where a contract's document types are first held to what they expand to
+            Err(ProtocolError::ConsensusError(consensus_error))
+                if matches!(
+                    consensus_error.as_ref(),
+                    ConsensusError::BasicError(
+                        BasicError::DataContractExpandedDefinitionsSizeExceededError(_)
+                    )
+                ) =>
+            {
+                Ok(ConsensusValidationResult::new_with_errors(vec![
+                    *consensus_error,
+                ]))
+            }
             Err(ProtocolError::ConsensusError(consensus_error)) => {
                 let bump_action = StateTransitionAction::BumpIdentityNonceAction(
                     BumpIdentityNonceAction::from_borrowed_data_contract_create_transition(self),
@@ -490,6 +521,7 @@ impl DataContractCreateStateTransitionStateValidationV0 for DataContractCreateTr
 mod tests {
     use super::*;
 
+    use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::edit_carried_schemas;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use assert_matches::assert_matches;
@@ -537,8 +569,11 @@ mod tests {
                 )
                 .expect("failed to apply contract");
 
-            let mut data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let mut data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             // Make the contract invalid
@@ -625,37 +660,38 @@ mod tests {
 
             let identity_id = data_contract.owner_id();
 
-            let mut data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let mut data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
-            let DataContractInSerializationFormat::V1(ref mut contract) =
-                data_contract_for_serialization
-            else {
-                panic!("expected serialization version 1")
-            };
-
-            contract
-                .schema_defs
-                .get_or_insert_with(Default::default)
-                .insert(
-                    "annotated".to_string(),
-                    platform_value!({
-                        "type": "string",
-                        "maxLength": 60_u32,
-                        "requiredSince": 2_u32,
-                    }),
-                );
-            contract.document_schemas.insert(
-                "note".to_string(),
-                platform_value!({
-                    "type": "object",
-                    "properties": {
-                        "message": {"$ref": "#/$defs/annotated", "position": 0_u32},
-                    },
-                    "required": ["message"],
-                    "additionalProperties": false
-                }),
+            // Schemas, or the typed definitions a transition carries from protocol version 16
+            edit_carried_schemas(
+                &mut data_contract_for_serialization,
+                |schemas, schema_defs| {
+                    schema_defs.get_or_insert_with(Default::default).insert(
+                        "annotated".to_string(),
+                        platform_value!({
+                            "type": "string",
+                            "maxLength": 60_u32,
+                            "requiredSince": 2_u32,
+                        }),
+                    );
+                    schemas.insert(
+                        "note".to_string(),
+                        platform_value!({
+                            "type": "object",
+                            "properties": {
+                                "message": {"$ref": "#/$defs/annotated", "position": 0_u32},
+                            },
+                            "required": ["message"],
+                            "additionalProperties": false
+                        }),
+                    );
+                },
+                platform_version,
             );
 
             let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {
@@ -708,10 +744,14 @@ mod tests {
 
         #[test]
         fn should_return_invalid_result_when_transform_into_action_failed_latest() {
-            let platform_version = PlatformVersion::latest();
+            // Pinned to protocol version 15, the last one whose transitions carry schemas: the
+            // schema made invalid here is `null`, which no typed definition holds, so from
+            // protocol version 16 no transition can carry it.
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let identity_nonce = IdentityNonce::default();
 
             let platform = TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -733,8 +773,11 @@ mod tests {
                 )
                 .expect("failed to apply contract");
 
-            let mut data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let mut data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             // Make the contract invalid
@@ -827,8 +870,11 @@ mod tests {
                 )
                 .expect("failed to apply contract");
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {
@@ -894,8 +940,11 @@ mod tests {
 
             let data_contract_id = data_contract.id();
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {
@@ -948,7 +997,10 @@ mod tests {
 
         #[test]
         fn should_return_invalid_result_if_data_contract_is_not_valid() {
-            let platform_version = PlatformVersion::latest();
+            // Pinned to protocol version 15, the last one whose transitions carry schemas: the
+            // schema made invalid here is `null`, which no typed definition holds, so from
+            // protocol version 16 no transition can carry it.
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
             let identity_nonce = IdentityNonce::default();
 
             let data_contract =
@@ -957,8 +1009,11 @@ mod tests {
 
             let identity_id = data_contract.owner_id();
 
-            let mut data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let mut data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             // Make the contract invalid
@@ -1012,11 +1067,126 @@ mod tests {
             assert!(!execution_context.operations_slice().is_empty());
         }
 
+        /// From protocol version 16 a created contract is carried as typed definitions and
+        /// stored as them alone. It is held to `max_serialized_size` on the bytes it is stored
+        /// as, and to `max_compiled_contract_size` on those bytes plus the bytes its document
+        /// types compile to, though nothing compiled is stored for it: in check_tx, which
+        /// parses without full validation, as in a block. A lowered cap stands for a contract
+        /// over it. Over both, a block refuses the contract for the first; check_tx stops
+        /// building it once its document types compile past the second, before the contract
+        /// can be measured for the first, and refuses it for the second.
+        #[test]
+        fn should_refuse_in_check_tx_a_contract_stored_as_definitions_over_either_size_cap() {
+            let identity_nonce = IdentityNonce::default();
+            let data_contract = get_data_contract_fixture(
+                None,
+                identity_nonce,
+                PlatformVersion::latest().protocol_version,
+            )
+            .data_contract_owned();
+            let identity_id = data_contract.owner_id();
+            let carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &data_contract,
+                PlatformVersion::latest(),
+            )
+            .expect("failed to convert data contract");
+            assert_matches!(carried, DataContractInSerializationFormat::V3(_));
+            let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {
+                data_contract: carried,
+                identity_nonce,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            }
+            .into();
+
+            let mut compiled_cap_lowered = PlatformVersion::latest().clone();
+            compiled_cap_lowered
+                .system_limits
+                .max_compiled_contract_size = Some(100);
+            let mut serialized_cap_lowered = PlatformVersion::latest().clone();
+            serialized_cap_lowered
+                .dpp
+                .contract_versions
+                .max_serialized_size = 100;
+            let mut both_caps_lowered = serialized_cap_lowered.clone();
+            both_caps_lowered.system_limits.max_compiled_contract_size = Some(100);
+            for validation_mode in [ValidationMode::CheckTx, ValidationMode::Validator] {
+                let transform = |platform_version: &PlatformVersion| {
+                    let mut execution_context =
+                        StateTransitionExecutionContext::default_for_platform_version(
+                            platform_version,
+                        )
+                        .expect("failed to create execution context");
+                    transition
+                        .transform_into_action_v0::<MockCoreRPCLike>(
+                            &BlockInfo::default(),
+                            validation_mode,
+                            &mut execution_context,
+                            platform_version,
+                        )
+                        .expect("failed to transform the transition")
+                };
+
+                // At the caps of the version the contract is admitted
+                let result = transform(PlatformVersion::latest());
+                assert!(result.errors.is_empty(), "{validation_mode:?}: {result:?}");
+                assert_matches!(
+                    result.data,
+                    Some(StateTransitionAction::DataContractCreateAction(_)),
+                    "{validation_mode:?}"
+                );
+
+                let result = transform(&compiled_cap_lowered);
+                assert_matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::DataContractCompiledMaxSizeExceededError(error)
+                    )] if error.max_compiled_size() == 100,
+                    "{validation_mode:?}"
+                );
+                assert_matches!(
+                    result.data,
+                    Some(StateTransitionAction::BumpIdentityNonceAction(action)) if action.identity_id() == identity_id
+                );
+
+                for platform_version in [&serialized_cap_lowered, &both_caps_lowered] {
+                    let result = transform(platform_version);
+                    if validation_mode == ValidationMode::CheckTx
+                        && std::ptr::eq(platform_version, &both_caps_lowered)
+                    {
+                        assert_matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::BasicError(
+                                BasicError::DataContractCompiledMaxSizeExceededError(error)
+                            )] if error.max_compiled_size() == 100
+                        );
+                    } else {
+                        assert_matches!(
+                            result.errors.as_slice(),
+                            [ConsensusError::BasicError(
+                                BasicError::DataContractMaxSerializedSizeExceededError(error)
+                            )] if error.max_serialized_size() == 100,
+                            "{validation_mode:?}"
+                        );
+                    }
+                    assert_matches!(
+                        result.data,
+                        Some(StateTransitionAction::BumpIdentityNonceAction(action)) if action.identity_id() == identity_id
+                    );
+                }
+            }
+        }
+
         /// A contract compiled over its cap is the transition's error in check_tx, which parses
         /// without full validation, as in a block: a lowered cap stands for a contract over it.
+        /// Pinned to protocol version 15, the last at which a created contract is stored
+        /// compiled: from protocol version 16 it is stored as its typed definitions.
         #[test]
         fn should_refuse_in_check_tx_a_contract_compiled_over_the_cap() {
-            let mut platform_version = PlatformVersion::latest().clone();
+            let mut platform_version = PlatformVersion::get(15)
+                .expect("expected protocol version 15")
+                .clone();
             platform_version.system_limits.max_compiled_contract_size = Some(100);
             let identity_nonce = IdentityNonce::default();
             let data_contract =
@@ -1024,8 +1194,11 @@ mod tests {
                     .data_contract_owned();
             let identity_id = data_contract.owner_id();
             let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {
-                data_contract: data_contract
-                    .try_into_platform_versioned(&platform_version)
+                data_contract:
+                    DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                        &data_contract,
+                        &platform_version,
+                    )
                     .expect("failed to convert data contract"),
                 identity_nonce,
                 user_fee_increase: 0,
@@ -1130,8 +1303,11 @@ mod tests {
 
             let data_contract_id = data_contract.id();
 
-            let data_contract_for_serialization = data_contract
-                .try_into_platform_versioned(platform_version)
+            let data_contract_for_serialization =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )
                 .expect("failed to convert data contract");
 
             let transition: DataContractCreateTransition = DataContractCreateTransitionV0 {
@@ -1165,6 +1341,131 @@ mod tests {
 
             // We have tons of operations here so not sure if we want to assert all of them
             assert!(!execution_context.operations_slice().is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod definitions_without_document_types_billing_tests {
+    use super::*;
+    use crate::rpc::core::MockCoreRPCLike;
+    use assert_matches::assert_matches;
+    use dpp::consensus::basic::BasicError;
+    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
+    use dpp::data_contract::associated_token::token_configuration_convention::accessors::v0::TokenConfigurationConventionV0Getters;
+    use dpp::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
+    use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
+    use dpp::data_contract::document_type::definition::SchemaDefinitions;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+    use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
+    use dpp::platform_value::{platform_value, Value};
+    use dpp::prelude::IdentityNonce;
+    use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
+    use dpp::tests::fixtures::get_data_contract_fixture;
+    use dpp::validation::operations::ProtocolValidationOperation;
+    use platform_version::DefaultForPlatformVersion;
+    use std::collections::BTreeMap;
+
+    /// A create at protocol version 16 of a contract of one token and no document type, whose
+    /// `$defs` hold `word`, with the bytes those definitions encode to.
+    fn create_of_tokens_alone(word: Value) -> (DataContractCreateTransition, u64) {
+        let platform_version = PlatformVersion::latest();
+        let identity_nonce = IdentityNonce::default();
+        let contract =
+            get_data_contract_fixture(None, identity_nonce, platform_version.protocol_version)
+                .data_contract_owned();
+        let mut carried = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &contract,
+            platform_version,
+        )
+        .expect("expected the fixture to convert");
+        let DataContractInSerializationFormat::V3(v3) = &mut carried else {
+            panic!("expected the latest version to carry typed definitions");
+        };
+        let definitions = SchemaDefinitions::try_from_schema_defs(
+            &BTreeMap::from([("word".to_string(), word)]),
+            platform_version,
+        )
+        .expect("expected the definition to read");
+        let size = dpp::bincode::encode_to_vec(&definitions, PLATFORM_BINCODE_CONFIG)
+            .expect("expected the definitions to encode")
+            .len() as u64;
+        v3.document_definitions = BTreeMap::new();
+        v3.definitions = Some(definitions);
+        let mut token = TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
+        token.conventions_mut().localizations_mut().insert(
+            "en".to_string(),
+            TokenConfigurationLocalization::V0(TokenConfigurationLocalizationV0 {
+                should_capitalize: true,
+                singular_form: "test".to_string(),
+                plural_form: "tests".to_string(),
+            }),
+        );
+        v3.tokens.insert(0, token);
+        let transition = DataContractCreateTransitionV0 {
+            data_contract: carried,
+            identity_nonce,
+            user_fee_increase: 0,
+            signature_public_key_id: 0,
+            signature: Default::default(),
+        }
+        .into();
+        (transition, size)
+    }
+
+    /// The `$defs` of a contract of tokens alone are checked at registration as a first
+    /// document type would check them, and billed as a document type is: the operations a
+    /// block charges for the transition hold one size operation of the bytes the definitions
+    /// encode to, on a refusal, which bumps the nonce and is paid, as on an acceptance.
+    #[test]
+    fn should_charge_the_check_of_definitions_without_document_types_whether_refused_or_not() {
+        let platform_version = PlatformVersion::latest();
+        for (word, admitted) in [
+            (platform_value!({ "type": "string", "maxLength": 5 }), true),
+            (platform_value!({ "type": "string", "maxBytes": 0 }), false),
+        ] {
+            let (transition, size) = create_of_tokens_alone(word);
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("expected an execution context");
+            let result = transition
+                .transform_into_action_v0::<MockCoreRPCLike>(
+                    &BlockInfo::default(),
+                    ValidationMode::Validator,
+                    &mut execution_context,
+                    platform_version,
+                )
+                .expect("expected the transition to transform");
+            if admitted {
+                assert_matches!(result.errors.as_slice(), []);
+                assert_matches!(
+                    result.data,
+                    Some(StateTransitionAction::DataContractCreateAction(_))
+                );
+            } else {
+                assert_matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidDocumentTypeDefinitionError(_)
+                    )]
+                );
+                assert_matches!(
+                    result.data,
+                    Some(StateTransitionAction::BumpIdentityNonceAction(_))
+                );
+            }
+            let sizes: Vec<u64> = execution_context
+                .operations_slice()
+                .iter()
+                .filter_map(|operation| match operation {
+                    ValidationOperation::Protocol(
+                        ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+                    ) => Some(*size),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sizes, vec![size], "admitted: {admitted}");
         }
     }
 }

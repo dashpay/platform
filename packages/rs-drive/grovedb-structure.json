@@ -2871,6 +2871,46 @@
                 "children": []
               }
             ]
+          },
+          {
+            "id": "address_balances.public_keys",
+            "key": {
+              "type": "fixed",
+              "hex": "6b",
+              "label": "AddressPublicKeys",
+              "constant": "ADDRESS_PUBLIC_KEYS",
+              "ascii": true
+            },
+            "kinds": [
+              "Tree"
+            ],
+            "since": 16,
+            "presence": "always",
+            "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
+            "description": "Public keys stored for post-quantum addresses, so that a later witness of the address can leave its key out. A key is written once, when a witness asks for it, and never rewritten or removed.",
+            "children": [
+              {
+                "id": "address_balances.public_keys.address",
+                "key": {
+                  "type": "dynamic",
+                  "name": "address",
+                  "matcher": {
+                    "type": "any"
+                  },
+                  "encoding": "raw",
+                  "description": "The serialized Platform address"
+                },
+                "kinds": [
+                  "Item"
+                ],
+                "value": "the key type as one byte, then the public key",
+                "since": 16,
+                "presence": "always",
+                "source": "packages/rs-drive/src/drive/address_funds/queries.rs",
+                "description": "One address: the public key it is the hash of.",
+                "children": []
+              }
+            ]
           }
         ]
       },
@@ -6345,6 +6385,15 @@
     ]
   },
   "layer_shapes": {
+    "address_balances": {
+      "origin": "genesis@16",
+      "tree": {
+        "hex": "63",
+        "right": {
+          "hex": "6b"
+        }
+      }
+    },
     "contract_groups": {
       "origin": "genesis@16",
       "tree": {

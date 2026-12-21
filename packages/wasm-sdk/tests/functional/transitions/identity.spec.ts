@@ -102,7 +102,9 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       const newPrivateKey = sdk.PrivateKey.fromHex(newKeyPair.privateKeyHex, 'testnet');
       signer.addKey(newPrivateKey);
 
-      // Create a new public key to add
+      // Create a new public key to add. From protocol version 16 a secp256k1
+      // AUTHENTICATION key may be added only as a temporary key, one with an
+      // expiry, so the key expires in a year.
       const newPublicKeyInCreation = new sdk.IdentityPublicKeyInCreation({
         keyId: 0, // will be overwritten by SDK to next available
         purpose: 'AUTHENTICATION',
@@ -110,6 +112,7 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
         keyType: 'ECDSA_SECP256K1',
         isReadOnly: false,
         data: newPublicKeyData,
+        expiresAt: BigInt(Date.now() + 365 * 24 * 60 * 60 * 1000),
       });
 
       await client.identityUpdate({

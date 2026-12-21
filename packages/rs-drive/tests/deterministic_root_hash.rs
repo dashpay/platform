@@ -317,7 +317,11 @@ mod tests {
             // the insert creates, at chunk power 10 (605-byte stored entries under the 1 MiB
             // chunk target of `SYSTEM_LIMITS_V5`), and a contact request's optional
             // `encryptedShieldedAddress`.
-            _ => "16b4154171a9335540f24c1022765e1f24cd2f9720235c925825126dbf1e4ed8",
+            15 => "16b4154171a9335540f24c1022765e1f24cd2f9720235c925825126dbf1e4ed8",
+            // From protocol version 16 a system contract is held as its typed definitions and
+            // stored as them alone (format version 3), with no schema and no compiled document
+            // type.
+            _ => "2d6395825d28a51c2d0a52534e55a6ec94beeff52e1c4a4c362c00738d6cc5e2",
         };
 
         assert_eq!(

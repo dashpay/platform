@@ -1044,6 +1044,20 @@ impl Sdk {
     /// Treats a missing nonce as `0` before applying the optional bump; on first
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity existence.
+    ///
+    /// # Holding a nonce
+    ///
+    /// With `bump_first`, the nonce is reserved for one transition: send that
+    /// transition at once, or give it up. The cache's window ends 24 above the
+    /// nonce Platform reports, or at 23 when Platform reports 0 (Platform
+    /// stores none for an identity-contract pair before its first transition).
+    /// Once the window is full and a minute passes with no new nonce handed
+    /// out inside it, the cache presumes the ones Platform has not seen were
+    /// abandoned and hands them out again. A transition holding one of them
+    /// that Platform has not included by then can be refused, even if it was
+    /// already broadcast. Until that minute is up, the cache keeps counting
+    /// past the window. Platform can refuse those nonces as too far ahead, and
+    /// the cache does not hold them once it starts again.
     pub async fn get_identity_nonce(
         &self,
         identity_id: Identifier,
@@ -1070,6 +1084,9 @@ impl Sdk {
     /// Treats a missing nonce as `0` before applying the optional bump; on first
     /// interaction this may return `0` or `1` depending on `bump_first`. Does not
     /// verify identity or contract existence.
+    ///
+    /// How long a reserved nonce is held is described under "Holding a nonce"
+    /// on [`Sdk::get_identity_nonce`].
     pub async fn get_identity_contract_nonce(
         &self,
         identity_id: Identifier,
@@ -1206,6 +1223,31 @@ impl Sdk {
             #[cfg(feature = "mocks")]
             SdkInstance::Mock { address_list, .. } => address_list,
         }
+    }
+
+    /// A copy of this SDK that sends every DAPI request to `address` alone.
+    ///
+    /// The copy shares everything else with this SDK (settings, proofs, context provider,
+    /// caches); this SDK's address list is not changed, so its own requests keep rotating over
+    /// its nodes. A request the node fails bans it in the copy's list only. Use it to ask one
+    /// node that already holds a transition about that transition, as the privacy note of
+    /// [`Sdk::state_transition_outcome`](crate::Sdk::state_transition_outcome) asks.
+    pub fn scoped_to_address(&self, address: Address) -> Sdk {
+        let mut addresses = AddressList::new();
+        addresses.add(address);
+        let mut scoped = self.clone();
+        scoped.inner = match &self.inner {
+            SdkInstance::Dapi { dapi } => SdkInstance::Dapi {
+                dapi: dapi.with_address_list(addresses),
+            },
+            #[cfg(feature = "mocks")]
+            SdkInstance::Mock { dapi, mock, .. } => SdkInstance::Mock {
+                dapi: Arc::clone(dapi),
+                mock: Arc::clone(mock),
+                address_list: addresses,
+            },
+        };
+        scoped
     }
 
     /// Return an owned snapshot of every DAPI address' ban state,
@@ -1998,6 +2040,26 @@ pub(crate) mod test {
 
     use crate::SdkBuilder;
 
+    /// A scoped SDK selects only its one address, and leaves the SDK it was
+    /// made from with its own list.
+    #[test]
+    fn should_scope_requests_to_one_address_without_changing_the_shared_list() {
+        let shared: AddressList = "http://127.0.0.1:3000,http://127.0.0.1:3001"
+            .parse()
+            .expect("addresses");
+        let sdk = SdkBuilder::new(shared.clone())
+            .with_core("127.0.0.1", 1, "user", "password")
+            .build()
+            .expect("an sdk");
+        let address: rs_dapi_client::Address = "http://127.0.0.1:3001".parse().expect("address");
+
+        let scoped = sdk.scoped_to_address(address.clone());
+
+        assert_eq!(scoped.address_list().get_live_addresses(), vec![address]);
+        assert_eq!(sdk.address_list().len(), 2);
+        assert_eq!(shared.len(), 2);
+    }
+
     use super::{min_protocol_version, Network};
     use dash_context_provider::{ContextProvider, ContextProviderError};
     use dpp::data_contract::TokenConfiguration;
@@ -2110,6 +2172,72 @@ pub(crate) mod test {
             super::SdkInstance::Dapi { dapi } => assert_eq!(dapi.proxy, Some(proxy)),
             super::SdkInstance::Mock { .. } => panic!("expected a network SDK"),
         }
+    }
+
+    /// A request that lacks its version is refused before a node is asked on the fetch paths
+    /// too: handing `fetch_many` a default-constructed request ends in INVALID_ARGUMENT, and
+    /// no node is banned for it.
+    #[cfg(all(feature = "mocks", not(target_arch = "wasm32")))]
+    #[tokio::test]
+    async fn should_refuse_a_fetch_of_a_request_without_a_version_before_asking_a_node() {
+        use crate::platform::FetchMany;
+        use dapi_grpc::platform::v0::GetDataContractsRequest;
+        use dapi_grpc::tonic::Code;
+        use rs_dapi_client::transport::TransportError;
+        use rs_dapi_client::DapiClientError;
+
+        let sdk = SdkBuilder::new(
+            "https://127.0.0.1:1443,https://127.0.0.1:1444"
+                .parse()
+                .expect("address list"),
+        )
+        .with_context_provider(dash_context_provider::MockContextProvider::new())
+        .build()
+        .expect("sdk");
+
+        let error = DataContract::fetch_many(&sdk, GetDataContractsRequest::default())
+            .await
+            .expect_err("a request without a version is refused");
+
+        assert!(
+            matches!(
+                &error,
+                crate::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                    status
+                ))) if status.code() == Code::InvalidArgument
+                    && status.message() == "missing request version"
+            ),
+            "{error:?}"
+        );
+        let addresses = sdk.address_list();
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+        assert!(addresses.ban_info().iter().all(|info| !info.banned));
+
+        // A request only nodes from protocol version 14 serve: without its version it
+        // declares no protocol requirement, so the SDK does not first ask the network
+        // which version it runs. Asking these addresses would fail and ban them.
+        use crate::platform::identity_keys_remaining_budgets::IdentityKeysRemainingBudgets;
+        use crate::platform::{Fetch, ProtocolRequirement};
+        use dapi_grpc::platform::v0::GetIdentityKeysRemainingBudgetsRequest;
+
+        let gated = GetIdentityKeysRemainingBudgetsRequest::default();
+        assert_eq!(gated.needs_protocol_version(), Some(14));
+        assert_eq!(ProtocolRequirement::of_request(&gated), None);
+        let error = IdentityKeysRemainingBudgets::fetch(&sdk, gated)
+            .await
+            .expect_err("a request without a version is refused");
+        assert!(
+            matches!(
+                &error,
+                crate::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                    status
+                ))) if status.code() == Code::InvalidArgument
+                    && status.message() == "missing request version"
+            ),
+            "{error:?}"
+        );
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+        assert!(addresses.ban_info().iter().all(|info| !info.banned));
     }
 
     #[test]

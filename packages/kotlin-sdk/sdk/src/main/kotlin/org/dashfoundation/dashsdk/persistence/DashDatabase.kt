@@ -240,9 +240,23 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * rewrites it. Each cached contact profile's `checkedAtMs` is reset to 0, so
  * that sync fetches every contact profile again instead of treating a row
  * that never stored addresses as fresh for up to an hour.
+ *
+ * Version 22 (per-key repair record): adds three columns to `public_keys`, the
+ * durable part of one identity key's repair record:
+ * `privateKeyLeftUnchecked` (the persist path left the key as it was because
+ * its stored private key could not be checked, so the restart reconstruction
+ * asks for no repair of it), `privateKeyRefused` (Rust answered the stored
+ * private key is not this key's, at persist time or when signing, so the
+ * restart reconstruction asks for a repair of it, whatever is stored for its
+ * data since) and `derivationWalletId` (the wallet whose slot the key's
+ * derivation breadcrumb names, which its repair record names too). They ride
+ * the key's own row (identity id, key id and key type), so they die with the
+ * row's identity or wallet and are never shared with another identity key
+ * that holds the same data. The two flags are 0 and the wallet is null for
+ * every pre-existing row: no such record, as before the columns existed.
  */
 @Database(
-    version = 21,
+    version = 22,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -884,6 +898,26 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v21 -> v22: the `public_keys.privateKeyLeftUnchecked`,
+         * `public_keys.privateKeyRefused` and `public_keys.derivationWalletId`
+         * columns, see the version-22 class doc above. 0, 0 and null for every
+         * pre-existing row.
+         */
+        val MIGRATION_21_22: Migration = object : Migration(21, 22) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `public_keys` ADD COLUMN `privateKeyLeftUnchecked` " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `public_keys` ADD COLUMN `privateKeyRefused` " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL("ALTER TABLE `public_keys` ADD COLUMN `derivationWalletId` BLOB")
+            }
+        }
+
+        /**
          * Build the on-disk database. WAL is Room's default journal mode on
          * API 16+; writes go through the persistence handler inside
          * `withTransaction`, mirroring the changeset bracketing contract of
@@ -919,6 +953,7 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_18_19,
                     MIGRATION_19_20,
                     MIGRATION_20_21,
+                    MIGRATION_21_22,
                 )
                 .build()
 

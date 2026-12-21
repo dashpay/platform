@@ -128,6 +128,9 @@ impl ErrorWithCode for BasicError {
             Self::NonTransferableTokenTradeableError(_) => 10281,
             Self::DataContractCompiledMaxSizeExceededError(_) => 10282,
             Self::ContractError(DataContractError::DecodedValueBudgetExceeded(_)) => 10283,
+            Self::InvalidDocumentTypeDefinitionError(_) => 10284,
+            Self::DataContractMaxSerializedSizeExceededError(_) => 10285,
+            Self::DataContractExpandedDefinitionsSizeExceededError(_) => 10286,
 
             // Group Errors: 10350-10399
             Self::GroupPositionDoesNotExistError(_) => 10350,
@@ -238,6 +241,8 @@ impl ErrorWithCode for BasicError {
             Self::InvalidIdentityPublicKeyBudgetError(_) => 10537,
             Self::IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError(_) => 10538,
             Self::IdentityKeyLimitsUpdateEmptyError(_) => 10539,
+            Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
+            Self::ClassicalIdentityPublicKeyNotAllowedError(_) => 10541,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,
@@ -279,6 +284,7 @@ impl ErrorWithCode for BasicError {
             Self::ShieldedInvalidDenominationError(_) => 10827,
             Self::InvalidTokenDistributionEpochIntervalTooShortError(_) => 10828,
             Self::InvalidTokenOncePerIdentityDistributionAmountError(_) => 10829,
+            Self::DeprecatedPlatformAddressTypeError(_) => 10830,
 
             // Contract Moderation Errors: 10900-10949
             Self::InvalidContractModerationConfigError(_) => 10900,
@@ -321,6 +327,11 @@ impl ErrorWithCode for SignatureError {
             Self::PublicKeyExpiredError(_) => 20016,
             Self::PublicKeyWithLimitsCannotUpdateKeyLimitsError(_) => 20017,
             Self::PublicKeyWithLimitsCannotSignDataContractTransitionError(_) => 20018,
+            Self::BasicMLDSAError(_) => 20019,
+            Self::BasicSLHDSAError(_) => 20020,
+            Self::BasicECDSAP384Error(_) => 20021,
+            Self::BasicMLDSAECDSAP384Error(_) => 20022,
+            Self::BasicMLDSA44Error(_) => 20023,
         }
     }
 }

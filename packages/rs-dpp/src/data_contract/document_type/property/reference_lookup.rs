@@ -24,12 +24,14 @@
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV1Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::lookup_preimage::{
     LookupHashKey, LookupKeyParam,
 };
 use crate::data_contract::document_type::property::{
     is_transient, top_level_property, DocumentPropertyReferenceTarget, DocumentPropertyType,
 };
+use crate::ProtocolError;
 
 /// Why a key part moves when it is a field only the contract's moderators write
 /// (`moderatorAbilities.changeFields`): no replace is needed to change it.
@@ -81,6 +83,11 @@ pub enum LookupKeySource {
     /// the document it finds is a commitment. Appended, so every earlier
     /// source keeps its consensus encoding.
     Hash(LookupHashKey),
+    /// `"$actorId"`: the identity that signs the transition. Read where the
+    /// shipped grammar reads the writer as `"$ownerId"`, and produced only by
+    /// `apply_property_reference` 2. Appended, so every earlier source keeps
+    /// its consensus encoding.
+    ActorId,
 }
 
 /// The source as `findBy` spells it: `"."`, `"$ownerId"`, a property path, or
@@ -119,6 +126,12 @@ impl LookupKeySource {
         }
     }
 
+    /// Whether the source is the writer: `"$ownerId"`, or `"$actorId"`, the identity that
+    /// signs the transition, which only `apply_property_reference` 2 reads.
+    pub fn is_writer(&self) -> bool {
+        matches!(self, LookupKeySource::OwnerId | LookupKeySource::ActorId)
+    }
+
     /// The wire name, as the schema spells it; for a computed key, which the
     /// schema spells as an object, the name of its hash.
     pub fn as_str(&self) -> &str {
@@ -127,6 +140,7 @@ impl LookupKeySource {
             LookupKeySource::OwnerId => OWNER_ID,
             LookupKeySource::Property(path) => path.as_str(),
             LookupKeySource::Hash(key) => key.function.as_str(),
+            LookupKeySource::ActorId => ACTOR_ID,
         }
     }
 }
@@ -412,7 +426,9 @@ impl DocumentReferenceLookup {
                     .properties_read()
                     .filter(|path| *path == reference_path)
                     .count(),
-                LookupKeySource::OwnerId | LookupKeySource::Property(_) => 0,
+                LookupKeySource::OwnerId
+                | LookupKeySource::ActorId
+                | LookupKeySource::Property(_) => 0,
             })
             .sum()
     }
@@ -425,7 +441,9 @@ impl DocumentReferenceLookup {
             .map(|source| match source {
                 LookupKeySource::ReferenceValue => 1,
                 LookupKeySource::Hash(key) => key.reference_value_uses(),
-                LookupKeySource::OwnerId | LookupKeySource::Property(_) => 0,
+                LookupKeySource::OwnerId
+                | LookupKeySource::ActorId
+                | LookupKeySource::Property(_) => 0,
             })
             .sum()
     }
@@ -452,6 +470,7 @@ impl DocumentReferenceLookup {
             LookupKeySource::Property(path) => Some(path.as_str()),
             LookupKeySource::ReferenceValue
             | LookupKeySource::OwnerId
+            | LookupKeySource::ActorId
             | LookupKeySource::Hash(_) => None,
         })
     }
@@ -551,16 +570,18 @@ impl DocumentReferenceLookup {
                     }
                     continue;
                 }
-                LookupKeySource::OwnerId => {
+                // The actor is the writer of the shipped grammar, spelled `$actorId`
+                LookupKeySource::OwnerId | LookupKeySource::ActorId => {
                     // A lookup judged when the document is created only, so a later transfer
                     // or purchase moving the writer moves no key
                     if !create_only && owner_can_change(declaring) {
                         return Some(format!(
-                            "findBy \"{index_property}\" reads \"$ownerId\", which a transfer or \
+                            "findBy \"{index_property}\" reads \"{}\", which a transfer or \
                              a purchase of the referring document changes without re-validating \
                              the reference: findBy may read the writer only on a document type \
                              that cannot be transferred or traded, beside a function, or on a \
-                             type whose documents are never replaced"
+                             type whose documents are never replaced",
+                            source.as_str()
                         ));
                     }
                     continue;
@@ -652,17 +673,13 @@ impl DocumentReferenceLookup {
         let choose_first = self.choose_first.as_ref()?;
         let among = choose_first.among.as_str();
         let valid_when_property = choose_first.valid_when_property.as_str();
-        let reads_writer = |key: &LookupHashKey| {
-            key.params
-                .iter()
-                .any(|param| matches!(param, LookupKeyParam::Writer))
-        };
+        let reads_writer = |key: &LookupHashKey| key.params.iter().any(LookupKeyParam::is_writer);
         let find_by_key = match (
             self.keys.get(among),
             self.keys.get(OWNER_ID),
             self.keys.len(),
         ) {
-            (Some(LookupKeySource::Hash(key)), Some(LookupKeySource::OwnerId), 2) => key,
+            (Some(LookupKeySource::Hash(key)), Some(writer), 2) if writer.is_writer() => key,
             _ => {
                 return Some(format!(
                     "chooseFirst among \"{among}\" needs findBy to hold exactly the entry \
@@ -789,7 +806,7 @@ impl DocumentReferenceLookup {
                 LookupKeySource::ReferenceValue => {
                     reference_value_kind(declaring, reference_property)
                 }
-                LookupKeySource::OwnerId => {
+                LookupKeySource::OwnerId | LookupKeySource::ActorId => {
                     std::mem::discriminant(&DocumentPropertyType::Identifier)
                 }
                 // A hash is a byte array exactly as long as the hash's output,
@@ -1073,28 +1090,43 @@ impl DocumentReferenceLookup {
     /// the property became required (`requiredSince`) or one the schema
     /// validation refuses anyway; a create whose preimage cannot be assembled
     /// is refused before any read (`DocumentReferencePreimageInvalidError`).
-    /// Either way a key with a missing part finds no document.
+    /// Either way a key with a missing part finds no document. An internal error
+    /// where a source reads the actor, which no generation evaluating a key is handed.
     pub fn key_values(
         &self,
         reference_value: &Value,
         document_data: &BTreeMap<String, Value>,
         owner_id: Identifier,
         computed_key: Option<&Value>,
-    ) -> Option<BTreeMap<String, Value>> {
-        self.keys
-            .iter()
-            .map(|(index_property, source)| {
-                let value = match source {
+    ) -> Result<Option<BTreeMap<String, Value>>, ProtocolError> {
+        let mut values = BTreeMap::new();
+        for (index_property, source) in &self.keys {
+            let value =
+                match source {
                     LookupKeySource::ReferenceValue => reference_value.clone(),
                     LookupKeySource::OwnerId => Value::Identifier(owner_id.to_buffer()),
+                    // Only `apply_property_reference` 2 parses the actor, and no generation
+                    // evaluating a key is handed it yet, only the writer: it is never read as the
+                    // writer
+                    LookupKeySource::ActorId => return Err(ProtocolError::CorruptedCodeExecution(
+                        "a lookup key reads the actor, which no generation evaluating a key is \
+                         handed yet"
+                            .to_string(),
+                    )),
                     LookupKeySource::Property(path) => {
-                        document_data.get_optional_at_path(path).ok()??.clone()
+                        match document_data.get_optional_at_path(path).ok().flatten() {
+                            Some(value) => value.clone(),
+                            None => return Ok(None),
+                        }
                     }
-                    LookupKeySource::Hash(_) => computed_key?.clone(),
+                    LookupKeySource::Hash(_) => match computed_key {
+                        Some(key) => key.clone(),
+                        None => return Ok(None),
+                    },
                 };
-                Some((index_property.clone(), value))
-            })
-            .collect()
+            values.insert(index_property.clone(), value);
+        }
+        Ok(Some(values))
     }
 }
 
@@ -1736,6 +1768,21 @@ mod tests {
         }
     }
 
+    /// No generation evaluating a key is handed the actor yet, only the writer: a source
+    /// reading `$actorId` is an internal error, never the writer's id.
+    #[test]
+    fn should_not_read_the_actor_into_a_key_as_the_writer() {
+        let lookup = DocumentReferenceLookup::new(BTreeMap::from([(
+            "$ownerId".to_string(),
+            LookupKeySource::ActorId,
+        )]));
+        let owner = Identifier::from([4; 32]);
+        assert!(matches!(
+            lookup.key_values(&Value::Identifier([3; 32]), &BTreeMap::new(), owner, None),
+            Err(ProtocolError::CorruptedCodeExecution(_))
+        ));
+    }
+
     #[test]
     fn should_assemble_the_key_from_the_reference_value_the_owner_and_the_document() {
         let lookup = lookup(&[
@@ -1747,19 +1794,23 @@ mod tests {
         let data = BTreeMap::from([("submittedCharterId".to_string(), Value::Identifier([5; 32]))]);
 
         assert_eq!(
-            lookup.key_values(&Value::Identifier(member.to_buffer()), &data, owner, None),
+            lookup
+                .key_values(&Value::Identifier(member.to_buffer()), &data, owner, None)
+                .expect("expected no actor in the key"),
             Some(BTreeMap::from([
                 ("$ownerId".to_string(), Value::Identifier([3; 32])),
                 ("submittedCharterId".to_string(), Value::Identifier([5; 32])),
             ]))
         );
         assert_eq!(
-            lookup.key_values(
-                &Value::Identifier(member.to_buffer()),
-                &BTreeMap::new(),
-                owner,
-                None
-            ),
+            lookup
+                .key_values(
+                    &Value::Identifier(member.to_buffer()),
+                    &BTreeMap::new(),
+                    owner,
+                    None
+                )
+                .expect("expected no actor in the key"),
             None
         );
         assert_eq!(

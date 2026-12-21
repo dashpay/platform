@@ -255,13 +255,17 @@ are configuration values -- limits, thresholds, constants -- that change between
 protocol versions. The version struct is flexible enough to hold both "which
 implementation to use" and "what parameters to use."
 
-Notice also that a contract has two serialization selectors.
-`contract_serialization_version` is the format state transitions carry and
-clients are sent; `contract_storage_serialization_version` is the format Drive
-writes to state. They are separate because a stored format need not be one a
-transition may carry: format version 2 holds the contract's compiled document
-types, which only state holds, and is written only from the protocol version
-whose table selects it. `contract_storage_document_type_version` picks the
+Notice also that a contract has three serialization selectors.
+`contract_serialization_version` is the format clients are sent;
+`contract_transition_serialization_version` is the format a contract create or
+update transition built at the protocol version carries (format version 3, the
+typed definitions, from protocol version 16, and the format
+`contract_serialization_version` names before it);
+`contract_storage_serialization_version` is the format Drive writes to state.
+They are separate because a stored format need not be one a transition may
+carry: format version 2 holds the contract's compiled document types, which only
+state holds, and is written only from the protocol version whose table selects
+it. `contract_storage_document_type_version` picks the
 generation each compiled document type is stored in; the stored form carries
 its generation, so a reader never needs the table to decode it.
 

@@ -30,6 +30,7 @@ mod get_document_transitions_fixture;
 pub use get_masternode_reward_shares_documents_fixture::*;
 pub use get_token_conventions_fixture::*;
 
+pub mod document_permissions;
 mod get_dashpay_contract_fixture;
 mod get_dashpay_contract_with_generalized_encryption_key_fixture;
 mod get_data_contract;

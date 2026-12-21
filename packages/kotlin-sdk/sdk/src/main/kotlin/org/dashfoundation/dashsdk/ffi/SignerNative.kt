@@ -42,12 +42,56 @@ internal object SignerNative {
     )
 
     /**
-     * One-shot ECDSA sign: raw 32-byte private key + payload → signature,
-     * entirely inside Rust (`dash_sdk_signer_create_from_private_key` +
-     * `dash_sdk_signer_sign`). Caller zeroes [privateKey] after the call.
-     * @throws DashSDKException on failure
+     * Whether [signWithIdentityPrivateKey] signs for an identity key of the
+     * DPP [keyType]: Rust's answer
+     * (`dash_sdk_identity_private_key_signs_key_type`), true for the ECDSA
+     * secp256k1 key types (ECDSA_SECP256K1, ECDSA_HASH160) and the
+     * post-quantum signature types (ML-DSA-65, SLH-DSA-SHA2-128s, ML-DSA-65
+     * Hash256, ML-DSA-44), false for every other type (ECDSA_P384 and
+     * ML_DSA_65_ECDSA_P384 among them: Rust does not sign either from a
+     * stored private key yet) and for a value outside a byte. Needs no
+     * private key, so it is asked before one is decrypted.
      */
-    external fun signWithPrivateKey(privateKey: ByteArray, network: Int, data: ByteArray): ByteArray?
+    external fun identityPrivateKeySignsKeyType(keyType: Int): Boolean
+
+    /**
+     * Whether [privateKey] is the private key of the identity key of the DPP
+     * [keyType] whose data is [publicKey], answered without signing anything
+     * (`dash_sdk_identity_private_key_match`, the wallet's one rule), for
+     * every key type a private key can belong to, EdDSA, BLS, ML-KEM,
+     * ECDSA_P384 and ML_DSA_65_ECDSA_P384 included, whatever the size of
+     * the type's private key (32 bytes, 48, 64 or 80). Returns the code [IdentityPrivateKeyMatch.fromCode] reads:
+     * `0` matches, `1` does not match, `2` cannot be checked. Throws nothing.
+     * Caller zeroes [privateKey] after the call.
+     */
+    external fun identityPrivateKeyMatch(
+        keyType: Int,
+        publicKey: ByteArray,
+        privateKey: ByteArray,
+        network: Int,
+    ): Int
+
+    /**
+     * One-shot sign for an identity key with the private key stored for it,
+     * in the scheme of the key's type, entirely inside Rust
+     * (`dash_sdk_sign_with_identity_private_key`): Rust checks that
+     * [privateKey] belongs to the key of type [keyType] whose data is
+     * [publicKey] (the bytes the signer callback received), then signs
+     * [data]. Caller zeroes [privateKey] after the call.
+     * @throws DashSDKException with the FFI error code on failure:
+     *   [DashSDKException.CODE_NOT_FOUND] when the private key is not the
+     *   key's or not of the size its type takes;
+     *   [DashSDKException.CODE_CRYPTO_ERROR] when signing failed;
+     *   `InvalidParameter` (1) for a key type
+     *   [identityPrivateKeySignsKeyType] refuses.
+     */
+    external fun signWithIdentityPrivateKey(
+        keyType: Int,
+        publicKey: ByteArray,
+        privateKey: ByteArray,
+        network: Int,
+        data: ByteArray,
+    ): ByteArray?
 
     /**
      * One-shot derive-then-sign for platform-address keys (the

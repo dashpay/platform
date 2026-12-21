@@ -1,16 +1,21 @@
-//! `platform_addresses` + `platform_address_sync` writers + readers.
+//! `platform_addresses` + `platform_p2pqkh_addresses` +
+//! `platform_address_sync` writers + readers.
 
 use std::collections::BTreeMap;
 
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use dash_sdk::platform::address_sync::AddressFunds;
+use dpp::identity::KeyType;
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::PlatformP2PKHAddress;
 use platform_wallet::changeset::PlatformAddressChangeSet;
 use platform_wallet::changeset::PlatformAddressSyncStartState;
 use platform_wallet::wallet::platform_wallet::WalletId;
-use platform_wallet::wallet::{PerAccountPlatformAddressState, PerWalletPlatformAddressState};
+use platform_wallet::wallet::{
+    P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+    P2pqkhAddressSlot, PerAccountPlatformAddressState, PerWalletPlatformAddressState,
+};
 
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::schema::accounts;
@@ -58,6 +63,7 @@ pub fn apply(
             ])?;
         }
     }
+    apply_p2pqkh(tx, wallet_id, &cs.p2pqkh_addresses)?;
     if cs.sync_height.is_some()
         || cs.sync_timestamp.is_some()
         || cs.last_known_recent_block.is_some()
@@ -78,12 +84,16 @@ pub fn apply(
             ),
             None => (0u64, 0u64, 0u64),
         };
-        let h = cs.sync_height.map(|x| x.max(cur_h)).unwrap_or(cur_h);
-        let t = cs.sync_timestamp.map(|x| x.max(cur_t)).unwrap_or(cur_t);
-        let r = cs
-            .last_known_recent_block
-            .map(|x| x.max(cur_r))
-            .unwrap_or(cur_r);
+        // A part the changeset carries is stored as given, also when it is
+        // lower than the stored one or zero; a part it does not carry is
+        // kept. The cursor is the wallet's, written under the lock its
+        // passes hold, so the last one written is the newest. Keeping the
+        // larger would leave the store with a cursor ahead of the balance
+        // rows a pass wrote with a lower one, and would never store the
+        // zero timestamp that says the next pass has to scan.
+        let h = cs.sync_height.unwrap_or(cur_h);
+        let t = cs.sync_timestamp.unwrap_or(cur_t);
+        let r = cs.last_known_recent_block.unwrap_or(cur_r);
         tx.execute(
             "INSERT INTO platform_address_sync \
                 (wallet_id, sync_height, sync_timestamp, last_known_recent_block) \
@@ -99,6 +109,117 @@ pub fn apply(
                 safe_cast::u64_to_i64("platform_address_sync.last_known_recent_block", r)?,
             ],
         )?;
+    }
+    Ok(())
+}
+
+/// Drop what the store holds of `wallet_id`'s platform address state: its
+/// `P2pkh` balance rows, its sync watermark, and the proven state of each of
+/// its `P2pqkh` addresses.
+///
+/// The `P2pqkh` rows stay, with their used markers: a stored wallet holds
+/// nothing that derives such an address again, and the three columns going
+/// back to NULL is how a load reads an address no proof has spoken for.
+pub fn reset(tx: &Transaction<'_>, wallet_id: &WalletId) -> Result<(), WalletStorageError> {
+    tx.execute(
+        "DELETE FROM platform_addresses WHERE wallet_id = ?1",
+        params![wallet_id.as_slice()],
+    )?;
+    tx.execute(
+        "DELETE FROM platform_address_sync WHERE wallet_id = ?1",
+        params![wallet_id.as_slice()],
+    )?;
+    tx.execute(
+        "UPDATE platform_p2pqkh_addresses \
+         SET balance = NULL, nonce = NULL, as_of_height = NULL \
+         WHERE wallet_id = ?1",
+        params![wallet_id.as_slice()],
+    )?;
+    Ok(())
+}
+
+/// Write `entries` to `platform_p2pqkh_addresses`.
+///
+/// An entry records its address, and its proven state when it carries one:
+/// an entry without funds leaves the stored state of a row it finds as it
+/// is, so a derivation recorded again never forgets a balance. The used
+/// marker is only ever set: an entry that does not carry it leaves a stored
+/// one as it is.
+///
+/// A row is one slot's one address for good. An entry that names another
+/// address for a stored slot is refused with
+/// [`WalletStorageError::P2pqkhAddressConflict`] and nothing of the
+/// changeset is written; an address stored at another slot is refused by
+/// the table's `UNIQUE (wallet_id, address)`.
+fn apply_p2pqkh(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    entries: &[P2pqkhAddressEntry],
+) -> Result<(), WalletStorageError> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = tx.prepare_cached(
+        "INSERT INTO platform_p2pqkh_addresses \
+            (wallet_id, account_index, key_class, key_type, address_index, address, \
+             balance, nonce, as_of_height, used) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+         ON CONFLICT(wallet_id, account_index, key_class, key_type, address_index) \
+         DO UPDATE SET \
+            balance = COALESCE(excluded.balance, balance), \
+            nonce = COALESCE(excluded.nonce, nonce), \
+            as_of_height = COALESCE(excluded.as_of_height, as_of_height), \
+            used = MAX(used, excluded.used) \
+         WHERE address = excluded.address",
+    )?;
+    for entry in entries {
+        if entry.wallet_id != *wallet_id {
+            return Err(WalletStorageError::WalletIdMismatch {
+                expected: *wallet_id,
+                found: entry.wallet_id,
+            });
+        }
+        let funds = entry
+            .funds
+            .map(|funds| {
+                Ok::<_, WalletStorageError>((
+                    safe_cast::u64_to_i64("platform_p2pqkh_addresses.balance", funds.balance)?,
+                    i64::from(funds.nonce),
+                    safe_cast::u64_to_i64(
+                        "platform_p2pqkh_addresses.as_of_height",
+                        funds.as_of_height,
+                    )?,
+                ))
+            })
+            .transpose()?;
+        let P2pqkhAddressSlot {
+            branch:
+                P2pqkhAddressBranch {
+                    account_index,
+                    key_class,
+                    key_type,
+                },
+            address_index,
+        } = entry.slot;
+        let written = stmt.execute(params![
+            wallet_id.as_slice(),
+            i64::from(account_index),
+            i64::from(key_class),
+            i64::from(key_type as u8),
+            i64::from(address_index),
+            entry.hash.as_slice(),
+            funds.map(|(balance, _, _)| balance),
+            funds.map(|(_, nonce, _)| nonce),
+            funds.map(|(_, _, as_of_height)| as_of_height),
+            entry.used,
+        ])?;
+        // The upsert's `WHERE` skipped the row: the slot holds another address.
+        if written == 0 {
+            return Err(WalletStorageError::P2pqkhAddressConflict {
+                account_index,
+                address_index,
+            });
+        }
     }
     Ok(())
 }
@@ -193,8 +314,8 @@ fn account_state_from_rows(
     state
 }
 
-/// Build `PlatformAddressSyncStartState` for one wallet: the
-/// network-scoped sync watermark plus the per-account committed state
+/// Build `PlatformAddressSyncStartState` for one wallet: its sync
+/// cursor plus the per-account committed state
 /// reconstructed from registrations + address rows.
 ///
 /// `load()` uses the grouped [`load_all`] path; this per-wallet form is
@@ -222,8 +343,13 @@ pub fn load_state(
     };
     let registrations = accounts::list_platform_payment_registrations(conn, wallet_id)?;
     let address_rows = list_per_wallet(conn, wallet_id)?;
+    let p2pqkh = all_p2pqkh_rows(conn)?
+        .remove(wallet_id)
+        .transpose()?
+        .unwrap_or_default();
     Ok(PlatformAddressSyncStartState {
         per_account: build_per_account(&registrations, &address_rows),
+        p2pqkh,
         sync_height: h,
         sync_timestamp: t,
         last_known_recent_block: r,
@@ -249,7 +375,8 @@ pub fn count_per_wallet(
 /// One row of [`load_all`] aggregated state per wallet:
 /// `(sync_state, address_row_count)`.
 ///
-/// `address_row_count` is the number of `platform_addresses` rows for the
+/// `address_row_count` is the number of `platform_addresses` and
+/// `platform_p2pqkh_addresses` rows for the
 /// wallet — `load()` uses it (with the watermark and per_account) to
 /// decide whether the wallet carries any platform state worth surfacing.
 /// That makes a silently skipped row change a DECISION, not just data,
@@ -280,9 +407,10 @@ fn fail_wallet<T>(out: &mut PerWallet<T>, wallet_id: WalletId, err: WalletStorag
 }
 
 /// Bulk reader for `load()`. Cost is a fixed number of grouped scans —
-/// one over `platform_address_sync`, one over `platform_addresses`, and
-/// one over the `platform_payment` `account_registrations` — regardless
-/// of wallet count, rather than a per-wallet fan-out.
+/// one over `platform_address_sync`, one over `platform_addresses`, one
+/// over `platform_p2pqkh_addresses`, and one over the `platform_payment`
+/// `account_registrations` — regardless of wallet count, rather than a
+/// per-wallet fan-out.
 ///
 /// Driven by [`wallets::list_ids`](crate::sqlite::schema::wallets::list_ids):
 /// orphaned `platform_addresses` / `platform_address_sync` rows whose
@@ -293,6 +421,7 @@ pub fn load_all(conn: &Connection) -> Result<PerWallet<LoadAllEntry>, WalletStor
     let mut sync_by_wallet = all_sync_state(conn)?;
     let mut addresses_by_wallet = all_address_rows(conn)?;
     let mut registrations_by_wallet = accounts::all_platform_payment_registrations(conn)?;
+    let mut p2pqkh_by_wallet = all_p2pqkh_rows(conn)?;
 
     let mut out: PerWallet<LoadAllEntry> = BTreeMap::new();
     for wallet_id in crate::sqlite::schema::wallets::list_ids(conn)? {
@@ -306,18 +435,29 @@ pub fn load_all(conn: &Connection) -> Result<PerWallet<LoadAllEntry>, WalletStor
             .remove(&wallet_id)
             .unwrap_or(Ok(Vec::new()));
 
-        let entry = match (sync, address_rows, registrations) {
-            (Ok((h, t, r)), Ok(address_rows), Ok(registrations)) => Ok((
-                PlatformAddressSyncStartState {
-                    per_account: build_per_account(&registrations, &address_rows),
-                    sync_height: h,
-                    sync_timestamp: t,
-                    last_known_recent_block: r,
-                },
-                address_rows.len(),
-            )),
-            // First failure across the three scans, in scan order.
-            (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => Err(err),
+        let p2pqkh = p2pqkh_by_wallet
+            .remove(&wallet_id)
+            .unwrap_or(Ok(P2pqkhAddressBook::default()));
+
+        let entry = match (sync, address_rows, registrations, p2pqkh) {
+            (Ok((h, t, r)), Ok(address_rows), Ok(registrations), Ok(p2pqkh)) => {
+                let address_row_count = address_rows.len() + p2pqkh.len();
+                Ok((
+                    PlatformAddressSyncStartState {
+                        per_account: build_per_account(&registrations, &address_rows),
+                        p2pqkh,
+                        sync_height: h,
+                        sync_timestamp: t,
+                        last_known_recent_block: r,
+                    },
+                    address_row_count,
+                ))
+            }
+            // First failure across the four scans, in scan order.
+            (Err(err), _, _, _)
+            | (_, Err(err), _, _)
+            | (_, _, Err(err), _)
+            | (_, _, _, Err(err)) => Err(err),
         };
         out.insert(wallet_id, entry);
     }
@@ -414,6 +554,136 @@ fn all_address_rows(
         }
     }
     Ok(out)
+}
+
+/// One grouped scan of `platform_p2pqkh_addresses` → each wallet's
+/// [`P2pqkhAddressBook`].
+///
+/// A row that cannot be read fails its whole wallet, as a
+/// `platform_addresses` row does: these rows carry a balance too, and a
+/// skipped one would quietly lower what the wallet reports. It fails that
+/// wallet only: the other wallets of the file load.
+fn all_p2pqkh_rows(conn: &Connection) -> Result<PerWallet<P2pqkhAddressBook>, WalletStorageError> {
+    // length(address) is read before the address (O(1)) so a wrong-width
+    // address blob is caught before materializing the Vec.
+    let mut stmt = conn.prepare(
+        "SELECT wallet_id, account_index, key_class, key_type, address_index, length(address), \
+                address, balance, nonce, as_of_height, used \
+         FROM platform_p2pqkh_addresses \
+         ORDER BY wallet_id, account_index, key_class, key_type, address_index",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out: PerWallet<P2pqkhAddressBook> = BTreeMap::new();
+    while let Some(row) = rows.next()? {
+        // Only the id is read before the row has an owner: an unattributable
+        // id stays file-fatal, as in the sync scan. Everything after it is
+        // part of that wallet's result, so a column that does not read (text
+        // in a number column, say) costs that wallet and no other.
+        let wid_bytes: Vec<u8> = row.get(0)?;
+        let wallet_id = wallet_id_from_bytes(&wid_bytes)?;
+        let decoded = (|| {
+            let account_index: i64 = row.get(1)?;
+            let key_class: i64 = row.get(2)?;
+            let key_type: i64 = row.get(3)?;
+            let address_index: i64 = row.get(4)?;
+            let address_width: i64 = row.get(5)?;
+            blob::check_fixed_width(
+                address_width,
+                32,
+                "platform_p2pqkh_addresses.address is not 32 bytes",
+            )?;
+            let address_bytes: Vec<u8> = row.get(6)?;
+            let balance: Option<i64> = row.get(7)?;
+            let nonce: Option<i64> = row.get(8)?;
+            let as_of_height: Option<i64> = row.get(9)?;
+            let used: bool = row.get(10)?;
+            let (slot, hash, funds) = decode_p2pqkh_row(
+                account_index,
+                key_class,
+                key_type,
+                address_index,
+                &address_bytes,
+                balance.zip(nonce).zip(as_of_height),
+            )?;
+            Ok::<_, WalletStorageError>((slot, hash, funds, used))
+        })();
+        match decoded {
+            Ok((slot, hash, funds, used)) => {
+                let agrees = match out
+                    .entry(wallet_id)
+                    .or_insert_with(|| Ok(P2pqkhAddressBook::default()))
+                {
+                    Ok(book) => book.restore(slot, hash, funds, used),
+                    // A wallet already recorded as failed keeps its first
+                    // cause; its remaining rows cannot change the outcome.
+                    Err(_) => true,
+                };
+                // The table's primary key and its `UNIQUE (wallet_id,
+                // address)` keep two rows from disagreeing, so this refuses
+                // nothing a database written here can hold.
+                if !agrees {
+                    fail_wallet(
+                        &mut out,
+                        wallet_id,
+                        WalletStorageError::blob_decode(
+                            "platform_p2pqkh_addresses rows disagree on an address",
+                        ),
+                    );
+                }
+            }
+            Err(err) => fail_wallet(&mut out, wallet_id, err),
+        }
+    }
+    Ok(out)
+}
+
+/// Decode one `platform_p2pqkh_addresses` row. `funds` is the row's
+/// `((balance, nonce), as_of_height)`, absent when no proof has spoken for
+/// the address.
+fn decode_p2pqkh_row(
+    account_index: i64,
+    key_class: i64,
+    key_type: i64,
+    address_index: i64,
+    address_bytes: &[u8],
+    funds: Option<((i64, i64), i64)>,
+) -> Result<(P2pqkhAddressSlot, P2pqkhAddressHash, Option<AddressFunds>), WalletStorageError> {
+    let hash = P2pqkhAddressHash::try_from(address_bytes).map_err(|_| {
+        WalletStorageError::blob_decode("platform_p2pqkh_addresses.address is not 32 bytes")
+    })?;
+    let key_type = u8::try_from(key_type)
+        .ok()
+        .and_then(|key_type| KeyType::try_from(key_type).ok())
+        .ok_or_else(|| {
+            WalletStorageError::blob_decode("platform_p2pqkh_addresses.key_type is not a key type")
+        })?;
+    let slot = P2pqkhAddressSlot {
+        branch: P2pqkhAddressBranch {
+            account_index: safe_cast::i64_to_u32(
+                "platform_p2pqkh_addresses.account_index",
+                account_index,
+            )?,
+            key_class: safe_cast::i64_to_u32("platform_p2pqkh_addresses.key_class", key_class)?,
+            key_type,
+        },
+        address_index: safe_cast::i64_to_u32(
+            "platform_p2pqkh_addresses.address_index",
+            address_index,
+        )?,
+    };
+    let funds = funds
+        .map(|((balance, nonce), as_of_height)| {
+            Ok::<_, WalletStorageError>(AddressFunds {
+                balance: safe_cast::i64_to_u64("platform_p2pqkh_addresses.balance", balance)?,
+                nonce: safe_cast::i64_to_u32("platform_p2pqkh_addresses.nonce", nonce)?,
+                as_of_height: safe_cast::i64_to_u64(
+                    "platform_p2pqkh_addresses.as_of_height",
+                    as_of_height,
+                )?,
+            })
+        })
+        .transpose()?;
+    Ok((slot, hash, funds))
 }
 
 /// Decode one `platform_addresses` row into a [`PlatformAddressRow`].

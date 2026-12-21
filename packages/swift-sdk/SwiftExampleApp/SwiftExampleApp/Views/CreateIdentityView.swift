@@ -308,8 +308,14 @@ struct CreateIdentityView: View {
     /// User-facing error surfaced via the `.alert` modifier.
     @State private var submitError: SubmitError? = nil
 
-    /// Success payload. Populated after the identity is persisted;
-    /// the submit section swaps to a success banner and auto-dismiss.
+    /// The last Platform-payment registration's failure. While it holds its
+    /// slot (the identity may exist, or no class) no registration starts
+    /// from this form (`PaymentFailure.permitsFreshPayment`). It clears on a
+    /// success, a later `.notSent` failure or the user's confirmed release.
+    @State private var platformPaymentFailure: PaymentFailure? = nil
+
+    /// Success payload, set as soon as the registration succeeds: the form
+    /// gives way to the success section, so it cannot be submitted again.
     @State private var createdIdentityId: Data? = nil
 
     /// Active registration controller for the Core-funded path.
@@ -373,6 +379,8 @@ struct CreateIdentityView: View {
                     // continues to run if this sheet is dismissed.
                     RegistrationProgressSection(controller: controller)
                     terminalSection(for: controller)
+                } else if let createdIdentityId {
+                    createdSection(createdIdentityId)
                 } else if let lock = preselectedAssetLock {
                     // Path B (Resumable Registrations → Resume):
                     // wallet + lock + slot are all pinned by the
@@ -382,6 +390,7 @@ struct CreateIdentityView: View {
                     // user already chose the lock on the Identities
                     // tab; re-prompting would be noise.
                     resumeSummarySection(for: lock)
+                    platformPaymentHoldSection
                     if canSubmit {
                         submitSection
                     }
@@ -391,6 +400,7 @@ struct CreateIdentityView: View {
                     amountSection
                     identityIndexSection
                     dashpayKeysSection
+                    platformPaymentHoldSection
                     if canSubmit {
                         submitSection
                     }
@@ -406,7 +416,7 @@ struct CreateIdentityView: View {
             }
             .alert(item: $submitError) { err in
                 Alert(
-                    title: Text("Could not create identity"),
+                    title: Text(err.title),
                     message: Text(err.message),
                     dismissButton: .default(Text("OK"))
                 )
@@ -453,13 +463,13 @@ struct CreateIdentityView: View {
                     .padding(.top, 4)
                 }
             }
-        case .failed(let message):
+        case .failed(let failure):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Registration failed", systemImage: "xmark.octagon.fill")
+                    Label(failure.title, systemImage: "xmark.octagon.fill")
                         .foregroundColor(.red)
                         .font(.headline)
-                    Text(message)
+                    Text(failure.message)
                         .font(.callout)
                         .foregroundColor(.primary)
                         .textSelection(.enabled)
@@ -956,6 +966,38 @@ struct CreateIdentityView: View {
         }
     }
 
+    /// A completed registration with no controller (Platform payment).
+    private func createdSection(_ identityId: Data) -> some View {
+        Section {
+            Label("Identity created", systemImage: "checkmark.seal.fill")
+                .foregroundColor(.green)
+                .font(.headline)
+            Text(identityId.toBase58String())
+                .font(.system(.caption, design: .monospaced))
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
+            Button("Done") { dismiss() }
+        }
+    }
+
+    /// A held Platform-payment failure: what it says, and the confirmed
+    /// release when it has no lock to resume.
+    @ViewBuilder
+    private var platformPaymentHoldSection: some View {
+        if let failure = platformPaymentFailure, failure.holdsSlot {
+            Section("Registration on hold") {
+                Text(failure.title)
+                    .font(.headline)
+                Text(failure.message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                ReleasePaymentHoldButton(failure: failure) {
+                    platformPaymentFailure = nil
+                }
+            }
+        }
+    }
+
     private var submitSection: some View {
         // The active progress / success / error UI lives on the
         // pushed `RegistrationProgressView` destination, NOT
@@ -979,7 +1021,10 @@ struct CreateIdentityView: View {
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(!canSubmit || isCreating)
+            .disabled(
+                !canSubmit || isCreating
+                    || !PaymentFailure.permitsFreshPayment(after: platformPaymentFailure)
+            )
         }
     }
 
@@ -1074,6 +1119,13 @@ struct CreateIdentityView: View {
     /// The walletless raw-proof branch stays disabled via `canSubmit`
     /// until its FFI entry point lands.
     private func submit() {
+        // A held Platform-payment failure refuses every new registration
+        // from this form, checked before any key is persisted.
+        if let failure = platformPaymentFailure,
+           !PaymentFailure.permitsFreshPayment(after: failure) {
+            submitError = .init(title: failure.title, message: failure.message)
+            return
+        }
         // A rebuild counts every in-flight registration, whatever funds it,
         // before it stops SPV, so none may start once the rebuild has
         // reserved its slot. Checked before any key is persisted.
@@ -1103,7 +1155,7 @@ struct CreateIdentityView: View {
         // Keychain (not handed across the FFI).
         //
         // We pre-persist ONLY the identity-key private keys, looked
-        // up by pubkey bytes (`key_type < 5` dispatch). Identity keys
+        // up by pubkey bytes (the identity-key dispatch). Identity keys
         // ARE meant to live in the Keychain as primary storage —
         // they are not seed-derived afresh per request, but read
         // back from the Keychain by the trampoline.
@@ -1250,6 +1302,9 @@ struct CreateIdentityView: View {
         let controller = coordinator.startRegistration(
             walletId: walletId,
             identityIndex: identityIndex,
+            // Names the lock this body resumes, so a slot whose failure
+            // holds that lock may restart through it (and only it).
+            resuming: .resuming(txid: txidRaw, vout: vout),
             body: {
                 let (identityId, _) = try await managedWallet.resumeIdentityWithAssetLock(
                     outPointTxid: txidRaw,
@@ -1394,24 +1449,29 @@ struct CreateIdentityView: View {
                     addressSigner: signer
                 )
 
-                try await MainActor.run {
-                    try persistCreatedIdentity(
+                await MainActor.run {
+                    self.platformPaymentFailure = nil
+                    recordCreatedIdentity(
                         identityId: created.identityId,
+                        walletId: walletId,
+                        identityIndex: identityIndex,
                         network: network
                     )
-                    markIdentitySlotUsed(
-                        walletId: walletId,
-                        identityIndex: identityIndex
-                    )
-                    try modelContext.save()
-                    self.createdIdentityId = created.identityId
                     self.isCreating = false
                 }
             } catch {
+                // A failed registration reads by Rust's payment class and
+                // is kept, so a holding one refuses the next submit; an
+                // error that is not an SDK error shows as its own message
+                // and keeps any hold.
+                let failure = PaymentFailure.ofPayment(error)
                 await MainActor.run {
-                    self.submitError = .init(
-                        message: error.localizedDescription
+                    self.platformPaymentFailure = PaymentFailure.keptAfter(
+                        self.platformPaymentFailure,
+                        error: error
                     )
+                    self.submitError = failure.map { SubmitError(title: $0.title, message: $0.message) }
+                        ?? SubmitError(message: error.localizedDescription)
                     self.isCreating = false
                 }
             }
@@ -1516,22 +1576,12 @@ struct CreateIdentityView: View {
             for await phase in phaseStream(controller: controller) {
                 switch phase {
                 case .completed(let identityId):
-                    do {
-                        try persistCreatedIdentity(
-                            identityId: identityId,
-                            network: network
-                        )
-                        markIdentitySlotUsed(
-                            walletId: walletId,
-                            identityIndex: identityIndex
-                        )
-                        try modelContext.save()
-                        self.createdIdentityId = identityId
-                    } catch {
-                        self.submitError = .init(
-                            message: error.localizedDescription
-                        )
-                    }
+                    recordCreatedIdentity(
+                        identityId: identityId,
+                        walletId: walletId,
+                        identityIndex: identityIndex,
+                        network: network
+                    )
                     self.isCreating = false
                     // Do NOT clear `activeController` here — the
                     // pushed `RegistrationProgressView` destination
@@ -1543,8 +1593,8 @@ struct CreateIdentityView: View {
                     // anyway and is purged by the coordinator's
                     // ~30 s post-completion retention.
                     return
-                case .failed(let message):
-                    self.submitError = .init(message: message)
+                case .failed(let failure):
+                    self.submitError = .init(title: failure.title, message: failure.message)
                     self.isCreating = false
                     // Same rationale as `.completed`: keep the
                     // controller so the destination can render
@@ -1698,6 +1748,29 @@ struct CreateIdentityView: View {
         row.network = network
         row.identityType = SwiftDashSDK.IdentityType.user.rawValue
         row.lastUpdated = Date()
+    }
+
+    /// Records a registration that succeeded. A local save that fails is
+    /// reported as that, never as a failed registration, and the form stays
+    /// closed (`createdIdentityId`): the payment went through.
+    private func recordCreatedIdentity(
+        identityId: Data,
+        walletId: Data,
+        identityIndex: UInt32,
+        network: Network
+    ) {
+        createdIdentityId = identityId
+        do {
+            markIdentitySlotUsed(walletId: walletId, identityIndex: identityIndex)
+            try persistCreatedIdentity(identityId: identityId, network: network)
+            try modelContext.save()
+        } catch {
+            submitError = .init(
+                title: "Identity created",
+                message: "The identity was registered, but this device could not save its details: "
+                    + error.localizedDescription
+            )
+        }
     }
 
     /// Flip `isUsed` on the consumed identity-registration slot so
@@ -2336,5 +2409,8 @@ private struct FundingAccountOption: Identifiable {
 /// time the error changes.
 private struct SubmitError: Identifiable {
     let id = UUID()
+    /// The failed payment's title (`PaymentFailure.title`), or the generic
+    /// one for an error no payment raised.
+    var title = "Could not create identity"
     let message: String
 }

@@ -58,7 +58,9 @@ impl DataContractCreateStateTransitionStateValidationV2 for DataContractCreateTr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::unmeetable_required_schema;
+    use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
+        edit_carried_schemas, unmeetable_required_schema,
+    };
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use assert_matches::assert_matches;
@@ -81,14 +83,21 @@ mod tests {
         item: Option<Value>,
         platform_version: &PlatformVersion,
     ) -> DataContractCreateTransition {
-        let mut carried: DataContractInSerializationFormat = data_contract
-            .try_into_platform_versioned(platform_version)
+        let mut carried: DataContractInSerializationFormat =
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &data_contract,
+                platform_version,
+            )
             .expect("failed to convert data contract");
         if let Some(item) = item {
-            carried
-                .document_schemas_mut()
-                .expect("expected a transport format's schemas")
-                .insert("item".to_string(), item);
+            // Schemas, or the typed definitions a transition carries from protocol version 16
+            edit_carried_schemas(
+                &mut carried,
+                |schemas, _| {
+                    schemas.insert("item".to_string(), item);
+                },
+                platform_version,
+            );
         }
         DataContractCreateTransitionV0 {
             data_contract: carried,

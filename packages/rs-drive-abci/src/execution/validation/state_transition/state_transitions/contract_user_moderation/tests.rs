@@ -91,6 +91,7 @@ mod deletion_options;
 mod derived_index_properties;
 mod duplicate_keys;
 mod dynamic_document_reference;
+mod large_values;
 mod moderated_document_reference;
 mod moderator_fields;
 mod preallocated_through_moderated_reference;

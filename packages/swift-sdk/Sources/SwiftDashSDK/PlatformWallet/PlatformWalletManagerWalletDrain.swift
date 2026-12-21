@@ -23,6 +23,10 @@ public struct WalletDrainPreview: Sendable, Equatable {
     public let poolFeeCredits: UInt64
     public let estimatedL1FeeDuffs: UInt64?
     public let estimatedRecipientCredits: UInt64?
+    /// The asset-lock value the drain would carry; pass it to
+    /// `shieldedFundFromWalletDrain` as `minimumLockDuffs`. `nil` when the
+    /// estimate could not be sized.
+    public let estimatedLockDuffs: UInt64?
     public let status: Status
 
     public init(
@@ -31,6 +35,7 @@ public struct WalletDrainPreview: Sendable, Equatable {
         poolFeeCredits: UInt64,
         estimatedL1FeeDuffs: UInt64?,
         estimatedRecipientCredits: UInt64?,
+        estimatedLockDuffs: UInt64? = nil,
         status: Status
     ) {
         self.candidateInputCount = candidateInputCount
@@ -38,6 +43,7 @@ public struct WalletDrainPreview: Sendable, Equatable {
         self.poolFeeCredits = poolFeeCredits
         self.estimatedL1FeeDuffs = estimatedL1FeeDuffs
         self.estimatedRecipientCredits = estimatedRecipientCredits
+        self.estimatedLockDuffs = estimatedLockDuffs
         self.status = status
     }
 
@@ -51,6 +57,7 @@ public struct WalletDrainPreview: Sendable, Equatable {
             poolFeeCredits: ffi.pool_fee_credits,
             estimatedL1FeeDuffs: ffi.has_estimated_l1_fee_duffs ? ffi.estimated_l1_fee_duffs : nil,
             estimatedRecipientCredits: ffi.has_estimated_recipient_credits ? ffi.estimated_recipient_credits : nil,
+            estimatedLockDuffs: ffi.has_estimated_lock_duffs ? ffi.estimated_lock_duffs : nil,
             status: status
         )
     }
@@ -293,11 +300,14 @@ extension PlatformWalletManager {
     /// Persist `operationId` before calling. A repeated UUID identifies the same
     /// operation and must never be replaced with a new UUID after an unknown result.
     /// The SDK determines the amount and durably associates the lock before dispatch.
+    /// `minimumLockDuffs` is the lowest asset-lock value the caller accepts, normally
+    /// the preview's `estimatedLockDuffs`; a build below it is refused before dispatch.
     public func shieldedFundFromWalletDrain(
         walletId: Data,
         operationId: UUID,
         fundingAccountIndex: UInt32 = 0,
-        recipientRaw43: Data
+        recipientRaw43: Data,
+        minimumLockDuffs: UInt64? = nil
     ) async -> WalletDrainOutcome {
         do {
             try walletDrainReadPreflight(walletId: walletId)
@@ -339,7 +349,7 @@ extension PlatformWalletManager {
                         let ffiResult = withExtendedLifetime(coreSigner) {
                             platform_wallet_manager_shielded_fund_from_wallet_drain(
                                 handle, walletPtr, operationPtr, fundingAccountIndex,
-                                recipientPtr, coreSigner.handle, &outcome
+                                recipientPtr, minimumLockDuffs ?? 0, coreSigner.handle, &outcome
                             )
                         }
                         let result = PlatformWalletResult(ffiResult)

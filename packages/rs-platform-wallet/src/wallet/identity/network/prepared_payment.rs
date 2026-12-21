@@ -56,14 +56,15 @@
 //! dropped between reserve and settle leaves the address reserved, one
 //! skipped index: the reservation sweep covers only Standard accounts.
 
+use crate::wallet::core::core_transaction_builder;
 use dashcore::Address;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use std::sync::Arc;
 
@@ -84,7 +85,7 @@ use crate::SEND_FUNDING_SOURCES;
 
 /// The DashPay contact account index every contact payment uses, the same one
 /// [`DashPayView::send_payment`] pins.
-pub(super) const CONTACT_ACCOUNT_INDEX: u32 = 0;
+pub(super) const CONTACT_ACCOUNT_INDEX: ChildIndex = ChildIndex::ZERO;
 
 /// A signed DashPay contact payment that has not been broadcast yet.
 ///
@@ -239,14 +240,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             payment_address
         };
 
-        let builder = TransactionBuilder::new()
+        let builder = core_transaction_builder()
             .set_selection_strategy(SelectionStrategy::LargestFirst)
             .add_output(&payment_address, amount_duffs);
         let signed = core
             .finalize_transaction(
                 builder,
                 &SEND_FUNDING_SOURCES,
-                CONTACT_ACCOUNT_INDEX,
+                CONTACT_ACCOUNT_INDEX.get(),
                 signer,
             )
             .await?;

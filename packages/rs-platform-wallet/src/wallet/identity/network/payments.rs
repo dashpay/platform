@@ -204,7 +204,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 (
                     Identifier::from(k.user_identity_id),
                     Identifier::from(k.friend_identity_id),
-                    k.index,
+                    k.index.get(),
                 )
             })
             .collect();
@@ -1642,10 +1642,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         S: key_wallet::signer::Signer,
         C: crate::wallet::identity::network::contact_requests::ContactCryptoProvider + Sync,
     {
+        use crate::wallet::core::core_transaction_builder;
         use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-        use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
 
-        let account_index = CONTACT_ACCOUNT_INDEX;
+        let account_index = CONTACT_ACCOUNT_INDEX.get();
 
         // Complete any deferred contact-crypto build before resolving the
         // external account. The signerless sweep enqueues the original
@@ -1757,7 +1757,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // links them and undoes the mixing — and so do the contact
             // *external* accounts, which hold the counterparty's xpub and no
             // key this wallet can sign with.
-            let mut builder = TransactionBuilder::new()
+            let mut builder = core_transaction_builder()
                 .set_current_height(current_height)
                 .set_selection_strategy(SelectionStrategy::LargestFirst)
                 .add_output(&payment_address, amount_duffs);
@@ -2130,6 +2130,8 @@ mod tests {
     //! 3. Reconcile must be idempotent and never clobber an existing
     //!    entry for the same txid.
 
+    use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
@@ -2674,11 +2676,11 @@ mod tests {
     ) -> Identity {
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::{IdentityPublicKey, SecurityLevel};
-        let data = dpp::secp256k1::PublicKey::from_secret_key(
-            &dpp::secp256k1::SecretKey::from_secret_bytes([0x37u8; 32]).expect("secret"),
-        )
-        .serialize()
-        .to_vec();
+        let data = EcdsaSecretKey::from_bytes(&[0x37u8; 32])
+            .expect("secret")
+            .public_key()
+            .to_compressed()
+            .to_vec();
         Identity::V0(IdentityV0 {
             id: Identifier::from(id_bytes),
             public_keys: [(
@@ -2729,7 +2731,7 @@ mod tests {
         let mut wm = iw.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -2794,7 +2796,7 @@ mod tests {
             .expect("wallet and info");
 
         let account_type = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -2818,7 +2820,7 @@ mod tests {
             .expect("add managed external account");
 
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -2854,7 +2856,7 @@ mod tests {
         info.core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 account 0")
             .managed_account_type()
             .address_pools()
@@ -2912,7 +2914,7 @@ mod tests {
         TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             context,
@@ -5256,7 +5258,7 @@ mod tests {
                 let mut wm = restarted.wallet_manager.write().await;
                 let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
                 let key = DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner.to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 };
@@ -5514,7 +5516,7 @@ mod tests {
             ManagedAccountOperations::add_managed_account_from_xpub(
                 info,
                 AccountType::Standard {
-                    index: 9,
+                    index: ChildIndex::new_const(9),
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 test_receiving_xpub(&owner, &Identifier::from([0xEE; 32])),
@@ -6186,7 +6188,7 @@ mod tests {
             .wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 account")
             .account_xpub;
         assert_ne!(xpub_a, xpub_b);
@@ -6585,7 +6587,7 @@ mod tests {
             }
         };
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -6850,7 +6852,7 @@ mod tests {
         establish(8, payload_new.clone()).await;
         {
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             };
@@ -6985,7 +6987,7 @@ mod tests {
         set_request(8).await;
         {
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             };
@@ -7240,7 +7242,7 @@ mod tests {
             .note_external_account_registered(&owner, &contact, &encrypted)
             .await;
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -7734,7 +7736,7 @@ mod tests {
                 .accounts
                 .dashpay_receival_accounts
                 .remove(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner.to_buffer(),
                     friend_identity_id: contact.to_buffer(),
                 });
@@ -8800,7 +8802,7 @@ mod tests {
         let confirmed = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InBlock(BlockInfo::new(1_499_050, BlockHash::all_zeros(), 0)),
@@ -8922,7 +8924,7 @@ mod tests {
         let matured_record = TransactionRecord::new(
             matured_tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -9084,7 +9086,7 @@ mod tests {
         let record = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InstantSend(InstantLock::default()),
@@ -9154,7 +9156,7 @@ mod tests {
             let mut record = TransactionRecord::new(
                 tx,
                 AccountType::Standard {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     standard_account_type: StandardAccountType::BIP44Account,
                 },
                 context,
@@ -9900,7 +9902,7 @@ mod tests {
             let mut wm = iw.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             };
@@ -10368,7 +10370,7 @@ mod tests {
             let wm = iw.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner.to_buffer(),
                 friend_identity_id: contact.to_buffer(),
             };
@@ -10682,7 +10684,7 @@ mod tests {
         );
         use key_wallet::account::account_collection::DashpayAccountKey;
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner_id.to_buffer(),
             friend_identity_id: contact_id.to_buffer(),
         };
@@ -10777,7 +10779,7 @@ mod tests {
                 .expect("apply contact rotation");
             assert!(rekeyed, "established contact must be re-keyed");
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
@@ -11004,6 +11006,312 @@ mod tests {
         );
     }
 
+    /// A valid raw Orchard address.
+    fn orchard_address(seed: u8) -> [u8; 43] {
+        use orchard::keys::{FullViewingKey, Scope, SpendingKey};
+
+        let spending_key = SpendingKey::from_bytes([seed; 32]).expect("a valid spending key");
+        FullViewingKey::from(&spending_key)
+            .address_at(0u32, Scope::External)
+            .to_raw_address_bytes()
+    }
+
+    /// The wallet of `wallet_with_labeled_contact`, its contact's requests
+    /// carrying the given `encryptedShieldedAddress` values instead of labels.
+    async fn wallet_with_contact_shielded_address(
+        incoming: Option<Vec<u8>>,
+        outgoing: Option<Vec<u8>>,
+    ) -> (
+        Arc<PlatformWalletManager<RecordingPersister>>,
+        WalletId,
+        Identifier,
+        Identifier,
+    ) {
+        let (manager, wallet_id, owner, contact) = wallet_with_labeled_contact(None, None).await;
+        {
+            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+            let iw = wallet.identity();
+            let mut wm = iw.wallet_manager.write().await;
+            let established = wm
+                .get_wallet_info_mut(&wallet_id)
+                .expect("info")
+                .identity_manager
+                .managed_identity_mut(&owner)
+                .expect("managed")
+                .established_contact_mut(&contact)
+                .expect("established");
+            established.incoming_request.encrypted_shielded_address = incoming;
+            established.outgoing_request.encrypted_shielded_address = outgoing;
+        }
+        (manager, wallet_id, owner, contact)
+    }
+
+    /// Read back the stored `contact_shielded_address` for the test contact.
+    async fn stored_shielded_address(
+        manager: &Arc<PlatformWalletManager<RecordingPersister>>,
+        wallet_id: &WalletId,
+        owner: &Identifier,
+        contact: &Identifier,
+    ) -> Option<[u8; 43]> {
+        let wallet = manager.get_wallet(wallet_id).await.expect("wallet");
+        let iw = wallet.identity();
+        let wm = iw.wallet_manager.read().await;
+        wm.get_wallet_info(wallet_id)
+            .and_then(|info| info.identity_manager.managed_identity(owner))
+            .and_then(|m| m.dashpay().established_contacts().get(contact))
+            .and_then(|c| c.contact_shielded_address)
+    }
+
+    #[tokio::test]
+    async fn should_store_the_shielded_address_of_a_contacts_incoming_request() {
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+        let (manager, wallet_id, owner, contact) =
+            wallet_with_contact_shielded_address(Some(field.to_vec()), None).await;
+
+        let drive = || async {
+            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+            wallet
+                .identity()
+                .dashpay()
+                .store_contact_shielded_address(&owner, &contact, &[0u8; 96], &shared)
+                .await;
+        };
+        drive().await;
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            Some(address)
+        );
+        // A second pass changes nothing.
+        drive().await;
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            Some(address)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_not_take_a_contacts_shielded_address_from_the_outgoing_request() {
+        let shared = [0x55u8; 32];
+        let ours = platform_encryption::encrypt_shielded_address(
+            &shared,
+            &[0x11; 16],
+            &orchard_address(7),
+        );
+        let (manager, wallet_id, owner, contact) =
+            wallet_with_contact_shielded_address(None, Some(ours.to_vec())).await;
+
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        wallet
+            .identity()
+            .dashpay()
+            .store_contact_shielded_address(&owner, &contact, &[0u8; 96], &shared)
+            .await;
+
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn should_leave_a_contact_without_a_shielded_address_it_cannot_read() {
+        let shared = [0x55u8; 32];
+        let (manager, wallet_id, owner, contact) =
+            wallet_with_contact_shielded_address(Some(vec![0u8; 64]), None).await;
+
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        wallet
+            .identity()
+            .dashpay()
+            .store_contact_shielded_address(&owner, &contact, &[0u8; 96], &shared)
+            .await;
+
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            None
+        );
+    }
+
+    /// An account build that finishes after a rotation replaced the request
+    /// holds the key of the request it was built from, not of the live one.
+    #[tokio::test]
+    async fn should_leave_the_shielded_address_alone_when_the_request_was_replaced() {
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+        let (manager, wallet_id, owner, contact) =
+            wallet_with_contact_shielded_address(Some(field.to_vec()), None).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let dashpay = wallet.identity().dashpay();
+
+        // Built from another request than the live one: nothing is read.
+        dashpay
+            .store_contact_shielded_address(&owner, &contact, &[0x99u8; 96], &shared)
+            .await;
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            None
+        );
+
+        // And an address the live request gave is not cleared by it.
+        dashpay
+            .store_contact_shielded_address(&owner, &contact, &[0u8; 96], &shared)
+            .await;
+        dashpay
+            .store_contact_shielded_address(&owner, &contact, &[0x99u8; 96], &[0x66u8; 32])
+            .await;
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            Some(address)
+        );
+    }
+
+    /// A wallet with an established contact whose incoming request carries a
+    /// real encrypted xpub and the given `encryptedShieldedAddress`, and no
+    /// outbound account yet.
+    async fn wallet_with_contact_awaiting_its_account(
+        shared_key: &[u8; 32],
+        shielded_address_field: Vec<u8>,
+    ) -> (
+        Arc<PlatformWalletManager<RecordingPersister>>,
+        Arc<RecordingPersister>,
+        WalletId,
+        Identifier,
+        Identifier,
+        Vec<u8>,
+    ) {
+        use crate::wallet::identity::{ContactRequest, EstablishedContact};
+
+        let (manager, persister, wallet_id) = make_wallet().await;
+        let owner = Identifier::from([0xAA; 32]);
+        let contact = Identifier::from([0x01; 32]);
+        let payload = encrypted_contact_xpub(&owner, &contact, shared_key);
+        {
+            let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
+            let mut wm = manager.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
+            info.identity_manager
+                .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
+                .expect("add owner");
+            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0);
+            let mut incoming =
+                ContactRequest::new(contact, owner, 0, 0, 8, payload.clone(), 100, 0);
+            incoming.encrypted_shielded_address = Some(shielded_address_field);
+            info.identity_manager
+                .managed_identity_mut(&owner)
+                .expect("managed")
+                .apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
+        }
+        (manager, persister, wallet_id, owner, contact, payload)
+    }
+
+    /// The account and the address its request carries are one store round:
+    /// there is no later write that could fail and leave the account built
+    /// without the address.
+    #[tokio::test]
+    async fn should_store_the_shielded_address_in_the_round_that_stores_the_account() {
+        use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
+
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+        let (manager, persister, wallet_id, owner, contact, payload) =
+            wallet_with_contact_awaiting_its_account(&shared, field.to_vec()).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+
+        persister.stores.lock().unwrap().clear();
+        let registration = wallet
+            .identity()
+            .dashpay()
+            .register_external_contact_account(
+                &owner,
+                &bare_identity(contact.to_buffer()),
+                &payload,
+                zeroize::Zeroizing::new(shared),
+            )
+            .await
+            .expect("register");
+        assert_eq!(registration, ExternalAccountRegistration::Built);
+
+        {
+            let stores = persister.stores.lock().unwrap();
+            let round = stores
+                .iter()
+                .map(|(_, cs)| cs)
+                .find(|cs| !cs.account_registrations.is_empty())
+                .expect("the account was stored");
+            let stored = round
+                .contacts
+                .as_ref()
+                .and_then(|contacts| contacts.established.values().next())
+                .expect("the contact rides the account's round");
+            assert_eq!(stored.contact_shielded_address, Some(address));
+        }
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            Some(address)
+        );
+    }
+
+    /// A round the store refuses builds neither the account nor the address,
+    /// so the retry that builds the account reads the address again.
+    #[tokio::test]
+    async fn should_read_the_shielded_address_again_when_the_account_round_is_retried() {
+        use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
+        use key_wallet::account::account_collection::DashpayAccountKey;
+
+        let shared = [0x55u8; 32];
+        let address = orchard_address(7);
+        let field = platform_encryption::encrypt_shielded_address(&shared, &[0x11; 16], &address);
+        let (manager, persister, wallet_id, owner, contact, payload) =
+            wallet_with_contact_awaiting_its_account(&shared, field.to_vec()).await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let register = || async {
+            wallet
+                .identity()
+                .dashpay()
+                .register_external_contact_account(
+                    &owner,
+                    &bare_identity(contact.to_buffer()),
+                    &payload,
+                    zeroize::Zeroizing::new(shared),
+                )
+                .await
+        };
+
+        *persister.fail_stores.lock().unwrap() = true;
+        assert!(register().await.is_err());
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            None
+        );
+        {
+            let wm = manager.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&wallet_id).expect("info");
+            assert!(!info
+                .core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .contains_key(&DashpayAccountKey {
+                    index: ChildIndex::ZERO,
+                    user_identity_id: owner.to_buffer(),
+                    friend_identity_id: contact.to_buffer(),
+                }));
+        }
+
+        *persister.fail_stores.lock().unwrap() = false;
+        assert_eq!(
+            register().await.expect("register"),
+            ExternalAccountRegistration::Built
+        );
+        assert_eq!(
+            stored_shielded_address(&manager, &wallet_id, &owner, &contact).await,
+            Some(address)
+        );
+    }
+
     /// The seedless drain's RegisterReceiving path: `register_contact_account`
     /// with a **precomputed** receiving xpub (the Keychain signer derived our
     /// friendship key) builds the `DashpayReceivingFunds` account without
@@ -11030,7 +11338,7 @@ mod tests {
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         use key_wallet::account::account_collection::DashpayAccountKey;
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -11112,7 +11420,7 @@ mod tests {
         );
         use key_wallet::account::account_collection::DashpayAccountKey;
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -11290,12 +11598,12 @@ mod tests {
             contract_bounds: None,
             key_type: KeyType::ECDSA_SECP256K1,
             read_only: false,
-            data: dpp::secp256k1::PublicKey::from_secret_key(
-                &dpp::secp256k1::SecretKey::from_secret_bytes([0x24u8; 32]).expect("secret"),
-            )
-            .serialize()
-            .to_vec()
-            .into(),
+            data: EcdsaSecretKey::from_bytes(&[0x24u8; 32])
+                .expect("secret")
+                .public_key()
+                .to_compressed()
+                .to_vec()
+                .into(),
             disabled_at: None,
         });
         let our_identity = Identity::V0(IdentityV0 {
@@ -11558,9 +11866,9 @@ mod tests {
         let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
 
         // The contact's encryption keypair (the "sender" of the request).
-        let contact_secret = dpp::secp256k1::SecretKey::from_secret_bytes([0x42u8; 32])
-            .expect("valid contact secret");
-        let contact_public = dpp::secp256k1::PublicKey::from_secret_key(&contact_secret);
+        let contact_secret =
+            secp256k1::SecretKey::from_secret_bytes([0x42u8; 32]).expect("valid contact secret");
+        let contact_public = secp256k1::PublicKey::from_secret_key(&contact_secret);
 
         // Our side, through the production provider.
         let ours = provider
@@ -11652,12 +11960,12 @@ mod tests {
                 contract_bounds: None,
                 key_type: KeyType::ECDSA_SECP256K1,
                 read_only: false,
-                data: dpp::secp256k1::PublicKey::from_secret_key(
-                    &dpp::secp256k1::SecretKey::from_secret_bytes([byte; 32]).expect("secret"),
-                )
-                .serialize()
-                .to_vec()
-                .into(),
+                data: EcdsaSecretKey::from_bytes(&[byte; 32])
+                    .expect("secret")
+                    .public_key()
+                    .to_compressed()
+                    .to_vec()
+                    .into(),
                 disabled_at: None,
             })
         };
@@ -11829,7 +12137,7 @@ mod tests {
             async fn ecdh_shared_secret(
                 &self,
                 _path: &key_wallet::bip32::DerivationPath,
-                _peer: &dpp::secp256k1::PublicKey,
+                _peer: &secp256k1::PublicKey,
             ) -> Result<zeroize::Zeroizing<[u8; 32]>, crate::error::PlatformWalletError>
             {
                 Ok(zeroize::Zeroizing::new([0u8; 32]))
@@ -11837,13 +12145,13 @@ mod tests {
             async fn export_auto_accept_private_key(
                 &self,
                 _path: &key_wallet::bip32::DerivationPath,
-            ) -> Result<dpp::secp256k1::SecretKey, crate::error::PlatformWalletError> {
+            ) -> Result<EcdsaSecretKey, crate::error::PlatformWalletError> {
                 unimplemented!("auto-accept QR is a send-path method, not exercised by the drain")
             }
             async fn export_invitation_private_key(
                 &self,
                 _path: &key_wallet::bip32::DerivationPath,
-            ) -> Result<dpp::secp256k1::SecretKey, crate::error::PlatformWalletError> {
+            ) -> Result<EcdsaSecretKey, crate::error::PlatformWalletError> {
                 unimplemented!(
                     "invitation create is a send-path method, not exercised by the drain"
                 )
@@ -12051,7 +12359,7 @@ mod tests {
         let wm = iw.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).unwrap();
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: contact.to_buffer(),
         };
@@ -12499,7 +12807,7 @@ mod tests {
         let wm = iw.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let receiving_key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner.to_buffer(),
             friend_identity_id: queued_contact.to_buffer(),
         };
@@ -12806,7 +13114,7 @@ mod tests {
         let wm = iw.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: owner_id.to_buffer(),
             friend_identity_id: contact_id.to_buffer(),
         };
@@ -12851,7 +13159,7 @@ mod tests {
         let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
         let iw = wallet_arc.identity();
 
-        // 60_000 + 60_000, for a 100_000 payment: neither side alone is
+        // 60_000 + 60_000, for an 80_000 payment: neither side alone is
         // enough, so selection must take from both and a retry must find both
         // free again.
         fund_bip44_account_0(&manager, wallet_id, 0xC1, 60_000).await;
@@ -12875,7 +13183,7 @@ mod tests {
         let rejecting = with_rejecting_broadcaster(iw);
         let err = rejecting
             .dashpay()
-            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
+            .send_payment(&owner_id, &contact_id, 80_000, None, &signer, &provider)
             .await
             .expect_err("the rejecting broadcaster must fail the send");
         assert!(
@@ -12888,7 +13196,7 @@ mod tests {
         let accepting = with_accepting_broadcaster(iw);
         accepting
             .dashpay()
-            .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
+            .send_payment(&owner_id, &contact_id, 80_000, None, &signer, &provider)
             .await
             .expect(
                 "an immediate retry must reselect every pooled input — a reservation left \
@@ -12940,7 +13248,7 @@ mod tests {
             let wm = iw.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let key = DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             };
@@ -13133,7 +13441,7 @@ mod tests {
         // reaching the reservation persist, which fires only on the path to
         // broadcast (a funding-build failure returns before it), and the
         // settlement persist after it.
-        fund_bip44_account_0(&manager, wallet_id, 0xA1, 60_000).await;
+        fund_bip44_account_0(&manager, wallet_id, 0xA1, 100_000).await;
 
         let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
             .expect("valid mnemonic")
@@ -13672,7 +13980,7 @@ mod tests {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("BIP-44 managed account 0");
         let address_info = account
             .managed_account_type()
@@ -13789,14 +14097,14 @@ mod tests {
         let (manager, _persister, wallet_id, owner_id, contact_id) =
             register_sender_and_external_account().await;
 
-        // One UTXO of V = A + 526. The size-based fee for 1 input + 1 output
-        // is ~192 duffs and the coin selector reserves 226 (it sizes with a
-        // phantom change output); the resulting change (~300) is below the
-        // 546-duff dust threshold, so the builder drops it and emits ONLY the
-        // payment output. The real fee is therefore V − A = 526, NOT the
-        // ~192-duff size fee.
+        // One UTXO of V = A + 22,900. At 100 duffs/byte the size-based fee
+        // for 1 input + 1 output is 19,200 duffs and the coin selector
+        // reserves 22,600 (it sizes with a phantom change output); the
+        // resulting change (300) is below the 546-duff dust threshold, so the
+        // builder drops it and emits ONLY the payment output. The real fee is
+        // therefore V − A = 22,900, NOT the 19,200-duff size fee.
         let amount = 50_000u64;
-        let funded = amount + 526;
+        let funded = amount + 22_900;
         fund_bip44_account_0(&manager, wallet_id, 0xA1, funded).await;
 
         let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
@@ -13845,13 +14153,13 @@ mod tests {
         let (manager, _persister, wallet_id, owner_id, contact_id) =
             register_sender_and_external_account().await;
 
-        // One UTXO of V = A + 1226. Change = V − A − size_fee = 1226 − 226 =
-        // 1000 > 546, so the builder emits a 1000-duff change output. Σout =
-        // A + 1000, so the fee is V − Σout = 226 — the size-based fee for a
-        // 1-input, 2-output type-3 tx at 1 duff/byte (base 78 + 148 input),
-        // with NO dust folded in.
+        // One UTXO of V = A + 23,600. Change = V − A − size_fee = 23,600 −
+        // 22,600 = 1000 > 546, so the builder emits a 1000-duff change output.
+        // Σout = A + 1000, so the fee is V − Σout = 22,600 — the size-based fee
+        // for a 1-input, 2-output type-3 tx (226 bytes: base 78 + 148 input)
+        // at 100 duffs/byte, with NO dust folded in.
         let amount = 50_000u64;
-        let funded = amount + 1226;
+        let funded = amount + 23_600;
         fund_bip44_account_0(&manager, wallet_id, 0xB2, funded).await;
 
         let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
@@ -13878,9 +14186,9 @@ mod tests {
             funded - amount
         );
         assert_eq!(
-            fee, 226,
+            fee, 22_600,
             "Σin − Σout equals the size-based fee for a 1-input, 2-output \
-             type-3 tx at 1 duff/byte when change is emitted"
+             type-3 tx at 100 duffs/byte when change is emitted"
         );
     }
 
@@ -13934,7 +14242,7 @@ mod tests {
             .accounts
             .dashpay_external_accounts
             .get(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             })
@@ -14058,7 +14366,7 @@ mod tests {
             .accounts
             .dashpay_external_accounts
             .get_mut(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             })
@@ -14454,7 +14762,7 @@ mod tests {
                 .accounts
                 .dashpay_external_accounts
                 .get_mut(&DashpayAccountKey {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: owner_id.to_buffer(),
                     friend_identity_id: contact_id.to_buffer(),
                 })
@@ -15707,7 +16015,7 @@ mod tests {
             .accounts
             .dashpay_external_accounts
             .get_mut(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             })
@@ -15865,7 +16173,7 @@ mod tests {
             .accounts
             .dashpay_external_accounts
             .get(&DashpayAccountKey {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: owner_id.to_buffer(),
                 friend_identity_id: contact_id.to_buffer(),
             })

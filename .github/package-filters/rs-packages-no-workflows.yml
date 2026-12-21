@@ -219,8 +219,16 @@ wasm-drive-verify:
   - packages/wasm-drive-verify/**
   - *drive
 
+dpp-default-features-tests:
+  - packages/rs-dpp-default-features-tests/**
+  - *dpp
+
 check-features:
   - packages/check-features/**
+
+sdk-address-scan-tests:
+  - packages/rs-sdk-address-scan-tests/**
+  - *sdk
 
 dash-platform-balance-checker:
   - packages/dash-platform-balance-checker/**

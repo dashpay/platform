@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.identity
 
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opWithCleanupOnCancellation
 
@@ -7,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.handbackFailure as nativeHandbackFailure
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.ContestedDpnsNamesNativeResult
 import org.dashfoundation.dashsdk.ffi.IdentityNative
@@ -47,6 +49,16 @@ internal fun interface ManagedIdentityLookupNativeCall {
     fun call(walletHandle: Long, identityId: ByteArray): Long
 }
 
+/**
+ * Releases a managed-identity handle. Takes a primitive `Long`: a
+ * `(Long) -> Unit` would box the handle for `Function1.invoke`, and on the
+ * way out of a paid registration that allocation could replace the handback
+ * error and leave the handle unreleased.
+ */
+internal fun interface ManagedIdentityDestroyCall {
+    fun destroy(handle: Long)
+}
+
 internal fun interface CachedContestedDpnsNativeCall {
     fun call(identityHandle: Long): ContestedDpnsNamesNativeResult
 }
@@ -70,13 +82,15 @@ class IdentityRegistration internal constructor(
         ClaimInvitationNativeCall(
             org.dashfoundation.dashsdk.ffi.DashpayNative::claimInvitation,
         ),
-    private val destroyManagedIdentity: (Long) -> Unit = TokensNative::managedIdentityDestroy,
+    private val destroyManagedIdentity: ManagedIdentityDestroyCall =
+        ManagedIdentityDestroyCall(TokensNative::managedIdentityDestroy),
     private val syncContestedDpnsNative: SyncContestedDpnsNativeCall =
         SyncContestedDpnsNativeCall(IdentityNative::syncContestedDpnsNames),
     private val managedIdentityLookupNative: ManagedIdentityLookupNativeCall =
         ManagedIdentityLookupNativeCall(TokensNative::getManagedIdentity),
     private val cachedContestedDpnsNative: CachedContestedDpnsNativeCall =
         CachedContestedDpnsNativeCall(TokensNative::managedIdentityContestedDpnsNames),
+    private val handbackFailure: (String, Throwable) -> DashSdkError = ::nativeHandbackFailure,
 ) {
 
     /** One canonical network sync followed by one fresh cached snapshot. */
@@ -127,7 +141,7 @@ class IdentityRegistration internal constructor(
                 refreshedCount = refreshedCount,
             )
         } finally {
-            destroyManagedIdentity(identityHandle)
+            destroyManagedIdentity.destroy(identityHandle)
         }
     }
 
@@ -180,13 +194,11 @@ class IdentityRegistration internal constructor(
                 consumeInvitationVoucher = false,
             )
         }
-        // Adopt immediately. The standalone handle is only an FFI result;
-        // the identity itself is already folded into Rust's manager and Room.
-        val managed = ManagedIdentityResultHandle(
-            native.managedIdentityHandle,
-            destroyManagedIdentity,
-        )
-        managed.use {
+        // The registration already went through: a result Kotlin cannot read
+        // carries Rust's handback class. The standalone handle is only an FFI
+        // result (the identity is already folded into Rust's manager and
+        // Room), released here whatever the read does.
+        readingRegisteredIdentity(native.managedIdentityHandle) {
             check(native.managedIdentityHandle != 0L) {
                 "native registration returned a null managed-identity handle"
             }
@@ -247,11 +259,11 @@ class IdentityRegistration internal constructor(
                 consumeInvitationVoucher = true,
             )
         }
-        val managed = ManagedIdentityResultHandle(
-            native.managedIdentityHandle,
-            destroyManagedIdentity,
-        )
-        managed.use {
+        // The registration already went through: a result Kotlin cannot read
+        // carries Rust's handback class. The standalone handle is only an FFI
+        // result (the identity is already folded into Rust's manager and
+        // Room), released here whatever the read does.
+        readingRegisteredIdentity(native.managedIdentityHandle) {
             check(native.managedIdentityHandle != 0L) {
                 "native reclaim returned a null managed-identity handle"
             }
@@ -308,13 +320,11 @@ class IdentityRegistration internal constructor(
                 nowUnix = nowUnix,
             )
         }
-        // Adopt immediately. The standalone handle is only an FFI result;
-        // the identity itself is already folded into Rust's manager and Room.
-        val managed = ManagedIdentityResultHandle(
-            native.managedIdentityHandle,
-            destroyManagedIdentity,
-        )
-        managed.use {
+        // The registration already went through: a result Kotlin cannot read
+        // carries Rust's handback class. The standalone handle is only an FFI
+        // result (the identity is already folded into Rust's manager and
+        // Room), released here whatever the read does.
+        readingRegisteredIdentity(native.managedIdentityHandle) {
             check(native.managedIdentityHandle != 0L) {
                 "native claim returned a null managed-identity handle"
             }
@@ -324,6 +334,20 @@ class IdentityRegistration internal constructor(
             native.identityId.copyOf()
         }
     }
+
+    /**
+     * [read] the output of a paid registration inside the handback guard
+     * ([readingPaidOutput]), then release its managed-identity [handle]
+     * whatever the read does. Inline and holding the raw handle, so nothing
+     * is allocated between the paid call's return and the guard, and no
+     * Kotlin owner can fail to be built while the handle is unowned.
+     */
+    private inline fun <T> readingRegisteredIdentity(handle: Long, read: () -> T): T =
+        try {
+            readingPaidOutput("the registered identity", handbackFailure, read)
+        } finally {
+            if (handle != 0L) destroyManagedIdentity.destroy(handle)
+        }
 
     /**
      * Derive the identity-registration keys for a wallet slot (path +
@@ -517,14 +541,3 @@ class IdentityRegistration internal constructor(
     }
 }
 
-private class ManagedIdentityResultHandle(
-    handle: Long,
-    private val destroy: (Long) -> Unit,
-) : AutoCloseable {
-    private val handleRef = java.util.concurrent.atomic.AtomicLong(handle)
-
-    override fun close() {
-        val handle = handleRef.getAndSet(0L)
-        if (handle != 0L) destroy(handle)
-    }
-}

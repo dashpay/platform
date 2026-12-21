@@ -1,3 +1,4 @@
+pub use classical_identity_public_key_not_allowed_error::*;
 pub use contract_group_bound_key_not_allowed_in_shielded_identity_creation_error::*;
 pub use data_contract_bounds_not_present_error::*;
 pub use disabling_key_id_also_being_added_in_same_transition_error::*;
@@ -14,6 +15,7 @@ pub use identity_credit_transfer_to_self_error::*;
 pub use identity_key_limits_update_empty_error::*;
 pub use identity_public_key_limits_not_allowed_error::*;
 pub use identity_public_key_limits_not_allowed_in_shielded_identity_creation_error::*;
+pub use identity_public_key_type_not_allowed_for_purpose_error::*;
 pub use invalid_asset_lock_proof_core_chain_height_error::*;
 pub use invalid_asset_lock_proof_transaction_height_error::*;
 pub use invalid_asset_lock_transaction_output_return_size::*;
@@ -47,6 +49,7 @@ mod identity_asset_lock_transaction_is_not_found_error;
 mod identity_asset_lock_transaction_out_point_already_consumed_error;
 mod identity_asset_lock_transaction_too_many_inputs_error;
 
+mod classical_identity_public_key_not_allowed_error;
 mod contract_group_bound_key_not_allowed_in_shielded_identity_creation_error;
 mod identity_asset_lock_state_transition_replay_error;
 mod identity_asset_lock_transaction_out_point_not_enough_balance_error;
@@ -55,6 +58,7 @@ mod identity_credit_transfer_to_self_error;
 mod identity_key_limits_update_empty_error;
 mod identity_public_key_limits_not_allowed_error;
 mod identity_public_key_limits_not_allowed_in_shielded_identity_creation_error;
+mod identity_public_key_type_not_allowed_for_purpose_error;
 mod invalid_asset_lock_proof_core_chain_height_error;
 mod invalid_asset_lock_proof_transaction_height_error;
 mod invalid_asset_lock_transaction_output_return_size;

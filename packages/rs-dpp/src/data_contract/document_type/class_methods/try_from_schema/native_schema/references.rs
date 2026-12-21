@@ -6,7 +6,7 @@ use super::*;
 /// The prefix a `refersTo` reads a value from the referring document with: a `contractId`
 /// and a `documentType` written `"$self.<property>"` name the target through the document
 /// (protocol version 15).
-const REFERRING_DOCUMENT_PREFIX: &str = "$self.";
+pub(in super::super) const REFERRING_DOCUMENT_PREFIX: &str = "$self.";
 
 /// Whether `value` is written with the prefix that reads from the referring document.
 fn is_read_from_referring_document(value: &JsonValue) -> bool {
@@ -60,14 +60,18 @@ const SLOT_CONDITION_KEYS: [&str; 12] = [
     "ifThenElse",
 ];
 
-/// The keys of a `refersTo` declaration.
-const REFERS_TO_KEYS: [&str; 15] = [
+/// The keys of a `refersTo` declaration under protocol version 15's rules: meta-schema v3's,
+/// and the one protocol version 15 adds.
+const REFERS_TO_KEYS: [&str; 15] =
+    concatenated(META_SCHEMA_V3_REFERS_TO_KEYS, ["documentTypeRequirements"]);
+
+/// The keys meta-schema v3 admits in a `refersTo` declaration.
+const META_SCHEMA_V3_REFERS_TO_KEYS: [&str; 14] = [
     "type",
     "anyOf",
     "allOf",
     "contractId",
     "documentType",
-    "documentTypeRequirements",
     "contractRequirements",
     "keyIdProperty",
     "identityProperty",
@@ -83,7 +87,11 @@ impl Checker<'_> {
     /// A `refersTo` declaration: its keys, their placement and the grammar of each.
     pub(super) fn refers_to(&self, value: &JsonValue) -> Checked {
         let map = self.object(value)?;
-        self.closed(map, &REFERS_TO_KEYS)?;
+        if self.admits_protocol_15_grammar() {
+            self.closed(map, &REFERS_TO_KEYS)?;
+        } else {
+            self.closed(map, &META_SCHEMA_V3_REFERS_TO_KEYS)?;
+        }
         let has = |key: &str| map.contains_key(key);
         if has("anyOf") || has("allOf") {
             self.property_count(map, None, Some(1))?;
@@ -94,8 +102,12 @@ impl Checker<'_> {
         for (key, keyword) in map {
             self.at(key, |c| {
                 // Both kinds, which only a reference naming its target through the
-                // referring document lists
-                if key == "type" && reads_its_target && keyword.is_array() {
+                // referring document lists (protocol version 15)
+                if key == "type"
+                    && reads_its_target
+                    && keyword.is_array()
+                    && c.admits_protocol_15_grammar()
+                {
                     return c.reference_kind_list(keyword);
                 }
                 c.refers_to_keyword(key, keyword)
@@ -247,7 +259,7 @@ impl Checker<'_> {
             ),
             "anyOf" | "allOf" => self.reference_operands(key, value),
             "contractId" => {
-                if is_read_from_referring_document(value) {
+                if is_read_from_referring_document(value) && self.admits_protocol_15_grammar() {
                     return self.read_from_referring_document(value);
                 }
                 if let Some(text) = value.as_str() {
@@ -274,7 +286,7 @@ impl Checker<'_> {
                 Err(self.fail("oneOfNotValid", format!("{value} is not a contract id")))
             }
             "documentType" => {
-                if is_read_from_referring_document(value) {
+                if is_read_from_referring_document(value) && self.admits_protocol_15_grammar() {
                     return self.read_from_referring_document(value);
                 }
                 self.string_of_length(value, 1, Some(64))?;
@@ -631,7 +643,9 @@ impl Checker<'_> {
         if value.is_object() {
             return self.within("anyOf", value, |c| c.find_by_function(value));
         }
-        let admitted = matches!(value.as_str(), Some("." | "$ownerId"))
+        let admitted = value
+            .as_str()
+            .is_some_and(|text| text == "." || self.is_writer_name(text))
             || self.short_string_admitted(value, is_path);
         if admitted {
             Ok(())
@@ -661,7 +675,9 @@ impl Checker<'_> {
                                     .is_some_and(|text| (1..=64).contains(&text.chars().count()))
                         }
                         _ => {
-                            matches!(param.as_str(), Some("." | "$ownerId"))
+                            param
+                                .as_str()
+                                .is_some_and(|text| text == "." || c.is_writer_name(text))
                                 || c.short_string_admitted(param, is_path)
                         }
                     };
@@ -682,7 +698,9 @@ impl Checker<'_> {
         if value.is_object() {
             return self.within("anyOf", value, |c| c.where_operator(value));
         }
-        if value.as_str() == Some("$ownerId") || self.short_string_admitted(value, is_path) {
+        if value.as_str().is_some_and(|text| self.is_writer_name(text))
+            || self.short_string_admitted(value, is_path)
+        {
             Ok(())
         } else {
             Err(self.no_branch(value))
@@ -715,8 +733,9 @@ impl Checker<'_> {
                             c.where_constant(operand, |c, constant| c.scalar(constant))
                         });
                     }
-                    if c.short_string_admitted(operand, |text| text == "$ownerId" || is_path(text))
-                    {
+                    if c.short_string_admitted(operand, |text| {
+                        c.is_writer_name(text) || is_path(text)
+                    }) {
                         Ok(())
                     } else {
                         Err(c.no_branch(operand))
@@ -752,7 +771,7 @@ impl Checker<'_> {
                 }
                 "contains" => {
                     let text = c.string_of_length(operand, 1, Some(256))?;
-                    if text == "$ownerId" || is_path(text) {
+                    if c.is_writer_name(text) || is_path(text) {
                         Ok(())
                     } else {
                         Err(c.pattern_error(operand, OWNER_OR_PATH_PATTERN))

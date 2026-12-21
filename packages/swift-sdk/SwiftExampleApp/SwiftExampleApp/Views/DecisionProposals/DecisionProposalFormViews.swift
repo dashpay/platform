@@ -185,7 +185,7 @@ struct CreateDecisionProposalView: View {
     }
 
     private func unconfirmedSection(message: String) -> some View {
-        Section("Sent, not confirmed") {
+        Section("May have been sent, not confirmed") {
             Text("The create may have gone through, with the decision proposal fund paid. Do not create it again. The proposal can take a while to appear under Mine, and it not being listed there does not mean the create failed, so it is no reason to try again.")
             Text(message)
                 .font(.caption)
@@ -246,11 +246,18 @@ struct CreateDecisionProposalView: View {
 
         isSubmitting = true
         Task {
+            // Rust moves an end of exactly one or four weeks inside the
+            // window Platform measures from the block, which comes seconds
+            // after now. A read: its failure leaves the form editable.
+            let proposalEndDate: Date
             do {
-                // Rust moves an end of exactly one or four weeks inside the
-                // window Platform measures from the block, which comes
-                // seconds after now.
-                let proposalEndDate = try await sdk.decisionProposalEndDate(requested: requestedEndDate)
+                proposalEndDate = try await sdk.decisionProposalEndDate(requested: requestedEndDate)
+            } catch {
+                submitError = error.localizedDescription
+                isSubmitting = false
+                return
+            }
+            do {
                 let params = DecisionProposalParams(
                     title: title,
                     description: description,
@@ -267,7 +274,8 @@ struct CreateDecisionProposalView: View {
                 let proposalIdBase58 = proposalId.toBase58String()
                 createdProposalId = proposalIdBase58
                 onCreated(proposalIdBase58)
-            } catch PlatformWalletError.transactionBroadcastUnconfirmed(let detail) {
+            } catch let error where PaymentFailure.holdsSubmission(after: error) {
+                let detail = error.localizedDescription
                 // The create may have landed; the wallet does not retry it.
                 // Hold the form so the fund is not paid a second time.
                 unconfirmedMessage = detail

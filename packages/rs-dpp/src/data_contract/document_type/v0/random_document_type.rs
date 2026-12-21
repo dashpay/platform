@@ -240,10 +240,7 @@ impl DocumentTypeV0 {
 
         let field_names: Vec<String> = properties.keys().cloned().collect();
         // DPP only allows 10 properties per index (v1.0-dev)
-        let ten_field_names = field_names
-            .choose_multiple(&mut rand::thread_rng(), 10)
-            .cloned()
-            .collect_vec();
+        let ten_field_names = field_names.choose_multiple(rng, 10).cloned().collect_vec();
 
         let mut indices = BTreeMap::new();
 
@@ -637,10 +634,7 @@ impl DocumentTypeV0 {
 
         let field_names: Vec<String> = properties.keys().cloned().collect();
         // DPP only allows 10 properties per index (v1.0-dev)
-        let ten_field_names = field_names
-            .choose_multiple(&mut rand::thread_rng(), 10)
-            .cloned()
-            .collect_vec();
+        let ten_field_names = field_names.choose_multiple(rng, 10).cloned().collect_vec();
 
         let mut indices = BTreeMap::new();
 

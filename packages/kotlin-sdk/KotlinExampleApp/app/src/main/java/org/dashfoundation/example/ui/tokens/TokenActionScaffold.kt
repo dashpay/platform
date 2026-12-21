@@ -49,6 +49,8 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.mayHaveGoneThroughMessage
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
 
 /**
@@ -108,16 +110,28 @@ class TokenActionViewModel : ViewModel() {
         noticeDismissed?.complete(Unit)
     }
 
+    /**
+     * Set once a submit failed in a way that may have gone through
+     * ([paymentMayHaveGoneThrough]): the form offers no second submit.
+     */
+    var held by mutableStateOf(false)
+        private set
+
     /** Run [block] once; concurrent submits are ignored while in flight. */
     fun submit(block: suspend () -> Unit) {
-        if (isSubmitting || completed) return
+        if (isSubmitting || completed || held) return
         isSubmitting = true
         viewModelScope.launch {
             try {
                 block()
                 completed = true
             } catch (e: Exception) {
-                error = e.message ?: e.toString()
+                if (paymentMayHaveGoneThrough(e)) {
+                    held = true
+                    error = mayHaveGoneThroughMessage(e)
+                } else {
+                    error = e.message ?: e.toString()
+                }
             } finally {
                 isSubmitting = false
             }
@@ -284,7 +298,7 @@ fun TokenActionScaffold(
             SubmitButton(
                 text = submitLabel,
                 isLoading = viewModel.isSubmitting,
-                enabled = canSubmit && context.wallet != null,
+                enabled = canSubmit && context.wallet != null && !viewModel.held,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(submitTestTag),

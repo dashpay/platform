@@ -103,7 +103,7 @@ The mempool handles pending transactions before they are added to blocks:
 |--------|-------------|---------|---------|
 | `platform.drive.tenderdash.mempool.size` | Maximum number of transactions in mempool | `5000` | `10000` |
 | `platform.drive.tenderdash.mempool.cacheSize` | Size of mempool cache | `10000` | `20000` |
-| `platform.drive.tenderdash.mempool.maxTxsBytes` | Maximum transaction size in bytes | `1048576` | `2097152` |
+| `platform.drive.tenderdash.mempool.maxTxsBytes` | Maximum total size of all transactions in mempool, in bytes | `104857600` | `209715200` |
 | `platform.drive.tenderdash.mempool.timeoutCheckTx` | Timeout for checking transactions | `1s` | `2s` |
 | `platform.drive.tenderdash.mempool.txEnqueueTimeout` | Timeout for enqueueing transactions | `1s` | `2s` |
 | `platform.drive.tenderdash.mempool.txSendRateLimit` | Rate limit for sending transactions | `0` | `1000` |
@@ -112,13 +112,35 @@ The mempool handles pending transactions before they are added to blocks:
 | `platform.drive.tenderdash.mempool.ttlDuration` | Time-to-live duration for transactions | `0s` | `60s` |
 | `platform.drive.tenderdash.mempool.ttlNumBlocks` | Time-to-live in number of blocks | `0` | `10` |
 
+Tenderdash's cap on a single transaction (`max-tx-bytes`) is not an option. Dashmate renders
+it as `65535`, the largest state transition Platform admits (from protocol version 16; `20480`
+before), and Drive holds each protocol version to its own size. A node that keeps a smaller
+value does not take larger transactions into its mempool and drops the peers that relay them.
+
+`size` and `maxTxsBytes` together are the node's budget for pending transactions: the memory
+they take, the work of checking each of them again after every block, and the bytes relayed to
+peers. Tenderdash admits a transaction only while both have room. The default `maxTxsBytes` is
+100 MiB, the bytes of 50 full blocks: 5000 transactions of up to about 21 KB each fit, and 1600
+of the largest. Both are thresholds applied at admission, not hard ceilings: transactions that
+finish their check at the same moment are each admitted against the same remaining room, so a
+mempool can end up slightly past either.
+
+When the mempool is full, a new transaction can take the place of pending transactions that pay
+a lower fee increase, and only when those take at least as many bytes as it does; room that is
+still free is not counted towards it. Otherwise it is not kept. A higher fee increase therefore
+makes replacement possible and does not guarantee it.
+
+These limits are not consensus: nodes with different values agree on every block. A node with a
+smaller mempool holds fewer of the pending transactions, so a transaction waits for a proposer
+that holds it.
+
 Mempool configuration example:
 ```json
 {
   "mempool": {
     "size": 5000,
     "cacheSize": 10000,
-    "maxTxsBytes": 1048576,
+    "maxTxsBytes": 104857600,
     "timeoutCheckTx": "1s",
     "txEnqueueTimeout": "1s",
     "txSendRateLimit": 0,

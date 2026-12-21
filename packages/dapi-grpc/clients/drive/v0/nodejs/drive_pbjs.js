@@ -4350,6 +4350,39 @@ $root.org = (function() {
                          */
 
                         /**
+                         * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getAddressesPublicKeys}.
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @typedef getAddressesPublicKeysCallback
+                         * @type {function}
+                         * @param {Error|null} error Error, if any
+                         * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse} [response] GetAddressesPublicKeysResponse
+                         */
+
+                        /**
+                         * Calls getAddressesPublicKeys.
+                         * @function getAddressesPublicKeys
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysRequest} request GetAddressesPublicKeysRequest message or plain object
+                         * @param {org.dash.platform.dapi.v0.Platform.getAddressesPublicKeysCallback} callback Node-style callback called with the error, if any, and GetAddressesPublicKeysResponse
+                         * @returns {undefined}
+                         * @variation 1
+                         */
+                        Object.defineProperty(Platform.prototype.getAddressesPublicKeys = function getAddressesPublicKeys(request, callback) {
+                            return this.rpcCall(getAddressesPublicKeys, $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest, $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse, request, callback);
+                        }, "name", { value: "getAddressesPublicKeys" });
+
+                        /**
+                         * Calls getAddressesPublicKeys.
+                         * @function getAddressesPublicKeys
+                         * @memberof org.dash.platform.dapi.v0.Platform
+                         * @instance
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysRequest} request GetAddressesPublicKeysRequest message or plain object
+                         * @returns {Promise<org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse>} Promise
+                         * @variation 2
+                         */
+
+                        /**
                          * Callback as used by {@link org.dash.platform.dapi.v0.Platform#getAddressesTrunkState}.
                          * @memberof org.dash.platform.dapi.v0.Platform
                          * @typedef getAddressesTrunkStateCallback
@@ -124860,6 +124893,1581 @@ $root.org = (function() {
                         })();
 
                         return GetAddressesInfosResponse;
+                    })();
+
+                    v0.GetAddressesPublicKeysRequest = (function() {
+
+                        /**
+                         * Properties of a GetAddressesPublicKeysRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetAddressesPublicKeysRequest
+                         * @property {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.IGetAddressesPublicKeysRequestV0|null} [v0] GetAddressesPublicKeysRequest v0
+                         */
+
+                        /**
+                         * Constructs a new GetAddressesPublicKeysRequest.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetAddressesPublicKeysRequest.
+                         * @implements IGetAddressesPublicKeysRequest
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysRequest=} [properties] Properties to set
+                         */
+                        function GetAddressesPublicKeysRequest(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetAddressesPublicKeysRequest v0.
+                         * @member {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.IGetAddressesPublicKeysRequestV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @instance
+                         */
+                        GetAddressesPublicKeysRequest.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetAddressesPublicKeysRequest version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @instance
+                         */
+                        Object.defineProperty(GetAddressesPublicKeysRequest.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetAddressesPublicKeysRequest instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysRequest=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest} GetAddressesPublicKeysRequest instance
+                         */
+                        GetAddressesPublicKeysRequest.create = function create(properties) {
+                            return new GetAddressesPublicKeysRequest(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetAddressesPublicKeysRequest message. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysRequest} message GetAddressesPublicKeysRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetAddressesPublicKeysRequest.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetAddressesPublicKeysRequest message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysRequest} message GetAddressesPublicKeysRequest message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetAddressesPublicKeysRequest.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetAddressesPublicKeysRequest message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest} GetAddressesPublicKeysRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetAddressesPublicKeysRequest.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetAddressesPublicKeysRequest message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest} GetAddressesPublicKeysRequest
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetAddressesPublicKeysRequest.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetAddressesPublicKeysRequest message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetAddressesPublicKeysRequest.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetAddressesPublicKeysRequest message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest} GetAddressesPublicKeysRequest
+                         */
+                        GetAddressesPublicKeysRequest.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetAddressesPublicKeysRequest message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest} message GetAddressesPublicKeysRequest
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetAddressesPublicKeysRequest.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetAddressesPublicKeysRequest to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetAddressesPublicKeysRequest.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0 = (function() {
+
+                            /**
+                             * Properties of a GetAddressesPublicKeysRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                             * @interface IGetAddressesPublicKeysRequestV0
+                             * @property {Array.<Uint8Array>|null} [addresses] GetAddressesPublicKeysRequestV0 addresses
+                             * @property {boolean|null} [prove] GetAddressesPublicKeysRequestV0 prove
+                             */
+
+                            /**
+                             * Constructs a new GetAddressesPublicKeysRequestV0.
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest
+                             * @classdesc Represents a GetAddressesPublicKeysRequestV0.
+                             * @implements IGetAddressesPublicKeysRequestV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.IGetAddressesPublicKeysRequestV0=} [properties] Properties to set
+                             */
+                            function GetAddressesPublicKeysRequestV0(properties) {
+                                this.addresses = [];
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetAddressesPublicKeysRequestV0 addresses.
+                             * @member {Array.<Uint8Array>} addresses
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @instance
+                             */
+                            GetAddressesPublicKeysRequestV0.prototype.addresses = $util.emptyArray;
+
+                            /**
+                             * GetAddressesPublicKeysRequestV0 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @instance
+                             */
+                            GetAddressesPublicKeysRequestV0.prototype.prove = false;
+
+                            /**
+                             * Creates a new GetAddressesPublicKeysRequestV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.IGetAddressesPublicKeysRequestV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0} GetAddressesPublicKeysRequestV0 instance
+                             */
+                            GetAddressesPublicKeysRequestV0.create = function create(properties) {
+                                return new GetAddressesPublicKeysRequestV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetAddressesPublicKeysRequestV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.IGetAddressesPublicKeysRequestV0} message GetAddressesPublicKeysRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetAddressesPublicKeysRequestV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.addresses != null && message.addresses.length)
+                                    for (var i = 0; i < message.addresses.length; ++i)
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.addresses[i]);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 2, wireType 0 =*/16).bool(message.prove);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetAddressesPublicKeysRequestV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.IGetAddressesPublicKeysRequestV0} message GetAddressesPublicKeysRequestV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetAddressesPublicKeysRequestV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetAddressesPublicKeysRequestV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0} GetAddressesPublicKeysRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetAddressesPublicKeysRequestV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        if (!(message.addresses && message.addresses.length))
+                                            message.addresses = [];
+                                        message.addresses.push(reader.bytes());
+                                        break;
+                                    case 2:
+                                        message.prove = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetAddressesPublicKeysRequestV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0} GetAddressesPublicKeysRequestV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetAddressesPublicKeysRequestV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetAddressesPublicKeysRequestV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetAddressesPublicKeysRequestV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.addresses != null && message.hasOwnProperty("addresses")) {
+                                    if (!Array.isArray(message.addresses))
+                                        return "addresses: array expected";
+                                    for (var i = 0; i < message.addresses.length; ++i)
+                                        if (!(message.addresses[i] && typeof message.addresses[i].length === "number" || $util.isString(message.addresses[i])))
+                                            return "addresses: buffer[] expected";
+                                }
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetAddressesPublicKeysRequestV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0} GetAddressesPublicKeysRequestV0
+                             */
+                            GetAddressesPublicKeysRequestV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0();
+                                if (object.addresses) {
+                                    if (!Array.isArray(object.addresses))
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0.addresses: array expected");
+                                    message.addresses = [];
+                                    for (var i = 0; i < object.addresses.length; ++i)
+                                        if (typeof object.addresses[i] === "string")
+                                            $util.base64.decode(object.addresses[i], message.addresses[i] = $util.newBuffer($util.base64.length(object.addresses[i])), 0);
+                                        else if (object.addresses[i].length >= 0)
+                                            message.addresses[i] = object.addresses[i];
+                                }
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetAddressesPublicKeysRequestV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0} message GetAddressesPublicKeysRequestV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetAddressesPublicKeysRequestV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.arrays || options.defaults)
+                                    object.addresses = [];
+                                if (options.defaults)
+                                    object.prove = false;
+                                if (message.addresses && message.addresses.length) {
+                                    object.addresses = [];
+                                    for (var j = 0; j < message.addresses.length; ++j)
+                                        object.addresses[j] = options.bytes === String ? $util.base64.encode(message.addresses[j], 0, message.addresses[j].length) : options.bytes === Array ? Array.prototype.slice.call(message.addresses[j]) : message.addresses[j];
+                                }
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetAddressesPublicKeysRequestV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysRequest.GetAddressesPublicKeysRequestV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetAddressesPublicKeysRequestV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetAddressesPublicKeysRequestV0;
+                        })();
+
+                        return GetAddressesPublicKeysRequest;
+                    })();
+
+                    v0.GetAddressesPublicKeysResponse = (function() {
+
+                        /**
+                         * Properties of a GetAddressesPublicKeysResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @interface IGetAddressesPublicKeysResponse
+                         * @property {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.IGetAddressesPublicKeysResponseV0|null} [v0] GetAddressesPublicKeysResponse v0
+                         */
+
+                        /**
+                         * Constructs a new GetAddressesPublicKeysResponse.
+                         * @memberof org.dash.platform.dapi.v0
+                         * @classdesc Represents a GetAddressesPublicKeysResponse.
+                         * @implements IGetAddressesPublicKeysResponse
+                         * @constructor
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysResponse=} [properties] Properties to set
+                         */
+                        function GetAddressesPublicKeysResponse(properties) {
+                            if (properties)
+                                for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                    if (properties[keys[i]] != null)
+                                        this[keys[i]] = properties[keys[i]];
+                        }
+
+                        /**
+                         * GetAddressesPublicKeysResponse v0.
+                         * @member {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.IGetAddressesPublicKeysResponseV0|null|undefined} v0
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @instance
+                         */
+                        GetAddressesPublicKeysResponse.prototype.v0 = null;
+
+                        // OneOf field names bound to virtual getters and setters
+                        var $oneOfFields;
+
+                        /**
+                         * GetAddressesPublicKeysResponse version.
+                         * @member {"v0"|undefined} version
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @instance
+                         */
+                        Object.defineProperty(GetAddressesPublicKeysResponse.prototype, "version", {
+                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            set: $util.oneOfSetter($oneOfFields)
+                        });
+
+                        /**
+                         * Creates a new GetAddressesPublicKeysResponse instance using the specified properties.
+                         * @function create
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysResponse=} [properties] Properties to set
+                         * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse} GetAddressesPublicKeysResponse instance
+                         */
+                        GetAddressesPublicKeysResponse.create = function create(properties) {
+                            return new GetAddressesPublicKeysResponse(properties);
+                        };
+
+                        /**
+                         * Encodes the specified GetAddressesPublicKeysResponse message. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.verify|verify} messages.
+                         * @function encode
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysResponse} message GetAddressesPublicKeysResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetAddressesPublicKeysResponse.encode = function encode(message, writer) {
+                            if (!writer)
+                                writer = $Writer.create();
+                            if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
+                                $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            return writer;
+                        };
+
+                        /**
+                         * Encodes the specified GetAddressesPublicKeysResponse message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.verify|verify} messages.
+                         * @function encodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.IGetAddressesPublicKeysResponse} message GetAddressesPublicKeysResponse message or plain object to encode
+                         * @param {$protobuf.Writer} [writer] Writer to encode to
+                         * @returns {$protobuf.Writer} Writer
+                         */
+                        GetAddressesPublicKeysResponse.encodeDelimited = function encodeDelimited(message, writer) {
+                            return this.encode(message, writer).ldelim();
+                        };
+
+                        /**
+                         * Decodes a GetAddressesPublicKeysResponse message from the specified reader or buffer.
+                         * @function decode
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @param {number} [length] Message length if known beforehand
+                         * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse} GetAddressesPublicKeysResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetAddressesPublicKeysResponse.decode = function decode(reader, length) {
+                            if (!(reader instanceof $Reader))
+                                reader = $Reader.create(reader);
+                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse();
+                            while (reader.pos < end) {
+                                var tag = reader.uint32();
+                                switch (tag >>> 3) {
+                                case 1:
+                                    message.v0 = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.decode(reader, reader.uint32());
+                                    break;
+                                default:
+                                    reader.skipType(tag & 7);
+                                    break;
+                                }
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Decodes a GetAddressesPublicKeysResponse message from the specified reader or buffer, length delimited.
+                         * @function decodeDelimited
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @static
+                         * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                         * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse} GetAddressesPublicKeysResponse
+                         * @throws {Error} If the payload is not a reader or valid buffer
+                         * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                         */
+                        GetAddressesPublicKeysResponse.decodeDelimited = function decodeDelimited(reader) {
+                            if (!(reader instanceof $Reader))
+                                reader = new $Reader(reader);
+                            return this.decode(reader, reader.uint32());
+                        };
+
+                        /**
+                         * Verifies a GetAddressesPublicKeysResponse message.
+                         * @function verify
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @static
+                         * @param {Object.<string,*>} message Plain object to verify
+                         * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                         */
+                        GetAddressesPublicKeysResponse.verify = function verify(message) {
+                            if (typeof message !== "object" || message === null)
+                                return "object expected";
+                            var properties = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.verify(message.v0);
+                                    if (error)
+                                        return "v0." + error;
+                                }
+                            }
+                            return null;
+                        };
+
+                        /**
+                         * Creates a GetAddressesPublicKeysResponse message from a plain object. Also converts values to their respective internal types.
+                         * @function fromObject
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @static
+                         * @param {Object.<string,*>} object Plain object
+                         * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse} GetAddressesPublicKeysResponse
+                         */
+                        GetAddressesPublicKeysResponse.fromObject = function fromObject(object) {
+                            if (object instanceof $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse)
+                                return object;
+                            var message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse();
+                            if (object.v0 != null) {
+                                if (typeof object.v0 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.v0: object expected");
+                                message.v0 = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.fromObject(object.v0);
+                            }
+                            return message;
+                        };
+
+                        /**
+                         * Creates a plain object from a GetAddressesPublicKeysResponse message. Also converts values to other types if specified.
+                         * @function toObject
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @static
+                         * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse} message GetAddressesPublicKeysResponse
+                         * @param {$protobuf.IConversionOptions} [options] Conversion options
+                         * @returns {Object.<string,*>} Plain object
+                         */
+                        GetAddressesPublicKeysResponse.toObject = function toObject(message, options) {
+                            if (!options)
+                                options = {};
+                            var object = {};
+                            if (message.v0 != null && message.hasOwnProperty("v0")) {
+                                object.v0 = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.toObject(message.v0, options);
+                                if (options.oneofs)
+                                    object.version = "v0";
+                            }
+                            return object;
+                        };
+
+                        /**
+                         * Converts this GetAddressesPublicKeysResponse to JSON.
+                         * @function toJSON
+                         * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                         * @instance
+                         * @returns {Object.<string,*>} JSON object
+                         */
+                        GetAddressesPublicKeysResponse.prototype.toJSON = function toJSON() {
+                            return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                        };
+
+                        GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0 = (function() {
+
+                            /**
+                             * Properties of a GetAddressesPublicKeysResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                             * @interface IGetAddressesPublicKeysResponseV0
+                             * @property {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntries|null} [addressPublicKeyEntries] GetAddressesPublicKeysResponseV0 addressPublicKeyEntries
+                             * @property {org.dash.platform.dapi.v0.IProof|null} [proof] GetAddressesPublicKeysResponseV0 proof
+                             * @property {org.dash.platform.dapi.v0.IResponseMetadata|null} [metadata] GetAddressesPublicKeysResponseV0 metadata
+                             */
+
+                            /**
+                             * Constructs a new GetAddressesPublicKeysResponseV0.
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse
+                             * @classdesc Represents a GetAddressesPublicKeysResponseV0.
+                             * @implements IGetAddressesPublicKeysResponseV0
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.IGetAddressesPublicKeysResponseV0=} [properties] Properties to set
+                             */
+                            function GetAddressesPublicKeysResponseV0(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetAddressesPublicKeysResponseV0 addressPublicKeyEntries.
+                             * @member {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntries|null|undefined} addressPublicKeyEntries
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @instance
+                             */
+                            GetAddressesPublicKeysResponseV0.prototype.addressPublicKeyEntries = null;
+
+                            /**
+                             * GetAddressesPublicKeysResponseV0 proof.
+                             * @member {org.dash.platform.dapi.v0.IProof|null|undefined} proof
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @instance
+                             */
+                            GetAddressesPublicKeysResponseV0.prototype.proof = null;
+
+                            /**
+                             * GetAddressesPublicKeysResponseV0 metadata.
+                             * @member {org.dash.platform.dapi.v0.IResponseMetadata|null|undefined} metadata
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @instance
+                             */
+                            GetAddressesPublicKeysResponseV0.prototype.metadata = null;
+
+                            // OneOf field names bound to virtual getters and setters
+                            var $oneOfFields;
+
+                            /**
+                             * GetAddressesPublicKeysResponseV0 result.
+                             * @member {"addressPublicKeyEntries"|"proof"|undefined} result
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @instance
+                             */
+                            Object.defineProperty(GetAddressesPublicKeysResponseV0.prototype, "result", {
+                                get: $util.oneOfGetter($oneOfFields = ["addressPublicKeyEntries", "proof"]),
+                                set: $util.oneOfSetter($oneOfFields)
+                            });
+
+                            /**
+                             * Creates a new GetAddressesPublicKeysResponseV0 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.IGetAddressesPublicKeysResponseV0=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0} GetAddressesPublicKeysResponseV0 instance
+                             */
+                            GetAddressesPublicKeysResponseV0.create = function create(properties) {
+                                return new GetAddressesPublicKeysResponseV0(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetAddressesPublicKeysResponseV0 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.IGetAddressesPublicKeysResponseV0} message GetAddressesPublicKeysResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetAddressesPublicKeysResponseV0.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.addressPublicKeyEntries != null && Object.hasOwnProperty.call(message, "addressPublicKeyEntries"))
+                                    $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.encode(message.addressPublicKeyEntries, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                if (message.proof != null && Object.hasOwnProperty.call(message, "proof"))
+                                    $root.org.dash.platform.dapi.v0.Proof.encode(message.proof, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                if (message.metadata != null && Object.hasOwnProperty.call(message, "metadata"))
+                                    $root.org.dash.platform.dapi.v0.ResponseMetadata.encode(message.metadata, writer.uint32(/* id 3, wireType 2 =*/26).fork()).ldelim();
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetAddressesPublicKeysResponseV0 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.IGetAddressesPublicKeysResponseV0} message GetAddressesPublicKeysResponseV0 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetAddressesPublicKeysResponseV0.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetAddressesPublicKeysResponseV0 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0} GetAddressesPublicKeysResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetAddressesPublicKeysResponseV0.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.addressPublicKeyEntries = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.decode(reader, reader.uint32());
+                                        break;
+                                    case 2:
+                                        message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32());
+                                        break;
+                                    case 3:
+                                        message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32());
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetAddressesPublicKeysResponseV0 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0} GetAddressesPublicKeysResponseV0
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetAddressesPublicKeysResponseV0.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetAddressesPublicKeysResponseV0 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetAddressesPublicKeysResponseV0.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                var properties = {};
+                                if (message.addressPublicKeyEntries != null && message.hasOwnProperty("addressPublicKeyEntries")) {
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.verify(message.addressPublicKeyEntries);
+                                        if (error)
+                                            return "addressPublicKeyEntries." + error;
+                                    }
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    if (properties.result === 1)
+                                        return "result: multiple values";
+                                    properties.result = 1;
+                                    {
+                                        var error = $root.org.dash.platform.dapi.v0.Proof.verify(message.proof);
+                                        if (error)
+                                            return "proof." + error;
+                                    }
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata")) {
+                                    var error = $root.org.dash.platform.dapi.v0.ResponseMetadata.verify(message.metadata);
+                                    if (error)
+                                        return "metadata." + error;
+                                }
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetAddressesPublicKeysResponseV0 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0} GetAddressesPublicKeysResponseV0
+                             */
+                            GetAddressesPublicKeysResponseV0.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0();
+                                if (object.addressPublicKeyEntries != null) {
+                                    if (typeof object.addressPublicKeyEntries !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.addressPublicKeyEntries: object expected");
+                                    message.addressPublicKeyEntries = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.fromObject(object.addressPublicKeyEntries);
+                                }
+                                if (object.proof != null) {
+                                    if (typeof object.proof !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.proof: object expected");
+                                    message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
+                                }
+                                if (object.metadata != null) {
+                                    if (typeof object.metadata !== "object")
+                                        throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.metadata: object expected");
+                                    message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.fromObject(object.metadata);
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetAddressesPublicKeysResponseV0 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0} message GetAddressesPublicKeysResponseV0
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetAddressesPublicKeysResponseV0.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults)
+                                    object.metadata = null;
+                                if (message.addressPublicKeyEntries != null && message.hasOwnProperty("addressPublicKeyEntries")) {
+                                    object.addressPublicKeyEntries = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.toObject(message.addressPublicKeyEntries, options);
+                                    if (options.oneofs)
+                                        object.result = "addressPublicKeyEntries";
+                                }
+                                if (message.proof != null && message.hasOwnProperty("proof")) {
+                                    object.proof = $root.org.dash.platform.dapi.v0.Proof.toObject(message.proof, options);
+                                    if (options.oneofs)
+                                        object.result = "proof";
+                                }
+                                if (message.metadata != null && message.hasOwnProperty("metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetAddressesPublicKeysResponseV0 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetAddressesPublicKeysResponseV0.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            GetAddressesPublicKeysResponseV0.AddressPublicKey = (function() {
+
+                                /**
+                                 * Properties of an AddressPublicKey.
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                                 * @interface IAddressPublicKey
+                                 * @property {number|null} [keyType] AddressPublicKey keyType
+                                 * @property {Uint8Array|null} [data] AddressPublicKey data
+                                 */
+
+                                /**
+                                 * Constructs a new AddressPublicKey.
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                                 * @classdesc Represents an AddressPublicKey.
+                                 * @implements IAddressPublicKey
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKey=} [properties] Properties to set
+                                 */
+                                function AddressPublicKey(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * AddressPublicKey keyType.
+                                 * @member {number} keyType
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @instance
+                                 */
+                                AddressPublicKey.prototype.keyType = 0;
+
+                                /**
+                                 * AddressPublicKey data.
+                                 * @member {Uint8Array} data
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @instance
+                                 */
+                                AddressPublicKey.prototype.data = $util.newBuffer([]);
+
+                                /**
+                                 * Creates a new AddressPublicKey instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKey=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey} AddressPublicKey instance
+                                 */
+                                AddressPublicKey.create = function create(properties) {
+                                    return new AddressPublicKey(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified AddressPublicKey message. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKey} message AddressPublicKey message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                AddressPublicKey.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.keyType != null && Object.hasOwnProperty.call(message, "keyType"))
+                                        writer.uint32(/* id 1, wireType 0 =*/8).uint32(message.keyType);
+                                    if (message.data != null && Object.hasOwnProperty.call(message, "data"))
+                                        writer.uint32(/* id 2, wireType 2 =*/18).bytes(message.data);
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified AddressPublicKey message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKey} message AddressPublicKey message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                AddressPublicKey.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an AddressPublicKey message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey} AddressPublicKey
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                AddressPublicKey.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.keyType = reader.uint32();
+                                            break;
+                                        case 2:
+                                            message.data = reader.bytes();
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an AddressPublicKey message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey} AddressPublicKey
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                AddressPublicKey.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an AddressPublicKey message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                AddressPublicKey.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.keyType != null && message.hasOwnProperty("keyType"))
+                                        if (!$util.isInteger(message.keyType))
+                                            return "keyType: integer expected";
+                                    if (message.data != null && message.hasOwnProperty("data"))
+                                        if (!(message.data && typeof message.data.length === "number" || $util.isString(message.data)))
+                                            return "data: buffer expected";
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an AddressPublicKey message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey} AddressPublicKey
+                                 */
+                                AddressPublicKey.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey();
+                                    if (object.keyType != null)
+                                        message.keyType = object.keyType >>> 0;
+                                    if (object.data != null)
+                                        if (typeof object.data === "string")
+                                            $util.base64.decode(object.data, message.data = $util.newBuffer($util.base64.length(object.data)), 0);
+                                        else if (object.data.length >= 0)
+                                            message.data = object.data;
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an AddressPublicKey message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey} message AddressPublicKey
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                AddressPublicKey.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        object.keyType = 0;
+                                        if (options.bytes === String)
+                                            object.data = "";
+                                        else {
+                                            object.data = [];
+                                            if (options.bytes !== Array)
+                                                object.data = $util.newBuffer(object.data);
+                                        }
+                                    }
+                                    if (message.keyType != null && message.hasOwnProperty("keyType"))
+                                        object.keyType = message.keyType;
+                                    if (message.data != null && message.hasOwnProperty("data"))
+                                        object.data = options.bytes === String ? $util.base64.encode(message.data, 0, message.data.length) : options.bytes === Array ? Array.prototype.slice.call(message.data) : message.data;
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this AddressPublicKey to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                AddressPublicKey.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return AddressPublicKey;
+                            })();
+
+                            GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry = (function() {
+
+                                /**
+                                 * Properties of an AddressPublicKeyEntry.
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                                 * @interface IAddressPublicKeyEntry
+                                 * @property {Uint8Array|null} [address] AddressPublicKeyEntry address
+                                 * @property {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKey|null} [publicKey] AddressPublicKeyEntry publicKey
+                                 */
+
+                                /**
+                                 * Constructs a new AddressPublicKeyEntry.
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                                 * @classdesc Represents an AddressPublicKeyEntry.
+                                 * @implements IAddressPublicKeyEntry
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntry=} [properties] Properties to set
+                                 */
+                                function AddressPublicKeyEntry(properties) {
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * AddressPublicKeyEntry address.
+                                 * @member {Uint8Array} address
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @instance
+                                 */
+                                AddressPublicKeyEntry.prototype.address = $util.newBuffer([]);
+
+                                /**
+                                 * AddressPublicKeyEntry publicKey.
+                                 * @member {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKey|null|undefined} publicKey
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @instance
+                                 */
+                                AddressPublicKeyEntry.prototype.publicKey = null;
+
+                                /**
+                                 * Creates a new AddressPublicKeyEntry instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntry=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry} AddressPublicKeyEntry instance
+                                 */
+                                AddressPublicKeyEntry.create = function create(properties) {
+                                    return new AddressPublicKeyEntry(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified AddressPublicKeyEntry message. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntry} message AddressPublicKeyEntry message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                AddressPublicKeyEntry.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.address != null && Object.hasOwnProperty.call(message, "address"))
+                                        writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.address);
+                                    if (message.publicKey != null && Object.hasOwnProperty.call(message, "publicKey"))
+                                        $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.encode(message.publicKey, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified AddressPublicKeyEntry message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntry} message AddressPublicKeyEntry message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                AddressPublicKeyEntry.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an AddressPublicKeyEntry message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry} AddressPublicKeyEntry
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                AddressPublicKeyEntry.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            message.address = reader.bytes();
+                                            break;
+                                        case 2:
+                                            message.publicKey = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.decode(reader, reader.uint32());
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an AddressPublicKeyEntry message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry} AddressPublicKeyEntry
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                AddressPublicKeyEntry.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an AddressPublicKeyEntry message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                AddressPublicKeyEntry.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.address != null && message.hasOwnProperty("address"))
+                                        if (!(message.address && typeof message.address.length === "number" || $util.isString(message.address)))
+                                            return "address: buffer expected";
+                                    if (message.publicKey != null && message.hasOwnProperty("publicKey")) {
+                                        var error = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.verify(message.publicKey);
+                                        if (error)
+                                            return "publicKey." + error;
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an AddressPublicKeyEntry message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry} AddressPublicKeyEntry
+                                 */
+                                AddressPublicKeyEntry.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry();
+                                    if (object.address != null)
+                                        if (typeof object.address === "string")
+                                            $util.base64.decode(object.address, message.address = $util.newBuffer($util.base64.length(object.address)), 0);
+                                        else if (object.address.length >= 0)
+                                            message.address = object.address;
+                                    if (object.publicKey != null) {
+                                        if (typeof object.publicKey !== "object")
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.publicKey: object expected");
+                                        message.publicKey = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.fromObject(object.publicKey);
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an AddressPublicKeyEntry message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry} message AddressPublicKeyEntry
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                AddressPublicKeyEntry.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.defaults) {
+                                        if (options.bytes === String)
+                                            object.address = "";
+                                        else {
+                                            object.address = [];
+                                            if (options.bytes !== Array)
+                                                object.address = $util.newBuffer(object.address);
+                                        }
+                                        object.publicKey = null;
+                                    }
+                                    if (message.address != null && message.hasOwnProperty("address"))
+                                        object.address = options.bytes === String ? $util.base64.encode(message.address, 0, message.address.length) : options.bytes === Array ? Array.prototype.slice.call(message.address) : message.address;
+                                    if (message.publicKey != null && message.hasOwnProperty("publicKey"))
+                                        object.publicKey = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKey.toObject(message.publicKey, options);
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this AddressPublicKeyEntry to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                AddressPublicKeyEntry.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return AddressPublicKeyEntry;
+                            })();
+
+                            GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries = (function() {
+
+                                /**
+                                 * Properties of an AddressPublicKeyEntries.
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                                 * @interface IAddressPublicKeyEntries
+                                 * @property {Array.<org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntry>|null} [entries] AddressPublicKeyEntries entries
+                                 */
+
+                                /**
+                                 * Constructs a new AddressPublicKeyEntries.
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0
+                                 * @classdesc Represents an AddressPublicKeyEntries.
+                                 * @implements IAddressPublicKeyEntries
+                                 * @constructor
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntries=} [properties] Properties to set
+                                 */
+                                function AddressPublicKeyEntries(properties) {
+                                    this.entries = [];
+                                    if (properties)
+                                        for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                            if (properties[keys[i]] != null)
+                                                this[keys[i]] = properties[keys[i]];
+                                }
+
+                                /**
+                                 * AddressPublicKeyEntries entries.
+                                 * @member {Array.<org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntry>} entries
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @instance
+                                 */
+                                AddressPublicKeyEntries.prototype.entries = $util.emptyArray;
+
+                                /**
+                                 * Creates a new AddressPublicKeyEntries instance using the specified properties.
+                                 * @function create
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntries=} [properties] Properties to set
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries} AddressPublicKeyEntries instance
+                                 */
+                                AddressPublicKeyEntries.create = function create(properties) {
+                                    return new AddressPublicKeyEntries(properties);
+                                };
+
+                                /**
+                                 * Encodes the specified AddressPublicKeyEntries message. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.verify|verify} messages.
+                                 * @function encode
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntries} message AddressPublicKeyEntries message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                AddressPublicKeyEntries.encode = function encode(message, writer) {
+                                    if (!writer)
+                                        writer = $Writer.create();
+                                    if (message.entries != null && message.entries.length)
+                                        for (var i = 0; i < message.entries.length; ++i)
+                                            $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.encode(message.entries[i], writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                                    return writer;
+                                };
+
+                                /**
+                                 * Encodes the specified AddressPublicKeyEntries message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.verify|verify} messages.
+                                 * @function encodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.IAddressPublicKeyEntries} message AddressPublicKeyEntries message or plain object to encode
+                                 * @param {$protobuf.Writer} [writer] Writer to encode to
+                                 * @returns {$protobuf.Writer} Writer
+                                 */
+                                AddressPublicKeyEntries.encodeDelimited = function encodeDelimited(message, writer) {
+                                    return this.encode(message, writer).ldelim();
+                                };
+
+                                /**
+                                 * Decodes an AddressPublicKeyEntries message from the specified reader or buffer.
+                                 * @function decode
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @param {number} [length] Message length if known beforehand
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries} AddressPublicKeyEntries
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                AddressPublicKeyEntries.decode = function decode(reader, length) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = $Reader.create(reader);
+                                    var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries();
+                                    while (reader.pos < end) {
+                                        var tag = reader.uint32();
+                                        switch (tag >>> 3) {
+                                        case 1:
+                                            if (!(message.entries && message.entries.length))
+                                                message.entries = [];
+                                            message.entries.push($root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.decode(reader, reader.uint32()));
+                                            break;
+                                        default:
+                                            reader.skipType(tag & 7);
+                                            break;
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Decodes an AddressPublicKeyEntries message from the specified reader or buffer, length delimited.
+                                 * @function decodeDelimited
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @static
+                                 * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries} AddressPublicKeyEntries
+                                 * @throws {Error} If the payload is not a reader or valid buffer
+                                 * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                                 */
+                                AddressPublicKeyEntries.decodeDelimited = function decodeDelimited(reader) {
+                                    if (!(reader instanceof $Reader))
+                                        reader = new $Reader(reader);
+                                    return this.decode(reader, reader.uint32());
+                                };
+
+                                /**
+                                 * Verifies an AddressPublicKeyEntries message.
+                                 * @function verify
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @static
+                                 * @param {Object.<string,*>} message Plain object to verify
+                                 * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                                 */
+                                AddressPublicKeyEntries.verify = function verify(message) {
+                                    if (typeof message !== "object" || message === null)
+                                        return "object expected";
+                                    if (message.entries != null && message.hasOwnProperty("entries")) {
+                                        if (!Array.isArray(message.entries))
+                                            return "entries: array expected";
+                                        for (var i = 0; i < message.entries.length; ++i) {
+                                            var error = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.verify(message.entries[i]);
+                                            if (error)
+                                                return "entries." + error;
+                                        }
+                                    }
+                                    return null;
+                                };
+
+                                /**
+                                 * Creates an AddressPublicKeyEntries message from a plain object. Also converts values to their respective internal types.
+                                 * @function fromObject
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @static
+                                 * @param {Object.<string,*>} object Plain object
+                                 * @returns {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries} AddressPublicKeyEntries
+                                 */
+                                AddressPublicKeyEntries.fromObject = function fromObject(object) {
+                                    if (object instanceof $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries)
+                                        return object;
+                                    var message = new $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries();
+                                    if (object.entries) {
+                                        if (!Array.isArray(object.entries))
+                                            throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.entries: array expected");
+                                        message.entries = [];
+                                        for (var i = 0; i < object.entries.length; ++i) {
+                                            if (typeof object.entries[i] !== "object")
+                                                throw TypeError(".org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries.entries: object expected");
+                                            message.entries[i] = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.fromObject(object.entries[i]);
+                                        }
+                                    }
+                                    return message;
+                                };
+
+                                /**
+                                 * Creates a plain object from an AddressPublicKeyEntries message. Also converts values to other types if specified.
+                                 * @function toObject
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @static
+                                 * @param {org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries} message AddressPublicKeyEntries
+                                 * @param {$protobuf.IConversionOptions} [options] Conversion options
+                                 * @returns {Object.<string,*>} Plain object
+                                 */
+                                AddressPublicKeyEntries.toObject = function toObject(message, options) {
+                                    if (!options)
+                                        options = {};
+                                    var object = {};
+                                    if (options.arrays || options.defaults)
+                                        object.entries = [];
+                                    if (message.entries && message.entries.length) {
+                                        object.entries = [];
+                                        for (var j = 0; j < message.entries.length; ++j)
+                                            object.entries[j] = $root.org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntry.toObject(message.entries[j], options);
+                                    }
+                                    return object;
+                                };
+
+                                /**
+                                 * Converts this AddressPublicKeyEntries to JSON.
+                                 * @function toJSON
+                                 * @memberof org.dash.platform.dapi.v0.GetAddressesPublicKeysResponse.GetAddressesPublicKeysResponseV0.AddressPublicKeyEntries
+                                 * @instance
+                                 * @returns {Object.<string,*>} JSON object
+                                 */
+                                AddressPublicKeyEntries.prototype.toJSON = function toJSON() {
+                                    return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                                };
+
+                                return AddressPublicKeyEntries;
+                            })();
+
+                            return GetAddressesPublicKeysResponseV0;
+                        })();
+
+                        return GetAddressesPublicKeysResponse;
                     })();
 
                     v0.GetAddressesTrunkStateRequest = (function() {

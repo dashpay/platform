@@ -14,7 +14,8 @@ mod tests {
         FieldMinMaxBounds, FieldTypeWeights, RandomDocumentTypeParameters,
     };
     use dpp::identity::accessors::IdentityGettersV0;
-    use dpp::identity::Identity;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::{Identity, KeyType};
     use dpp::state_transition::StateTransition;
     use dpp::tests::json_document::json_document_to_created_contract;
     use drive_abci::config::{
@@ -187,11 +188,35 @@ mod tests {
             .expect("expected to fetch balances")
             .expect("expected to have an identity to get balance from");
 
-        // PROTOCOL_VERSION_14: the identity pays 41_080 credits more in fees than at protocol
-        // version 13. The documents expirations tree joins `Misc` (key `E`) beside the total
-        // system credits item an identity created from an asset lock rewrites, and the extra
-        // key reshapes the `Misc` Merk that write rehashes.
-        assert_eq!(balance, 99863968860)
+        // From protocol version 16 the identity registers post-quantum keys (ML_DSA_65_HASH256
+        // keys), which cost more than the ECDSA keys the protocol version 13 twin registers.
+        let key_types: Vec<KeyType> = outcome
+            .abci_app
+            .platform
+            .drive
+            .fetch_full_identity(
+                outcome.identities.first().unwrap().id().to_buffer(),
+                None,
+                platform_version,
+            )
+            .expect("expected to fetch the identity")
+            .expect("expected the identity to exist")
+            .public_keys()
+            .values()
+            .map(|key| key.key_type())
+            .collect();
+        assert_eq!(key_types, [KeyType::ML_DSA_65_HASH256; 5]);
+
+        // Each of those keys is found by a hash of its 32 bytes, one block, which registering
+        // the key pays for.
+        let hashing = &platform_version.fee_version.hashing;
+        let lookup_hash_price = hashing.sha256_ripe_md160_base + hashing.sha256_per_block;
+        assert_eq!(lookup_hash_price, 11_000);
+        let balance_were_the_lookup_hashes_free = 99849473080;
+        assert_eq!(
+            balance,
+            balance_were_the_lookup_hashes_free - 5 * lookup_hash_price
+        )
     }
 
     #[tokio::test]
@@ -1104,7 +1129,10 @@ mod tests {
     #[tokio::test]
     async fn run_chain_insert_one_new_identity_per_block_many_document_insertions_and_deletions_with_epoch_change(
     ) {
-        let platform_version = PlatformVersion::latest();
+        // The chain starts at protocol version 1, so the contract is built as that version
+        // builds it: a contract built at a later one declares what a create transition of
+        // version 1 cannot carry, and building that transition refuses to drop it
+        let platform_version = PlatformVersion::first();
         let created_contract = json_document_to_created_contract(
             "tests/supporting_files/contract/dashpay/dashpay-contract-all-mutable.json",
             1,
@@ -1224,7 +1252,10 @@ mod tests {
     #[tokio::test]
     async fn run_chain_insert_one_new_identity_per_block_many_document_insertions_and_deletions_with_nonce_gaps_with_epoch_change(
     ) {
-        let platform_version = PlatformVersion::latest();
+        // The chain starts at protocol version 1, so the contract is built as that version
+        // builds it: a contract built at a later one declares what a create transition of
+        // version 1 cannot carry, and building that transition refuses to drop it
+        let platform_version = PlatformVersion::first();
         let created_contract = json_document_to_created_contract(
             "tests/supporting_files/contract/dashpay/dashpay-contract-all-mutable.json",
             1,
@@ -1704,7 +1735,9 @@ mod tests {
             &mut None,
         )
         .await;
-        assert_eq!(outcome.identities.len() as u64, 174);
+        // From protocol version 16 the identities register post-quantum keys, which draws
+        // differently from the seeded random number generator than ECDSA keys did.
+        assert_eq!(outcome.identities.len() as u64, 165);
         assert_eq!(outcome.masternode_identity_balances.len(), 100);
         let balance_count = outcome
             .masternode_identity_balances
@@ -1925,7 +1958,7 @@ mod tests {
         let start_identities = create_state_transitions_for_identities(
             vec![&mut identity1, &mut identity2],
             &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-            &simple_signer,
+            &mut simple_signer,
             &mut rng,
             platform_version,
         )
@@ -2160,7 +2193,9 @@ mod tests {
             &mut None,
         )
         .await;
-        assert_eq!(outcome.identities.len() as u64, 72);
+        // From protocol version 16 the identities register post-quantum keys, which draws
+        // differently from the seeded random number generator than ECDSA keys did.
+        assert_eq!(outcome.identities.len() as u64, 68);
         assert_eq!(outcome.masternode_identity_balances.len(), 100);
         let balance_count = outcome
             .masternode_identity_balances

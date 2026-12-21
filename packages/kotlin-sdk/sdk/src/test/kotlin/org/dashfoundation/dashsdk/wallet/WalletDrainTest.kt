@@ -1,8 +1,13 @@
 package org.dashfoundation.dashsdk.wallet
 
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.ffi.WalletDrainNative
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -31,6 +36,9 @@ class WalletDrainTest {
         errorCode: Int = 0,
         consensusCode: Int = 0,
         consensusKind: Int = 0,
+        paymentDelivery: Int = 0,
+        retryable: Boolean = false,
+        heldAssetLock: ByteArray? = null,
         message: String = "",
     ): ByteArray {
         val text = message.toByteArray(Charsets.UTF_8)
@@ -43,6 +51,10 @@ class WalletDrainTest {
             .putInt(errorCode)
             .putInt(consensusCode)
             .putInt(consensusKind)
+            .putInt(paymentDelivery)
+            .put(if (retryable) 1 else 0)
+            .put(if (heldAssetLock != null) 1 else 0)
+            .put(heldAssetLock ?: ByteArray(36))
             .put(text)
             .array()
     }
@@ -74,6 +86,73 @@ class WalletDrainTest {
             "the message is read as UTF-8: ${outcome.error!!.message}",
             outcome.error!!.message!!.startsWith("résumé: unresolved"),
         )
+    }
+
+    /**
+     * A failed drain's error keeps Rust's payment class, as a thrown
+     * exception would: its delivery, the wallet's retry and the held lock.
+     */
+    @Test
+    fun shouldKeepThePaymentClassOfTheErrorBesideTheOutcome() {
+        val held = ByteArray(36) { if (it < 32) 5 else 0 }.also { it[32] = 2 }
+        // 1006: ErrorWalletOperation (6); delivery 3: LockHeld.
+        val lockHeld = WalletDrainOutcome.decode(
+            packedOutcome(
+                state = 1,
+                hasOutpoint = true,
+                errorCode = 1006,
+                paymentDelivery = 3,
+                heldAssetLock = held,
+                message = "proof wait timed out",
+            ),
+        ).error!!
+        assertEquals(PaymentDelivery.LOCK_HELD, lockHeld.delivery)
+        assertFalse(lockHeld.isRetryable)
+        assertEquals(AssetLockBuiltOutPoint.fromRawBytes(held), lockHeld.heldAssetLock)
+
+        // delivery 1: NotSent, with the wallet's retry (the only class Rust
+        // sends it with).
+        val notSent = WalletDrainOutcome.decode(
+            packedOutcome(
+                state = 1,
+                hasOutpoint = true,
+                errorCode = 1006,
+                paymentDelivery = 1,
+                retryable = true,
+            ),
+        ).error!!
+        assertEquals(PaymentDelivery.NOT_SENT, notSent.delivery)
+        assertTrue(notSent.isRetryable)
+        assertNull(notSent.heldAssetLock)
+
+        // delivery 2: MaybeSent; no held lock, no retry.
+        val maybeSent = WalletDrainOutcome.decode(
+            packedOutcome(state = 1, hasOutpoint = true, errorCode = 1006, paymentDelivery = 2),
+        ).error!!
+        assertEquals(PaymentDelivery.MAYBE_SENT, maybeSent.delivery)
+        assertFalse(maybeSent.isRetryable)
+        assertNull(maybeSent.heldAssetLock)
+    }
+
+    /**
+     * The packed-outcome layout and the drain's arguments are named by the
+     * JNI entry points: a native library that still packs the 50-byte header,
+     * or whose drain takes no minimum, exports no `fundFromWalletDrainV3`, so
+     * this SDK fails to link it before a drain runs instead of misreading its
+     * arguments or decoding the old bytes after funds moved. Change the suffix
+     * with the layout or the arguments.
+     */
+    @Test
+    fun shouldReachTheDrainThroughTheEntryPointsThatNameItsLayout() {
+        val natives = WalletDrainNative::class.java.declaredMethods
+            .filter { java.lang.reflect.Modifier.isNative(it.modifiers) }
+            .map { it.name }
+            .toSet()
+        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV3", "statusV2")))
+        assertFalse("fundFromWalletDrain" in natives)
+        assertFalse("fundFromWalletDrainV2" in natives)
+        assertFalse("status" in natives)
+        assertEquals(92, WalletDrainOutcome.HEADER_SIZE)
     }
 
     @Test
@@ -133,7 +212,7 @@ class WalletDrainTest {
     @Test
     fun shouldDecodeAPreviewAndItsAbsentEstimates() {
         val ready = WalletDrainPreview.decode(
-            longArrayOf(0, 4, 31_200_000, 100_000_000, 1, 985, 1, 31_099_015_000),
+            longArrayOf(0, 4, 31_200_000, 100_000_000, 1, 985, 1, 31_099_015_000, 1, 31_199_015),
         )
         assertEquals(
             WalletDrainPreview(
@@ -142,16 +221,18 @@ class WalletDrainTest {
                 poolFeeCredits = 100_000_000,
                 estimatedL1FeeDuffs = 985,
                 estimatedRecipientCredits = 31_099_015_000,
+                estimatedLockDuffs = 31_199_015,
                 status = WalletDrainPreview.Status.Ready,
             ),
             ready,
         )
 
         // The flags decide, not the value slots beside them.
-        val limited = WalletDrainPreview.decode(longArrayOf(2, 101, 1_000_000, 100_000, 0, 77, 0, 88))
+        val limited = WalletDrainPreview.decode(longArrayOf(2, 101, 1_000_000, 100_000, 0, 77, 0, 88, 0, 99))
         assertEquals(WalletDrainPreview.Status.InputLimitMayBeExceeded, limited.status)
         assertNull(limited.estimatedL1FeeDuffs)
         assertNull(limited.estimatedRecipientCredits)
+        assertNull(limited.estimatedLockDuffs)
     }
 
     @Test
@@ -160,11 +241,11 @@ class WalletDrainTest {
             WalletDrainPreview.decode(longArrayOf(0, 1, 2))
         }
         assertThrows(DashSdkError.SerializationError::class.java) {
-            WalletDrainPreview.decode(longArrayOf(3, 0, 0, 0, 0, 0, 0, 0))
+            WalletDrainPreview.decode(longArrayOf(3, 0, 0, 0, 0, 0, 0, 0, 0, 0))
         }
         // An unsigned amount past Long.MAX_VALUE arrives negative.
         assertThrows(DashSdkError.SerializationError::class.java) {
-            WalletDrainPreview.decode(longArrayOf(0, 1, -1, 0, 0, 0, 0, 0))
+            WalletDrainPreview.decode(longArrayOf(0, 1, -1, 0, 0, 0, 0, 0, 0, 0))
         }
     }
 
@@ -197,13 +278,77 @@ class WalletDrainTest {
         val walletId = ByteArray(32) { 3 }
         val id = UUID.randomUUID()
         assertTrue(!WalletDrainActiveCalls.isActive(7L, walletId, id))
-        WalletDrainActiveCalls.enter(7L, walletId, id)
-        WalletDrainActiveCalls.enter(7L, walletId, id)
-        WalletDrainActiveCalls.leave(7L, walletId, id)
+        val first = WalletDrainActiveCalls.enter(7L, walletId, id)
+        val second = WalletDrainActiveCalls.enter(7L, walletId, id)
+        WalletDrainActiveCalls.leave(first)
         assertTrue("one returning call does not clear another's", WalletDrainActiveCalls.isActive(7L, walletId, id))
         assertTrue("another manager's call is not this one's", !WalletDrainActiveCalls.isActive(8L, walletId, id))
-        WalletDrainActiveCalls.leave(7L, walletId, id)
+        WalletDrainActiveCalls.leave(second)
         assertTrue(!WalletDrainActiveCalls.isActive(7L, walletId, id))
+    }
+
+    /**
+     * Leaving only decrements the counter it was handed (nothing is built or
+     * removed after the drain ran); the next call in drops counters left at
+     * zero, and an operation entered again is counted afresh.
+     */
+    @Test
+    fun shouldDropFinishedCallsOnTheNextEnterAndCountAReturningOperationAgain() {
+        val walletId = ByteArray(32) { 4 }
+        val first = UUID.randomUUID()
+        val second = UUID.randomUUID()
+        val a = WalletDrainActiveCalls.enter(9L, walletId, first)
+        val b = WalletDrainActiveCalls.enter(9L, walletId, second)
+        WalletDrainActiveCalls.leave(a)
+        WalletDrainActiveCalls.leave(b)
+        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, first))
+        val tracked = WalletDrainActiveCalls.trackedForTest()
+        assertTrue(tracked >= 2)
+
+        // An unrelated operation enters: both finished counters are dropped.
+        val other = WalletDrainActiveCalls.enter(9L, walletId, UUID.randomUUID())
+        assertTrue("finished counters are removed", WalletDrainActiveCalls.trackedForTest() <= tracked - 1)
+        WalletDrainActiveCalls.leave(other)
+
+        val again = WalletDrainActiveCalls.enter(9L, walletId, first)
+        assertTrue("an operation entered again is counted afresh", WalletDrainActiveCalls.isActive(9L, walletId, first))
+        WalletDrainActiveCalls.leave(again)
+        assertTrue(!WalletDrainActiveCalls.isActive(9L, walletId, first))
+    }
+
+    /**
+     * After the drain ran, an outcome the heap cannot hold for its error
+     * falls back to the one built before dispatch (Rust's prepared handback
+     * failure), not to a bare OutOfMemoryError; with none prepared, the OOM
+     * propagates.
+     */
+    @Test
+    fun shouldReturnThePreparedOutcomeWhenTheHeapCannotHoldOne() {
+        val error = DashSdkError.SerializationError("unreadable")
+        val prepared = WalletDrainOutcome.unresolved(DashSdkError.InternalError("prepared"))
+        val oom: (DashSdkError) -> WalletDrainOutcome = { throw OutOfMemoryError("heap") }
+        assertSame(prepared, unresolvedOrPrepared(error, prepared, oom))
+        assertSame(error, unresolvedOrPrepared(error, prepared).error)
+        assertThrows(OutOfMemoryError::class.java) { unresolvedOrPrepared(error, null, oom) }
+    }
+
+    /**
+     * A drain that ran and whose outcome Kotlin could not read in full
+     * reports the handback class, not decode's classless error; an error
+     * Rust returned keeps its own class, and an outcome with none is kept.
+     */
+    @Test
+    fun shouldClassAnUnreadableOutcomeOfADrainThatRan() {
+        val handback = DashSdkError.InternalError("handback")
+        val failure: (String, Throwable) -> DashSdkError = { _, _ -> handback }
+        val unreadable = WalletDrainOutcome.decode(ByteArray(3)).withHandbackClass(failure)
+        assertSame(handback, unreadable.error)
+        assertEquals(WalletDrainOutcome.State.Pending, unreadable.state)
+        val returned = DashSdkError.SerializationError("rust", DashSDKException(4, "rust"))
+        val fromRust = WalletDrainOutcome(WalletDrainOutcome.State.Pending, null, returned)
+        assertSame(fromRust, fromRust.withHandbackClass(failure))
+        val clean = WalletDrainOutcome(WalletDrainOutcome.State.Pending, null)
+        assertSame(clean, clean.withHandbackClass(failure))
     }
 
     @Test

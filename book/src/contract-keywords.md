@@ -323,6 +323,7 @@ The first three limits come from the meta-schema, the rest from `SystemLimits`: 
 | Indexes per document type | 10 | `indices` |
 | Properties per index | 10 | an index's `properties` |
 | `max_field_value_size` | 5120 bytes | any one value a document stores (`DocumentFieldMaxSizeExceededError`, 10417) |
+| `max_elected_moderated_field_value_size` | 64,000 bytes (protocol version 16) | any one value of a document whose type an elected moderation team can clear, in place of `max_field_value_size` (see [Contract Moderation](data-model/contract-moderation.md#larger-values-on-elected-moderation)) |
 | `max_typed_array_items` | 1024 | a typed array's `maxItems` |
 | `max_references_per_document` | 256 | references one document carries |
 | `max_reference_operands` | 4 | operands in one `anyOf` or `allOf` of a reference |

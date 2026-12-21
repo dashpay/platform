@@ -376,6 +376,15 @@ pub trait JsonConvertible: Serialize + DeserializeOwned {
 }
 
 pub trait PlatformMessageSignable {
+    /// Checks the proof of possession a key of `public_key_type` gives over this message when
+    /// it is registered: `signature` must be the key's signature over the message.
+    ///
+    /// A key type that proves no possession (`ECDSA_HASH160`, `BIP13_SCRIPT_HASH`,
+    /// `EDDSA_25519_HASH160`, `ML_KEM_768`, `ML_KEM_1024`, `ML_DSA_65_HASH256`) carries no
+    /// signature, and for those
+    /// the result is valid if and only if `signature` is empty. That says no signature is
+    /// present, not that anyone holding the key made the message: do not use this to
+    /// authenticate a message under a key of those types.
     #[cfg(feature = "message-signature-verification")]
     fn verify_signature(
         &self,

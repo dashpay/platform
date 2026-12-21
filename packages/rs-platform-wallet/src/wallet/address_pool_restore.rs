@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use key_wallet::bip32::ChildNumber;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::error::Error as KeyWalletError;
 use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
 use key_wallet::AddressInfo;
@@ -64,7 +64,7 @@ pub fn derive_through(
     key_source: &KeySource,
     index: u32,
 ) -> Result<(), KeyWalletError> {
-    ChildNumber::from_normal_idx(index).map_err(KeyWalletError::Bip32)?;
+    ChildIndex::new(index).map_err(KeyWalletError::Bip32)?;
     let next = pool.highest_generated().map_or(0, |highest| highest + 1);
     pool.generate_addresses(index.saturating_add(1).saturating_sub(next), key_source)?;
     Ok(())
@@ -101,7 +101,7 @@ pub(crate) fn restore_address_rows(
     let mut budget = MAX_RESTORE_GAP_FILL;
     for mut row in rows {
         let index = row.index;
-        let gap_fill = match ChildNumber::from_normal_idx(index) {
+        let gap_fill = match ChildIndex::new(index) {
             Ok(_) => {
                 outcome.highest_valid_index = Some(index);
                 fill_gap_below(pool, key_source, index, &mut budget)
@@ -187,7 +187,7 @@ mod tests {
     use key_wallet::{Network, Wallet};
 
     const BIP44_0: AccountType = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
 
@@ -204,7 +204,7 @@ mod tests {
         let pool = info
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("BIP44 account 0")
             .managed_account_type_mut()
             .address_pools_mut()
@@ -372,9 +372,9 @@ mod tests {
     #[test]
     fn should_keep_the_pre_derived_key_for_a_keyless_legacy_row() {
         let base: DerivationPath = vec![
-            ChildNumber::from_hardened_idx(9).expect("hardened 9"),
-            ChildNumber::from_hardened_idx(1).expect("hardened 1"),
-            ChildNumber::from_hardened_idx(3).expect("hardened 3"),
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(3)),
         ]
         .into();
         let mut pool = AddressPool::new_without_generation(

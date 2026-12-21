@@ -6,6 +6,7 @@ pub mod v4;
 pub mod v5;
 pub mod v6;
 pub mod v7;
+pub mod v8;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPContractVersions {
@@ -20,7 +21,26 @@ pub struct DPPContractVersions {
     /// that state transitions carry or clients are sent. Each protocol version so far selects the
     /// format of `contract_serialization_version`'s default; format 2, the stored format with
     /// compiled document types, is written only from the protocol version whose table selects it.
+    /// 3 (protocol version 16) stores a contract in the form it is held in: one held as typed
+    /// definitions in format 3, the definitions of the document types and of the `$defs`
+    /// alone, with no JSON schema and no compiled document type, and one held as JSON schemas
+    /// in format 2. A version that selects 3 also reads a format 3 contract from a proof.
     pub contract_storage_serialization_version: FeatureVersion,
+    /// The format a contract create or update transition built at this protocol version
+    /// carries. 0 and 1 carry the format `contract_serialization_version` selects, as every
+    /// transition did before protocol version 16. 3 carries format version 3, the document
+    /// types and `$defs` as typed definitions. It is the format a transition is built in, not
+    /// the one it is checked against: which formats a node accepts is the transition's active
+    /// version range.
+    pub contract_transition_serialization_version: FeatureVersion,
+    /// The format a contract's bytes are given to a client in: a query answered without a
+    /// proof, and the bytes an SDK or a wallet keeps a contract in
+    /// (`DataContract::serialize_to_bytes_with_platform_version`). 0 gives every contract in
+    /// the format `contract_serialization_version` selects, which holds JSON schemas. 1
+    /// (protocol version 16) gives a contract in the form it is held in: one held as typed
+    /// definitions in format version 3, the bytes a node stores it in and a proof carries, and
+    /// one held as JSON schemas as 0 does. Read back, the contract is then held as it was.
+    pub contract_client_serialization_version: FeatureVersion,
     /// The generation of a document type's stored form (`DocumentTypeInSerializationFormat`)
     /// that a contract stored in format 2 holds each of its document types in. The stored form
     /// carries its generation, so changing this changes only what is written from then on; a
@@ -40,6 +60,9 @@ pub struct DPPContractVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DataContractMethodVersions {
     pub validate_document: FeatureVersion,
+    /// `DataContract::validate_update`. 3 (protocol version 16) judges an update of a contract
+    /// held as typed definitions from the definitions of the two contracts, and any other as
+    /// generation 2 does.
     pub validate_update: FeatureVersion,
     pub schema: FeatureVersion,
     pub validate_groups: FeatureVersion,
@@ -68,14 +91,40 @@ pub struct DataContractMethodVersions {
     /// with a `required` list no document could meet, or a type whose parsed requiredness
     /// differs from what its lists name. Contract registration and update run it on the
     /// contract they would store. `None` on versions that predate the rule: the method refuses
-    /// nothing there.
+    /// nothing there. 1 (protocol version 16) reads the lists of a contract held as typed
+    /// definitions from them, and those of a contract held as schemas as generation 0 does.
     pub validate_gained_requirements: OptionalFeatureVersion,
+    /// `DataContract::validate_compiled_size`: the sizes a contract registration, a contract
+    /// update and a token configuration update hold the contract they would store to. 0 refuses
+    /// a contract stored compiled (`contract_storage_serialization_version` 2) over
+    /// `max_compiled_contract_size`, and checks nothing where contracts are not stored compiled.
+    /// 1 (protocol version 16) also refuses one whose schema form, as Drive measures it, is over
+    /// `max_serialized_size`: from 16 a transition carries typed definitions, which encode to
+    /// far fewer bytes than the schemas they write back to. Where a contract held as typed
+    /// definitions is stored as them (`contract_storage_serialization_version` 3) that form is
+    /// the bytes it is stored as, format version 3. It holds every contract to
+    /// `max_compiled_contract_size` too: one stored compiled on the bytes stored, as 0 does,
+    /// and one stored as definitions on its stored bytes plus the bytes its compiled document
+    /// types encode to, which are measured and stored nowhere, since a definition shared
+    /// through `$defs` is built into every document type that refers to it.
+    pub validate_compiled_size: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct DocumentTypeClassMethodVersions {
     pub try_from_schema: FeatureVersion,
     pub create_document_types_from_document_schemas: FeatureVersion,
+    /// Builds a document type from its typed definition
+    /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
+    /// its schema alone. 0 (protocol version 16) builds through `try_from_schema` 4 and refuses
+    /// a definition declaring `permissions`; 1 builds through `try_from_schema` 5, which reads
+    /// them. A table selecting one selects the schema generation it builds through.
+    pub try_from_definition: OptionalFeatureVersion,
+    /// Builds the document types of a contract from their typed definitions
+    /// (`DocumentType::create_document_types_from_definitions`), as
+    /// `create_document_types_from_document_schemas` builds them from schemas. `None` where a
+    /// contract's document types are built from its schemas alone.
+    pub create_document_types_from_definitions: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -165,11 +214,17 @@ pub struct DocumentTypeSchemaVersions {
     /// (`DocumentQuery::required_protocol_version` in `dash-platform-queries`).
     pub document_type_schema: FeatureVersion,
     /// How full validation checks a document type's schema at registration. 0: against the
-    /// document meta-schema `document_type_schema` names, through the `jsonschema` crate,
-    /// which also compiles the schema. 1 (protocol version 15): with the rules of document
-    /// meta-schema v3 in Platform's own code, an index property name held to 255 bytes, and
-    /// the type required to have a typed validation schema, which its documents are checked
-    /// against natively (`validate_document` 2).
+    /// document meta-schema `document_type_schema` names, as the JSON Schema it is written
+    /// in, then against what compiling the schema as JSON Schema refuses (protocol versions 1
+    /// to 14 decided both through the `jsonschema` crate; Platform's own code decides the
+    /// same). 1 (protocol version 15): with the rules of document meta-schema v3 and those of
+    /// that version, an index property name held to 255 bytes, and the type required to have
+    /// a typed validation schema, which its documents are checked against
+    /// (`validate_document` 2). 3: the rules of 1, with `permissions`
+    /// among the keys of a document schema and `$actorId` naming the writer wherever a
+    /// reference may name `$ownerId`; every other rule keyed on this choice reads 3 as it
+    /// reads 1. No protocol version selects it yet. (2 was a generation no protocol version
+    /// selected; 0 now decides what it decided.)
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
     pub enrich_with_base_schema: FeatureVersion,
@@ -181,7 +236,9 @@ pub struct DocumentTypeSchemaVersions {
     /// on an identifier property, a permanent or moderated document reference whose target
     /// the referring document names (`contractId` and `documentType` written
     /// `"$self.<property>"`, with `documentTypeRequirements`), and refuses such a
-    /// declaration wherever else a reference sits.
+    /// declaration wherever else a reference sits. 2 (no protocol version yet, only the mock
+    /// version exercising document permissions) is 1 plus `"$actorId"`, the identity that
+    /// signs the transition, read wherever 1 reads the writer as `"$ownerId"`.
     pub apply_property_reference: OptionalFeatureVersion,
     /// Parses the `requiredSince` property keyword (the contract version from
     /// which a property is required). `None` on versions that predate the
@@ -263,6 +320,28 @@ pub struct DocumentTypeSchemaVersions {
     /// the shorthands: the schema is returned as sent, and every earlier
     /// meta-schema refuses both.
     pub expand_property_type_shorthands: OptionalFeatureVersion,
+    /// Parses the `when` of a document type's `permissions` rules
+    /// (`DocumentPermissions`): a `propertyConstraints` condition that may also compare
+    /// `$actorId`, the identity signing the transition, whose every read of a value the
+    /// document may leave out is guarded, and whose reads fit the actions the rule grants.
+    /// `None` on versions whose parser does not read `permissions`. Read by parser
+    /// generation 5.
+    pub parse_permission_condition: OptionalFeatureVersion,
+    /// The registration checks of document permissions: of each document type's
+    /// `permissions` against its own schema (run by parser generation 5 under full
+    /// validation), and of the rules and the contract's shared roles (`config.roles`)
+    /// against the contract's other document types, once all are parsed
+    /// (`create_document_types_from_document_schemas`). `None` on versions that parse no
+    /// permissions: the contract-wide check refuses nothing there, so the shipped
+    /// generation of `create_document_types_from_document_schemas` that calls it is inert.
+    /// The per-type check refuses a `None` instead: only parser generation 5 reaches it, and a
+    /// table selecting that parser selects this slot too.
+    pub validate_permissions: OptionalFeatureVersion,
+    /// Compiles a shared role of a contract (`config.roles`) into the target a permission
+    /// rule naming it reads (`compile_role`). `None` on versions that read no shared roles.
+    /// Read by parser generation 5, `validate_permissions` 0 and Drive ABCI's
+    /// `data_contract_reference_validation` 1.
+    pub compile_role: OptionalFeatureVersion,
     pub validate_max_depth: FeatureVersion,
     pub max_depth: u16,
     pub recursive_schema_validator_versions: RecursiveSchemaValidatorVersions,
@@ -293,7 +372,7 @@ mod tests {
                     .document_type_versions
                     .schema
                     .check_document_type_schema
-                    >= 1
+                    == 1
             })
             .collect();
         assert!(

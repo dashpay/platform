@@ -58,6 +58,13 @@ GPBObjCClassDeclaration(GetAddressesInfosRequest);
 GPBObjCClassDeclaration(GetAddressesInfosRequest_GetAddressesInfosRequestV0);
 GPBObjCClassDeclaration(GetAddressesInfosResponse);
 GPBObjCClassDeclaration(GetAddressesInfosResponse_GetAddressesInfosResponseV0);
+GPBObjCClassDeclaration(GetAddressesPublicKeysRequest);
+GPBObjCClassDeclaration(GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0);
+GPBObjCClassDeclaration(GetAddressesPublicKeysResponse);
+GPBObjCClassDeclaration(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0);
+GPBObjCClassDeclaration(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey);
+GPBObjCClassDeclaration(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries);
+GPBObjCClassDeclaration(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry);
 GPBObjCClassDeclaration(GetAddressesTrunkStateRequest);
 GPBObjCClassDeclaration(GetAddressesTrunkStateRequest_GetAddressesTrunkStateRequestV0);
 GPBObjCClassDeclaration(GetAddressesTrunkStateResponse);
@@ -33831,6 +33838,416 @@ void GetAddressesInfosResponse_GetAddressesInfosResponseV0_ClearResultOneOfCase(
   GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
   GPBClearOneof(message, oneof);
 }
+#pragma mark - GetAddressesPublicKeysRequest
+
+@implementation GetAddressesPublicKeysRequest
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetAddressesPublicKeysRequest__storage_ {
+  uint32_t _has_storage_[2];
+  GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0 *v0;
+} GetAddressesPublicKeysRequest__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0),
+        .number = GetAddressesPublicKeysRequest_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysRequest__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetAddressesPublicKeysRequest class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetAddressesPublicKeysRequest__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetAddressesPublicKeysRequest_ClearVersionOneOfCase(GetAddressesPublicKeysRequest *message) {
+  GPBDescriptor *descriptor = [GetAddressesPublicKeysRequest descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0
+
+@implementation GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0
+
+@dynamic addressesArray, addressesArray_Count;
+@dynamic prove;
+
+typedef struct GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *addressesArray;
+} GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "addressesArray",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0_FieldNumber_AddressesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0__storage_, addressesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "prove",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0_FieldNumber_Prove,
+        .hasIndex = 0,
+        .offset = 1,  // Stored in _has_storage_ to save space.
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBool,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetAddressesPublicKeysRequest)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse
+
+@implementation GetAddressesPublicKeysResponse
+
+@dynamic versionOneOfCase;
+@dynamic v0;
+
+typedef struct GetAddressesPublicKeysResponse__storage_ {
+  uint32_t _has_storage_[2];
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 *v0;
+} GetAddressesPublicKeysResponse__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "v0",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0),
+        .number = GetAddressesPublicKeysResponse_FieldNumber_V0,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse__storage_, v0),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetAddressesPublicKeysResponse class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetAddressesPublicKeysResponse__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "version",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetAddressesPublicKeysResponse_ClearVersionOneOfCase(GetAddressesPublicKeysResponse *message) {
+  GPBDescriptor *descriptor = [GetAddressesPublicKeysResponse descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0
+
+@implementation GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0
+
+@dynamic resultOneOfCase;
+@dynamic addressPublicKeyEntries;
+@dynamic proof;
+@dynamic hasMetadata, metadata;
+
+typedef struct GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0__storage_ {
+  uint32_t _has_storage_[2];
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries *addressPublicKeyEntries;
+  Proof *proof;
+  ResponseMetadata *metadata;
+} GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "addressPublicKeyEntries",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries),
+        .number = GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_AddressPublicKeyEntries,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0__storage_, addressPublicKeyEntries),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "proof",
+        .dataTypeSpecific.clazz = GPBObjCClass(Proof),
+        .number = GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_Proof,
+        .hasIndex = -1,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0__storage_, proof),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+      {
+        .name = "metadata",
+        .dataTypeSpecific.clazz = GPBObjCClass(ResponseMetadata),
+        .number = GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_Metadata,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0__storage_, metadata),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    static const char *oneofs[] = {
+      "result",
+    };
+    [localDescriptor setupOneofs:oneofs
+                           count:(uint32_t)(sizeof(oneofs) / sizeof(char*))
+                   firstHasIndex:-1];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetAddressesPublicKeysResponse)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+void GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_ClearResultOneOfCase(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 *message) {
+  GPBDescriptor *descriptor = [GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 descriptor];
+  GPBOneofDescriptor *oneof = [descriptor.oneofs objectAtIndex:0];
+  GPBClearOneof(message, oneof);
+}
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey
+
+@implementation GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey
+
+@dynamic keyType;
+@dynamic data_p;
+
+typedef struct GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey__storage_ {
+  uint32_t _has_storage_[1];
+  uint32_t keyType;
+  NSData *data_p;
+} GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "keyType",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey_FieldNumber_KeyType,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey__storage_, keyType),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeUInt32,
+      },
+      {
+        .name = "data_p",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey_FieldNumber_Data_p,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey__storage_, data_p),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry
+
+@implementation GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry
+
+@dynamic address;
+@dynamic hasPublicKey, publicKey;
+
+typedef struct GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry__storage_ {
+  uint32_t _has_storage_[1];
+  NSData *address;
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey *publicKey;
+} GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "address",
+        .dataTypeSpecific.clazz = Nil,
+        .number = GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry_FieldNumber_Address,
+        .hasIndex = 0,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry__storage_, address),
+        .flags = (GPBFieldFlags)(GPBFieldOptional | GPBFieldClearHasIvarOnZero),
+        .dataType = GPBDataTypeBytes,
+      },
+      {
+        .name = "publicKey",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey),
+        .number = GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry_FieldNumber_PublicKey,
+        .hasIndex = 1,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry__storage_, publicKey),
+        .flags = GPBFieldOptional,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries
+
+@implementation GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries
+
+@dynamic entriesArray, entriesArray_Count;
+
+typedef struct GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries__storage_ {
+  uint32_t _has_storage_[1];
+  NSMutableArray *entriesArray;
+} GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries__storage_;
+
+// This method is threadsafe because it is initially called
+// in +initialize for each subclass.
++ (GPBDescriptor *)descriptor {
+  static GPBDescriptor *descriptor = nil;
+  if (!descriptor) {
+    static GPBMessageFieldDescription fields[] = {
+      {
+        .name = "entriesArray",
+        .dataTypeSpecific.clazz = GPBObjCClass(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry),
+        .number = GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries_FieldNumber_EntriesArray,
+        .hasIndex = GPBNoHasBit,
+        .offset = (uint32_t)offsetof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries__storage_, entriesArray),
+        .flags = GPBFieldRepeated,
+        .dataType = GPBDataTypeMessage,
+      },
+    };
+    GPBDescriptor *localDescriptor =
+        [GPBDescriptor allocDescriptorForClass:[GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries class]
+                                     rootClass:[PlatformRoot class]
+                                          file:PlatformRoot_FileDescriptor()
+                                        fields:fields
+                                    fieldCount:(uint32_t)(sizeof(fields) / sizeof(GPBMessageFieldDescription))
+                                   storageSize:sizeof(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries__storage_)
+                                         flags:(GPBDescriptorInitializationFlags)(GPBDescriptorInitializationFlag_UsesClassRefs | GPBDescriptorInitializationFlag_Proto3OptionalKnown)];
+    [localDescriptor setupContainingMessageClass:GPBObjCClass(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0)];
+    #if defined(DEBUG) && DEBUG
+      NSAssert(descriptor == nil, @"Startup recursed!");
+    #endif  // DEBUG
+    descriptor = localDescriptor;
+  }
+  return descriptor;
+}
+
+@end
+
 #pragma mark - GetAddressesTrunkStateRequest
 
 @implementation GetAddressesTrunkStateRequest

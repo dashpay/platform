@@ -1,0 +1,1814 @@
+//! Registration of document permissions and shared roles: the worked examples, and for each
+//! rule a contract it admits and one it refuses. Registration runs at the mock protocol
+//! version selecting the permission tables (`TEST_PLATFORM_V5`); no shipped protocol version
+//! admits `permissions` or `config.roles`.
+
+use crate::data_contract::accessors::v0::DataContractV0Getters;
+use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use crate::data_contract::document_type::permissions::{
+    DocumentAction, DocumentTypePermissionsGetters, PermissionFields, PermissionSubject,
+};
+use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::document_type::{
+    first_unrevealable_lookup_key, ContractSchemaDefinitions,
+};
+use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+use crate::data_contract::DataContract;
+use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
+use crate::tests::fixtures::document_permissions::{
+    as_operand, base58, club, contract_json, dpns_like, find_by_identity, forge, forum, grants,
+    membership_type, tasks, versioned_role,
+};
+use crate::tests::fixtures::get_data_contract_fixture;
+use crate::util::hash::hash_single;
+use crate::ProtocolError;
+use platform_value::string_encoding::Encoding;
+use platform_value::Identifier;
+use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+use platform_version::version::{PlatformVersion, PLATFORM_VERSIONS};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+mod classifier_tests;
+mod freeze_tests;
+mod role_grammar_tests;
+mod scope_role_tests;
+
+/// A distinct identifier for each `seed`, in base58.
+fn base58_of(seed: u16) -> String {
+    let mut bytes = [0u8; 32];
+    bytes[..2].copy_from_slice(&seed.to_be_bytes());
+    Identifier::from(bytes).to_string(Encoding::Base58)
+}
+
+fn register_on(
+    contract: &Value,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
+    let value = platform_value::to_value(contract).expect("the contract should convert");
+    DataContract::from_value(value, true, platform_version)
+}
+
+fn register(contract: &Value) -> Result<DataContract, ProtocolError> {
+    register_on(contract, &TEST_PLATFORM_V5)
+}
+
+fn accepted(contract: &Value) -> DataContract {
+    register(contract).unwrap_or_else(|error| panic!("expected the contract to register: {error}"))
+}
+
+fn refused(contract: &Value, fragment: &str) {
+    match register(contract) {
+        Ok(_) => panic!("expected the contract to be refused with {fragment:?}"),
+        Err(error) => assert!(
+            error.to_string().contains(fragment),
+            "expected {fragment:?} in: {error}"
+        ),
+    }
+}
+
+// ---- the worked examples --------------------------------------------------------------------
+
+#[test]
+fn should_register_every_worked_example() {
+    for (name, contract) in [
+        ("forum", forum()),
+        ("grants", grants()),
+        ("tasks", tasks()),
+        ("club", club()),
+        ("dpns", dpns_like()),
+    ] {
+        if let Err(error) = register(&contract) {
+            panic!("the {name} example should register: {error}");
+        }
+    }
+}
+
+#[test]
+fn should_parse_the_rules_and_the_roles_they_name() {
+    let contract = accepted(&tasks());
+    let task = contract
+        .document_type_for_name("task")
+        .expect("the task type");
+    let permissions = task.permissions().expect("task declares permissions");
+    assert_eq!(permissions.rules.len(), 5);
+    let reassigns = &permissions.rules["teamReassigns"];
+    assert_eq!(
+        reassigns.subjects,
+        vec![PermissionSubject::Role("teamMember".to_string())]
+    );
+    assert!(reassigns.grants(DocumentAction::Replace));
+    assert_eq!(
+        reassigns.fields,
+        Some(PermissionFields::Named(["assignee".to_string()].into()))
+    );
+    assert!(permissions.rules["assigneeCloses"].when.is_some());
+    assert!(permissions.roles.contains_key("teamMember"));
+    // A type without the keyword has none, which is not an empty rule set
+    let contract = accepted(&dpns_like());
+    let registrar = contract
+        .document_type_for_name("registrar")
+        .expect("the registrar type");
+    assert!(registrar.permissions().is_none());
+}
+
+/// `{}` grants nothing, create included: it registers, with no rule.
+#[test]
+fn should_register_an_empty_rule_set_that_locks_the_type() {
+    let mut contract = grants();
+    contract["documentSchemas"]["award"]["permissions"] = json!({});
+    let contract = accepted(&contract);
+    let award = contract.document_type_for_name("award").expect("award");
+    assert_eq!(award.permissions().map(|p| p.rules.len()), Some(0));
+}
+
+// ---- the rules of a rule ---------------------------------------------------------------------
+
+fn award_with_rule(rule: Value) -> Value {
+    let mut contract = grants();
+    contract["documentSchemas"]["award"]["permissions"]["extra"] = rule;
+    contract
+}
+
+#[test]
+fn should_refuse_a_rule_name_outside_the_rule_name_grammar() {
+    let mut contract = grants();
+    contract["documentSchemas"]["award"]["permissions"]["bad-name"] =
+        json!({ "roles": "$owner", "actions": ["delete"] });
+    // The native schema check refuses it first, at the rule's name
+    refused(&contract, "/permissions");
+}
+
+#[test]
+fn should_refuse_a_subject_that_is_no_subject() {
+    refused(
+        &award_with_rule(json!({ "roles": "$moderators", "actions": ["delete"] })),
+        "which is no subject",
+    );
+    // A repeated subject is refused by the native schema check first
+    refused(
+        &award_with_rule(json!({ "roles": ["$owner", "$owner"], "actions": ["delete"] })),
+        "/permissions/extra/roles",
+    );
+    refused(
+        &award_with_rule(json!({ "roles": [], "actions": ["delete"] })),
+        "non-empty list",
+    );
+    refused(
+        &award_with_rule(json!({ "roles": "@nobody", "actions": ["delete"] })),
+        "does not declare",
+    );
+    accepted(&award_with_rule(
+        json!({ "roles": ["$owner", "@board"], "actions": ["delete"] }),
+    ));
+}
+
+#[test]
+fn should_spell_actions_as_token_cost_keys_do() {
+    refused(
+        &award_with_rule(json!({ "roles": "$owner", "actions": ["updatePrice"] })),
+        "which is no action",
+    );
+    refused(
+        &award_with_rule(json!({ "roles": "$owner", "actions": ["delete", "delete"] })),
+        "/permissions/extra/actions",
+    );
+    refused(
+        &award_with_rule(json!({ "roles": "$owner", "actions": [] })),
+        "must list an action",
+    );
+}
+
+/// A rule never widens what a type can do.
+#[test]
+fn should_refuse_an_action_the_type_can_not_do() {
+    // The award is neither transferable nor traded
+    for action in ["transfer", "update_price", "purchase"] {
+        refused(
+            &award_with_rule(json!({ "roles": "$owner", "actions": [action] })),
+            "which the type can not do",
+        );
+    }
+    // The board member type is immutable and not erasable
+    let mut contract = grants();
+    contract["documentSchemas"]["boardMember"]["permissions"]["extra"] =
+        json!({ "roles": "$contractOwner", "actions": ["replace"], "fields": ["*"] });
+    refused(&contract, "grants replace");
+    let mut contract = grants();
+    contract["documentSchemas"]["boardMember"]["permissions"]["extra"] =
+        json!({ "roles": "$contractOwner", "actions": ["erase"] });
+    refused(&contract, "grants erase");
+    // The award is erasable and mutable
+    accepted(&award_with_rule(
+        json!({ "roles": "$owner", "actions": ["erase"] }),
+    ));
+    // A type that cannot be deleted grants no delete
+    let mut contract = grants();
+    contract["documentSchemas"]["award"]["canBeDeleted"] = json!(false);
+    contract["documentSchemas"]["award"]["canBeErased"] = json!(false);
+    contract["documentSchemas"]["award"]["permissions"] = json!({
+        "boardRemoves": { "roles": "@board", "actions": ["delete"] }
+    });
+    refused(&contract, "grants delete");
+}
+
+#[test]
+fn should_take_fields_exactly_for_create_and_replace() {
+    refused(
+        &award_with_rule(json!({ "roles": "@board", "actions": ["replace"] })),
+        "must list the top-level properties",
+    );
+    refused(
+        &award_with_rule(
+            json!({ "roles": "$owner", "actions": ["delete"], "fields": ["decision"] }),
+        ),
+        "grants neither a create nor a replace",
+    );
+    refused(
+        &award_with_rule(
+            json!({ "roles": "@board", "actions": ["replace"], "fields": ["*", "decision"] }),
+        ),
+        "beside names",
+    );
+    refused(
+        &award_with_rule(
+            json!({ "roles": "@board", "actions": ["replace"], "fields": ["nothing"] }),
+        ),
+        "no top-level property",
+    );
+    refused(
+        &award_with_rule(
+            json!({ "roles": "@board", "actions": ["replace"], "fields": ["$ownerId"] }),
+        ),
+        "no $ name",
+    );
+    accepted(&award_with_rule(
+        json!({ "roles": "@board", "actions": ["replace"], "fields": ["publicReason"] }),
+    ));
+}
+
+/// The fields a moderator changes are no rule's: a rule may not name one, and `["*"]` leaves
+/// them out.
+#[test]
+fn should_refuse_a_moderator_field_in_a_rule() {
+    let mut contract = forum();
+    contract["documentSchemas"]["report"]["permissions"]["membersReport"]["fields"] =
+        json!(["postId", "reason", "status"]);
+    refused(&contract, "which the type's moderators change");
+}
+
+/// On a create `$owner` and `$creator` are the writer, so they would grant every identity.
+#[test]
+fn should_refuse_owner_and_creator_in_a_create_rule() {
+    for subject in ["$owner", "$creator"] {
+        refused(
+            &award_with_rule(json!({ "roles": subject, "actions": ["create"], "fields": ["*"] })),
+            "who on a create is the writer",
+        );
+    }
+    accepted(&award_with_rule(
+        json!({ "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }),
+    ));
+}
+
+#[test]
+fn should_refuse_more_rules_than_the_limit() {
+    let mut contract = grants();
+    for index in 0..13 {
+        contract["documentSchemas"]["award"]["permissions"][format!("extra{index}")] =
+            json!({ "roles": "$owner", "actions": ["delete"] });
+    }
+    // 4 + 12 rules is the limit of 16
+    contract["documentSchemas"]["award"]["permissions"]
+        .as_object_mut()
+        .expect("permissions is an object")
+        .remove("extra12");
+    accepted(&contract);
+    contract["documentSchemas"]["award"]["permissions"]["extra12"] =
+        json!({ "roles": "$owner", "actions": ["delete"] });
+    refused(&contract, "above the maximum of 16");
+}
+
+// ---- what a permission type may not declare ---------------------------------------------------
+
+/// `creationRestrictionMode` answers who creates, even with its default value.
+#[test]
+fn should_refuse_a_creation_restriction_mode_beside_permissions() {
+    for mode in [0, 1, 2] {
+        let mut contract = grants();
+        contract["documentSchemas"]["award"]["creationRestrictionMode"] = json!(mode);
+        refused(&contract, "creationRestrictionMode");
+    }
+}
+
+#[test]
+fn should_refuse_permissions_on_an_index_only_or_private_type() {
+    let mut contract = grants();
+    contract["documentSchemas"]["like"] = json!({
+        "type": "object",
+        "indexOnly": true,
+        "documentsMutable": false,
+        "properties": {
+            "postId": { "type": "identifier", "refersTo": { "type": "identity" }, "position": 0 }
+        },
+        "required": ["postId", "$createdAt"],
+        "indices": [
+            {
+                "name": "byWindowPost",
+                "properties": [{ "$createdAt": "asc" }, { "postId": "asc" }],
+                "terminal": "$ownerId",
+                "timeRange": { "on": "$createdAt", "range": 86400, "step": 86400 },
+                "countable": true,
+                "rangeCountable": true
+            },
+            {
+                "name": "byPost",
+                "properties": [{ "postId": "asc" }],
+                "countable": true,
+                "rangeCountable": true,
+                "rankedCountable": true
+            }
+        ],
+        "additionalProperties": false,
+        "permissions": { "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] } }
+    });
+    refused(&contract, "indexOnly");
+
+    let mut contract = grants();
+    contract["documentSchemas"]["contactRequest"] = json!({
+        "type": "object",
+        "private": { "entrySize": 704 },
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": {
+            "accountReference": { "type": "integer", "minimum": 0, "maximum": 4294967295u64, "position": 0 },
+            "encryptedPublicKey": { "type": "array", "byteArray": true, "minItems": 96, "maxItems": 96, "position": 1 }
+        },
+        "required": ["accountReference", "encryptedPublicKey"],
+        "additionalProperties": false,
+        "permissions": { "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] } }
+    });
+    refused(&contract, "private");
+}
+
+/// `"onlyWhenConsumed"` says no batch delete exists, while a consume into a permission type
+/// needs its owner's unconditional delete.
+#[test]
+fn should_refuse_a_type_deleted_only_when_consumed() {
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["preorder"]["canBeDeleted"] = json!("onlyWhenConsumed");
+    contract["documentSchemas"]["preorder"]["permissions"] = json!({
+        "anyoneCommits": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
+    });
+    refused(&contract, "deleted only when consumed");
+}
+
+// ---- consume --------------------------------------------------------------------------------
+
+#[test]
+fn should_admit_a_consume_only_into_a_type_granting_its_owner_an_unconditional_delete() {
+    // The domain consumes the preorder, which grants `ownerDeletes`
+    accepted(&dpns_like());
+    // A conditional owner delete does not count
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["preorder"]["permissions"]["ownerDeletes"]["when"] =
+        json!({ "greaterThan": ["$createdAtBlockHeight", 0] });
+    refused(&contract, "no unconditional delete");
+    // A delete granted to `$authenticated` does not either, though it covers the owner
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["preorder"]["permissions"]["ownerDeletes"]["roles"] =
+        json!("$authenticated");
+    refused(&contract, "no unconditional delete");
+    // Nor no delete at all
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["preorder"]["permissions"]
+        .as_object_mut()
+        .expect("permissions is an object")
+        .remove("ownerDeletes");
+    refused(&contract, "no unconditional delete");
+}
+
+// ---- moderation beside permissions ------------------------------------------------------------
+
+/// Moderators delete only the documents of types others create.
+#[test]
+fn should_refuse_moderator_deletes_on_a_type_only_the_contract_owner_creates() {
+    accepted(&forum());
+    let mut contract = forum();
+    contract["documentSchemas"]["posts"]["permissions"]["membersPost"]["roles"] =
+        json!("$contractOwner");
+    refused(&contract, "whose moderators delete");
+}
+
+// ---- ownerRefersTo and creatorRefersTo -------------------------------------------------------
+
+/// A `post` type of the grants contract, `owner_refers_to` declared on it, with a `profile`
+/// type the reference may find.
+fn with_owner_reference(keyword: &str, reference: Value) -> Value {
+    let mut contract = grants();
+    contract["documentSchemas"]["profile"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "indices": [
+            { "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true },
+            { "name": "byOwnerAndTag", "properties": [{ "$ownerId": "asc" }, { "tagHash": "asc" }], "unique": true }
+        ],
+        "properties": {
+            "identityId": { "type": "identifier", "position": 0 },
+            "tagHash": { "type": "bytes", "size": 32, "position": 1 }
+        },
+        "required": ["identityId", "tagHash"],
+        "additionalProperties": false
+    });
+    contract["documentSchemas"]["post"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "properties": { "tag": { "type": "string", "maxLength": 63, "position": 0 } },
+        "required": ["tag"],
+        "additionalProperties": false,
+        "permissions": {
+            "anyonePosts": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+            "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+        }
+    });
+    contract["documentSchemas"]["post"][keyword] = reference;
+    contract
+}
+
+#[test]
+fn should_accept_the_dpns_commitment_beside_permissions() {
+    let contract = accepted(&dpns_like());
+    let domain = contract.document_type_for_name("domain").expect("domain");
+    assert!(domain.permissions().is_some());
+}
+
+/// No generation evaluating a computed key is handed the actor yet, only the writer. A create
+/// of the domain, whose commitment's `validWhen` reads `$actorId`, carries every value its
+/// preimages read: it is not refused for its data, as a create missing one is, but stopped as
+/// the internal error of a key no generation can evaluate.
+#[test]
+fn should_not_blame_a_creates_data_for_a_key_reading_the_actor_it_is_not_handed() {
+    let contract = accepted(&dpns_like());
+    let domain = contract.document_type_for_name("domain").expect("domain");
+    let data: BTreeMap<String, platform_value::Value> = [
+        ("label", platform_value::Value::from("Alice")),
+        ("normalizedLabel", "a11ce".into()),
+        ("parentDomainName", "dash".into()),
+        ("normalizedParentDomainName", "dash".into()),
+        ("preorderSalt", platform_value::Value::Bytes32([7; 32])),
+    ]
+    .into_iter()
+    .map(|(property, value)| (property.to_string(), value))
+    .collect();
+    let result = first_unrevealable_lookup_key(domain, &data, Identifier::new([0xA1; 32]));
+    assert!(
+        matches!(result, Err(ProtocolError::CorruptedCodeExecution(_))),
+        "expected an internal error, not a refusal of the create's values: {result:?}"
+    );
+}
+
+/// The `refersTo` finding the profile whose `identityId` is the referring value: a role leaf's
+/// lookup, with the `type` a reference declares.
+fn profile_reference() -> Value {
+    json!({
+        "type": "deletableDocument",
+        "documentType": "profile",
+        "findBy": { "identityId": "." }
+    })
+}
+
+#[test]
+fn should_refuse_a_membership_form_writer_reference_beside_permissions() {
+    // The writer holds a document: membership, whatever it finds
+    for (keyword, reference) in [
+        ("ownerRefersTo", json!({ "type": "identity" })),
+        ("ownerRefersTo", profile_reference()),
+        (
+            "ownerRefersTo",
+            json!({
+                "type": "deletableDocument",
+                "documentType": "profile",
+                "findBy": { "identityId": "." },
+                "constraints": { "minimumAgeBlocks": 1 }
+            }),
+        ),
+        (
+            "ownerRefersTo",
+            json!({
+                "anyOf": [
+                    { "type": "identity" },
+                    profile_reference()
+                ]
+            }),
+        ),
+    ] {
+        refused(
+            &with_owner_reference(keyword, reference.clone()),
+            "membership form",
+        );
+    }
+}
+
+/// A function over constants finds "the writer's document tagged so": membership too.
+#[test]
+fn should_refuse_a_writer_reference_whose_function_reads_no_property_of_the_document() {
+    let reference = json!({
+        "type": "deletableDocument",
+        "documentType": "profile",
+        "findBy": {
+            "$ownerId": "$actorId",
+            "tagHash": { "function": "sys.hash.sha256d", "params": [{ "const": "member" }] }
+        }
+    });
+    let result = register(&with_owner_reference("ownerRefersTo", reference));
+    let error = result.expect_err("a function over constants is no commitment");
+    let message = error.to_string();
+    assert!(
+        message.contains(
+            "in membership form, which answers who writes: its findBy holds no function \
+             reading a property of the referring document"
+        ),
+        "{message}"
+    );
+}
+
+/// A DPNS-like commitment finds the preorder by its owner, which a transferable preorder could
+/// change: the shipped lookup rules refuse that before the permission rules are judged.
+#[test]
+fn should_keep_refusing_a_commitment_found_by_an_owner_that_may_change() {
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["preorder"]["transferable"] = json!(1);
+    refused(
+        &contract,
+        "findBy names \"$ownerId\" of \"preorder\", which a transfer or a purchase changes",
+    );
+}
+
+// ---- the owner and the writer on a permission type --------------------------------------------
+
+/// The grants contract with a `profile` type holding identifiers and a list of them, and a
+/// `post` type, with its permissions or, `shortcut`, without, whose `subjectId` carries
+/// `reference`.
+fn with_subject_reference(reference: Value, shortcut: bool) -> Value {
+    let mut contract = with_owner_reference("ownerRefersTo", json!({ "type": "identity" }));
+    let post = &mut contract["documentSchemas"]["post"];
+    post.as_object_mut()
+        .expect("the post is an object")
+        .remove("ownerRefersTo");
+    post["properties"]["subjectId"] = json!({ "type": "identifier", "position": 1 });
+    post["properties"]["subjectId"]["refersTo"] = reference;
+    if shortcut {
+        post.as_object_mut()
+            .expect("the post is an object")
+            .remove("permissions");
+    }
+    let profile = &mut contract["documentSchemas"]["profile"];
+    profile["properties"]["sponsorId"] = json!({ "type": "identifier", "position": 2 });
+    profile["properties"]["delegates"] = json!({
+        "type": "array",
+        "items": { "type": "identifier" },
+        "maxItems": 4,
+        "position": 3
+    });
+    contract
+}
+
+/// The profile a post names by id, under `where_entries`.
+fn profile_by_id(where_entries: Value) -> Value {
+    json!({ "type": "deletableDocument", "documentType": "profile", "where": where_entries })
+}
+
+/// On a permission type `$ownerId` is the document's owner, and the writer is `$actorId`: a
+/// reference reading `$ownerId` where the writer stands is refused there, in every such place,
+/// and admitted written `$actorId`. A type without permissions reads it as before.
+#[test]
+fn should_refuse_the_owner_as_the_writer_of_a_reference_on_a_permission_type() {
+    let refusal = "reads \"$ownerId\" as the writer";
+    let with_writer = |writer: &str| {
+        [
+            with_subject_reference(profile_by_id(json!({ "$ownerId": writer })), false),
+            with_subject_reference(
+                profile_by_id(json!({ "sponsorId": { "notEqual": writer } })),
+                false,
+            ),
+            with_subject_reference(
+                profile_by_id(json!({ "delegates": { "contains": writer } })),
+                false,
+            ),
+            // A commitment of the writer's, found by its owner and by a function
+            with_owner_reference(
+                "ownerRefersTo",
+                json!({
+                    "type": "deletableDocument",
+                    "documentType": "profile",
+                    "findBy": {
+                        "$ownerId": writer,
+                        "tagHash": { "function": "sys.hash.sha256d", "params": ["tag"] }
+                    }
+                }),
+            ),
+            // The writer as a param of the function
+            with_owner_reference(
+                "ownerRefersTo",
+                json!({
+                    "type": "deletableDocument",
+                    "documentType": "profile",
+                    "findBy": {
+                        "$ownerId": "$actorId",
+                        "tagHash": { "function": "sys.hash.sha256d", "params": [writer, "tag"] }
+                    }
+                }),
+            ),
+            // The writer as a param of a chooseFirst validWhen
+            {
+                let mut contract = dpns_like();
+                let creator = &mut contract["documentSchemas"]["domain"]["creatorRefersTo"];
+                creator["constraints"]["chooseFirst"]["validWhen"]["ownerNameHash"]["params"][0] =
+                    json!(writer);
+                contract
+            },
+            // In an operand of an expression, each found by the referring value
+            with_subject_reference(
+                json!({
+                    "anyOf": [
+                        {
+                            "type": "deletableDocument",
+                            "documentType": "profile",
+                            "findBy": { "identityId": "." },
+                            "where": { "$ownerId": writer }
+                        },
+                        {
+                            "type": "deletableDocument",
+                            "documentType": "profile",
+                            "findBy": { "identityId": "." },
+                            "where": { "delegates": { "contains": writer } }
+                        }
+                    ]
+                }),
+                false,
+            ),
+            // On the elements of a typed array
+            {
+                let mut contract = with_subject_reference(json!({ "type": "identity" }), false);
+                contract["documentSchemas"]["post"]["properties"]["subjectIds"] = json!({
+                    "type": "array",
+                    "items": {
+                        "type": "identifier",
+                        "refersTo": profile_by_id(json!({ "$ownerId": writer }))
+                    },
+                    "maxItems": 4,
+                    "position": 2
+                });
+                contract
+            },
+        ]
+    };
+    for contract in with_writer("$ownerId") {
+        refused(&contract, refusal);
+    }
+    for contract in with_writer("$actorId") {
+        accepted(&contract);
+    }
+    // Without permissions `$ownerId` is the writer, as it always was
+    for where_entries in [
+        json!({ "$ownerId": "$ownerId" }),
+        json!({ "sponsorId": { "notEqual": "$ownerId" } }),
+        json!({ "delegates": { "contains": "$ownerId" } }),
+    ] {
+        accepted(&with_subject_reference(profile_by_id(where_entries), true));
+    }
+}
+
+/// `contractRequirements.owner` states a fact about the document, that its owner owns the
+/// contract it names, which data keywords read of the document: it stays on a permission type,
+/// read against the document's owner.
+#[test]
+fn should_keep_the_owner_requirement_of_a_contract_reference_on_a_permission_type() {
+    for owner in ["self", "other"] {
+        accepted(&with_subject_reference(
+            json!({ "type": "contract", "contractRequirements": { "owner": owner } }),
+            false,
+        ));
+    }
+}
+
+// ---- conditions --------------------------------------------------------------------------------
+
+/// `strikes` may be left out of a task: every read of it needs a guard or a default.
+fn tasks_with_condition(when: Value) -> Value {
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["properties"]["strikes"] =
+        json!({ "type": "integer", "minimum": 0, "maximum": 100, "position": 4 });
+    contract["documentSchemas"]["task"]["permissions"]["guarded"] = json!({
+        "roles": "@teamMember",
+        "actions": ["replace"],
+        "fields": ["state"],
+        "when": when
+    });
+    contract
+}
+
+#[test]
+fn should_accept_an_absent_able_read_behind_its_guard_or_default() {
+    for when in [
+        json!({ "allOf": [ { "present": "$old.strikes" }, { "lessThan": ["$old.strikes", 3] } ] }),
+        json!({ "ifThen": [ { "present": "$old.strikes" }, { "greaterThanOrEqual": ["$old.strikes", 10] } ] }),
+        json!({ "lessThan": [{ "ifAbsent": ["$old.strikes", 99] }, 3] }),
+    ] {
+        accepted(&tasks_with_condition(when));
+    }
+}
+
+#[test]
+fn should_refuse_an_unguarded_absent_able_read() {
+    for when in [
+        json!({ "lessThan": ["$old.strikes", 3] }),
+        json!({ "anyOf": [ { "present": "$old.strikes" }, { "lessThan": ["$old.strikes", 3] } ] }),
+        json!({ "allOf": [ { "absent": "$old.strikes" }, { "lessThan": ["$old.strikes", 3] } ] }),
+        json!({ "allOf": [ { "lessThan": ["$old.strikes", 3] }, { "present": "$old.strikes" } ] }),
+        json!({ "allOf": [ { "present": "strikes" }, { "lessThan": ["$old.strikes", 3] } ] }),
+    ] {
+        refused(&tasks_with_condition(when), "without a guard");
+    }
+}
+
+#[test]
+fn should_refuse_a_stored_read_where_the_action_has_no_stored_version() {
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["teamCreates"]["when"] =
+        json!({ "equal": ["$old.state", { "const": "open" }] });
+    refused(&contract, "which has none");
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["ownerDeletes"]["when"] =
+        json!({ "equal": ["$old.state", { "const": "open" }] });
+    refused(&contract, "which has none");
+    // A delete reads the stored document through its plain paths
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["ownerDeletes"]["when"] =
+        json!({ "equal": ["state", { "const": "done" }] });
+    accepted(&contract);
+}
+
+/// Bare paths name the stored document on a delete and the written one on a replace.
+#[test]
+fn should_refuse_a_rule_mixing_delete_with_another_action_that_reads_the_document() {
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["mixed"] = json!({
+        "roles": "@teamMember",
+        "actions": ["replace", "delete"],
+        "fields": ["state"],
+        "when": { "equal": ["state", { "const": "done" }] }
+    });
+    refused(&contract, "a delete or an erase with another action");
+    // Reading nothing of the document, the two may share a rule
+    contract["documentSchemas"]["task"]["permissions"]["mixed"]["when"] =
+        json!({ "notEqual": ["$actorId", { "const": base58(9) }] });
+    accepted(&contract);
+}
+
+#[test]
+fn should_read_the_actor_as_an_identifier_only() {
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["assigneeCloses"]["when"] =
+        json!({ "lessThan": ["$actorId", 3] });
+    refused(&contract, "$actorId");
+    // `$actorId` is no operand of a `propertyConstraints` rule
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["propertyConstraints"] =
+        json!({ "assignedToActor": { "equal": ["$actorId", "assignee"] } });
+    refused(&contract, "/propertyConstraints/assignedToActor");
+}
+
+// ---- roles ---------------------------------------------------------------------------------------
+
+fn club_with_member_role(role: Value) -> Value {
+    let mut contract = club();
+    contract["config"]["roles"]["member"] = versioned_role(role);
+    contract
+}
+
+#[test]
+fn should_refuse_a_role_outside_the_role_grammar() {
+    // An identity target holds of everyone
+    refused(
+        &club_with_member_role(json!({ "type": "identity" })),
+        "declares \"type\"",
+    );
+    // A document found by id with no actor, outside the by-id form
+    refused(
+        &club_with_member_role(json!({ "documentType": "member" })),
+        "is not one a role takes",
+    );
+    // A role consumes nothing it finds
+    let mut contract = tasks();
+    contract["config"]["roles"]["teamMember"]["constraints"] = json!({ "minimumAgeBlocks": 5 });
+    refused(&contract, "a role only looks up what it finds");
+    // The document's owner as the source of the key
+    let mut contract = tasks();
+    contract["config"]["roles"]["teamMember"]["findBy"] =
+        json!({ "teamId": "$ownerId", "memberId": "$actorId" });
+    refused(&contract, "takes findBy \"teamId\" from \"$ownerId\"");
+}
+
+#[test]
+fn should_refuse_a_role_name_outside_the_role_name_grammar_or_too_many_roles() {
+    let mut contract = club();
+    contract["config"]["roles"]["9lives"] = versioned_role(find_by_identity("member"));
+    refused(&contract, "a role name is a letter");
+    let mut contract = club();
+    for index in 0..15 {
+        contract["config"]["roles"][format!("spare{index}")] =
+            versioned_role(find_by_identity("member"));
+    }
+    refused(&contract, "above the maximum of 16");
+}
+
+/// A role scoped by the document reads only required, frozen properties no moderator
+/// changes.
+#[test]
+fn should_hold_the_scope_a_role_reads_to_required_frozen_properties() {
+    accepted(&tasks());
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["immutable"] = json!([]);
+    refused(
+        &contract,
+        "reads \"teamId\", which the type's documents may change",
+    );
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["required"] = json!(["title", "assignee", "state"]);
+    refused(&contract, "\"teamId\"");
+}
+
+/// Moderators must not grant or revoke a role through the fields they change.
+#[test]
+fn should_refuse_a_role_reading_a_field_its_source_moderators_change() {
+    let mut contract = forum();
+    contract["documentSchemas"]["members"]["moderatorAbilities"] =
+        json!({ "changeFields": ["tagEditor"] });
+    contract["documentSchemas"]["members"]["permissions"]["ownerEdits"]["fields"] =
+        json!(["displayName"]);
+    refused(&contract, "its moderators change");
+}
+
+#[test]
+fn should_refuse_a_role_finding_its_members_by_a_key_that_may_change() {
+    let mut contract = club();
+    contract["documentSchemas"]["member"]["immutable"] = json!([]);
+    contract["documentSchemas"]["member"]["permissions"]["adminsRename"]["fields"] =
+        json!(["nickname"]);
+    refused(&contract, "must be frozen once written");
+}
+
+// ---- open and closed roles --------------------------------------------------------------------
+
+/// Both club roles are closed, `member` through `admin`, so `adminsCancel` acts on others'
+/// events; the same holds of the forum's roles, closed by the contract owner.
+#[test]
+fn should_close_a_role_through_the_contract_owner_and_through_a_closed_role() {
+    accepted(&club());
+    accepted(&forum());
+    // A shortcut source only the contract owner creates is closed too
+    accepted(&dpns_like());
+}
+
+/// Anyone creates a profile, so `@hasProfile` is open: outside create it needs the owner
+/// check.
+fn with_open_profile_role(rule: Value) -> Value {
+    let mut contract = club();
+    contract["config"]["roles"]["hasProfile"] = versioned_role(find_by_identity("profile"));
+    contract["documentSchemas"]["profile"] = membership_type(
+        json!({}),
+        json!({
+            "anyoneCreates": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+            "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+        }),
+    );
+    contract["documentSchemas"]["event"]["permissions"]["profiles"] = rule;
+    contract
+}
+
+#[test]
+fn should_hold_an_open_role_to_the_owner_check_outside_create() {
+    // Create needs no check
+    accepted(&with_open_profile_role(
+        json!({ "roles": "@hasProfile", "actions": ["create"], "fields": ["*"] }),
+    ));
+    // Replace and update_price: the actor is the stored owner
+    accepted(&with_open_profile_role(json!({
+        "roles": "@hasProfile",
+        "actions": ["replace"],
+        "fields": ["*"],
+        "when": { "equal": ["$actorId", "$old.$ownerId"] }
+    })));
+    accepted(&with_open_profile_role(json!({
+        "roles": "@hasProfile",
+        "actions": ["replace"],
+        "fields": ["*"],
+        "when": { "allOf": [
+            { "equal": ["$old.$ownerId", "$actorId"] },
+            { "greaterThan": ["startsAt", 0] }
+        ] }
+    })));
+    // Delete: the actor is the stored owner, read without `$old.`
+    accepted(&with_open_profile_role(json!({
+        "roles": "@hasProfile",
+        "actions": ["delete"],
+        "when": { "equal": ["$actorId", "$ownerId"] }
+    })));
+    for (rule, fragment) in [
+        (
+            json!({ "roles": "@hasProfile", "actions": ["delete"] }),
+            "open role",
+        ),
+        (
+            json!({ "roles": "@hasProfile", "actions": ["replace"], "fields": ["*"], "when": { "equal": ["$actorId", "$ownerId"] } }),
+            "open role",
+        ),
+        (
+            json!({ "roles": "@hasProfile", "actions": ["replace", "delete"], "fields": ["*"] }),
+            "one row",
+        ),
+        (
+            json!({ "roles": "@hasProfile", "actions": ["create", "replace"], "fields": ["*"] }),
+            "create alone",
+        ),
+        (
+            json!({ "roles": "@hasProfile", "actions": ["replace"], "fields": ["*"], "when": { "not": { "notEqual": ["$actorId", "$old.$ownerId"] } } }),
+            "open role",
+        ),
+        (
+            json!({ "roles": "@hasProfile", "actions": ["replace"], "fields": ["*"], "when": { "anyOf": [
+                { "equal": ["$actorId", "$old.$ownerId"] },
+                { "greaterThan": ["startsAt", 0] }
+            ] } }),
+            "open role",
+        ),
+    ] {
+        refused(&with_open_profile_role(rule), fragment);
+    }
+}
+
+/// On a transfer `$ownerId` is the new owner, so the owner check reads `$old.$ownerId`; and an
+/// owner never buys their own document.
+#[test]
+fn should_take_the_transfer_and_purchase_rows_of_the_owner_check() {
+    let mut contract = dpns_like();
+    contract["config"]["roles"]["hasPreorder"] = versioned_role(json!({
+        "documentType": "preorder",
+        "findBy": { "$ownerId": "$actorId", "nameHash": "nameHash" }
+    }));
+    let with_rule = |rule: Value| {
+        let mut contract = contract.clone();
+        let position = contract["documentSchemas"]["domain"]["properties"]
+            .as_object()
+            .map_or(0, |properties| properties.len());
+        contract["documentSchemas"]["domain"]["properties"]["nameHash"] =
+            json!({ "type": "bytes", "size": 32, "position": position });
+        contract["documentSchemas"]["domain"]["required"]
+            .as_array_mut()
+            .expect("required is a list")
+            .push(json!("nameHash"));
+        contract["documentSchemas"]["domain"]["permissions"]["preorderHolders"] = rule;
+        contract
+    };
+    let transfer_with_stored_owner = with_rule(json!({
+        "roles": "@hasPreorder",
+        "actions": ["transfer"],
+        "when": { "equal": ["$actorId", "$old.$ownerId"] }
+    }));
+    let transfer_with_new_owner = with_rule(json!({
+        "roles": "@hasPreorder",
+        "actions": ["transfer"],
+        "when": { "equal": ["$actorId", "$ownerId"] }
+    }));
+    let purchase = with_rule(json!({ "roles": "@hasPreorder", "actions": ["purchase"] }));
+    // The domain is immutable, so its `nameHash` is frozen; the preorder is created by anyone,
+    // so the role is open
+    match register(&transfer_with_stored_owner) {
+        Ok(_) => {}
+        Err(error) => panic!("the transfer row reads the stored owner: {error}"),
+    }
+    refused(&transfer_with_new_owner, "open role");
+    refused(&purchase, "purchase");
+}
+
+/// Members inviting members needs a cycle to close `@member`, so it is open: it still gates
+/// creating, and refuses acting on others' documents.
+#[test]
+fn should_make_a_role_needing_a_cycle_open() {
+    let mut contract = club();
+    contract["documentSchemas"]["member"]["permissions"]["adminsEnrol"]["roles"] =
+        json!(["$contractOwner", "@member"]);
+    // `membersPost` is a create rule: accepted
+    accepted(&contract);
+    // A member cancelling others' events would need a closed role
+    contract["documentSchemas"]["event"]["permissions"]["membersCancel"] =
+        json!({ "roles": "@member", "actions": ["delete"] });
+    refused(&contract, "open role");
+}
+
+/// A chain of four roles closes; a fifth level is open.
+#[test]
+fn should_close_a_role_through_at_most_four_roles() {
+    let chain = |levels: usize| {
+        let mut roles = serde_json::Map::new();
+        let mut schemas = serde_json::Map::new();
+        for level in 1..=levels {
+            let name = format!("level{level}");
+            roles.insert(name.clone(), versioned_role(find_by_identity(&name)));
+            let creator = if level == 1 {
+                json!("$contractOwner")
+            } else {
+                json!(format!("@level{}", level - 1))
+            };
+            schemas.insert(
+                name,
+                membership_type(
+                    json!({}),
+                    json!({
+                        "enrol": { "roles": creator, "actions": ["create"], "fields": ["*"] },
+                        "remove": { "roles": "$contractOwner", "actions": ["delete"] }
+                    }),
+                ),
+            );
+        }
+        schemas.insert(
+            "note".to_string(),
+            json!({
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": true,
+                "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
+                "required": ["text"],
+                "additionalProperties": false,
+                "permissions": {
+                    "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                    "deepest": { "roles": format!("@level{levels}"), "actions": ["delete"] }
+                }
+            }),
+        );
+        contract_json(Value::Object(roles), Value::Null, Value::Object(schemas))
+    };
+    accepted(&chain(4));
+    refused(&chain(5), "open role");
+}
+
+/// An `inList` leaf reads its list: a list anyone may replace makes the role open. An `anyOf`
+/// with one open leaf is open.
+#[test]
+fn should_decide_closedness_per_leaf() {
+    let mut contract = club();
+    // The list of an `inList` is frozen once written, so whoever creates a roster decides
+    // who is listed: anyone here
+    contract["documentSchemas"]["roster"] = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": {
+            "members": { "type": "array", "items": { "type": "identifier" }, "maxItems": 16, "position": 0 }
+        },
+        "required": ["members"],
+        "additionalProperties": false,
+        "permissions": {
+            "anyoneCreates": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
+        }
+    });
+    contract["documentSchemas"]["event"]["properties"]["rosterId"] =
+        json!({ "type": "identifier", "position": 2 });
+    contract["documentSchemas"]["event"]["required"] = json!(["title", "startsAt", "rosterId"]);
+    contract["documentSchemas"]["event"]["documentsMutable"] = json!(false);
+    contract["documentSchemas"]["event"]["permissions"] = json!({
+        "membersPost": { "roles": "@member", "actions": ["create"], "fields": ["*"] },
+        "listed": { "roles": "@listed", "actions": ["delete"] }
+    });
+    contract["config"]["roles"]["listed"] = versioned_role(json!({
+        "documentType": "roster",
+        "findBy": { "$id": "rosterId" },
+        "inList": "members"
+    }));
+    refused(&contract, "open role");
+    // Only the contract owner lists members: closed
+    contract["documentSchemas"]["roster"]["permissions"]["anyoneCreates"]["roles"] =
+        json!("$contractOwner");
+    accepted(&contract);
+
+    // An `anyOf` of a closed and an open leaf is open
+    let mut contract = with_open_profile_role(json!({ "roles": "@either", "actions": ["delete"] }));
+    contract["config"]["roles"]["either"] = versioned_role(json!({
+        "anyOf": [find_by_identity("admin"), find_by_identity("profile")]
+    }));
+    refused(&contract, "open role");
+}
+
+// ---- protocol versions --------------------------------------------------------------------------
+
+/// Three places compile shared roles through the reference parse that reads the actor: parser
+/// generation 5, for the roles a type's rules name; the contract-wide permission checks
+/// (`validate_permissions`), for every declared role; and contract create's reference
+/// validation generation 1, for their leaves against state. Every version selecting any of
+/// them, the mock version exercising document permissions included, selects
+/// `apply_property_reference` 2 or later, so a role never meets a table it can not be compiled
+/// under.
+#[test]
+fn should_select_the_actor_reading_reference_parse_beside_parser_generation_5() {
+    let compiles_roles = |platform_version: &PlatformVersion| {
+        let document_types = &platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions;
+        document_types.class_method_versions.try_from_schema == 5
+            || document_types.schema.validate_permissions.is_some()
+            || platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions
+                .data_contract_reference_validation
+                == 1
+    };
+    let selecting: Vec<&PlatformVersion> = PLATFORM_VERSIONS
+        .iter()
+        .chain([&TEST_PLATFORM_V5])
+        .filter(|platform_version| compiles_roles(platform_version))
+        .collect();
+    assert!(!selecting.is_empty(), "no version compiles roles");
+    for platform_version in selecting {
+        assert!(
+            platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .apply_property_reference
+                .is_some_and(|version| version >= 2),
+            "protocol version {} compiles roles without the actor",
+            platform_version.protocol_version
+        );
+    }
+}
+
+/// No shipped protocol version admits permissions or shared roles: the native schema check
+/// refuses the key, and config V3 is not admitted.
+#[test]
+fn should_refuse_permissions_and_roles_at_the_latest_protocol_version() {
+    let latest = PlatformVersion::latest();
+    let mut without_roles = grants();
+    without_roles["config"] = json!({ "$formatVersion": "2" });
+    without_roles["documentSchemas"]["award"]["permissions"] =
+        json!({ "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] } });
+    let refusal = register_on(&without_roles, latest)
+        .expect_err("the native schema check of the latest version refuses `permissions`")
+        .to_string();
+    assert!(
+        refusal.contains("additional properties are not allowed ([\"permissions\"]"),
+        "{refusal}"
+    );
+    let mut roles_only = grants();
+    for schema in roles_only["documentSchemas"]
+        .as_object_mut()
+        .expect("schemas are an object")
+        .values_mut()
+    {
+        schema
+            .as_object_mut()
+            .expect("a schema is an object")
+            .remove("permissions");
+    }
+    // The latest version parses a config V3 it is handed, but stores none declaring roles,
+    // and refuses a transition carrying one before it is parsed
+    // (`should_activate_a_contract_transition_carrying_a_config_with_shared_roles_at_no_version`)
+    let with_roles = register_on(&roles_only, latest).expect("the value parses");
+    assert!(matches!(
+        with_roles
+            .config()
+            .ensure_admitted_by_platform_version(latest),
+        Err(ProtocolError::NotSupported(_))
+    ));
+    assert!(matches!(
+        DataContractInSerializationFormat::try_from_data_contract_for_storage(&with_roles, latest),
+        Err(ProtocolError::NotSupported(_))
+    ));
+    let refusal = register_on(&grants(), latest)
+        .expect_err("nor permissions with roles")
+        .to_string();
+    assert!(
+        refusal.contains("additional properties are not allowed ([\"permissions\"]"),
+        "{refusal}"
+    );
+    // The same contract without either registers there
+    let mut plain = grants();
+    plain["config"] = json!({ "$formatVersion": "2" });
+    for schema in plain["documentSchemas"]
+        .as_object_mut()
+        .expect("schemas are an object")
+        .values_mut()
+    {
+        schema
+            .as_object_mut()
+            .expect("a schema is an object")
+            .remove("permissions");
+    }
+    register_on(&plain, latest).expect("the contract without permissions registers");
+    // And at the permission tables, its types carry none
+    let contract = register(&plain).expect("it registers at the permission tables too");
+    for document_type in contract.document_types().values() {
+        assert!(document_type.permissions().is_none());
+    }
+}
+
+/// A commitment the reference finds by a function over the post's own `tag`, of the writer's
+/// own profile, through a unique index of the profile type.
+fn tag_commitment() -> Value {
+    json!({
+        "type": "deletableDocument",
+        "documentType": "profile",
+        "findBy": {
+            "$ownerId": "$actorId",
+            "tagHash": { "function": "sys.hash.sha256d", "params": ["tag"] }
+        }
+    })
+}
+
+/// A commitment found by its content alone, held to the writer's own by a `where` on the owner,
+/// through a unique index of the hash: the shipped lookup rules admit it on a type that changes
+/// hands, the permission rules do not.
+fn tag_commitment_by_where() -> Value {
+    json!({
+        "type": "deletableDocument",
+        "documentType": "profile",
+        "findBy": {
+            "tagHash": { "function": "sys.hash.sha256d", "params": ["tag"] }
+        },
+        "where": { "$ownerId": "$actorId" }
+    })
+}
+
+/// The commitment form needs the found type never to change hands: checked with the
+/// contract's other types once all are parsed.
+#[test]
+fn should_take_a_commitment_only_of_a_type_whose_documents_never_change_hands() {
+    accepted(&with_owner_reference("ownerRefersTo", tag_commitment()));
+    let with_tag_index = |trade_mode: Option<u8>| {
+        let mut contract = with_owner_reference("ownerRefersTo", tag_commitment_by_where());
+        contract["documentSchemas"]["profile"]["indices"]
+            .as_array_mut()
+            .expect("indices are a list")
+            .push(json!({ "name": "byTag", "properties": [{ "tagHash": "asc" }], "unique": true }));
+        if let Some(trade_mode) = trade_mode {
+            contract["documentSchemas"]["profile"]["tradeMode"] = json!(trade_mode);
+        }
+        contract
+    };
+    accepted(&with_tag_index(None));
+    refused(
+        &with_tag_index(Some(1)),
+        "which finds a commitment of \"profile\", whose documents may change hands",
+    );
+}
+
+/// A mixed expression answers who in part: refused whatever its other leaves are.
+#[test]
+fn should_refuse_an_expression_mixing_the_forms() {
+    for combinator in ["anyOf", "allOf"] {
+        let reference = json!({ combinator: [tag_commitment(), profile_reference()] });
+        refused(
+            &with_owner_reference("ownerRefersTo", reference),
+            "membership form",
+        );
+    }
+}
+
+// ---- the compiled stored form ----------------------------------------------------------------
+
+/// Stored at the permission tables, a contract's types are compiled with their permissions,
+/// and read back as they were.
+#[test]
+fn should_store_permissions_compiled_and_read_them_back() {
+    for example in [club(), forum(), dpns_like()] {
+        let contract = accepted(&example);
+        let bytes = contract
+            .serialize_to_storage_bytes(&TEST_PLATFORM_V5)
+            .expect("the contract is stored");
+        let read_back =
+            DataContract::versioned_deserialize_trusted(&bytes, false, &TEST_PLATFORM_V5)
+                .expect("the stored contract reads back");
+        assert_eq!(read_back, contract);
+        for document_type in contract.document_types().values() {
+            let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
+                document_type.as_ref(),
+                ContractSchemaDefinitions::None,
+                &TEST_PLATFORM_V5,
+            )
+            .expect("the type compiles");
+            assert!(matches!(compiled, DocumentTypeInSerializationFormat::V1(_)));
+        }
+    }
+}
+
+/// Generation 0 of the compiled form has no place for permissions: it refuses a type that has
+/// them rather than drop them.
+#[test]
+fn should_refuse_compiling_a_type_with_permissions_in_generation_0() {
+    let contract = accepted(&club());
+    let event = contract.document_type_for_name("event").expect("event");
+    let mut generation_0 = TEST_PLATFORM_V5.clone();
+    generation_0
+        .dpp
+        .contract_versions
+        .contract_storage_document_type_version = 0;
+    assert!(matches!(
+        DocumentTypeInSerializationFormat::try_from_document_type(
+            event,
+            ContractSchemaDefinitions::None,
+            &generation_0
+        ),
+        Err(ProtocolError::NotSupported(_))
+    ));
+}
+
+/// The stored bytes of a contract without permissions at protocol versions 14 and 15, pinned
+/// from the base the permission model was built on (`origin/v5.2-dev`, `d42aca6ebc`): length and
+/// SHA-256 of `serialize_to_storage_bytes` for the data contract fixture owned by `[9; 32]`.
+/// Storage at those versions writes exactly these bytes, and they read back unchanged at every
+/// later version, the permission tables included.
+#[test]
+fn should_store_and_read_back_a_pre_permission_contract_unchanged() {
+    for (protocol_version, length, sha256) in [
+        (
+            14u32,
+            2335usize,
+            "6004bb3190972a4b1e80f38f2d59a37960d37956fc24868501849cc4273fa857",
+        ),
+        (
+            15,
+            4767,
+            "b52051cbfac18b70b2d86c747c5e290969d3f00175e3af56d11b5e16ea94d5d0",
+        ),
+    ] {
+        let stored_at = PlatformVersion::get(protocol_version).expect("a shipped version");
+        let contract =
+            get_data_contract_fixture(Some(Identifier::from([9u8; 32])), 0, protocol_version)
+                .data_contract_owned();
+        let bytes = contract
+            .serialize_to_storage_bytes(stored_at)
+            .expect("the contract is stored");
+        assert_eq!(bytes.len(), length, "protocol version {protocol_version}");
+        assert_eq!(
+            hex::encode(hash_single(&bytes)),
+            sha256,
+            "protocol version {protocol_version}"
+        );
+        for read_at in [stored_at, PlatformVersion::latest(), &TEST_PLATFORM_V5] {
+            let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, read_at)
+                .expect("the stored contract reads back");
+            assert_eq!(read_back, contract, "stored at {protocol_version}");
+            for document_type in read_back.document_types().values() {
+                assert!(document_type.permissions().is_none());
+            }
+        }
+    }
+}
+
+/// The parser generation storing permissions and the compiled form holding them come together:
+/// a version admitting the key parses it and stores it.
+#[test]
+fn should_select_the_permission_generations_together() {
+    let mut admitting = 0;
+    for platform_version in PLATFORM_VERSIONS.iter().chain([&TEST_PLATFORM_V5]) {
+        let contract_versions = &platform_version.dpp.contract_versions;
+        let types = &contract_versions.document_type_versions;
+        let admits = types.schema.check_document_type_schema == 3;
+        admitting += usize::from(admits);
+        let protocol_version = platform_version.protocol_version;
+        assert_eq!(
+            types.class_method_versions.try_from_schema >= 5,
+            admits,
+            "protocol version {protocol_version}: the parser of a version admitting `permissions` reads it"
+        );
+        assert_eq!(
+            contract_versions.contract_storage_document_type_version >= 1,
+            admits,
+            "protocol version {protocol_version}: a version parsing permissions stores them"
+        );
+        assert_eq!(
+            types.schema.parse_permission_condition.is_some()
+                && types.schema.validate_permissions.is_some(),
+            admits,
+            "protocol version {protocol_version}: a version parsing permissions judges them"
+        );
+        assert_eq!(
+            contract_versions.config.max_version >= 3,
+            admits,
+            "protocol version {protocol_version}: config V3 carries the roles permissions name"
+        );
+    }
+    // The mock version selecting the permission tables is among those judged
+    assert!(
+        admitting >= 1,
+        "no version admitting `permissions` was judged"
+    );
+}
+
+/// A role is a reference expression the contract keeps: every declared role, named by a rule or
+/// not, is held to the limits of any, the operands of a list and the repeat of one included.
+#[test]
+fn should_hold_every_declared_role_to_the_limits_of_a_reference_expression() {
+    let max_operands = TEST_PLATFORM_V5.system_limits.max_reference_operands;
+    let leaf = |seed: u16| {
+        json!({
+            "documentType": "admin",
+            "findBy": { "identityId": "$actorId" },
+            "where": { "identityId": { "notEqual": { "const": base58_of(seed) } } }
+        })
+    };
+    let many: Vec<Value> = (0..=max_operands).map(leaf).collect();
+    let too_many = format!(
+        "config.roles role \"many\" declares a reference anyOf of {} operands, above the maximum \
+         of {max_operands}",
+        max_operands + 1
+    );
+    // Named by a rule
+    let mut contract = club();
+    contract["config"]["roles"]["many"] = versioned_role(json!({ "anyOf": many }));
+    contract["documentSchemas"]["event"]["permissions"]["many"] =
+        json!({ "roles": "@many", "actions": ["delete"] });
+    refused(&contract, &too_many);
+    // Named by none
+    let mut contract = club();
+    contract["config"]["roles"]["many"] = versioned_role(json!({ "anyOf": many }));
+    refused(&contract, &too_many);
+    // A list repeating an operand
+    let mut contract = club();
+    contract["config"]["roles"]["twice"] = versioned_role(json!({ "anyOf": [leaf(1), leaf(1)] }));
+    refused(
+        &contract,
+        "config.roles role \"twice\" declares a reference anyOf whose operand 1 repeats an earlier one",
+    );
+    // Within the limits
+    let mut contract = club();
+    contract["config"]["roles"]["either"] = versioned_role(json!({ "anyOf": [leaf(1), leaf(2)] }));
+    accepted(&contract);
+}
+
+/// A consume naming the contract's own id is a consume within the contract: it is held to the
+/// rule a consume without `contractId` is.
+#[test]
+fn should_refuse_a_consume_naming_the_contracts_own_id_without_an_unconditional_owner_delete() {
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["domain"]
+        .as_object_mut()
+        .expect("domain is an object")
+        .remove("permissions");
+    contract["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(7));
+    contract["documentSchemas"]["preorder"]["permissions"]["ownerDeletes"]["when"] =
+        json!({ "greaterThan": ["$createdAtBlockHeight", 0] });
+    refused(&contract, "grants $owner no unconditional delete");
+    // With the unconditional delete, the same consume registers
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["domain"]
+        .as_object_mut()
+        .expect("domain is an object")
+        .remove("permissions");
+    contract["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(7));
+    accepted(&contract);
+}
+
+/// A total a permission condition reads is judged against the type it counts, as a total of a
+/// `propertyConstraints` rule is: the type exists, and an index answers the read.
+#[test]
+fn should_hold_the_totals_of_a_condition_to_the_types_they_count() {
+    let with_total = |total: Value| {
+        let mut contract = grants();
+        contract["documentSchemas"]["award"]["permissions"]["boardPublishes"]["when"] = json!({
+            "allOf": [
+                { "equal": ["decision", { "const": "awarded" }] },
+                { "lessThan": [total, 100] }
+            ]
+        });
+        contract
+    };
+    refused(
+        &with_total(json!({ "countOf": ["noSuchType", { "decision": { "const": "awarded" } }] })),
+        "counts \"noSuchType\", which is no document type of this contract",
+    );
+    let unindexed =
+        with_total(json!({ "countOf": ["award", { "decision": { "const": "awarded" } }] }));
+    let refusal = register(&unindexed)
+        .expect_err("no index of the award answers the count")
+        .to_string();
+    assert!(
+        refusal.contains("permissions rule \"boardPublishes\""),
+        "{refusal}"
+    );
+    let mut indexed = unindexed.clone();
+    indexed["documentSchemas"]["award"]["properties"]["decision"]["maxLength"] = json!(9);
+    indexed["documentSchemas"]["award"]["indices"] = json!([
+        { "name": "byDecision", "properties": [{ "decision": "asc" }], "countable": "countable" }
+    ]);
+    accepted(&indexed);
+}
+
+/// `$actorId` is an operand of a permission condition alone: at protocol version 15 a
+/// `propertyConstraints` rule naming it is refused as it was before permissions existed, and
+/// the shipped parse reads it as no identifier.
+#[test]
+fn should_keep_refusing_the_actor_in_property_constraints_at_protocol_version_15() {
+    use crate::data_contract::document_type::property_constraints::{
+        parse_property_constraint_condition, PropertyConstraint,
+    };
+    let pv15 = PlatformVersion::get(15).expect("protocol version 15");
+    let mut contract = tasks();
+    contract["config"] = json!({ "$formatVersion": "2" });
+    for schema in contract["documentSchemas"]
+        .as_object_mut()
+        .expect("schemas are an object")
+        .values_mut()
+    {
+        schema
+            .as_object_mut()
+            .expect("a schema is an object")
+            .remove("permissions");
+    }
+    contract["documentSchemas"]["task"]["propertyConstraints"] =
+        json!({ "assignedToActor": { "equal": ["$actorId", "assignee"] } });
+    let refusal = register_on(&contract, pv15)
+        .expect_err("protocol version 15 refuses $actorId")
+        .to_string();
+    assert!(
+        refusal.contains("path: /propertyConstraints/assignedToActor/equal/0"),
+        "{refusal}"
+    );
+    let condition = platform_value::platform_value!({ "equal": ["$actorId", "$old.$ownerId"] });
+    let shipped = parse_property_constraint_condition(&condition, "task", &|_| None, pv15);
+    assert!(
+        !matches!(
+            shipped,
+            Ok(PropertyConstraint::IdentifierCompareProperties { .. })
+        ),
+        "the shipped parse compares no actor: {shipped:?}"
+    );
+}
+
+/// A transferable type of a contract that records no creator id has none to compare
+/// `$creator` with. No registration at a protocol version selecting the permission tables parses
+/// a type so (every contract there has structure version 1, which records creator ids), so the
+/// rule is judged at the parser, as a contract of structure version 0 would reach it.
+#[test]
+fn should_refuse_the_creator_on_a_type_changing_hands_without_recorded_creators() {
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::document_type::DocumentType;
+    use std::collections::BTreeMap;
+    let schema = platform_value::to_value(json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "transferable": 1,
+        "properties": { "title": { "type": "string", "maxLength": 63, "position": 0 } },
+        "required": ["title"],
+        "additionalProperties": false,
+        "permissions": {
+            "anyone": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+            "creatorDeletes": { "roles": "$creator", "actions": ["delete"] }
+        }
+    }))
+    .expect("the schema converts");
+    let config = DataContractConfig::default_for_version(&TEST_PLATFORM_V5).expect("a config");
+    let parse = |system_version: u16| {
+        DocumentType::try_from_schema(
+            Identifier::from([7u8; 32]),
+            system_version,
+            config.version(),
+            "item",
+            schema.clone(),
+            None,
+            &BTreeMap::new(),
+            &config,
+            true,
+            &mut vec![],
+            &TEST_PLATFORM_V5,
+        )
+    };
+    let refusal = parse(0)
+        .expect_err("a contract of structure version 0 records no creator")
+        .to_string();
+    assert!(
+        refusal.contains("its contract records no creator for them"),
+        "{refusal}"
+    );
+    parse(1).expect("structure version 1 records the creator");
+}
+
+/// `$owner` replacing what a leaf reads is trusted where the contract owner alone creates the
+/// source's documents, and so is its owner; where a closed role creates them, it is not.
+#[test]
+fn should_trust_the_owner_of_a_source_only_the_contract_owner_creates() {
+    let with_badge_creator = |creator: Value| {
+        let mut contract = club();
+        contract["config"]["roles"]["champion"] = versioned_role(json!({
+            "documentType": "badge",
+            "findBy": { "identityId": "$actorId" },
+            "where": { "level": { "const": "gold" } }
+        }));
+        contract["documentSchemas"]["badge"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+            "immutable": ["identityId"],
+            "properties": {
+                "identityId": { "type": "identifier", "position": 0 },
+                "level": { "type": "string", "enum": ["gold", "silver"], "position": 1 }
+            },
+            "required": ["identityId", "level"],
+            "additionalProperties": false,
+            "permissions": {
+                "award": { "roles": creator, "actions": ["create"], "fields": ["*"] },
+                "holderRelevels": { "roles": "$owner", "actions": ["replace"], "fields": ["level"] }
+            }
+        });
+        contract["documentSchemas"]["event"]["permissions"]["championsCancel"] =
+            json!({ "roles": "@champion", "actions": ["delete"] });
+        contract
+    };
+    accepted(&with_badge_creator(json!("$contractOwner")));
+    refused(
+        &with_badge_creator(json!("@admin")),
+        "names the open role \"@champion\"",
+    );
+}
+
+/// A condition reads no document a reference points at, and its totals are refused in a
+/// create rule of a type with a contested index.
+#[test]
+fn should_refuse_referenced_reads_and_contested_create_totals_in_a_condition() {
+    let mut contract = forum();
+    contract["documentSchemas"]["report"]["permissions"]["reporterWithdraws"]["when"] = json!({
+        "equal": [{ "referenced": ["postId", "$ownerId"] }, "$actorId"]
+    });
+    refused(
+        &contract,
+        "reads a value of the document a reference points at",
+    );
+
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["domain"]["permissions"]["anyoneRegisters"]["when"] = json!({
+        "lessThan": [{ "countOf": ["domain", { "normalizedParentDomainName": "normalizedParentDomainName" }] }, 100]
+    });
+    refused(&contract, "a create of a type with a contested index");
+}
+
+/// A system time or height the type requires is set on create and kept by every later write,
+/// so a condition reads it with no guard; one the type does not require it cannot read at all.
+#[test]
+fn should_read_a_required_transfer_time_without_a_guard() {
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["domain"]["permissions"]["ownerTransfers"]["when"] =
+        json!({ "greaterThan": ["$old.$transferredAt", 0] });
+    accepted(&contract);
+    // A task records no transfer time
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["ownerEdits"]["when"] =
+        json!({ "greaterThan": ["$old.$transferredAt", 0] });
+    refused(
+        &contract,
+        "permissions rule \"ownerEdits\" when reads $old.$transferredAt, which the document type \
+         does not record: list $transferredAt in required",
+    );
+}
+
+/// A condition is held to the node limit of a `propertyConstraints` rule.
+#[test]
+fn should_hold_a_condition_to_the_node_limit() {
+    let max_nodes = TEST_PLATFORM_V5.system_limits.max_property_constraint_nodes;
+    let titles: Vec<Value> = (0..=max_nodes)
+        .map(|index| json!({ "notEqual": ["title", { "const": format!("t{index}") }] }))
+        .collect();
+    let mut contract = tasks();
+    contract["documentSchemas"]["task"]["permissions"]["ownerDeletes"]["when"] =
+        json!({ "allOf": titles });
+    refused(&contract, "nodes, above the maximum of");
+}
+
+/// A commitment naming the contract's own id is a commitment within it, judged as one that
+/// omits the id; one naming another contract is not in commitment form.
+#[test]
+fn should_take_a_commitment_naming_the_contracts_own_id_as_one_within_it() {
+    let mut own = dpns_like();
+    own["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(7));
+    accepted(&own);
+    let mut foreign = dpns_like();
+    foreign["documentSchemas"]["domain"]["creatorRefersTo"]["contractId"] = json!(base58(3));
+    refused(
+        &foreign,
+        "in membership form, which answers who writes: it finds a document of another contract",
+    );
+}
+
+/// A table selecting the permission parser without the condition parser or the registration
+/// checks it reads permissions with, or with a generation of them this code does not know, is
+/// mis-built: registering a contract with permissions under it fails with an internal error,
+/// never a consensus refusal its owner would pay for.
+#[test]
+fn should_refuse_under_a_mis_built_permission_table_with_an_internal_error() {
+    let mut contract = grants();
+    contract["documentSchemas"]["award"]["permissions"]["boardPublishes"]["when"] =
+        json!({ "equal": ["decision", { "const": "awarded" }] });
+    type MisBuild = fn(&mut PlatformVersion);
+    let mis_builds: [(&str, MisBuild); 4] = [
+        ("no condition parser", |table| {
+            table
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .parse_permission_condition = None
+        }),
+        ("an unknown condition parser", |table| {
+            table
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .parse_permission_condition = Some(9)
+        }),
+        ("no registration checks", |table| {
+            table
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .validate_permissions = None
+        }),
+        ("unknown registration checks", |table| {
+            table
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .validate_permissions = Some(9)
+        }),
+    ];
+    for (what, mis_build) in mis_builds {
+        let mut table = TEST_PLATFORM_V5.clone();
+        mis_build(&mut table);
+        let read = register_on(&contract, &table);
+        assert!(
+            matches!(
+                read,
+                Err(ProtocolError::UnknownVersionError(_)
+                    | ProtocolError::UnknownVersionMismatch { .. })
+            ),
+            "{what}: {read:?}"
+        );
+    }
+}
+
+/// The club, its member role comparing a member's `tier`, declared through the contract's
+/// `$defs` as an enum, with `literal`.
+fn club_with_a_tier_role(literal: &str) -> Value {
+    let mut contract = club();
+    contract["schemaDefs"] =
+        json!({ "tier": { "type": "string", "enum": ["gold", "silver"], "maxLength": 6 } });
+    contract["documentSchemas"]["member"]["properties"]["tier"] =
+        json!({ "$ref": "#/$defs/tier", "position": 2 });
+    contract["config"]["roles"]["member"]["where"] = json!({ "tier": { "const": literal } });
+    contract
+}
+
+/// A role's `where` literal is judged against the property it compares through the contract's
+/// `$defs` as the contract holds them: a contract built from its typed definitions reads them as
+/// definitions, as one of schemas reads them as schemas, so the same contract registers both
+/// ways, and a literal outside the enum is refused both ways.
+#[cfg(feature = "json-conversion")]
+#[test]
+fn should_judge_a_role_literal_through_the_definitions_a_contract_is_built_from() {
+    use platform_version::TryIntoPlatformVersioned;
+    let from_definitions = |contract: &DataContract| {
+        let format: DataContractInSerializationFormat = contract
+            .clone()
+            .try_into_platform_versioned(&TEST_PLATFORM_V5)
+            .expect("the contract writes");
+        let definitions = format
+            .try_as_definitions(&TEST_PLATFORM_V5)
+            .expect("the schemas read as definitions");
+        DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::V3(definitions),
+            true,
+            &mut vec![],
+            &TEST_PLATFORM_V5,
+        )
+    };
+    let contract = accepted(&club_with_a_tier_role("gold"));
+    from_definitions(&contract).expect("the contract built from its definitions registers");
+
+    // Read without registration, the contract of schemas takes any literal: registration
+    // refuses it both ways
+    let value = platform_value::to_value(club_with_a_tier_role("bronze")).expect("converts");
+    let contract = DataContract::from_value(value, false, &TEST_PLATFORM_V5)
+        .expect("the contract reads without registration");
+    refused(&club_with_a_tier_role("bronze"), "tier");
+    let refusal = from_definitions(&contract)
+        .expect_err("expected the contract built from its definitions to be refused");
+    assert!(refusal.to_string().contains("tier"), "{refusal}");
+}

@@ -12,7 +12,6 @@ use dpp::consensus::signature::{IdentityNotFoundError, SignatureError};
 use dpp::consensus::ConsensusError;
 use dpp::dashcore::signer;
 use dpp::prelude::Identifier;
-use dpp::secp256k1::{PublicKey, SecretKey};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::serialization::Signable;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
@@ -25,6 +24,7 @@ use rs_dapi_client::transport::{
 };
 use rs_dapi_client::DapiRequestExecutor;
 use rs_dapi_client::{ConnectionPool, DapiClient, DapiClientError, Uri};
+use secp256k1::{PublicKey, SecretKey};
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::io;
@@ -590,7 +590,7 @@ fn signed_address_transfer() -> StateTransition {
     let input = PlatformAddress::P2pkh(ripemd160_sha256(&public_key.serialize()));
     let mut transfer = AddressFundsTransferTransitionV0 {
         inputs: BTreeMap::from([(input, (1, 1_000_000_000))]),
-        outputs: BTreeMap::from([(PlatformAddress::P2pkh([8; 20]), 1_000_000_000)]),
+        outputs: BTreeMap::from([(PlatformAddress::P2pqkh([8; 32]), 1_000_000_000)]),
         fee_strategy: vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
         user_fee_increase: 0,
         input_witnesses: vec![],
@@ -601,7 +601,7 @@ fn signed_address_transfer() -> StateTransition {
         signature: signer::sign(&bytes, &private_key).unwrap().to_vec().into(),
     };
     input
-        .verify_bytes_against_witness(&witness, &bytes, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness, None, &bytes, PlatformVersion::latest())
         .unwrap();
     transfer.input_witnesses.push(witness);
     let transition = transfer.into();

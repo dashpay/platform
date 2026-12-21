@@ -21,14 +21,18 @@ import org.dashfoundation.dashsdk.wallet.op
 class EmergencySwitches internal constructor(private val sdk: Sdk) {
 
     /**
-     * Where every switch that exists at the SDK's protocol version stands, in id order;
-     * empty below protocol version 16. A switch nobody has voted on is listed with the
-     * default status.
+     * Where every switch stands: the switches that exist at the protocol version of the block
+     * that answered the read, in id order, with that block's height and time. Rust picks the
+     * switches by that block's protocol version, not by the one the SDK has learned, and
+     * decides each one's [EmergencySwitchStatus.paused] against that block's time; when that
+     * version is newer than this SDK knows, it lists the switches of the newest version it
+     * knows. A switch nobody has voted on is listed with the default status. Throws on a
+     * network below protocol version 16, which refuses the query.
      */
-    suspend fun statuses(): List<EmergencySwitchStatus> = sdk.queryGate.op {
+    suspend fun snapshot(): EmergencySwitchSnapshot = sdk.queryGate.op {
         val json = mapNativeErrors { EmergencySwitchesNative.getSwitches(sdk.handle) }
             ?: throw DashSdkError.InternalError("EmergencySwitchesNative.getSwitches returned nothing")
-        EmergencySwitchStatus.listFromJson(json)
+        EmergencySwitchSnapshot.fromJson(json)
     }
 
     /**

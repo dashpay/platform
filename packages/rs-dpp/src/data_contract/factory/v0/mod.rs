@@ -243,6 +243,7 @@ impl DataContractFactoryV0 {
 mod tests {
     use super::*;
     use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::definition::DocumentTypeDefinition;
     use crate::data_contract::schema::DataContractSchemaMethodsV0;
 
     use crate::serialization::PlatformSerializableWithPlatformVersion;
@@ -386,7 +387,18 @@ mod tests {
             result.identity_nonce()
         );
 
-        let contract_value = platform_value::to_value(
+        // The transition carries the contract in the format a transition built at this
+        // protocol version carries: typed definitions from protocol version 16
+        assert_eq!(
+            result.data_contract(),
+            &DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                created_data_contract.data_contract(),
+                platform_version,
+            )
+            .expect("expected the carried format")
+        );
+
+        let mut contract_value = platform_value::to_value(
             DataContract::try_from_platform_versioned(
                 result.data_contract().to_owned(),
                 false,
@@ -397,6 +409,29 @@ mod tests {
         )
         .unwrap();
 
+        // A document schema built from a typed definition is the one the definition writes back
+        // to, which lists its keywords in the definition's order: the schemas are compared as
+        // the declarations they read as, and the rest of the contract as it is
+        let mut raw_data_contract = raw_data_contract;
+        let declarations = |contract: &mut Value| -> Vec<(String, DocumentTypeDefinition)> {
+            contract
+                .remove("documentSchemas")
+                .expect("expected the document schemas")
+                .into_btree_string_map()
+                .expect("expected a map of document schemas")
+                .into_iter()
+                .map(|(name, schema)| {
+                    let definition =
+                        DocumentTypeDefinition::try_from_schema(&schema, platform_version)
+                            .expect("expected the schema to read as a definition");
+                    (name, definition)
+                })
+                .collect()
+        };
+        assert_eq!(
+            declarations(&mut raw_data_contract),
+            declarations(&mut contract_value)
+        );
         assert_eq!(raw_data_contract, contract_value);
     }
 }

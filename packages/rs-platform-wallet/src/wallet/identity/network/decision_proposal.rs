@@ -31,6 +31,7 @@ use dpp::prelude::Identifier;
 
 use crate::error::PlatformWalletError;
 
+use super::document::DocumentPut;
 use super::*;
 
 impl IdentityWallet {
@@ -40,12 +41,9 @@ impl IdentityWallet {
     /// rs-sdk builds the proposal (`Sdk::build_decision_proposal`); its
     /// create states the decision proposal fund (0.5 Dash), which the
     /// owner pays on top of the fees. The transition is signed with the
-    /// owner's key that `select_document_create_signing_key` picks for the
-    /// `proposal` type: the first AUTHENTICATION key (ECDSA_SECP256K1,
-    /// else ECDSA_HASH160) at a security level the type accepts, whose
-    /// contract bounds allow it and any type its create consumes, that
-    /// `signer` can sign with. The
-    /// owner's balance the proof carries is kept. Platform refuses a rule
+    /// owner's key [`usable_signing_key`] picks for a `proposal` create
+    /// that `signer` can sign with, and the owner's balance the proof
+    /// carries is kept. Platform refuses a rule
     /// outside the contract's limits and an end date less than a week or
     /// more than four weeks after the block that creates the proposal.
     /// The proposal's id is the id of the returned document.
@@ -69,19 +67,16 @@ impl IdentityWallet {
             .sdk
             .build_decision_proposal(*owner_identity_id, input)
             .await?;
-        let signing_key = self
-            .select_document_create_signing_key(owner_identity_id, &document_type, signer)
-            .await?;
-        Ok(self
-            .put_document_keeping_owner_balance(
-                &document,
-                document_type,
-                Some(entropy.to_buffer()),
-                signing_key,
-                signer,
-                None,
-            )
-            .await?)
+        self.put_document_with_chosen_key(
+            &document,
+            &document_type,
+            Some(entropy.to_buffer()),
+            DocumentPut::Create,
+            signer,
+            None,
+            PlatformWalletError::from,
+        )
+        .await
     }
 
     /// Give the decision proposal `proposal_id` of `owner_identity_id`
@@ -121,19 +116,16 @@ impl IdentityWallet {
         let read = self.sdk.fetch_decision_proposal(*proposal_id).await?;
         let replacement =
             decision_proposal_replacement(owner_identity_id, proposal_id, read, edit)?;
-        let signing_key = self
-            .select_document_signing_key(owner_identity_id, &document_type, signer)
-            .await?;
-        Ok(self
-            .put_document_keeping_owner_balance(
-                &replacement,
-                document_type,
-                None,
-                signing_key,
-                signer,
-                None,
-            )
-            .await?)
+        self.put_document_with_chosen_key(
+            &replacement,
+            &document_type,
+            None,
+            DocumentPut::Change,
+            signer,
+            None,
+            PlatformWalletError::from,
+        )
+        .await
     }
 
     /// The document type `document_type_name` of the decision proposals
@@ -188,7 +180,8 @@ fn decision_proposal_replacement(
 #[cfg(test)]
 pub(super) mod tests {
     use super::super::signing_key::tests::{
-        available, identity, lock_checking_signer, wallet_with_signing_keys_on,
+        assert_sent_once_with_the_next_key, available, identity, lock_checking_signer,
+        wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
     use super::*;
     use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
@@ -601,6 +594,48 @@ pub(super) mod tests {
             matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger),
             "{error:?}"
         );
+    }
+
+    /// A proposal's create and its edit pass over a key whose stored private
+    /// key is not the key's, and send one transition, signed with the next
+    /// key: see [`assert_sent_once_with_the_next_key`].
+    #[tokio::test]
+    async fn should_send_a_proposal_once_signed_with_the_next_key() {
+        let mut sdk = proposals_sdk();
+        sdk.mock()
+            .expect_fetch(
+                (owner(), DECISION_PROPOSALS_CONTRACT_ID),
+                Some(IdentityContractNonceFetcher(STORED_NONCE)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+        let error = wallet
+            .identity()
+            .create_decision_proposal_with_signer(&owner(), &input(), &signer)
+            .await
+            .expect_err("the mock answers no broadcast");
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &("create", error));
+
+        let read = stored_proposal(owner());
+        let proposal_id = read.id();
+        let mut sdk = sdk_storing(proposal_id, Some(read)).await;
+        sdk.mock()
+            .expect_fetch(
+                (owner(), DECISION_PROPOSALS_CONTRACT_ID),
+                Some(IdentityContractNonceFetcher(STORED_NONCE)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+        let error = wallet
+            .identity()
+            .edit_decision_proposal_with_signer(&owner(), &proposal_id, &retitle(), &signer)
+            .await
+            .expect_err("the mock answers no broadcast");
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &("edit", error));
     }
 
     /// Platform's refusal of a stale replace keeps its consensus error, so

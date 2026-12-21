@@ -15,11 +15,12 @@ use crate::consensus::ConsensusError;
 use crate::data_contract::schema::DataContractSchemaMethodsV0;
 use crate::data_contract::DataContract;
 use crate::document::{Document, DocumentV0Getters};
+#[cfg(test)]
+use crate::validation::crate_reference;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
-use std::ops::Deref;
 
 pub trait DataContractDocumentValidationMethodsV0 {
     fn validate_document(
@@ -87,8 +88,6 @@ impl DataContract {
             }
         }
 
-        let validator = document_type.json_schema_validator_ref().deref();
-
         if let Some((key, size)) =
             value.has_data_larger_than(platform_version.system_limits.max_field_value_size)
         {
@@ -144,10 +143,10 @@ impl DataContract {
             }
         };
 
-        // Compile json schema validator if it's not yet compiled
-        let schema_result = if !validator.is_compiled(platform_version)? {
-            // It is normal that we get a protocol error here, since the document type is coming
-            // from the state
+        // The type's schema as its documents are held to it: enriched with the base schema
+        // and the contract's `$defs`. It is normal that we get a protocol error here, since
+        // the document type is coming from the state
+        let root_json_schema = || {
             let root_schema = DocumentType::enrich_with_base_schema(
                 // TODO: I just wondering if we could you references here
                 //  instead of cloning
@@ -156,13 +155,35 @@ impl DataContract {
                 platform_version,
             )?;
 
-            let root_json_schema = root_schema
+            root_schema
                 .try_to_validating_json()
-                .map_err(ProtocolError::ValueError)?;
+                .map_err(ProtocolError::ValueError)
+        };
 
-            validator.compile_and_validate(&root_json_schema, &json_value, platform_version)?
+        // Through protocol version 14 the `jsonschema` crate checked the document against the
+        // schema; Platform's own code decides the same. A test of this crate can still select
+        // the crate to compare the two.
+        #[cfg(test)]
+        let through_the_crate = crate_reference::selected();
+        #[cfg(not(test))]
+        let through_the_crate = false;
+        let schema_result = if through_the_crate {
+            #[cfg(test)]
+            {
+                crate_reference::validate_document(
+                    &root_json_schema()?,
+                    &json_value,
+                    platform_version,
+                )?
+            }
+            #[cfg(not(test))]
+            {
+                SimpleConsensusValidationResult::new()
+            }
         } else {
-            validator.validate(&json_value, platform_version)?
+            document_type
+                .json_schema_validator_ref()
+                .check_against_legacy_schema(root_json_schema, &json_value)?
         };
         if !schema_result.is_valid() {
             return Ok(schema_result);

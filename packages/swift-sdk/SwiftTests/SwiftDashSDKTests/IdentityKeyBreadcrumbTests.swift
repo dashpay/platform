@@ -40,7 +40,8 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         keyId: UInt32,
         publicKey: Data,
         identityIndex: UInt32,
-        derivationPath: String
+        derivationPath: String,
+        keyType: KeyType = .ecdsaSecp256k1
     ) -> KeychainManager.IdentityPrivateKeyMetadata {
         KeychainManager.IdentityPrivateKeyMetadata(
             identityId: "id1",
@@ -51,7 +52,7 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
             derivationPath: derivationPath,
             publicKey: publicKey.toHexString(),
             publicKeyHash: "",
-            keyType: 0,
+            keyType: keyType.rawValue,
             purpose: 0,
             securityLevel: 2
         )
@@ -114,6 +115,198 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         let fresh = ModelContext(container)
         let row = try XCTUnwrap(fresh.fetch(FetchDescriptor<PersistentPublicKey>()).first)
         XCTAssertNil(row.identityDerivationPath, "a drifted path must not be written")
+    }
+
+    /// The self-check formats the expected path for the ROW's key type: a
+    /// post-quantum row is backfilled with its hardened-tree path, and the
+    /// ECDSA path at the same slot fails the check for it.
+    func testBackfillChecksAPostQuantumRowAgainstItsKeyTypesPath() throws {
+        let container = try DashModelContainer.createInMemory()
+        let seed = ModelContext(container)
+        let mlDsaKey = Data(repeating: 0x12, count: 1952)
+        let slhDsaKey = Data(repeating: 0x13, count: 32)
+        seed.insert(makeRow(keyId: 0, publicKeyData: mlDsaKey, identityId: "id1",
+                            keychainId: "identity_privkey.a", keyType: .mlDsa65))
+        seed.insert(makeRow(keyId: 1, publicKeyData: slhDsaKey, identityId: "id1",
+                            keychainId: "identity_privkey.b", keyType: .slhDsaSha2128s))
+        try seed.save()
+
+        let mlDsaPath = try KeyDerivation.identityKeyDerivationPath(
+            network: .testnet, keyType: KeyType.mlDsa65.rawValue, identityIndex: 3, keyIndex: 0)
+        XCTAssertEqual(mlDsaPath, "m/9'/1'/5'/0'/5'/3'/0'")
+        let ecdsaPath = try KeyDerivation.getIdentityAuthenticationPath(
+            network: .testnet, identityIndex: 3, keyIndex: 1)
+
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        let result = handler.backfillIdentityKeyBreadcrumbs(
+            walletId: walletId,
+            items: [
+                meta(keyId: 0, publicKey: mlDsaKey, identityIndex: 3, derivationPath: mlDsaPath,
+                     keyType: .mlDsa65),
+                meta(keyId: 1, publicKey: slhDsaKey, identityIndex: 3, derivationPath: ecdsaPath,
+                     keyType: .slhDsaSha2128s),
+            ]
+        )
+
+        XCTAssertEqual(result.written, 1)
+        XCTAssertEqual(result.failed, 1, "an ECDSA path is not an SLH-DSA key's path")
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        let mlDsaRow = try XCTUnwrap(rows.first { $0.publicKeyData == mlDsaKey })
+        XCTAssertEqual(mlDsaRow.identityDerivationPath, mlDsaPath)
+        XCTAssertEqual(mlDsaRow.walletId, walletId)
+        let slhDsaRow = try XCTUnwrap(rows.first { $0.publicKeyData == slhDsaKey })
+        XCTAssertNil(slhDsaRow.identityDerivationPath)
+    }
+
+    /// Two identities can hold the same non-unique key data. The backfill
+    /// writes the breadcrumb to the row the metadata names (its identity and
+    /// key id), not to the first row holding the bytes, even when that other
+    /// row is of the same type and so would pass the path check. An item that
+    /// names no identity (`pending`) and fits more than one row writes
+    /// nothing.
+    ///
+    /// The selector is asked with the rows in an explicit order, the other
+    /// identity's row first; the end-to-end backfill is checked on the saved
+    /// rows, whatever order the store returns them in.
+    func testBackfillWritesTheRowTheMetadataNamesWhenIdentitiesShareKeyData() throws {
+        let container = try DashModelContainer.createInMemory()
+        let seed = ModelContext(container)
+        let sharedHash = Data(repeating: 0x1A, count: 32)
+        seed.insert(makeRow(keyId: 1, publicKeyData: sharedHash, identityId: "idOther",
+                            keychainId: "identity_privkey.other", keyType: .mlDsa65Hash256))
+        seed.insert(makeRow(keyId: 1, publicKeyData: sharedHash, identityId: "id1",
+                            keychainId: "identity_privkey.mine", keyType: .mlDsa65Hash256))
+        try seed.save()
+
+        let path = try KeyDerivation.identityKeyDerivationPath(
+            network: .testnet, keyType: KeyType.mlDsa65Hash256.rawValue, identityIndex: 3, keyIndex: 1)
+        let item = meta(keyId: 1, publicKey: sharedHash, identityIndex: 3, derivationPath: path,
+                        keyType: .mlDsa65Hash256)
+        XCTAssertEqual(item.identityId, "id1")
+
+        // The selector, the other identity's row first, then last: the row
+        // the metadata names is picked in either order.
+        let seeded = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        let seededMine = try XCTUnwrap(seeded.first { $0.identityId == "id1" })
+        let seededOther = try XCTUnwrap(seeded.first { $0.identityId == "idOther" })
+        XCTAssertTrue(
+            PlatformWalletPersistenceHandler.backfillRow(for: item, among: [seededOther, seededMine]) === seededMine)
+        XCTAssertTrue(
+            PlatformWalletPersistenceHandler.backfillRow(for: item, among: [seededMine, seededOther]) === seededMine)
+
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        let result = handler.backfillIdentityKeyBreadcrumbs(walletId: walletId, items: [item])
+        XCTAssertEqual(result.written, 1)
+        XCTAssertEqual(result.failed, 0)
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        let mine = try XCTUnwrap(rows.first { $0.identityId == "id1" })
+        let other = try XCTUnwrap(rows.first { $0.identityId == "idOther" })
+        XCTAssertEqual(mine.identityDerivationPath, path)
+        XCTAssertEqual(mine.walletId, walletId)
+        XCTAssertNil(other.identityDerivationPath, "the other identity's row is left as it was")
+        XCTAssertNil(other.walletId)
+
+        // A `pending` item fits both rows' key id: ambiguous, nothing written.
+        let pending = KeychainManager.IdentityPrivateKeyMetadata(
+            identityId: "pending", keyId: 1, walletId: walletId.toHexString(),
+            identityIndex: 3, keyIndex: 1, derivationPath: path,
+            publicKey: sharedHash.toHexString(), publicKeyHash: "",
+            keyType: KeyType.mlDsa65Hash256.rawValue, purpose: 0, securityLevel: 2)
+        XCTAssertNil(PlatformWalletPersistenceHandler.backfillRow(for: pending, among: [other, mine]))
+    }
+
+    /// A row whose type the wallet does not derive gets no breadcrumb from
+    /// the backfill, even with the ECDSA path at its slot: Rust gives no path
+    /// for a BLS key.
+    func testBackfillFailsARowOfATypeTheWalletDoesNotDerive() throws {
+        let container = try DashModelContainer.createInMemory()
+        let seed = ModelContext(container)
+        let blsKey = Data(repeating: 0x14, count: 48)
+        seed.insert(makeRow(keyId: 0, publicKeyData: blsKey, identityId: "id1",
+                            keychainId: "identity_privkey.c", keyType: .bls12_381))
+        try seed.save()
+        let ecdsaPath = try KeyDerivation.getIdentityAuthenticationPath(
+            network: .testnet, identityIndex: 3, keyIndex: 0)
+
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        let result = handler.backfillIdentityKeyBreadcrumbs(
+            walletId: walletId,
+            items: [meta(keyId: 0, publicKey: blsKey, identityIndex: 3, derivationPath: ecdsaPath)]
+        )
+
+        XCTAssertEqual(result.failed, 1)
+        XCTAssertEqual(result.written, 0)
+        let row = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>()).first)
+        XCTAssertNil(row.identityDerivationPath)
+    }
+
+    // MARK: - Persisted breadcrumbs
+
+    /// A key Rust sends with a slot gets the path Rust formats for its type:
+    /// the ECDSA path for an ECDSA key, the hardened-tree path for a
+    /// post-quantum, ML-KEM or composite one, the P-384 tree's path for an
+    /// ECDSA P-384 one. A type Rust refuses to format gets no path.
+    func testPersistGivesEachKeyThePathOfItsType() throws {
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        context.insert(PersistentWallet(walletId: walletId, network: .testnet))
+        try context.save()
+        let identityId = Data(repeating: 0xC1, count: 32)
+        let keys: [(keyId: UInt32, keyType: KeyType, data: Data)] = [
+            (0, .ecdsaSecp256k1, Data(repeating: 0x02, count: 33)),
+            (1, .mlDsa65, Data(repeating: 0x15, count: 1952)),
+            (2, .slhDsaSha2128s, Data(repeating: 0x16, count: 32)),
+            (3, .mlDsa65Hash256, Data(repeating: 0x17, count: 32)),
+            (4, .bls12_381, Data(repeating: 0x18, count: 48)),
+            (5, .mlKem768, Data(repeating: 0x19, count: 1184)),
+            (6, .mlKem1024, Data(repeating: 0x1A, count: 1568)),
+            (7, .ecdsaP384, Data([0x02] + [UInt8](repeating: 0x1B, count: 48))),
+            (8, .mlDsa65EcdsaP384, Data(repeating: 0x1C, count: 2001)),
+            (9, .mlDsa44, Data(repeating: 0x1D, count: 1312)),
+        ]
+        let entries = keys.map { key in
+            PlatformWalletPersistenceHandler.IdentityKeyEntrySnapshot(
+                identityId: identityId,
+                keyId: key.keyId,
+                purpose: KeyPurpose.authentication.rawValue,
+                securityLevel: SecurityLevel.high.rawValue,
+                keyType: key.keyType.rawValue,
+                readOnly: false,
+                disabledAt: nil,
+                totalBudget: nil,
+                expiresAt: nil,
+                publicKeyData: key.data,
+                publicKeyHash: Data(repeating: 0x03, count: 20),
+                walletId: walletId,
+                derivationIndices: (identityIndex: 2, keyIndex: key.keyId),
+                contractBounds: nil
+            )
+        }
+
+        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        handler.beginChangeset(walletId: walletId)
+        XCTAssertNoThrow(try handler.persistIdentityKeys(walletId: walletId, upserts: entries, removed: []))
+        _ = handler.endChangeset(walletId: walletId, success: true)
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPublicKey>())
+        func path(_ keyId: Int32) -> String? {
+            rows.first { $0.keyId == keyId }?.identityDerivationPath
+        }
+        XCTAssertEqual(path(0), "m/9'/1'/5'/0'/0'/2'/0'")
+        XCTAssertEqual(path(1), "m/9'/1'/5'/0'/5'/2'/1'")
+        XCTAssertEqual(path(2), "m/9'/1'/5'/0'/8'/2'/2'")
+        XCTAssertEqual(path(3), "m/9'/1'/5'/0'/9'/2'/3'")
+        XCTAssertEqual(path(5), "m/9'/1'/5'/0'/6'/2'/5'")
+        XCTAssertEqual(path(6), "m/9'/1'/5'/0'/7'/2'/6'")
+        XCTAssertEqual(path(7), "m/9'/1'/5'/0'/10'/2'/7'")
+        XCTAssertEqual(path(8), "m/9'/1'/5'/0'/11'/2'/8'")
+        XCTAssertEqual(path(9), "m/9'/1'/5'/0'/12'/2'/9'")
+        // The BLS row is stored, and stored without a path: unwrap it first so
+        // a dropped row cannot pass as a row without a breadcrumb.
+        let blsRow = try XCTUnwrap(rows.first { $0.keyId == 4 }, "the BLS row is stored")
+        XCTAssertNil(blsRow.identityDerivationPath, "Rust formats no path for a BLS key")
     }
 
     /// Regression: a breadcrumb backfill that lands while a Rust persister
@@ -225,8 +418,9 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
     // MARK: - Signer context resolution
 
     /// A row with a 32-byte walletId + a non-empty path resolves to that
-    /// breadcrumb; one without a breadcrumb, and one with a non-32-byte
-    /// walletId, both resolve to nil (so the signer falls back to the scalar).
+    /// breadcrumb for a request of its own key type; one without a
+    /// breadcrumb, and one with a non-32-byte walletId, both resolve to nil
+    /// (so the signer falls back to the scalar).
     func testResolveIdentityKeyContextHonorsBreadcrumbAndWidGuard() throws {
         let container = try DashModelContainer.createInMemory()
         let seed = ModelContext(container)
@@ -244,74 +438,139 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
 
         let signer = KeychainSigner(modelContainer: container, network: .testnet)
 
-        let resolved = signer.resolveIdentityKeyContext(publicKey: good)
-        XCTAssertEqual(resolved?.walletId, walletId)
-        XCTAssertEqual(resolved?.derivationPath, path)
+        let ecdsa = KeyType.ecdsaSecp256k1.rawValue
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: good, keyType: ecdsa),
+            .breadcrumb(walletId: walletId, derivationPath: path)
+        )
 
-        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: noCrumb),
+        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: noCrumb, keyType: ecdsa),
                      "no breadcrumb → nil → caller falls back to the stored scalar")
-        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: badWid),
+        XCTAssertNil(signer.resolveIdentityKeyContext(publicKey: badWid, keyType: ecdsa),
                      "non-32-byte walletId must not resolve (FFI reads 32 bytes)")
     }
 
     // MARK: - canSign preflight ⇄ sign-time consistency
 
-    /// A breadcrumb-only row (no stored scalar) whose key type the resolver
-    /// does NOT derive-sign must NOT be reported signable: at sign time the
-    /// resolver returns `UNSUPPORTED_KEY_TYPE`, routing to the (absent) stored
-    /// scalar and failing with `publicKeyNotFound`. Preflight must agree.
-    func testCanSignRejectsBreadcrumbOnlyNonEcdsaKeyType() throws {
+    /// A breadcrumb-only row (no stored key) whose key type the resolver
+    /// does NOT sign for (EdDSA: derived, but Platform checks no signature by
+    /// it) is neither reported signable nor given a resolver breadcrumb, and
+    /// signing it is refused before any lookup. A BLS ask is refused too.
+    /// Deterministic: no mnemonic read.
+    func testCanSignRejectsABreadcrumbOnlyRowOfATypeTheResolverDoesNotDerive() throws {
         let container = try DashModelContainer.createInMemory()
         let seed = ModelContext(container)
-        let path = "m/9'/1'/5'/0'/0'/0'/0'"
-        // Breadcrumb present, no `privateKeyKeychainIdentifier` (derive-only).
-        let pubKey = Data(repeating: 0x88, count: 33)
-        seed.insert(makeRow(keyId: 0, publicKeyData: pubKey, identityId: "id1",
-                            walletId: walletId, derivationPath: path,
-                            keyType: .eddsa25519Hash160))
-        try seed.save()
-
-        let signer = KeychainSigner(modelContainer: container, network: .testnet)
-
-        // Non-ECDSA type: the resolver-derivable gate short-circuits before the
-        // Keychain mnemonic read, so this is deterministic without a mnemonic.
-        XCTAssertFalse(
-            signer.canSign(publicKey: pubKey, keyType: KeyType.eddsa25519Hash160.rawValue),
-            "a breadcrumb-only non-ECDSA key must not preflight as signable"
-        )
-        XCTAssertFalse(
-            signer.canSign(publicKey: pubKey, keyType: KeyType.bls12_381.rawValue),
-            "a breadcrumb-only BLS key must not preflight as signable"
-        )
-    }
-
-    /// The stored-scalar branch is key-type independent (the scalar signs via
-    /// `ffiSign` regardless of the declared type), so a row whose keychain
-    /// identifier names a stored item preflights as signable for any key type —
-    /// the resolver gate only governs the breadcrumb-only path. Deterministic:
-    /// no mnemonic read.
-    func testCanSignAcceptsStoredScalarRegardlessOfKeyType() throws {
-        let container = try DashModelContainer.createInMemory()
-        let seed = ModelContext(container)
-        let pubKey = Data(repeating: 0x99, count: 33)
+        let path = "m/9'/1'/5'/0'/0'/0'/1'"
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
-        let identifier = "identity_privkey.x"
-        XCTAssertNotNil(keychain.storeKeyData(Data(repeating: 0x42, count: 32), identifier: identifier))
-        defer { keychain.deleteKeyData(identifier: identifier) }
-        seed.insert(makeRow(keyId: 0, publicKeyData: pubKey, identityId: "id1",
-                            keychainId: identifier,
+        // Breadcrumb present, no `privateKeyKeychainIdentifier` (derive-only).
+        let eddsaKey = Data(repeating: 0x88, count: 20)
+        seed.insert(makeRow(keyId: 1, publicKeyData: eddsaKey, identityId: "id1",
+                            walletId: walletId, derivationPath: path,
                             keyType: .eddsa25519Hash160))
         try seed.save()
 
         let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
 
-        XCTAssertTrue(
-            signer.canSign(publicKey: pubKey, keyType: KeyType.ecdsaSecp256k1.rawValue),
-            "a stored-scalar row is signable for an ECDSA type"
+        for requested in [KeyType.eddsa25519Hash160, .ecdsaSecp256k1] {
+            XCTAssertNil(
+                signer.resolveIdentityKeyContext(publicKey: eddsaKey, keyType: requested.rawValue),
+                requested.name
+            )
+        }
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.eddsa25519Hash160.rawValue),
+            "a breadcrumb-only EdDSA key must not preflight as signable"
+        )
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.ecdsaSecp256k1.rawValue),
+            "the stored row's EdDSA type decides, not the ECDSA byte asked with"
+        )
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.bls12_381.rawValue),
+            "a BLS key must not preflight as signable"
+        )
+        let result = signer.signOnDemand(
+            publicKey: eddsaKey,
+            keyType: KeyType.eddsa25519Hash160.rawValue,
+            data: Data("payload".utf8)
+        )
+        guard case .failure(.unsupportedKeyType(let refused)) = result else {
+            return XCTFail("expected unsupportedKeyType, got \(result)")
+        }
+        XCTAssertEqual(refused, KeyType.eddsa25519Hash160.rawValue)
+    }
+
+    /// A breadcrumb-only post-quantum row resolves to its breadcrumb for a
+    /// request of its own key type. Asked for another key type with the same
+    /// bytes, it serves nothing: the resolver context names the row's type
+    /// only to refuse.
+    func testResolveIdentityKeyContextServesOnlyARequestOfThePostQuantumRowsKeyType() throws {
+        let container = try DashModelContainer.createInMemory()
+        let seed = ModelContext(container)
+        let path = "m/9'/1'/5'/0'/5'/0'/0'"
+        let mlDsaKey = Data(repeating: 0x87, count: 1952)
+        seed.insert(makeRow(keyId: 0, publicKeyData: mlDsaKey, identityId: "id1",
+                            walletId: walletId, derivationPath: path,
+                            keyType: .mlDsa65))
+        try seed.save()
+
+        let signer = KeychainSigner(modelContainer: container, network: .testnet)
+        XCTAssertEqual(
+            signer.resolveIdentityKeyContext(publicKey: mlDsaKey, keyType: KeyType.mlDsa65.rawValue),
+            .breadcrumb(walletId: walletId, derivationPath: path)
+        )
+        for requested in [KeyType.ecdsaSecp256k1, .ecdsaHash160, .slhDsaSha2128s, .mlDsa65Hash256, .mlDsa44] {
+            XCTAssertEqual(
+                signer.resolveIdentityKeyContext(publicKey: mlDsaKey, keyType: requested.rawValue),
+                .keyTypeDiffers(storedKeyType: KeyType.mlDsa65.rawValue),
+                requested.name
+            )
+        }
+    }
+
+    /// The stored-key branch signs only key types Rust signs with a stored
+    /// private key, decided by both the requested type and the row's own:
+    /// a stored EdDSA row is not signable whichever type is asked, while a
+    /// stored ML-DSA-65 row is, for its own type and for the legacy ECDSA
+    /// ask. Existence only, deterministic: no secret or mnemonic read.
+    func testCanSignAcceptsAStoredKeyOnlyForARowTypeRustSignsWithIt() throws {
+        let container = try DashModelContainer.createInMemory()
+        let seed = ModelContext(container)
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let identifier = "identity_privkey.x"
+        XCTAssertNotNil(keychain.storeKeyData(Data(repeating: 0x42, count: 32), identifier: identifier))
+        defer { keychain.deleteKeyData(identifier: identifier) }
+        let eddsaKey = Data(repeating: 0x99, count: 33)
+        seed.insert(makeRow(keyId: 0, publicKeyData: eddsaKey, identityId: "id1",
+                            keychainId: identifier,
+                            keyType: .eddsa25519Hash160))
+        let mlDsaKey = Data(repeating: 0x9B, count: 1952)
+        seed.insert(makeRow(keyId: 1, publicKeyData: mlDsaKey, identityId: "id1",
+                            keychainId: identifier,
+                            keyType: .mlDsa65))
+        try seed.save()
+
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, keychain: keychain)
+
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.ecdsaSecp256k1.rawValue),
+            "the stored row's EdDSA type decides, not the ECDSA byte asked with"
+        )
+        XCTAssertFalse(
+            signer.canSign(publicKey: eddsaKey, keyType: KeyType.eddsa25519Hash160.rawValue),
+            "Rust does not sign an EdDSA key with a stored private key"
         )
         XCTAssertTrue(
-            signer.canSign(publicKey: pubKey, keyType: KeyType.eddsa25519Hash160.rawValue),
-            "a stored-scalar row is signable regardless of key type"
+            signer.canSign(publicKey: mlDsaKey, keyType: KeyType.mlDsa65.rawValue),
+            "a stored ML-DSA-65 key is signable for its own type"
+        )
+        XCTAssertTrue(
+            signer.canSign(identityPublicKey: mlDsaKey),
+            "and for the legacy bytes-only ask, which reads the row in its own type"
+        )
+        XCTAssertFalse(
+            signer.canSign(identityPublicKey: eddsaKey),
+            "the bytes-only ask reads the EdDSA row in its own type, which Rust refuses"
         )
     }
 
@@ -337,15 +596,22 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         )
     }
 
-    /// The Swift preflight wrapper forwards to the resolver's FFI predicate
-    /// `dash_sdk_resolver_supports_key_type`, which reports exactly the
-    /// wallet-derivable ECDSA key types (`ECDSA_SECP256K1 = 0`,
-    /// `ECDSA_HASH160 = 2`).
+    /// The Swift preflight wrapper forwards to Rust's predicate
+    /// `dash_sdk_resolver_signs_identity_key_type`: the two ECDSA forms and
+    /// the post-quantum signature types, nothing else. Not the types the
+    /// wallet derives but does not sign with (EdDSA, ML-KEM, ECDSA P-384,
+    /// ML-DSA-65 ECDSA P-384).
     func testResolverCanDeriveSignMatchesRustSupportedSet() {
-        XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: 0))  // ECDSA_SECP256K1
-        XCTAssertTrue(KeychainSigner.resolverCanDeriveSign(keyType: 2))  // ECDSA_HASH160
-        XCTAssertFalse(KeychainSigner.resolverCanDeriveSign(keyType: 1)) // BLS12_381
-        XCTAssertFalse(KeychainSigner.resolverCanDeriveSign(keyType: 3)) // BIP13_SCRIPT_HASH
-        XCTAssertFalse(KeychainSigner.resolverCanDeriveSign(keyType: 4)) // EDDSA_25519_HASH160
+        let signed: [KeyType] = [
+            .ecdsaSecp256k1, .ecdsaHash160, .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256, .mlDsa44,
+        ]
+        for keyType in KeyType.allCases {
+            XCTAssertEqual(
+                KeychainSigner.resolverCanDeriveSign(keyType: keyType.rawValue),
+                signed.contains(keyType),
+                keyType.name
+            )
+        }
+        XCTAssertFalse(KeychainSigner.resolverCanDeriveSign(keyType: 0xFF))
     }
 }

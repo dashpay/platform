@@ -46,10 +46,14 @@ pub mod transfer_to_addresses;
 mod txid;
 #[cfg(feature = "shielded")]
 pub mod unshield;
+/// Choosing the key an identity update is signed with.
+pub mod update_identity;
 pub mod update_identity_key_limits;
 pub mod update_price_of_document;
 pub(crate) mod validation;
 pub mod vote;
 pub mod waitable;
 pub mod withdraw_from_identity;
+mod withdrawal_core_fee;
 pub use txid::TxId;
+pub use withdrawal_core_fee::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;

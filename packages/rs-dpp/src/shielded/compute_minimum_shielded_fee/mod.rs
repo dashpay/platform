@@ -111,7 +111,7 @@ pub fn compute_shielded_identity_top_up_fee(
 /// An `Unshield` additionally credits the net (`unshielding_amount − fee`) to the output platform
 /// address via `AddBalanceToAddress`, a real, GroveDB-metered write (≈6.24M credits, FLAT
 /// regardless of action count) that [`compute_minimum_shielded_fee`] does NOT price. This function
-/// adds that address cost as a flat `SHIELDED_UNSHIELD_ADDRESS_STORAGE_BYTES`-byte storage
+/// adds that address cost as a flat `shielded_unshield_address_storage_bytes`-byte storage
 /// component (priced at the same per-byte storage rate the per-action note storage uses).
 ///
 /// Used ONLY by `Unshield`: its SDK builder, the unshield transformer (for the fee carved from the

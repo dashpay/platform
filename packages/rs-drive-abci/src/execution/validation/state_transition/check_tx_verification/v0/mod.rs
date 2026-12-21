@@ -140,6 +140,8 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
 
             if state_transition.has_address_witness_validation(platform_version)? {
                 let result = state_transition.validate_address_witnesses(
+                    platform.drive,
+                    None,
                     &mut state_transition_execution_context,
                     platform_version,
                 )?;

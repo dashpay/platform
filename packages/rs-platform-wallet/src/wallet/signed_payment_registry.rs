@@ -668,9 +668,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use crate::wallet::core::core_transaction_builder;
     use async_trait::async_trait;
     use dashcore::{Address as DashAddress, Network, Transaction, Txid};
     use key_wallet::account::account_type::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::signer::Signer;
     use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
@@ -818,6 +820,8 @@ mod tests {
         outputs: &[(DashAddress, u64)],
         signer: &S,
     ) -> Result<SignedCoreTransaction, PlatformWalletError> {
+        let account_index =
+            ChildIndex::new(account_index).expect("test account index is a valid child index");
         let mut wm = core.wallet_manager.write().await;
         let (wallet, info) = wm
             .get_wallet_and_info_mut(&core.wallet_id())
@@ -853,7 +857,7 @@ mod tests {
                     .expect("bip32 account"),
             ),
         };
-        let mut builder = TransactionBuilder::new()
+        let mut builder = core_transaction_builder()
             .set_current_height(current_height)
             .set_selection_strategy(SelectionStrategy::LargestFirst)
             .add_funding(managed_account, account);
@@ -980,7 +984,7 @@ mod tests {
     async fn coinjoin_funded_release_frees_the_reservation_immediately() {
         // A CoinJoin sweep of the funded account to a single recipient.
         fn sweep_builder(recipient: &DashAddress) -> TransactionBuilder {
-            TransactionBuilder::new()
+            core_transaction_builder()
                 .set_selection_strategy(SelectionStrategy::All)
                 .add_output(recipient, 1_000_000)
         }
@@ -1863,7 +1867,7 @@ mod tests {
     /// like the production send path.
     fn payment_builder(outputs: &[(DashAddress, u64)]) -> TransactionBuilder {
         let mut builder =
-            TransactionBuilder::new().set_selection_strategy(SelectionStrategy::LargestFirst);
+            core_transaction_builder().set_selection_strategy(SelectionStrategy::LargestFirst);
         for (addr, amount) in outputs {
             builder = builder.add_output(addr, *amount);
         }
@@ -1884,7 +1888,7 @@ mod tests {
         info.core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 managed account")
             .release_reservation(tx);
     }

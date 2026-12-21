@@ -157,6 +157,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
                     AssetLockFunding::FromWalletBalance {
                         amount_duffs,
                         account_index,
+                        max_fee_duffs: None,
                     },
                     identity_index,
                     keys_map,

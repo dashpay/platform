@@ -211,7 +211,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
             withdrawWithPlan: { h, w, _, _, _, _, _, _ in
                 r.enter("withdrawWithPlan", handle: h, walletId: w)
             },
-            identityCreateFromPool: { h, w, _, _, _, _, _, _, _, _, outIdentityId in
+            identityCreateFromPool: { h, w, _, _, _, _, _, _, _, _, _, outIdentityId in
                 let result = r.enter("identityCreateFromPool", handle: h, walletId: w)
                 if let outIdentityId {
                     UnsafeMutableRawBufferPointer(start: outIdentityId, count: 32)
@@ -342,7 +342,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
         file: StaticString = #filePath, line: UInt = #line
     ) {
         XCTAssertThrowsError(try manager.deleteWallet(walletId: Self.walletId), file: file, line: line) { error in
-            guard case .invalidHandle(let message) = error as? PlatformWalletError else {
+            guard case .invalidHandle(let message, _) = error as? PlatformWalletError else {
                 return XCTFail("\(what): expected an in-flight refusal, got \(error)", file: file, line: line)
             }
             XCTAssertTrue(
@@ -358,7 +358,7 @@ final class ShieldedSpendAdmissionTests: XCTestCase {
         file: StaticString = #filePath, line: UInt = #line
     ) {
         XCTAssertThrowsError(try manager.deleteWallet(walletId: Self.walletId), file: file, line: line) { error in
-            guard case .invalidHandle(let message) = error as? PlatformWalletError else {
+            guard case .invalidHandle(let message, _) = error as? PlatformWalletError else {
                 return XCTFail("\(what): expected the persistence-handler refusal, got \(error)", file: file, line: line)
             }
             XCTAssertTrue(

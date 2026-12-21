@@ -5,6 +5,7 @@ use super::*;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
+use crate::data_contract::document_type::ContractSchemaDefinitions;
 use crate::data_contract::errors::DataContractError;
 use platform_value::platform_value;
 
@@ -507,11 +508,14 @@ fn should_round_trip_an_erasable_compiled_type_and_check_its_flag() {
     let mut schema = keep_history_deletable_schema();
     schema.set_value("canBeErased", true.into()).unwrap();
     let parsed = parse(schema.clone()).unwrap();
-    let stored =
-        DocumentTypeInSerializationFormat::try_from_document_type(parsed.as_ref(), None, version)
-            .unwrap();
+    let stored = DocumentTypeInSerializationFormat::try_from_document_type(
+        parsed.as_ref(),
+        ContractSchemaDefinitions::None,
+        version,
+    )
+    .unwrap();
     assert!(stored
-        .is_compiled_from(parsed.as_ref(), None, version)
+        .is_compiled_from(parsed.as_ref(), ContractSchemaDefinitions::None, version)
         .unwrap());
     let bytes = stored.serialize_to_bytes().unwrap();
     let recovered = DocumentTypeInSerializationFormat::deserialize_from_bytes_untrusted(&bytes)
@@ -523,7 +527,7 @@ fn should_round_trip_an_erasable_compiled_type_and_check_its_flag() {
     let changed = parse(schema).unwrap();
     assert!(
         !stored
-            .is_compiled_from(changed.as_ref(), None, version)
+            .is_compiled_from(changed.as_ref(), ContractSchemaDefinitions::None, version)
             .unwrap(),
         "a stored erasable flag must agree with the parsed schema"
     );

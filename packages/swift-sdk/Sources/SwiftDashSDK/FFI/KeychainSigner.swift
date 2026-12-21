@@ -15,39 +15,40 @@ import SwiftData
 /// 2. The trampoline locates the matching `PersistentPublicKey` row by
 ///    `publicKeyData == receivedPubkeyBytes` on a private background
 ///    `ModelContext`.
-/// 3. It reads the row's `privateKeyKeychainIdentifier`, fetches the
-///    32-byte ECDSA scalar from the iOS Keychain via
-///    `KeychainManager.retrieveKeyData(identifier:)`.
-/// 4. It hands those bytes to `dash_sdk_signer_create_from_private_key`
-///    + `dash_sdk_signer_sign` to produce a signature, then immediately
-///    destroys the per-call signer and zeroes the local key buffer.
+/// 3. It reads the row's `privateKeyKeychainIdentifier` and fetches the
+///    private key stored for the key from the iOS Keychain via
+///    `KeychainManager.retrieveKeyData(identifier:)`: a 32-byte secp256k1
+///    scalar for an ECDSA secp256k1 key, the 32-byte seed for a
+///    post-quantum signature key. Swift assumes no size; Rust checks it.
+/// 4. It hands those bytes, the key type byte and the received public-key
+///    bytes to `dash_sdk_sign_with_identity_private_key`, which checks the
+///    private key belongs to the key and signs in the key's own scheme
+///    (ECDSA secp256k1, ML-DSA-44, ML-DSA-65 or SLH-DSA-SHA2-128s), then
+///    zeroes the local key buffer.
 /// 5. The signature is shipped back to Rust through the
 ///    `SignCompletionCallback`.
 ///
-/// # Why round-trip through `dash_sdk_signer_*` (v1)
+/// Rust also decides which key types a stored private key signs
+/// (`dash_sdk_identity_private_key_signs_key_type`): the two ECDSA
+/// secp256k1 types and the post-quantum signature types. A key of any other
+/// type (BLS, EdDSA, BIP13 script hash, ML-KEM, ECDSA P-384, ML-DSA-65
+/// ECDSA P-384) is refused before its private key is read.
+///
+/// # Why Swift holds the key for one sign call
 ///
 /// The `swift-sdk/CLAUDE.md` rule forbids *pipelines*
 /// (mnemonic → seed → path → derive → sign) on the Swift side, **not**
 /// "Swift briefly holds a key for a single sign call." Every signing path
 /// — Rust-side, hardware-backed, anywhere — has to materialise the key
 /// in process memory at some point. We keep the window narrow:
-/// retrieve → sign → zero. v1 reuses the existing
-/// `dash_sdk_signer_create_from_private_key` round-trip rather than
-/// pulling in a Swift-native secp256k1 dependency just to start; v2 will
-/// add `swift-secp256k1` so we can sign without ever building an FFI
-/// signer per call.
-///
-/// TODO(KeychainSigner v2): replace the
-/// `dash_sdk_signer_create_from_private_key` + `dash_sdk_signer_sign`
-/// + `dash_sdk_signer_destroy` round-trip with a native-Swift
-/// `secp256k1` sign, removing one allocation + one `Vec` copy per
-/// signature and shrinking the key-material window further.
+/// retrieve → sign → zero, with the signing itself, in whichever scheme
+/// the key's type uses, done by one Rust call.
 ///
 /// # Threading
 ///
 /// `SignAsyncCallback` may fire from any Tokio worker thread. The
 /// trampolines run synchronously to completion (the async-callback
-/// model is for slow biometric prompts; v1 round-trip is fast enough
+/// model is for slow biometric prompts; one Rust sign call is fast enough
 /// to invoke the completion before returning). The private background
 /// `ModelContext` is created in `init` and pinned to this instance —
 /// SwiftData `ModelContext` is not `Sendable` but we serialise access
@@ -97,25 +98,34 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             zeroPrivateKey()
         }
 
-        func sign(data: Data, network: Network) -> Result<Data, KeychainSigner.Error> {
-            do {
-                return .success(
-                    try privateKeyBytes.withUnsafeBufferPointer { buffer in
-                        try RawKeySigner.sign(
-                            data: data,
-                            privateKeyBuffer: buffer,
-                            network: network
-                        )
+        /// Signs `data` with this entry's key for the request the trampoline
+        /// received: `keyType` and `publicKey` are its key type byte and
+        /// public-key bytes (the registry is keyed by those bytes, so
+        /// `publicKey` equals ``publicKey``).
+        func sign(
+            data: Data,
+            keyType: UInt8,
+            publicKey: Data,
+            network: Network
+        ) -> Result<Data, KeychainSigner.Error> {
+            privateKeyBytes.withUnsafeBufferPointer { buffer in
+                // The platform-address tag is no identity key type, so Rust's
+                // identity-key signer refuses it. A scoped key registered
+                // under a platform-address hash keeps today's ECDSA signature.
+                if keyType == KeychainSigner.platformAddressHashKeyType {
+                    return KeychainSigner.rawKeySignResult {
+                        try RawKeySigner.sign(data: data, privateKeyBuffer: buffer, network: network)
                     }
-                )
-            } catch KeyManagerError.signerCreationFailed(let message) {
-                return .failure(.ffiSignerCreationFailed(message: message))
-            } catch KeyManagerError.invalidKeyFormat(let message) {
-                return .failure(.ffiSignerCreationFailed(message: "invalid key format: \(message)"))
-            } catch KeyManagerError.signingFailed(let message) {
-                return .failure(.ffiSignFailed(message: message))
-            } catch {
-                return .failure(.ffiSignFailed(message: String(describing: error)))
+                }
+                return KeychainSigner.identityKeySignResult(keyType: keyType) {
+                    try IdentityPrivateKeySigner.sign(
+                        data: data,
+                        keyType: keyType,
+                        publicKey: publicKey,
+                        privateKeyBuffer: buffer,
+                        network: network
+                    )
+                }
             }
         }
 
@@ -191,6 +201,36 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         /// the stored voting key is not a usable secp256k1 secret key, so
         /// no voting address could be formed from it.
         case invalidVotingKey(message: String)
+        /// The key's type is one Rust does not sign with a stored private key
+        /// (`dash_sdk_identity_private_key_signs_key_type`): a BLS key, an
+        /// EdDSA or BIP13 script hash key (Platform checks no signature by
+        /// either), an ML-KEM key, an encryption key that signs nothing, or
+        /// an ECDSA P-384 or ML-DSA-65 ECDSA P-384 key, which Rust does not
+        /// sign from its stored private key yet. Refused before any private
+        /// key is read.
+        case unsupportedKeyType(keyType: UInt8)
+        /// Rust refused to sign with the private key stored for this key
+        /// (`dash_sdk_sign_with_identity_private_key` returned `NotFound`):
+        /// it is not the key's private key, or not of the size its type
+        /// takes. Completes with `SigningKeyUnavailable`, so key selection
+        /// treats the key as one this signer cannot use rather than signing
+        /// something Platform would refuse. A failed signature with the
+        /// key's own private key is `ffiSignFailed` instead.
+        case storedPrivateKeyUnusable(keyType: UInt8, message: String)
+        /// The key the wallet derives at the key's derivation breadcrumb is not
+        /// this key (`dash_sdk_sign_with_identity_key_at_path_with_resolver`
+        /// returned `NotFound`): the stored path is not the identity path of
+        /// the key's type, or the key derived there is another key. Nothing
+        /// was signed; the signer falls back to the key's stored private key.
+        case derivedKeyNotTheKey(keyType: UInt8, message: String)
+        /// The signer was asked to sign for a key of `requestedKeyType`, but
+        /// the row stored for the key's data, whose derivation breadcrumb the
+        /// wallet would derive at, holds a key of `storedKeyType`. The wallet
+        /// signs at a breadcrumb only for the key type it was asked for, so
+        /// nothing was signed; the signer falls back to the key's stored
+        /// private key, which Rust checks against the requested key type and
+        /// data. Completes with `SigningKeyUnavailable`.
+        case breadcrumbKeyTypeDiffers(requestedKeyType: UInt8, storedKeyType: UInt8)
 
         public var errorDescription: String? {
             switch self {
@@ -222,6 +262,20 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     + "Unlock the device and try again."
             case .invalidVotingKey(let message):
                 return "The stored voting key is not usable: \(message)"
+            case .unsupportedKeyType(let keyType):
+                let name = KeyType(rawValue: keyType)?.name ?? "type \(keyType)"
+                return "This wallet cannot sign with a \(name) key."
+            case .storedPrivateKeyUnusable(let keyType, let message):
+                let name = KeyType(rawValue: keyType)?.name ?? "type \(keyType)"
+                return "The private key stored for this \(name) key cannot sign for it: \(message)"
+            case .derivedKeyNotTheKey(let keyType, let message):
+                let name = KeyType(rawValue: keyType)?.name ?? "type \(keyType)"
+                return "The wallet derives no private key of this \(name) key at its stored path: \(message)"
+            case .breadcrumbKeyTypeDiffers(let requestedKeyType, let storedKeyType):
+                let requested = KeyType(rawValue: requestedKeyType)?.name ?? "type \(requestedKeyType)"
+                let stored = KeyType(rawValue: storedKeyType)?.name ?? "type \(storedKeyType)"
+                return "The signer was asked to sign for a key of type \(requested), but the key stored "
+                    + "with these bytes is of type \(stored), so the wallet does not sign for it at its stored path."
             }
         }
     }
@@ -230,9 +284,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
 
     private let modelContainer: ModelContainer
     private let keychain: KeychainManager
-    /// Network is only used for `dash_sdk_signer_create_from_private_key`,
-    /// which uses it for WIF / address derivation but not for signing
-    /// itself. Stored here so the trampoline doesn't have to plumb it.
+    /// Network passed to the Rust sign calls (the stored-key check and the
+    /// mnemonic resolver's derivation); it does not change a signature.
+    /// Stored here so the trampoline doesn't have to plumb it.
     private let network: Network
     /// Background `ModelContext` pinned to this signer. Created lazily
     /// per-trampoline-call (see `lookupPrivateKey`) — SwiftData
@@ -268,8 +322,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     ///     `PersistentPublicKey` rows. We store a strong reference and
     ///     spawn ad-hoc background `ModelContext`s against it from
     ///     trampoline callbacks.
-    ///   - network: forwarded to `dash_sdk_signer_create_from_private_key`
-    ///     for WIF address derivation; does not affect signature output.
+    ///   - network: forwarded to the Rust sign calls; does not affect
+    ///     signature output.
     ///   - keychain: defaults to `KeychainManager.shared`.
     ///   - storage: mnemonic source for the resolver-based signing
     ///     paths. Defaults to a fresh `WalletStorage()` — overridable
@@ -327,6 +381,14 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         }
     }
 
+    /// Makes each of `keys` signable for the duration of `body`, for requests
+    /// whose public-key bytes are exactly its `publicKey` (the key's data as
+    /// the identity holds it, e.g. a 20-byte HASH160). A request is signed
+    /// through `dash_sdk_sign_with_identity_private_key` in the scheme of the
+    /// key type Rust asks with; Rust refuses a private key that is not that
+    /// key's, which completes as `SigningKeyUnavailable`. A request with the
+    /// platform-address tag (`0xFF`) is signed ECDSA, unchecked, as before.
+    ///
     /// `isolation` keeps `body` running in the caller's actor context, so a
     /// caller isolated to an actor (e.g. `@MainActor`) does not have to send a
     /// non-`Sendable` closure across an isolation boundary to use the scope.
@@ -424,12 +486,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// lookup and the signature would let a scope ending on another thread
     /// zero the key mid-read and yield a garbage signature instead of a clean
     /// failure. Returns `nil` when no scoped key matches.
-    func signWithScopedKey(publicKey: Data, data: Data) -> Result<Data, Error>? {
+    func signWithScopedKey(publicKey: Data, keyType: UInt8, data: Data) -> Result<Data, Error>? {
         queue.sync {
             guard let entry = additionalSigningKeys[publicKey]?.last else {
                 return nil
             }
-            return entry.sign(data: data, network: network)
+            return entry.sign(data: data, keyType: keyType, publicKey: publicKey, network: network)
         }
     }
 
@@ -438,14 +500,23 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     // The Rust signer FFI sends one of two payload shapes through the
     // trampoline, distinguished by the `key_type` discriminant byte:
     //
-    //   key_type 0…4   → `Signer<IdentityPublicKey>` flow.
+    //   key_type 0…12  → `Signer<IdentityPublicKey>` flow. Rust decides
+    //                    which types a stored private key signs
+    //                    (`dash_sdk_identity_private_key_signs_key_type`);
+    //                    any other type, 10 (ECDSA P-384) and 11
+    //                    (ML-DSA-65 ECDSA P-384) among them, is refused
+    //                    up front.
     //                    `pubkey_bytes` are the raw IdentityPublicKey
     //                    `data()` bytes (33-byte compressed secp256k1
     //                    for ECDSA, 20-byte hash for ECDSA_HASH160,
-    //                    etc.). Look up `PersistentPublicKey` →
+    //                    the public key or its hash for the post-quantum
+    //                    types). Look up `PersistentPublicKey` →
     //                    `privateKeyKeychainIdentifier` → Keychain
-    //                    bytes. The identity private key IS persisted
-    //                    in the Keychain (primary storage).
+    //                    bytes, then sign through
+    //                    `dash_sdk_sign_with_identity_private_key` with
+    //                    the key type and those `pubkey_bytes`. The
+    //                    identity private key IS persisted in the
+    //                    Keychain (primary storage).
     //
     //   key_type 0xFF  → `Signer<PlatformAddress>` flow (the
     //                    `SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH`
@@ -475,13 +546,98 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// `SIGNER_KEY_TYPE_PLATFORM_ADDRESS_HASH` in `rs-sdk-ffi/src/signer.rs`.
     fileprivate static let platformAddressHashKeyType: UInt8 = 0xFF
 
+    /// Whether a request with this `keyType` byte is refused before any
+    /// lookup: an identity key type that Rust does not sign with a stored
+    /// private key (`dash_sdk_identity_private_key_signs_key_type`). The
+    /// platform-address tag is not a key type and is never refused here; it
+    /// has its own branch.
+    fileprivate static func refusesRequestedKeyType(_ keyType: UInt8) -> Bool {
+        keyType != platformAddressHashKeyType && !IdentityPrivateKeySigner.signsKeyType(keyType)
+    }
+
+    /// The key type byte stored on `row`, when it parses, for which Rust's
+    /// predicate refuses a stored private key. The row's type decides as well
+    /// as the requested byte: the legacy `canSign(identityPublicKey:)` always
+    /// asks with ECDSA secp256k1.
+    fileprivate static func storedRowKeyTypeRefused(_ row: PersistentPublicKey) -> UInt8? {
+        guard let rowType = UInt8(row.keyType),
+            !IdentityPrivateKeySigner.signsKeyType(rowType)
+        else {
+            return nil
+        }
+        return rowType
+    }
+
+    /// The `(walletId, derivationPath, keyType)` breadcrumb stored on `row`,
+    /// or `nil` when it has none, its wallet id is not the 32 bytes the FFI
+    /// reads, or its stored type is one Rust does not sign for with a derived
+    /// key (`dash_sdk_resolver_signs_identity_key_type`). `keyType` is the
+    /// row's stored type byte; it only decides whether the row serves a
+    /// request (`resolverContext(rows:requestedKeyType:)`), and is never the
+    /// type a signature is made for.
+    fileprivate static func resolverBreadcrumb(
+        of row: PersistentPublicKey
+    ) -> (walletId: Data, derivationPath: String, keyType: UInt8)? {
+        guard let rowType = UInt8(row.keyType),
+            resolverCanDeriveSign(keyType: rowType),
+            let wid = row.walletId,
+            wid.count == 32,
+            let path = row.identityDerivationPath,
+            !path.isEmpty
+        else {
+            return nil
+        }
+        return (wid, path, rowType)
+    }
+
+    /// What the mnemonic resolver may sign a request with, decided from the
+    /// rows stored for the requested key's data.
+    enum IdentityKeyResolverContext: Equatable {
+        /// A row of the requested key type and data carries a breadcrumb the
+        /// resolver signs at: the wallet and the path to sign at. The sign
+        /// call takes the requested key type and data, never the row's.
+        case breadcrumb(walletId: Data, derivationPath: String)
+        /// Rows hold the requested data, and one of them carries such a
+        /// breadcrumb, but none is of the requested key type: `storedKeyType`
+        /// is that row's type. The resolver path signs nothing.
+        case keyTypeDiffers(storedKeyType: UInt8)
+    }
+
+    /// The resolver context for a request of `requestedKeyType` among `rows`,
+    /// the rows whose public key data is the requested key's, or `nil` when
+    /// none carries a breadcrumb the resolver signs at. A row serves the
+    /// request only when its stored type is the requested type: the row
+    /// supplies the wallet and the path, and the request supplies the key
+    /// type and data the signature is made for. Shared by
+    /// `resolveIdentityKeyContext` and the `canSign` preflight, so the two
+    /// answer alike.
+    ///
+    /// `requestedKeyType` is `nil` only for the legacy bytes-only preflight
+    /// (`canSign(identityPublicKey:)`), which names no key type: there the
+    /// first row with such a breadcrumb serves in its own stored type. A
+    /// signing request always names its type, and never takes the row's.
+    fileprivate static func resolverContext(
+        rows: [PersistentPublicKey],
+        requestedKeyType: UInt8?
+    ) -> IdentityKeyResolverContext? {
+        var otherStoredKeyType: UInt8?
+        for row in rows {
+            guard let breadcrumb = resolverBreadcrumb(of: row) else { continue }
+            if breadcrumb.keyType == (requestedKeyType ?? breadcrumb.keyType) {
+                return .breadcrumb(walletId: breadcrumb.walletId, derivationPath: breadcrumb.derivationPath)
+            }
+            otherStoredKeyType = otherStoredKeyType ?? breadcrumb.keyType
+        }
+        return otherStoredKeyType.map { .keyTypeDiffers(storedKeyType: $0) }
+    }
+
     /// Identity-key lookup: walk SwiftData → Keychain identifier →
     /// Keychain bytes. Two-stage to handle both steady-state (after
     /// registration, both the row and the keychain item are in place)
     /// and mid-registration (the keychain item exists but the row is
     /// inserted later by the Rust persister callback).
     ///
-    /// Used by the `key_type < 5` branch only. The platform-address
+    /// Used by the identity-key branch only. The platform-address
     /// branch (`key_type == 0xFF`) takes a different path — see
     /// [`signPlatformAddressOnDemand`] — because platform-address
     /// private keys are NEVER persisted; they're derived per call
@@ -499,7 +655,19 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 }
             )
 
-            if let row = try? context.fetch(descriptor).first,
+            let row = try? context.fetch(descriptor).first
+            // A row whose stored type Rust does not sign with a stored
+            // private key (BLS, EdDSA, BIP13 script hash, ML-KEM, ECDSA
+            // P-384, ML-DSA-65 ECDSA P-384) is refused whatever key type
+            // byte the caller passed.
+            // Return before the Keychain fallback below, which would find
+            // the same bytes.
+            if let row, let rowType = Self.storedRowKeyTypeRefused(row) {
+                captured = .failure(.unsupportedKeyType(keyType: rowType))
+                return
+            }
+
+            if let row,
                 let identifier = row.privateKeyKeychainIdentifier,
                 let keyData = self.keychain.retrieveKeyData(identifier: identifier)
             {
@@ -509,7 +677,10 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
 
             // Fallback: scan keychain entries by pubkey hex metadata.
             // Used during identity registration when the SwiftData row
-            // hasn't landed yet but the keychain item has.
+            // hasn't landed yet but the keychain item has. A signing
+            // lookup only: the stored-key check and its delete
+            // (`storedPrivateKeyMatch`, `deleteStoredPrivateKeyThatDoesNotMatch`)
+            // never select an item by these bytes.
             let pubkeyHex = publicKey.map { String(format: "%02x", $0) }.joined()
             if let keyData = self.keychain.retrieveIdentityPrivateKey(publicKeyHex: pubkeyHex) {
                 captured = .success(keyData)
@@ -524,22 +695,25 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         return captured
     }
 
-    /// Whether the mnemonic resolver derive-signs an identity `keyType`.
+    /// Whether the mnemonic resolver derive-signs an identity `keyType`: the
+    /// two ECDSA forms and the post-quantum signature types (ML-DSA-44
+    /// among them). Not the keys the wallet derives but does not sign with
+    /// (EdDSA, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384).
     ///
-    /// Preflight-only. The sign trampoline itself does NOT consult this — it
-    /// attempts the resolver unconditionally and lets Rust decide via the
-    /// `UNSUPPORTED_KEY_TYPE` tag. But `canSign` has no data to sign and no
-    /// data-free way to ask Rust the same question, so it approximates the
-    /// resolver's supported set here to stay consistent with sign-time routing:
-    /// a breadcrumb-only row (no stored scalar) is only reported signable when
-    /// its type is one the resolver handles.
+    /// Asked of a row's stored type (`resolverBreadcrumb`), so a row the
+    /// resolver does not sign for has no breadcrumb and goes straight to its
+    /// stored private key. A row serves a request only when its stored type
+    /// is the requested type (`resolverContext(rows:requestedKeyType:)`), so
+    /// a request of a type the resolver does not sign for is never
+    /// resolver-signable either, in the sign path and the `canSign`
+    /// preflight alike.
     ///
-    /// Delegates the supported-set decision to the resolver's own FFI
-    /// predicate `dash_sdk_resolver_supports_key_type`, so this preflight
-    /// answer can never drift from the sign path's `UNSUPPORTED_KEY_TYPE`
-    /// rejection — both read the one Rust source of truth.
+    /// Delegates the decision to Rust's predicate
+    /// `dash_sdk_resolver_signs_identity_key_type`, which agrees with the
+    /// sign call `dash_sdk_sign_with_identity_key_at_path_with_resolver` for
+    /// every byte: it refuses exactly the types this answers `false` for.
     static func resolverCanDeriveSign(keyType: UInt8) -> Bool {
-        dash_sdk_resolver_supports_key_type(keyType)
+        dash_sdk_resolver_signs_identity_key_type(keyType)
     }
 
     /// True iff this signer can produce a signature for the
@@ -552,11 +726,30 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// derive-and-sign FFI requires. We do NOT actually derive a key
     /// here; the check is purely "are the prerequisites in place".
     func canSign(publicKey: Data, keyType: UInt8) -> Bool {
+        canSign(publicKey: publicKey, requestedKeyType: keyType)
+    }
+
+    /// The `canSign` preflight. `requestedKeyType` is the key type a request
+    /// names, matched strictly; `nil` only for the legacy bytes-only
+    /// `canSign(identityPublicKey:)`, which names none, so each row holding
+    /// the bytes is read in its own stored type. That is a preflight answer
+    /// only: every signing request names its type, and signs only as that
+    /// type (`signOnDemand`).
+    private func canSign(publicKey: Data, requestedKeyType: UInt8?) -> Bool {
+        // Before every lookup: a key type Rust does not sign with a stored
+        // private key is not signable here, whatever is stored for it (Load
+        // Identity and the key detail screen store any private key Rust
+        // validates against its public key, an ECDSA P-384 scalar or an
+        // ML-DSA-65 ECDSA P-384 seed and scalar too).
+        if let keyType = requestedKeyType, Self.refusesRequestedKeyType(keyType) {
+            return false
+        }
+
         if additionalSigningKey(publicKey: publicKey) != nil {
             return true
         }
 
-        if keyType == Self.platformAddressHashKeyType {
+        if requestedKeyType == Self.platformAddressHashKeyType {
             // Resolve the address row first (synchronous lookup);
             // mnemonic check is gated on having the wallet id.
             // For `canSign` purposes, both "no row" and "corrupt
@@ -582,38 +775,15 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     row.publicKeyData == publicKey
                 }
             )
-            if let row = try? context.fetch(descriptor).first {
-                // Stored scalar present (legacy / not-yet-backfilled key).
-                // The row's reference alone is not enough: the Keychain
-                // item can be gone (a reset Keychain, a restore onto
-                // another device), and reporting the key signable would
-                // make Rust pick it and fail at sign time while a later
-                // key would work. Existence only; the bytes are not read.
-                if let identifier = row.privateKeyKeychainIdentifier,
-                    self.keychain.hasKeyData(identifier: identifier)
-                {
-                    found = true
-                    return
-                }
-                // Resolver-derivable: a breadcrumb plus a readable mnemonic are
-                // the two inputs `signIdentityKeyOnDemand` needs to derive-sign.
-                // Match its `wid.count == 32` precondition so this preflight
-                // doesn't report a corrupt-walletId row as signable. The key
-                // type must also be one the resolver actually derive-signs — a
-                // breadcrumb-only row (no stored scalar) whose type the resolver
-                // rejects would pass preflight but fail at sign time with
-                // `publicKeyNotFound` (the sign path routes an unsupported type
-                // to the — here absent — stored scalar).
-                if Self.resolverCanDeriveSign(keyType: keyType),
-                    let wid = row.walletId,
-                    wid.count == 32,
-                    let path = row.identityDerivationPath,
-                    !path.isEmpty,
-                    self.mnemonicStorage.hasMnemonic(for: wid)
-                {
-                    found = true
-                    return
-                }
+            let rows = (try? context.fetch(descriptor)) ?? []
+            if let answer = Self.identityKeyPreflight(
+                rows: rows,
+                requestedKeyType: requestedKeyType,
+                hasMnemonic: { self.mnemonicStorage.hasMnemonic(for: $0) },
+                hasStoredPrivateKey: { self.keychain.hasKeyData(identifier: $0) }
+            ) {
+                found = answer
+                return
             }
             // Mirror `lookupIdentityPrivateKey`'s fallback: pre-
             // registration the SwiftData row may not exist yet but
@@ -624,6 +794,55 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             }
         }
         return found
+    }
+
+    /// The `canSign` preflight's answer for an identity key from `rows`, the
+    /// rows holding the key's data in the order given (the store's order in
+    /// `canSign`): `true` signable, `false` not signable, `nil` when neither
+    /// the rows' breadcrumbs nor the first row decide and the metadata lookup
+    /// (`retrieveIdentityPrivateKey(publicKeyHex:)`) does.
+    /// `hasMnemonic(walletId)` and `hasStoredPrivateKey(account)` are the
+    /// existence checks, so a test can name the row order and the stores.
+    static func identityKeyPreflight(
+        rows: [PersistentPublicKey],
+        requestedKeyType: UInt8?,
+        hasMnemonic: (Data) -> Bool,
+        hasStoredPrivateKey: (String) -> Bool
+    ) -> Bool? {
+        // Resolver-derivable: a breadcrumb plus a readable mnemonic are the
+        // two inputs `signIdentityKeyOnDemand` needs to derive-sign.
+        // `resolverContext` is the same decision its
+        // `resolveIdentityKeyContext` makes, over every row holding the
+        // bytes: a row of the REQUESTED key type (a type the resolver signs
+        // for, so a request of any other type is not resolver-signable) with
+        // a 32-byte wallet id and a non-empty path. A row stored as another
+        // type does not make the request signable here, as it signs nothing
+        // at sign time. Asked before, and apart from, the stored-key guard
+        // below: an unrelated row that happens to come first (a type Rust
+        // refuses) does not veto a breadcrumb the sign path would use.
+        if case .breadcrumb(let walletId, _)? =
+            resolverContext(rows: rows, requestedKeyType: requestedKeyType),
+            hasMnemonic(walletId)
+        {
+            return true
+        }
+        guard let row = rows.first else { return nil }
+        // The stored-key path reads the first row, as
+        // `lookupIdentityPrivateKey` does, and its stored type decides too.
+        // Answer before the Keychain fallback, which would find the stored
+        // key.
+        if storedRowKeyTypeRefused(row) != nil {
+            return false
+        }
+        // Stored scalar present (legacy / not-yet-backfilled key). The row's
+        // reference alone is not enough: the Keychain item can be gone (a
+        // reset Keychain, a restore onto another device), and reporting the
+        // key signable would make Rust pick it and fail at sign time while a
+        // later key would work. Existence only; the bytes are not read.
+        if let identifier = row.privateKeyKeychainIdentifier, hasStoredPrivateKey(identifier) {
+            return true
+        }
+        return nil
     }
 
     /// Shared by the sign trampoline and tests: consult any scoped
@@ -646,7 +865,13 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         keyType: UInt8,
         data: Data
     ) -> Result<Data, Error> {
-        if let result = signWithScopedKey(publicKey: publicKey, data: data) {
+        // Matches `canSign`: a key type Rust does not sign with a stored
+        // private key fails here, before any private key is read.
+        if Self.refusesRequestedKeyType(keyType) {
+            return .failure(.unsupportedKeyType(keyType: keyType))
+        }
+
+        if let result = signWithScopedKey(publicKey: publicKey, keyType: keyType, data: data) {
             return result
         }
 
@@ -665,24 +890,22 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         ) {
         case .success(let sig)?:
             return .success(sig)
-        case .failure(.signWithMnemonicFailed(let tag))?
-        where tag == SignWithMnemonicResolverError.unsupportedKeyType.rawValue:
-            break
         case .failure(let err)?:
             print("⚠️ IDENTITY_SIGN_FALLBACK resolver-failed: \(err.localizedDescription)")
         case nil:
             print("⚠️ IDENTITY_SIGN_FALLBACK no-breadcrumb")
         }
 
-        let privateKey: Data
+        var privateKey: Data
         switch lookupIdentityPrivateKey(publicKey: publicKey, keyType: keyType) {
         case .failure(let err):
             return .failure(err)
         case .success(let priv):
             privateKey = priv
         }
+        defer { privateKey.resetBytes(in: 0..<privateKey.count) }
 
-        return ffiSign(privateKey: privateKey, data: data)
+        return ffiSign(keyType: keyType, publicKey: publicKey, privateKey: privateKey, data: data)
     }
 
     /// Resolved context for a platform-address signing request:
@@ -865,15 +1088,21 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         return .success(signature)
     }
 
-    /// SwiftData lookup: identity public-key bytes →
-    /// `(walletId, identityDerivationPath)` breadcrumb. `nil` when the row
-    /// is absent or carries no breadcrumb yet (an un-backfilled key) — the
-    /// caller then falls back to the stored scalar. Pinned to the serial
-    /// queue + a per-call `ModelContext`, like the platform-address resolver.
+    /// SwiftData lookup: the resolver context for a request to sign for the
+    /// identity key of `keyType` whose data is `publicKey`
+    /// (`resolverContext(rows:requestedKeyType:)` over every row holding
+    /// those bytes). `nil` when no such row carries a breadcrumb the resolver
+    /// signs at (an un-backfilled key, or a row of a type Rust does not sign
+    /// for with a derived key: BLS, EdDSA, a script hash, ML-KEM, ECDSA P-384,
+    /// ML-DSA-65 ECDSA P-384); the caller
+    /// then goes straight to the stored private key path, which refuses or
+    /// signs as Rust decides for a stored key. Pinned to the serial queue + a
+    /// per-call `ModelContext`, like the platform-address resolver.
     func resolveIdentityKeyContext(
-        publicKey: Data
-    ) -> (walletId: Data, derivationPath: String)? {
-        var resolved: (walletId: Data, derivationPath: String)?
+        publicKey: Data,
+        keyType: UInt8
+    ) -> IdentityKeyResolverContext? {
+        var resolved: IdentityKeyResolverContext?
         queue.sync {
             let context = ModelContext(self.modelContainer)
             let descriptor = FetchDescriptor<PersistentPublicKey>(
@@ -881,73 +1110,89 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     row.publicKeyData == publicKey
                 }
             )
-            guard let row = try? context.fetch(descriptor).first,
-                let wid = row.walletId,
-                let path = row.identityDerivationPath,
-                !path.isEmpty,
-                wid.count == 32
-            else {
-                return
-            }
-            resolved = (wid, path)
+            // A row of a type Rust does not sign for with a derived key
+            // (BLS, EdDSA, a script hash, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA
+            // P-384) gives no breadcrumb (`resolverBreadcrumb`): the caller
+            // goes straight to the stored private key, which Rust refuses or
+            // signs as it decides for a stored key.
+            let rows = (try? context.fetch(descriptor)) ?? []
+            resolved = Self.resolverContext(rows: rows, requestedKeyType: keyType)
         }
         return resolved
     }
 
-    /// One-shot derive-and-sign for an identity key (`keyType < 5`), the
+    /// One-shot derive-and-sign for an identity key (not `0xFF`), the
     /// derive-sign-destroy counterpart of [`signPlatformAddressOnDemand`].
-    /// Resolves the key's `(walletId, derivationPath)` breadcrumb and signs
-    /// via the resolver, passing the on-chain key bytes as the binding so the
-    /// FFI rejects (before signing) if the key derived at the path doesn't
-    /// reproduce this exact key.
+    /// Hands Rust's `dash_sdk_sign_with_identity_key_at_path_with_resolver`
+    /// the key type and data the signer was asked to sign for (`keyType` and
+    /// `publicKey`, the trampoline's `IdentityPublicKey` request) and, from a
+    /// row of that key type and data, only the wallet id and the stored path.
+    /// Rust reads the slot from the path, derives the key of the requested
+    /// type there and signs in that type's scheme only when the derived key
+    /// is the requested key; Swift routes nothing by key type and never
+    /// substitutes the row's. The seed and the derived key never leave Rust.
     ///
-    /// Returns `nil` when the key carries no breadcrumb yet — the trampoline
-    /// then falls back to the stored scalar so an un-backfilled key still
-    /// signs. A `.failure` means a breadcrumb was present but the resolver
-    /// couldn't sign (mnemonic missing, binding mismatch); the trampoline
-    /// logs it and still falls back to the verified stored scalar.
+    /// Returns `nil` when no row of the key's data carries a breadcrumb yet:
+    /// the trampoline then falls back to the stored private key so an
+    /// un-backfilled key still signs. A `.failure` means a breadcrumb was
+    /// present but the resolver did not sign: `breadcrumbKeyTypeDiffers` when
+    /// the row with the breadcrumb is stored as another key type than the one
+    /// requested (nothing is asked of Rust), `derivedKeyNotTheKey` for Rust's
+    /// `NotFound` (the path is not the key type's identity path, or the key
+    /// derived there is another key), `mnemonicMissing` when the resolver
+    /// holds no mnemonic for the wallet (`signingKeyUnavailable`),
+    /// `ffiSignFailed` for anything else. The trampoline logs it and still
+    /// falls back to the stored private key, which Rust checks against the
+    /// requested key type and data before signing.
     func signIdentityKeyOnDemand(
         publicKey: Data,
         keyType: UInt8,
         data: Data
     ) -> Result<Data, Error>? {
-        guard let ctx = resolveIdentityKeyContext(publicKey: publicKey) else {
+        let walletId: Data
+        let derivationPath: String
+        switch resolveIdentityKeyContext(publicKey: publicKey, keyType: keyType) {
+        case nil:
             return nil
+        case .keyTypeDiffers(let storedKeyType)?:
+            return .failure(.breadcrumbKeyTypeDiffers(
+                requestedKeyType: keyType,
+                storedKeyType: storedKeyType
+            ))
+        case .breadcrumb(let breadcrumbWalletId, let breadcrumbPath)?:
+            walletId = breadcrumbWalletId
+            derivationPath = breadcrumbPath
         }
 
-        var sigBuf = [UInt8](repeating: 0, count: 128)
-        var sigLen: UInt = 0
-        var errTag: UInt8 = 0
+        var signaturePtr: UnsafeMutablePointer<UInt8>?
+        var signatureLen: UInt = 0
+        // Rust-owned, `capacity == len`: freed with the byte-buffer free.
         defer {
-            sigBuf.withUnsafeMutableBufferPointer { ptr in
-                if let base = ptr.baseAddress {
-                    memset_s(UnsafeMutableRawPointer(base), ptr.count, 0, ptr.count)
-                }
+            if let signaturePtr {
+                platform_wallet_bytes_free(signaturePtr, signatureLen)
             }
         }
 
-        let rc = ctx.walletId.withUnsafeBytes { walletBytes -> Int32 in
-            let walletPtr = walletBytes.bindMemory(to: UInt8.self).baseAddress
-            return ctx.derivationPath.withCString { pPtr -> Int32 in
-                return data.withUnsafeBytes { dataRaw -> Int32 in
-                    return publicKey.withUnsafeBytes { expRaw -> Int32 in
-                        return sigBuf.withUnsafeMutableBufferPointer { bufPtr -> Int32 in
-                            let dataBase = dataRaw.bindMemory(to: UInt8.self).baseAddress
-                            let expBase = expRaw.bindMemory(to: UInt8.self).baseAddress
-                            return dash_sdk_sign_with_mnemonic_resolver_and_path(
+        // `withExtendedLifetime` keeps the resolver (and its
+        // `passUnretained` ctx) alive across the synchronous call.
+        let result = withExtendedLifetime(mnemonicResolver) {
+            walletId.withUnsafeBytes { walletBytes -> PlatformWalletFFIResult in
+                let walletPtr = walletBytes.bindMemory(to: UInt8.self).baseAddress
+                return derivationPath.withCString { pathPtr -> PlatformWalletFFIResult in
+                    publicKey.withUnsafeBytes { keyRaw -> PlatformWalletFFIResult in
+                        data.withUnsafeBytes { dataRaw -> PlatformWalletFFIResult in
+                            dash_sdk_sign_with_identity_key_at_path_with_resolver(
                                 self.mnemonicResolver.handle,
                                 walletPtr,
-                                pPtr,
-                                dataBase,
-                                UInt(dataRaw.count),
-                                keyType,
                                 self.network.ffiValue,
-                                expBase,
-                                UInt(expRaw.count),
-                                bufPtr.baseAddress,
-                                UInt(bufPtr.count),
-                                &sigLen,
-                                &errTag
+                                keyType,
+                                pathPtr,
+                                keyRaw.bindMemory(to: UInt8.self).baseAddress,
+                                UInt(keyRaw.count),
+                                dataRaw.bindMemory(to: UInt8.self).baseAddress,
+                                UInt(dataRaw.count),
+                                &signaturePtr,
+                                &signatureLen
                             )
                         }
                     }
@@ -955,32 +1200,73 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             }
         }
 
-        guard rc == 0 else {
-            if errTag == SignWithMnemonicResolverError.resolverNotFound.rawValue {
-                let walletHex = ctx.walletId.map { String(format: "%02x", $0) }.joined()
-                return .failure(.mnemonicMissing(walletIdHex: walletHex))
-            }
-            return .failure(.signWithMnemonicFailed(tag: errTag))
+        do {
+            try result.check()
+        } catch PlatformWalletError.notFound(let message, _) {
+            return .failure(.derivedKeyNotTheKey(keyType: keyType, message: message))
+        } catch PlatformWalletError.signingKeyUnavailable {
+            let walletHex = walletId.map { String(format: "%02x", $0) }.joined()
+            return .failure(.mnemonicMissing(walletIdHex: walletHex))
+        } catch {
+            return .failure(.ffiSignFailed(message: error.localizedDescription))
         }
 
-        let signature = Data(sigBuf.prefix(Int(sigLen)))
-        return .success(signature)
+        guard let signaturePtr, signatureLen > 0 else {
+            return .failure(.ffiSignFailed(message: "the resolver returned no signature"))
+        }
+        return .success(Data(bytes: signaturePtr, count: Int(signatureLen)))
     }
 
-    /// v1 sign primitive. Delegates to `RawKeySigner.sign` (the shared
-    /// create-signer → sign → destroy round-trip; the key copy is zeroed
-    /// there), mapping its typed errors onto this signer's error space.
-    ///
-    /// TODO(KeychainSigner v2): replace `RawKeySigner`'s FFI round-trip
-    /// with a native-Swift `secp256k1` invocation once we add the
-    /// `swift-secp256k1` SPM dep.
+    /// Signs with an identity key's stored private key through
+    /// `dash_sdk_sign_with_identity_private_key` (the key copy is zeroed in
+    /// `IdentityPrivateKeySigner`), passing the key type byte and public-key
+    /// bytes the trampoline received, and maps Rust's error onto this
+    /// signer's error space.
     fileprivate func ffiSign(
+        keyType: UInt8,
+        publicKey: Data,
         privateKey: Data,
         data: Data
     ) -> Result<Data, Error> {
+        Self.identityKeySignResult(keyType: keyType) {
+            try IdentityPrivateKeySigner.sign(
+                data: data,
+                keyType: keyType,
+                publicKey: publicKey,
+                privateKey: privateKey,
+                network: self.network
+            )
+        }
+    }
+
+    /// Maps an `IdentityPrivateKeySigner` outcome onto this signer's errors.
+    /// Rust's `NotFound` (`SDKError.notFound`: the stored private key is not
+    /// the key's, or not of the size its type takes) becomes
+    /// `storedPrivateKeyUnusable`, which completes as `SigningKeyUnavailable`.
+    /// Every other code becomes `ffiSignFailed`, which completes as generic:
+    /// `CryptoError`, a failed signature with the key's own private key, and
+    /// `InvalidParameter`, which can only be an empty buffer here, a
+    /// marshalling fault, since an unsupported key type is refused before the
+    /// call by the same Rust predicate.
+    static func identityKeySignResult(
+        keyType: UInt8,
+        _ sign: () throws -> Data
+    ) -> Result<Data, Error> {
         do {
-            return .success(
-                try RawKeySigner.sign(data: data, privateKey: privateKey, network: self.network))
+            return .success(try sign())
+        } catch SDKError.notFound(let message) {
+            return .failure(.storedPrivateKeyUnusable(keyType: keyType, message: message))
+        } catch {
+            return .failure(.ffiSignFailed(message: error.localizedDescription))
+        }
+    }
+
+    /// Maps a `RawKeySigner` outcome onto this signer's errors, for the one
+    /// path that still signs through it: a scoped key asked for with the
+    /// platform-address tag.
+    fileprivate static func rawKeySignResult(_ sign: () throws -> Data) -> Result<Data, Error> {
+        do {
+            return .success(try sign())
         } catch KeyManagerError.signerCreationFailed(let message) {
             return .failure(.ffiSignerCreationFailed(message: message))
         } catch KeyManagerError.invalidKeyFormat(let message) {
@@ -992,10 +1278,339 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         }
     }
 
+    /// What ``storedPrivateKeyMatch(identityId:keyId:publicKey:keyType:walletId:)``
+    /// found for the private key stored on this device for one identity key.
+    public enum StoredPrivateKeyMatch: Equatable, Sendable {
+        /// No private key is stored for the key: its row names no Keychain
+        /// item that exists, and no item names the key, neither an identity
+        /// private key item nor the key's import account
+        /// (`privkey_<identity hex>_<key id>`). The Keychain answered, so this
+        /// is known, not assumed.
+        case absent
+        /// The key's own stored copy is its private key, Rust finds.
+        case matches
+        /// The key's own stored copy is not its private key, Rust finds:
+        /// another key's private key, or one of the wrong size for the type.
+        case doesNotMatch
+        /// The key's own stored copy is there, but Rust cannot decide whether
+        /// it is the key's (a script hash key, a byte that is no key type).
+        /// Never a mismatch: nothing may be dropped on it.
+        case cannotCheck
+        /// The Keychain or the store of key rows could not be read (a locked
+        /// device's `errSecInteractionNotAllowed`, any other Security error, a
+        /// failed SwiftData fetch), so whether a private key is stored for the
+        /// key is unknown. Never an absence: nothing may be dropped or
+        /// re-created on it.
+        case unreadable
+        /// No stored copy can be confirmed as this key's own: the item the
+        /// key's row points to names another identity, key or wallet, or no
+        /// owner; the row's account is held in more than one access group;
+        /// more than one item names the key; or the key's row is gone, or
+        /// holds other data or another type than the caller checked. Nothing
+        /// was checked, and nothing may be dropped on it.
+        case ownerUnconfirmed
+    }
+
+    /// Whether the private key stored on this device for one identity key is
+    /// that key's, answered by Rust without signing anything
+    /// (`dash_sdk_identity_private_key_match`).
+    ///
+    /// The key is named by its row: identity `identityId` (its 32 bytes)
+    /// holds it as key `keyId`, of the DPP `keyType`, with data `publicKey`,
+    /// the values the caller saw. The stored copy is that row's own Keychain
+    /// item: the item the row's Keychain reference names, else (no reference,
+    /// or nothing stored under it) the one item that names this key, an
+    /// identity private key item or the key's import account
+    /// (`privkey_<identity hex>_<key id>`, where Key Detail stores an imported
+    /// key without setting the reference); two such items are ambiguous and
+    /// neither is checked. An item is the key's own only by its metadata
+    /// (``storedKeyItem(_:belongsTo:identityId:among:walletId:)``), never by
+    /// the bytes it holds, and the signing lookup (the first row, or the first
+    /// item labelled with these bytes) never chooses it. With `walletId`, an
+    /// item that names another wallet is not the key's either.
+    ///
+    /// Answers for every type a private key can belong to: a key type the
+    /// signer does not sign with (EdDSA, BLS, ML-KEM, ECDSA P-384, ML-DSA-65
+    /// ECDSA P-384) is checked, not refused, whatever the size of its private
+    /// key.
+    /// Reads neither the recovery phrase nor the derivation breadcrumb, so it
+    /// answers for a key the recovery phrase cannot recreate, such as one
+    /// imported with its private key.
+    ///
+    /// Reads the private key once (copied out of the Keychain and reset before
+    /// returning). Synchronous; the key health check calls it from a
+    /// background task.
+    public func storedPrivateKeyMatch(
+        identityId: Data,
+        keyId: UInt32,
+        publicKey: Data,
+        keyType: UInt8,
+        walletId: Data? = nil
+    ) -> StoredPrivateKeyMatch {
+        var verdict = StoredPrivateKeyMatch.absent
+        queue.sync {
+            let lookup = self.storedCopyOnQueue(
+                identityId: identityId,
+                keyId: keyId,
+                publicKey: publicKey,
+                keyType: keyType,
+                walletId: walletId
+            )
+            guard case .found(_, _, let item) = lookup else {
+                if case .verdict(let found) = lookup { verdict = found }
+                return
+            }
+            switch self.keychain.readStoredKeyItem(item) {
+            case .failure:
+                verdict = .unreadable
+            case .success(nil):
+                // Deleted since it was listed.
+                verdict = .absent
+            case .success(var privateKey?):
+                defer { privateKey.resetBytes(in: 0..<privateKey.count) }
+                verdict = Self.storedPrivateKeyMatch(
+                    IdentityPrivateKeySigner.match(
+                        keyType: keyType,
+                        publicKey: publicKey,
+                        privateKey: privateKey,
+                        network: self.network
+                    )
+                )
+            }
+        }
+        return verdict
+    }
+
+    /// Deletes the private key stored on this device for one identity key,
+    /// and only that one Keychain item, when Rust finds it is not the key's
+    /// (``StoredPrivateKeyMatch/doesNotMatch``).
+    ///
+    /// Bound to the key: the row of identity `identityId`, key `keyId`, of
+    /// `keyType` with data `publicKey` (the values the caller checked), which
+    /// must carry `walletId` (the wallet the caller offers the delete for),
+    /// and that row's own item, found and confirmed as
+    /// ``storedPrivateKeyMatch(identityId:keyId:publicKey:keyType:walletId:)``
+    /// does with `walletId`. An item whose owner is stale, shared or ambiguous
+    /// is kept, and the signing lookup never chooses the item.
+    ///
+    /// A compare-and-delete: the item is read and checked by Rust now, then
+    /// deleted by its own persistent reference only while it still holds the
+    /// bytes Rust refused and still names this key
+    /// (`KeychainManager.deleteStoredKeyItem`, which reads and deletes under
+    /// the lock this process's Keychain writers take). A copy replaced in the
+    /// meantime, such as a valid key imported during the check, is kept. No
+    /// row is touched; whether a deletion is offered at all is the caller's
+    /// policy (the key health sheet offers it only for a slot this wallet
+    /// claimed).
+    ///
+    /// - Returns: `true` when the refused copy was deleted; `false` when
+    ///   nothing was stored, the row or the item could not be confirmed as
+    ///   this key's, the copy matches, cannot be checked or could not be read,
+    ///   it changed before the delete, or the Keychain refused the delete.
+    @discardableResult
+    public func deleteStoredPrivateKeyThatDoesNotMatch(
+        identityId: Data,
+        keyId: UInt32,
+        publicKey: Data,
+        keyType: UInt8,
+        walletId: Data
+    ) -> Bool {
+        var deleted = false
+        queue.sync {
+            guard
+                case .found(let row, let rows, let item) = self.storedCopyOnQueue(
+                    identityId: identityId,
+                    keyId: keyId,
+                    publicKey: publicKey,
+                    keyType: keyType,
+                    walletId: walletId
+                ),
+                row.walletId == walletId,
+                case .success(var privateKey?) = self.keychain.readStoredKeyItem(item)
+            else {
+                return
+            }
+            defer { privateKey.resetBytes(in: 0..<privateKey.count) }
+            let match = IdentityPrivateKeySigner.match(
+                keyType: keyType,
+                publicKey: publicKey,
+                privateKey: privateKey,
+                network: self.network
+            )
+            guard match == .doesNotMatch else { return }
+            deleted = self.keychain.deleteStoredKeyItem(
+                item,
+                ifItStillHolds: privateKey,
+                andStillBelongs: { current in
+                    Self.storedKeyItem(
+                        current, belongsTo: row, identityId: identityId, among: rows, walletId: walletId)
+                }
+            )
+        }
+        return deleted
+    }
+
+    /// Where one key's own stored copy is, as `storedCopyOnQueue` found it.
+    private enum StoredCopyLookup {
+        /// The key's row, every row holding its data, and its own item.
+        case found(row: PersistentPublicKey, rows: [PersistentPublicKey], item: KeychainManager.StoredKeyItem)
+        /// No item to check: absent, unreadable or owner unconfirmed.
+        case verdict(StoredPrivateKeyMatch)
+    }
+
+    /// The key's row and its own stored item, for
+    /// ``storedPrivateKeyMatch(identityId:keyId:publicKey:keyType:walletId:)``
+    /// and ``deleteStoredPrivateKeyThatDoesNotMatch(identityId:keyId:publicKey:keyType:walletId:)``.
+    /// A read the store or the Keychain refused is `unreadable`, never
+    /// `absent`. Must run on `queue`.
+    private func storedCopyOnQueue(
+        identityId: Data,
+        keyId: UInt32,
+        publicKey: Data,
+        keyType: UInt8,
+        walletId: Data?
+    ) -> StoredCopyLookup {
+        let context = ModelContext(modelContainer)
+        let descriptor = FetchDescriptor<PersistentPublicKey>(
+            predicate: #Predicate<PersistentPublicKey> { row in
+                row.publicKeyData == publicKey
+            }
+        )
+        let rows: [PersistentPublicKey]
+        do {
+            rows = try context.fetch(descriptor)
+        } catch {
+            return .verdict(.unreadable)
+        }
+        // The key's row, by its identity and key id, still holding the data
+        // and the type the caller checked. Two rows for one key are not
+        // resolved: neither is chosen.
+        let identityIdBase58 = identityId.toBase58String()
+        let keyRows = rows.filter { row in
+            UInt32(bitPattern: row.keyId) == keyId
+                && (row.identityId == identityIdBase58 || row.identity?.identityId == identityId)
+        }
+        guard keyRows.count == 1, let row = keyRows.first, row.keyType == String(keyType) else {
+            return .verdict(.ownerUnconfirmed)
+        }
+        func belongsToTheKey(_ item: KeychainManager.StoredKeyItem) -> Bool {
+            Self.storedKeyItem(item, belongsTo: row, identityId: identityId, among: rows, walletId: walletId)
+        }
+        // The item the row's own reference names, which signing reads first.
+        // Its account in more than one access group is shared: kept.
+        if let account = row.privateKeyKeychainIdentifier {
+            switch keychain.storedKeyItems(account: account) {
+            case .failure:
+                return .verdict(.unreadable)
+            case .success(let items) where items.count > 1:
+                return .verdict(.ownerUnconfirmed)
+            case .success(let items):
+                if let item = items.first {
+                    return belongsToTheKey(item)
+                        ? .found(row: row, rows: rows, item: item)
+                        : .verdict(.ownerUnconfirmed)
+                }
+            }
+        }
+        // No reference, or nothing stored under it: the one item that names
+        // this key, found by owner, not by its bytes, in both account schemes
+        // a private key is stored under: an identity private key item, or the
+        // key's import account (`privkey_<identity hex>_<key id>`, which Key
+        // Detail's import writes without setting the row's reference). One
+        // read: a refused one is unreadable, and two candidates in either or
+        // both schemes are ambiguous, kept.
+        switch keychain.storedIdentityKeyItems(identityId: identityId, keyIndex: row.keyId) {
+        case .failure:
+            return .verdict(.unreadable)
+        case .success(let items):
+            let owned = items.filter(belongsToTheKey)
+            switch owned.count {
+            case 0: return .verdict(.absent)
+            case 1: return .found(row: row, rows: rows, item: owned[0])
+            default: return .verdict(.ownerUnconfirmed)
+            }
+        }
+    }
+
+    /// Whether `item` is `row`'s own stored private key, decided from the
+    /// item's metadata alone, whatever bytes it holds, so Rust's match is
+    /// never what makes an item a key's. `rows` are the rows holding `row`'s
+    /// data, `identityId` the 32 bytes of `row`'s identity.
+    ///
+    /// - An identity private key item (`identity_privkey.*` with
+    ///   `KeychainManager.IdentityPrivateKeyMetadata`, legacy path-only
+    ///   accounts and the older metadata shape included) is the row's when its
+    ///   metadata names the row's data and picks the row among `rows` as the
+    ///   breadcrumb backfill picks one
+    ///   (`PlatformWalletPersistenceHandler.backfillRow(for:among:)`): the row
+    ///   of the identity it names (Base58 or hex) with its key id, or, for an
+    ///   item that names no identity (registration's `pending`), the only row
+    ///   holding the data with its key id; and, given `walletId`, when it
+    ///   names that wallet. A legacy path-only account another wallet's write
+    ///   took over names that wallet and its identity, so it is not the row's.
+    /// - An item `KeychainManager.storePrivateKey` wrote
+    ///   (`privkey_<identity hex>_<key id>`, whose metadata names the identity
+    ///   in hex and the key index) is the row's when it is the row's account
+    ///   and names the row's identity and key id.
+    ///
+    /// Any other item (no metadata, metadata that does not decode, another
+    /// account scheme) cannot be shown to be the row's, so it is not.
+    static func storedKeyItem(
+        _ item: KeychainManager.StoredKeyItem,
+        belongsTo row: PersistentPublicKey,
+        identityId: Data,
+        among rows: [PersistentPublicKey],
+        walletId: Data?
+    ) -> Bool {
+        guard let metadata = item.metadata else { return false }
+        if item.account.hasPrefix("identity_privkey.") {
+            guard
+                let named = try? JSONDecoder().decode(
+                    KeychainManager.IdentityPrivateKeyMetadata.self, from: metadata),
+                named.publicKey.caseInsensitiveCompare(row.publicKeyData.toHexString()) == .orderedSame
+            else {
+                return false
+            }
+            if let walletId,
+                named.walletId.caseInsensitiveCompare(walletId.toHexString()) != .orderedSame
+            {
+                return false
+            }
+            return PlatformWalletPersistenceHandler.backfillRow(for: named, among: rows) === row
+        }
+        if item.account == KeychainManager.privateKeyAccount(identityId: identityId, keyIndex: row.keyId) {
+            guard
+                let fields = (try? JSONSerialization.jsonObject(with: metadata)) as? [String: Any],
+                let namedIdentityHex = fields["identityId"] as? String,
+                let namedKeyIndex = fields["keyIndex"] as? Int
+            else {
+                return false
+            }
+            return Data(hexString: namedIdentityHex) == identityId && namedKeyIndex == Int(row.keyId)
+        }
+        return false
+    }
+
+    /// The verdict for a stored copy Rust answered `match` for.
+    private static func storedPrivateKeyMatch(
+        _ match: IdentityPrivateKeySigner.Match
+    ) -> StoredPrivateKeyMatch {
+        switch match {
+        case .matches: return .matches
+        case .doesNotMatch: return .doesNotMatch
+        case .cannotCheck: return .cannotCheck
+        }
+    }
+
     // MARK: - Signer protocol conformance (legacy)
 
+    /// The legacy bytes-only capability query, which names no key type: a
+    /// row holding the bytes is read in its own stored type (a restored
+    /// `ECDSA_HASH160` or post-quantum key with a breadcrumb and no stored
+    /// private key reports signable). A preflight only: the signer signs
+    /// every request as the type the request names, never the row's.
     public func canSign(identityPublicKey: Data) -> Bool {
-        canSign(publicKey: identityPublicKey, keyType: KeyType.ecdsaSecp256k1.rawValue)
+        canSign(publicKey: identityPublicKey, requestedKeyType: nil)
     }
 }
 
@@ -1134,9 +1749,10 @@ extension KeychainSigner {
 /// completion synchronously before returning.
 ///
 /// Synchronous completion is fine here — the async-callback model is
-/// designed for slow biometric prompts. v1 sign is fast enough that
-/// dragging a thread back to a Tokio worker via `oneshot` is wasted
-/// motion.
+/// designed for slow biometric prompts. One Rust sign call is fast enough
+/// that dragging a thread back to a Tokio worker via `oneshot` is wasted
+/// motion; an SLH-DSA-SHA2-128s signature, the slowest scheme, holds this
+/// thread for the length of that one call.
 private func keychainSignerSignAsyncTrampoline(
     ctx: UnsafeRawPointer?,
     pubkeyBytes: UnsafePointer<UInt8>?,
@@ -1234,12 +1850,16 @@ enum KeychainSignerCompletionErrorCode {
 }
 
 /// Classify a `KeychainSigner.Error` for the completion's structured
-/// `error_code`: the "no stored key" outcomes — missing row/scalar or a
-/// keychain entry the identifier no longer resolves — are
-/// `signingKeyUnavailable`; everything else stays `generic`.
+/// `error_code`: the "no usable key" outcomes (missing row/scalar, a keychain
+/// entry the identifier no longer resolves, a stored private key Rust found
+/// is not the key's or not of its type's size, or a breadcrumb stored for
+/// another key type than the one requested) are `signingKeyUnavailable`;
+/// everything else, a failed signature (`ffiSignFailed`) included, stays
+/// `generic`.
 func keychainSignerCompletionErrorCode(for error: KeychainSigner.Error) -> Int32 {
     switch error {
-    case .publicKeyNotFound, .privateKeyMissingFromKeychain:
+    case .publicKeyNotFound, .privateKeyMissingFromKeychain, .storedPrivateKeyUnusable,
+        .breadcrumbKeyTypeDiffers:
         return KeychainSignerCompletionErrorCode.signingKeyUnavailable
     default:
         return KeychainSignerCompletionErrorCode.generic

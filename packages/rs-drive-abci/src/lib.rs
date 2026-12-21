@@ -87,6 +87,8 @@ pub mod query;
 /// Various utils
 pub mod utils;
 
+/// Where every emergency switch stands, as `drive-abci emergency-switches` prints it
+pub mod emergency_switch_report;
 /// Replay captured ABCI requests against drive-abci
 #[cfg(feature = "replay")]
 pub mod replay;

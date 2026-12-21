@@ -304,7 +304,7 @@ mod fixtures {
     use crate::util::test_helpers::setup::setup_document;
     use crate::util::test_helpers::setup_contract;
     use crate::util::test_helpers::{open_yes_no_vote_poll_with_votes, test_yes_no_vote_poll};
-    use dpp::address_funds::PlatformAddress;
+    use dpp::address_funds::{AddressPublicKey, PlatformAddress};
     use dpp::block::block_info::BlockInfo;
     use crate::drive::credit_pools::epochs::paths::EpochProposers;
     use dpp::block::epoch::Epoch;
@@ -1375,6 +1375,8 @@ mod fixtures {
     fn address_balances(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let p2pqkh_public_key = AddressPublicKey::from_private_key(KeyType::ML_DSA_65, &[12; 32])
+            .expect("expected a public key");
         let operations = vec![
             DriveOperation::AddressFundsOperation(AddressFundsOperationType::SetBalanceToAddress {
                 address: PlatformAddress::P2pkh([10; 20]),
@@ -1386,6 +1388,18 @@ mod fixtures {
                 nonce: 7,
                 balance: 2_000_000,
             }),
+            // A post-quantum address, and its public key stored beside the balances.
+            DriveOperation::AddressFundsOperation(AddressFundsOperationType::SetBalanceToAddress {
+                address: p2pqkh_public_key.address(),
+                nonce: 1,
+                balance: 3_000_000,
+            }),
+            DriveOperation::AddressFundsOperation(
+                AddressFundsOperationType::StoreAddressPublicKey {
+                    address: p2pqkh_public_key.address(),
+                    public_key: p2pqkh_public_key,
+                },
+            ),
         ];
         drive
             .apply_drive_operations(

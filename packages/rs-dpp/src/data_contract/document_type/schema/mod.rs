@@ -2,7 +2,7 @@ use platform_value::Value;
 
 pub mod allowed_top_level_properties;
 
-mod enrich_with_base_schema;
+pub(in crate::data_contract::document_type) mod enrich_with_base_schema;
 
 mod expand_property_type_shorthands;
 
@@ -18,12 +18,18 @@ pub use member_position_order::*;
 pub mod validation_schema;
 
 #[cfg(feature = "validation")]
+pub(crate) mod legacy_schema;
+
+#[cfg(feature = "validation")]
 mod recursive_schema_validator;
 
 #[cfg(feature = "validation")]
 pub use recursive_schema_validator::*;
 
-#[cfg(feature = "validation")]
+// With `json-conversion` too: a reader of a contract stored as typed definitions, which a
+// build with that feature builds, walks the definitions first
+// (`DataContractInSerializationFormat::first_definition_depth_error`)
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
 mod validate_max_depth;
 
 #[cfg(feature = "validation")]
@@ -31,7 +37,7 @@ mod validate_schema_compatibility;
 #[cfg(feature = "validation")]
 pub use validate_schema_compatibility::*;
 
-#[cfg(feature = "validation")]
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
 pub use validate_max_depth::*;
 
 /// The value of the last `key` entry of `map`, the entry every other reader of a property

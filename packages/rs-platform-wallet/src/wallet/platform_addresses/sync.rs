@@ -1,5 +1,7 @@
 use crate::changeset::Merge;
 use crate::wallet::{PlatformAddressTag, PlatformAddressWallet};
+
+use super::provider::PlatformPaymentAddressProvider;
 use crate::{PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::address_sync::{
     AddressFunds, AddressProvider, AddressSyncConfig, AddressSyncResult,
@@ -127,6 +129,15 @@ impl PlatformAddressWallet {
     /// `result.found` after, emit entries whose funds differ (or are
     /// new). `result.found` carries the full `(tag, p2pkh)` identity
     /// the SDK used, so we don't need a second snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Besides the SDK's errors: [`PlatformWalletError::WalletNotFound`]
+    /// when the wallet was removed while the pass ran. A pass keeps its
+    /// wallet's handle across its network
+    /// requests, and a wallet can be registered again under the same id
+    /// meanwhile; nothing of such a pass is written to a managed account
+    /// or stored.
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
@@ -155,12 +166,57 @@ impl PlatformAddressWallet {
             .sync_address_balances(&mut *provider, config, last_sync_timestamp)
             .await?;
 
+        // The provider lock has been held since `before` was read, so
+        // `before` is still what the wallet holds.
+        self.finish_pass(provider, &before, &result).await?;
+        drop(guard);
+
+        Ok(result)
+    }
+
+    /// What `sync_balances` does once the SDK has returned `result` for a
+    /// pass that succeeded: checks that the wallet is still the one the
+    /// pass was started for, takes the pass's cursor, and stores the rows
+    /// that changed against `before`, the balances `provider` held before
+    /// the pass.
+    ///
+    /// The caller holds the provider write lock from before `before` was
+    /// read until this returns.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::WalletNotFound`] when the wallet was removed
+    /// while the pass ran, whether or not a wallet is registered under its
+    /// id again. Nothing of the pass is stored then.
+    pub(crate) async fn finish_pass(
+        &self,
+        provider: &mut PlatformPaymentAddressProvider,
+        before: &BTreeMap<PlatformAddressTag, AddressFunds>,
+        result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
+    ) -> Result<(), PlatformWalletError> {
+        // The pass kept this handle across its network requests, and the
+        // wallet may have been removed, and registered again under the
+        // same id, meanwhile. Nothing of the pass is stored then: its rows
+        // would go through this handle's store over the rows of the
+        // wallet registered now. The wallet-manager lock is held from
+        // this check through the store, so a removal cannot run in
+        // between (`PlatformAddressWallet::is_registered`). (The pass's
+        // callbacks made the same check before they wrote a managed
+        // account.)
+        let wm = self.wallet_manager.read().await;
+        if !self.is_registered(&wm) {
+            return Err(PlatformWalletError::WalletNotFound(format!(
+                "{}: removed while its platform address sync ran; nothing was stored",
+                hex::encode(self.wallet_id)
+            )));
+        }
+
         // Found-and-changed entries plus zeroing entries for addresses
         // proven absent this pass that previously carried cached funds.
         // The latter is what zeroes a stale balance after a chain reset.
         let mut cs = PlatformAddressChangeSet {
             addresses: compute_address_balance_diff(
-                &before,
+                before,
                 &result.found,
                 &result.absent,
                 // Absence is only ever proven by the trunk/branch scan,
@@ -169,17 +225,22 @@ impl PlatformAddressWallet {
             ),
             ..Default::default()
         };
+        // The cursor is one fact, and memory and the store take it the
+        // same way: whole, as the pass returned it, zeros included. A zero
+        // timestamp is the SDK saying that the next pass has to scan the
+        // tree again (the scan left an address unresolved), and a zero
+        // recent block that the pass saw none; a store that kept its
+        // earlier value for either would hold another cursor than the
+        // wallet does, and a restart would resume from that one.
+        //
+        // A pass that did no work (the SDK returns it with a zero height)
+        // has no cursor to give, and leaves the wallet's and the store's.
         if result.new_sync_height > 0 {
             cs.sync_height = Some(result.new_sync_height);
-        }
-        if result.new_sync_timestamp > 0 {
             cs.sync_timestamp = Some(result.new_sync_timestamp);
-        }
-        if result.last_known_recent_block > 0 {
             cs.last_known_recent_block = Some(result.last_known_recent_block);
+            provider.update_sync_state(result);
         }
-
-        provider.update_sync_state(&result);
 
         // Persist BEFORE releasing the provider lock. The reconciliation
         // seam (`reconcile_address_infos`) serializes on this lock and
@@ -188,13 +249,13 @@ impl PlatformAddressWallet {
         // commits its seed later also lands on disk later, and an older
         // diff can never overwrite a fresher row.
         if !cs.is_empty() {
-            if let Err(e) = self.persister.store(cs.into()) {
+            // Registered: checked above, under this hold of the lock.
+            if let Ok(Err(e)) = self.store_registered(&wm, |persister| persister.store(cs.into())) {
                 tracing::error!("Failed to persist address sync changeset: {}", e);
             }
         }
-        drop(guard);
-
-        Ok(result)
+        drop(wm);
+        Ok(())
     }
 }
 

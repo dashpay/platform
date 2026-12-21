@@ -131,6 +131,102 @@ export interface DataContractJSON {
 }
 
 /**
+ * The contract a DataContractCreateTransition or DataContractUpdateTransition carries, as a
+ * plain object, told apart by its `$formatVersion`. Through protocol version 15 a transition
+ * carries format version 0 or 1: the document types as `documentSchemas` and the shared
+ * definitions as `schemaDefs`, JSON schemas. From protocol version 16 it carries format version
+ * 3: the same declarations as typed definitions, `documentDefinitions` and `definitions`, each
+ * written as the schema it declares. A standalone contract and a query's answer are always a
+ * `DataContractObject`.
+ */
+export type CarriedDataContractObject =
+    | CarriedSchemasDataContractObject
+    | CarriedDefinitionsDataContractObject;
+
+/**
+ * The fields every carried contract object has, as `toObject()` writes them: plain data, not
+ * the live classes. Identifiers are bytes, the 64-bit time fields `bigint` and the epochs
+ * numbers, a field the contract leaves out `undefined`, and the config, each group and each
+ * token a plain object (a group's members keyed by base58 identifier). Format version 0
+ * (before protocol version 9) carries no time fields, groups, tokens, keywords or description.
+ */
+export interface CarriedDataContractObjectFields {
+    id: Uint8Array;
+    ownerId: Uint8Array;
+    version: number;
+    config: { $formatVersion: string; [key: string]: unknown };
+    createdAt?: bigint;
+    updatedAt?: bigint;
+    createdAtBlockHeight?: bigint;
+    updatedAtBlockHeight?: bigint;
+    createdAtEpoch?: number;
+    updatedAtEpoch?: number;
+    groups?: Record<string, {
+        $formatVersion: string;
+        members: Record<string, number>;
+        requiredPower: number;
+    }>;
+    tokens?: Record<string, { $formatVersion: string; [key: string]: unknown }>;
+    keywords?: string[];
+    description?: string;
+}
+
+/** A carried contract in format version 0 or 1, its document types as schemas. */
+export interface CarriedSchemasDataContractObject extends CarriedDataContractObjectFields {
+    $formatVersion: "0" | "1";
+    documentSchemas: Record<string, object>;
+    schemaDefs?: Record<string, object>;
+}
+
+/** A carried contract in format version 3 (protocol version 16), its document types as typed definitions. */
+export interface CarriedDefinitionsDataContractObject extends CarriedDataContractObjectFields {
+    $formatVersion: "3";
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object>;
+}
+
+/**
+ * What the `fromObject()` of a contract create or update transition reads as its carried
+ * contract: a `CarriedDataContractObject`, with what the reader defaults or takes as absent
+ * left out or `null`: the config (a default config is taken) and the shared definitions
+ * (`schemaDefs` or `definitions`).
+ */
+export type CarriedDataContractObjectInput =
+    | (Omit<CarriedSchemasDataContractObject, "config" | "schemaDefs"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        schemaDefs?: Record<string, object> | null;
+    })
+    | (Omit<CarriedDefinitionsDataContractObject, "config" | "definitions"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        definitions?: Record<string, object> | null;
+    });
+
+/** CarriedDataContractObject serialized as JSON (with string identifiers). */
+export type CarriedDataContractJSON =
+    | CarriedSchemasDataContractJSON
+    | CarriedDefinitionsDataContractJSON;
+
+/** A carried contract in format version 0 or 1, as JSON. */
+export interface CarriedSchemasDataContractJSON extends DataContractJSON {
+    $formatVersion: "0" | "1";
+    schemaDefs?: Record<string, object> | null;
+}
+
+/** A carried contract in format version 3 (protocol version 16), as JSON. */
+export interface CarriedDefinitionsDataContractJSON {
+    $formatVersion: "3";
+    id: string;
+    ownerId: string;
+    version: number;
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object> | null;
+    config?: DataContractConfig;
+    groups?: Record<number, object>;
+    tokens?: Record<number, object>;
+    [key: string]: unknown;
+}
+
+/**
  * DataContract configuration.
  */
 export interface DataContractConfig {
@@ -142,6 +238,12 @@ export interface DataContractConfig {
     documentsCanBeDeletedContractDefault: boolean;
     requiresIdentityEncryptionBoundedKey?: number;
     requiresIdentityDecryptionBoundedKey?: number;
+    /**
+     * Whether each integer property takes the size its bounds allow rather than 64 bits
+     * (config version 1 and later, protocol version 9). Absent from a version 0 config.
+     * Left out of a config given to `setConfig`, the contract keeps its own.
+     */
+    sizedIntegerTypes?: boolean;
     /**
      * Contract moderation (protocol version 14): the banlist, suspension list and/or warning
      * list the contract keeps and who may edit them. Absent for an unmoderated contract.
@@ -635,6 +737,9 @@ impl DataContractWasm {
         Ok(())
     }
 
+    /// Replaces the config and rebuilds the document types from it, which are compiled from
+    /// the config too. A config that leaves `sizedIntegerTypes` out keeps the contract's own.
+    /// Throws, leaving the contract as it was, where they do not build under it.
     #[wasm_bindgen(js_name = "setConfig")]
     pub fn set_config(
         &mut self,
@@ -642,18 +747,21 @@ impl DataContractWasm {
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<()> {
         let config: JsValue = config.into();
-        let platform_version = PlatformVersionWasm::try_from(platform_version)?;
+        let platform_version: PlatformVersion = platform_version.try_into()?;
 
         let config_value: Value = serde_wasm_bindgen::from_value(config)
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        let config = DataContractConfig::from_value(config_value, &platform_version.into())?;
-
-        self.0.set_config(config);
+        self.0
+            .set_config_from_value_and_rebuild_document_types(config_value, &platform_version)?;
 
         Ok(())
     }
 
+    /// Replaces the document schemas together with the definitions (`$defs`) they are compiled
+    /// against: definitions given replace the contract's, and without any the schemas are
+    /// compiled against the contract's own, which it keeps. Throws, leaving the contract as it
+    /// was, where they do not compile.
     #[wasm_bindgen(js_name = "setSchemas")]
     pub fn set_schemas(
         &mut self,
@@ -676,7 +784,7 @@ impl DataContractWasm {
             .transpose()
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        self.0.set_document_schemas(
+        self.0.replace_document_schemas(
             schema,
             definitions,
             full_validation,
@@ -1032,6 +1140,14 @@ impl DataContractWasm {
     /// exists, that group members, identities named by token configurations
     /// and appointed moderators exist, that references into other contracts
     /// resolve, and the signature, nonce and fees.
+    ///
+    /// From protocol version 16 the verdict depends on how this contract was
+    /// obtained. Call it on the contract fetched with a proof, which holds
+    /// the typed definitions the platform stores and is judged by the rules
+    /// the platform applies. A copy rebuilt with `fromJSON` or `fromBytes`,
+    /// or one fetched without a proof, holds JSON schemas and is judged by
+    /// the rules of protocol version 15, which can refuse an update the
+    /// platform accepts.
     ///
     /// `blockInfo` is the block the update would be executed in; only its
     /// time is read. `undefined` lets the device clock stand in for it.

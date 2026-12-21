@@ -26,13 +26,18 @@ describe('DataContractFacade', () => {
 
   beforeEach(async function beforeEach() {
     stateTransitionMock = createStateRepositoryMock(this.sinon);
-    dpp = new DashPlatformProtocol({ generate: () => crypto.randomBytes(32) }, 1);
+    // The contract is built at the protocol version its transitions are built at.
+    // A newer contract's `sizedIntegerTypes` has no place in a version 1 transition,
+    // and building one is refused.
+    const protocolVersion = 1;
 
-    dataContract = await getDataContractFixture();
+    dpp = new DashPlatformProtocol({ generate: () => crypto.randomBytes(32) }, protocolVersion);
+
+    dataContract = await getDataContractFixture(undefined, protocolVersion);
     rawDataContract = dataContract.toObject();
 
     dataContractFactory = new DataContractFactory(
-      1,
+      protocolVersion,
       { generate: () => crypto.randomBytes(32) },
     );
   });

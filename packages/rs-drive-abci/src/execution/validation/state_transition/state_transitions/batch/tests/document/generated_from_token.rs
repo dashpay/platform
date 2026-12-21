@@ -438,7 +438,10 @@ mod generated_from_token_tests {
             .await;
         let created = fee_of(fixture.process(&transition));
         assert_eq!(created.storage_fee, 34_452_000);
-        assert_eq!(created.processing_fee, 1_357_120);
+        // The token's contract has no document type, so it holds no schema and is stored from
+        // protocol version 16 as its typed definitions alone (format version 3): one byte
+        // fewer to read than with the empty list of compiled document types beside them
+        assert_eq!(created.processing_fee, 1_357_100);
 
         let stored = fixture.stored_orders().remove(0);
         let mut data = OrderFixture::order_data(fixture.token_id, None);
@@ -457,7 +460,8 @@ mod generated_from_token_tests {
             .await;
         let moved = fee_of(fixture.process(&transition));
         assert_eq!(moved.storage_fee, 25_218_000);
-        assert_eq!(moved.processing_fee, 1_893_080);
+        // As the create: the other token's contract is one byte fewer to read
+        assert_eq!(moved.processing_fee, 1_893_060);
     }
 
     #[tokio::test]

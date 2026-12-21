@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.credits
 
+import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
+import org.dashfoundation.dashsdk.wallet.encodeDestinationCredits
 import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
@@ -25,6 +27,16 @@ internal fun interface AddressTopUpNativeCall {
         walletHandle: Long,
         identityId: ByteArray,
         inputsBlob: ByteArray,
+        signerHandle: Long,
+    ): Long
+}
+
+/** The JNI call behind [IdentityCredits.transferToDestinations]. */
+internal fun interface DestinationTransferNativeCall {
+    fun call(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        outputsBlob: ByteArray,
         signerHandle: Long,
     ): Long
 }
@@ -102,6 +114,8 @@ class IdentityCredits internal constructor(
     @Suppress("DEPRECATION")
     private val managedAddressTopUpNative: AddressTopUpNativeCall =
         AddressTopUpNativeCall(CreditsNative::topUpFromAddresses),
+    private val destinationTransferNative: DestinationTransferNativeCall =
+        DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
 ) {
 
     /**
@@ -212,6 +226,16 @@ class IdentityCredits internal constructor(
     /**
      * Withdraw [amount] credits from [identityId] (32 bytes) to the
      * Base58Check Dash address [toAddress], signed via [signerHandle].
+     *
+     * The Core fee rate is fixed at
+     * [org.dashfoundation.dashsdk.wallet.WithdrawalFees.defaultCoreFeePerByte]
+     * (144 duffs/byte); this method takes no rate. From protocol version 14
+     * the Core fee is taken out of [amount], so at that rate the minimum
+     * withdrawal is 28,360,000 credits (versions 12 and 13: 1,000,000).
+     * Non-positive amounts are rejected locally. Nothing here checks the
+     * protocol minimum: an otherwise valid positive withdrawal below it is
+     * signed and broadcast, and the node refuses it. Port of Swift's
+     * `ManagedPlatformWallet.withdrawCredits(identityId:amount:toAddress:signer:)`.
      */
     suspend fun withdraw(
         walletHandle: Long,
@@ -343,6 +367,44 @@ class IdentityCredits internal constructor(
                 walletHandle,
                 fromIdentityId,
                 FundingInput.encode(outputs),
+                signerHandle,
+            )
+        }
+    }
+
+    /**
+     * [transferToAddresses] to recipients of any Platform address type: each
+     * names its address as a
+     * [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination] (storage
+     * bytes, 21 or 33 long), so a P2PQKH or P2PQSH address can be paid. A
+     * [FundingInput] holds a 20-byte hash and so a P2PKH or P2SH address only,
+     * which protocol version 16 no longer credits. Port of Swift's
+     * `ManagedPlatformWallet.transferCreditsToAddresses(destinations:)`.
+     *
+     * Rust decodes every recipient and refuses a malformed or repeated one
+     * before anything is signed; which address types may be credited is the
+     * protocol's decision, and how many recipients a transfer needs is the
+     * payment API's (an empty list goes to Rust, which refuses it). Returns
+     * the sender's post-transfer credit balance.
+     *
+     * Cancellation: the native call cannot observe it, so a transfer can
+     * finish after the caller was cancelled. Its balance is then still
+     * returned to the immediate caller (see
+     * `TeardownGate.opReturningCompletedResult`), but the calling coroutine
+     * stays cancelled: record the result before the next cancellable
+     * suspension. Cancellation alone does not mean nothing was sent.
+     */
+    suspend fun transferToDestinations(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        destinations: List<PlatformAddressDestinationCredit>,
+        signerHandle: Long,
+    ): Long = gate.opReturningCompletedResult {
+        mapNativeErrors {
+            destinationTransferNative.call(
+                walletHandle,
+                fromIdentityId,
+                encodeDestinationCredits(destinations),
                 signerHandle,
             )
         }

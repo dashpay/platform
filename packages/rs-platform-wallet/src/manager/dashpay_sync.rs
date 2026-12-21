@@ -332,7 +332,7 @@ impl DashPaySyncManager {
         // after quiesce returns). The permit holds `is_syncing` until it
         // drops at the end of this function, on panic unwind too, so a
         // failed pass can never wedge `quiesce()`'s drain.
-        let Admission::Admitted(_permit) = self.sync.admit() else {
+        let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return DashPaySyncSummary::default();
         };
 

@@ -69,6 +69,8 @@ token-market-contract = [
 token_reward_explanations = ["dash-sdk/token_reward_explanations"]
 
 [dependencies]
+# Core does not expose the ECDH primitives used at this binding boundary.
+secp256k1 = { workspace = true }
 dash-sdk = { path = "../rs-sdk", features = [
   "serde",
   "core_key_wallet",
@@ -110,6 +112,8 @@ hmac = { version = "0.12" }
 sha2 = { version = "0.10" }
 dpp-json-convertible-derive = { path = "../rs-dpp-json-convertible-derive" }
 wasm-dpp2 = { path = "../wasm-dpp2" }
+# Wipes the seeds and private keys the wallet bindings handle.
+zeroize = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Smaller secp256k1 precomputed tables: about 1.1 MB less of the Brotli

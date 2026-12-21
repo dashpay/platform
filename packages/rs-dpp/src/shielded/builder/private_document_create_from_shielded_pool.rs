@@ -188,6 +188,22 @@ mod tests {
     }
 
     fn build_with(entries: Vec<BinaryData>) -> Result<(StateTransition, Credits), ProtocolError> {
+        build_with_on(entries, PlatformVersion::latest())
+    }
+
+    fn build_with_on(
+        entries: Vec<BinaryData>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(StateTransition, Credits), ProtocolError> {
+        build_proving_with(entries, &UnreachableProver, platform_version)
+    }
+
+    /// The build of `entries`, proved by `prover`, paid from a funded note.
+    fn build_proving_with<P: OrchardProver>(
+        entries: Vec<BinaryData>,
+        prover: &P,
+        platform_version: &PlatformVersion,
+    ) -> Result<(StateTransition, Credits), ProtocolError> {
         let (fvk, ask) = keys();
         let (spend, anchor) = spend_with_its_anchor();
         build_private_document_create_from_shielded_pool_transition(
@@ -199,9 +215,22 @@ mod tests {
             &fvk,
             &ask,
             anchor,
-            &UnreachableProver,
-            PlatformVersion::latest(),
+            prover,
+            platform_version,
         )
+    }
+
+    /// Sixteen entries of the largest size, the most a transition appends.
+    fn largest_entries(platform_version: &PlatformVersion) -> Vec<BinaryData> {
+        let limits = &platform_version.system_limits;
+        (0..limits.max_private_document_entries_per_transition.unwrap())
+            .map(|i| {
+                BinaryData::new(vec![
+                    i as u8;
+                    limits.max_private_document_entry_size.unwrap() as usize
+                ])
+            })
+            .collect()
     }
 
     /// The control for the refusals below: with valid entries the fixture reaches the prover.
@@ -261,29 +290,51 @@ mod tests {
         }
     }
 
-    /// Sixteen entries of the largest size are valid entries, but 64 KiB is far over the
-    /// transition size limit, so the build is refused before proving.
+    /// Sixteen entries of the largest size are valid entries, but their 65,536 bytes alone are
+    /// over the size of a transition, 20,480 at protocol version 15 and 65,535 at the latest, so
+    /// the build is refused before proving.
     #[test]
     fn should_refuse_a_transition_over_the_size_limit_before_proving() {
-        let platform_version = PlatformVersion::latest();
-        let limits = &platform_version.system_limits;
-        let entries: Vec<BinaryData> =
-            (0..limits.max_private_document_entries_per_transition.unwrap())
-                .map(|i| {
-                    BinaryData::new(vec![
-                        i as u8;
-                        limits.max_private_document_entry_size.unwrap() as usize
-                    ])
-                })
-                .collect();
-        assert!(validate_private_document_create_entries(&entries, platform_version).is_valid());
-        match build_with(entries) {
-            Err(ProtocolError::ShieldedBuildError(message)) => assert!(
-                message.contains(&format!("maximum {}", limits.max_state_transition_size)),
-                "{message}"
-            ),
-            other => panic!("expected the size refusal, got {other:?}"),
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            let protocol_version = platform_version.protocol_version;
+            let limits = &platform_version.system_limits;
+            let entries = largest_entries(platform_version);
+            assert!(
+                validate_private_document_create_entries(&entries, platform_version).is_valid()
+            );
+            match build_with_on(entries, platform_version) {
+                Err(ProtocolError::ShieldedBuildError(message)) => assert!(
+                    message.contains(&format!("maximum {}", limits.max_state_transition_size)),
+                    "protocol version {protocol_version}: {message}"
+                ),
+                other => panic!(
+                    "protocol version {protocol_version}: expected the size refusal, got {other:?}"
+                ),
+            }
         }
+    }
+
+    /// From protocol version 16 thirteen entries of the largest size fit a transition with their
+    /// two actions and its proof, where two did at protocol version 15: the build proves and
+    /// returns a transition within the size of a transition at the latest version.
+    #[test]
+    fn should_build_a_transition_of_thirteen_entries_of_the_largest_size() {
+        let platform_version = PlatformVersion::latest();
+        let mut entries = largest_entries(platform_version);
+        entries.truncate(13);
+        let (state_transition, _) = build_proving_with(entries, &TestProver, platform_version)
+            .expect("thirteen entries of the largest size fit a transition");
+        let size = state_transition
+            .serialize_to_bytes()
+            .expect("expected to serialize")
+            .len() as u64;
+        assert!(
+            size <= platform_version.system_limits.max_state_transition_size,
+            "{size} bytes"
+        );
     }
 
     #[test]

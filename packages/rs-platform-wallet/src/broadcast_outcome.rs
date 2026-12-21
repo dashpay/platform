@@ -245,10 +245,103 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     .await
 }
 
+/// [`broadcast_tracking_delivery`], with each dispatch sent to one node the
+/// SDK's address list selects, through an SDK scoped to it
+/// ([`dash_sdk::Sdk::scoped_to_address`]). The node is returned only when it
+/// is known to hold the transition ([`dispatch_reached_node`]): it admitted
+/// it, or answered that it already holds it. That node alone may be asked
+/// about the transition afterwards (see the privacy note of
+/// `Sdk::state_transition_outcome`). A dispatch that may have been delivered
+/// without that answer (a transport failure, a timeout, a verdict) returns no
+/// node. The shared SDK's address list is not changed. With no live address
+/// to select, a dispatch goes through the shared SDK, which reports why, and
+/// keeps no node.
+pub(crate) async fn broadcast_tracking_endpoint(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+) -> (BroadcastDelivery, Option<dash_sdk::sdk::Address>) {
+    use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+
+    let single_dispatch = single_dispatch_settings(None);
+    track_endpoint(sdk, state_transition, |address| async move {
+        match address {
+            // With no live address to select, the shared SDK reports why.
+            None => state_transition.broadcast(sdk, Some(single_dispatch)).await,
+            Some(address) => {
+                let scoped = sdk.scoped_to_address(address);
+                state_transition
+                    .broadcast(&scoped, Some(single_dispatch))
+                    .await
+            }
+        }
+    })
+    .await
+}
+
+/// The node selection and classification [`broadcast_tracking_endpoint`]
+/// makes, over the outcomes `dispatch` returns: one call per single
+/// dispatch, with the node it is sent to, or `None` when there is no live
+/// address to select and the dispatch goes through the shared SDK, which
+/// keeps no node.
+pub(crate) async fn track_endpoint<F, Fut>(
+    sdk: &dash_sdk::Sdk,
+    state_transition: &dpp::state_transition::StateTransition,
+    dispatch: F,
+) -> (BroadcastDelivery, Option<dash_sdk::sdk::Address>)
+where
+    F: Fn(Option<dash_sdk::sdk::Address>) -> Fut,
+    Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
+{
+    let reached: std::sync::Mutex<Option<dash_sdk::sdk::Address>> = std::sync::Mutex::new(None);
+    let tried: std::sync::Mutex<Vec<dash_sdk::sdk::Address>> = std::sync::Mutex::new(Vec::new());
+    let (reached_ref, tried_ref, dispatch_ref) = (&reached, &tried, &dispatch);
+    let delivery = track_delivery(
+        state_transition,
+        spend_broadcast_dispatches(sdk, None),
+        || async move {
+            // A later dispatch goes to a node no earlier one went to, while
+            // there is one: a node that failed is banned only in its scoped
+            // copy, so the shared rotation could select it again.
+            let address = {
+                let mut tried = tried_ref.lock().unwrap_or_else(|e| e.into_inner());
+                let address = if tried.is_empty() {
+                    sdk.address_list().get_live_address()
+                } else {
+                    sdk.address_list()
+                        .get_live_addresses()
+                        .into_iter()
+                        .find(|address| !tried.contains(address))
+                        .or_else(|| sdk.address_list().get_live_address())
+                };
+                if let Some(address) = &address {
+                    tried.push(address.clone());
+                }
+                address
+            };
+            let result = dispatch_ref(address.clone()).await;
+            if let Some(address) = address {
+                if dispatch_reached_node(&result) {
+                    if let Ok(mut reached) = reached_ref.lock() {
+                        *reached = Some(address);
+                    }
+                }
+            }
+            result
+        },
+    )
+    .await;
+    let endpoint = match delivery {
+        BroadcastDelivery::NeverDelivered(_) => None,
+        BroadcastDelivery::Admitted | BroadcastDelivery::MaybeDelivered(_) => {
+            reached.into_inner().ok().flatten()
+        }
+    };
+    (delivery, endpoint)
+}
+
 /// The classification [`broadcast_tracking_delivery`] makes of
 /// `state_transition`'s broadcast, over the outcomes `dispatch` returns, one
 /// call per single dispatch, at most `dispatches` of them.
-#[cfg(test)]
 pub(crate) async fn track_delivery<F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
     dispatches: usize,
@@ -337,6 +430,18 @@ where
     })
 }
 
+/// Whether a single dispatch's `result` shows its node holds the transition:
+/// it admitted it, or answered that it already holds it
+/// ([`node_holds_transition`]). Only such a node may be asked about the
+/// transition. Every other outcome, a failed connection or a timeout
+/// included, does not show the node received it.
+pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => node_holds_transition(error),
+    }
+}
+
 /// Whether `error` says a node already holds the transition
 /// (`AlreadyExists`): bare, or under the SDK's unconfirmed-outcome envelope
 /// (`StateTransitionResultUnconfirmed`), which the SDK puts a duplicate
@@ -423,18 +528,33 @@ pub(crate) mod test_sdks {
     }
 
     fn sdk(addresses: AddressList) -> dash_sdk::Sdk {
-        dash_sdk::SdkBuilder::new(addresses)
-            .with_network(Network::Testnet)
+        builder(addresses)
             .with_version(PlatformVersion::latest())
-            .with_context_provider(NoKeys)
             .build()
             .expect("a network SDK")
+    }
+
+    fn builder(addresses: AddressList) -> dash_sdk::SdkBuilder {
+        dash_sdk::SdkBuilder::new(addresses)
+            .with_network(Network::Testnet)
+            .with_context_provider(NoKeys)
     }
 
     /// A network SDK with no address to send to: every dispatch is refused
     /// before anything is sent.
     pub(crate) fn sdk_without_addresses() -> dash_sdk::Sdk {
         sdk(AddressList::new())
+    }
+
+    /// A network SDK with `nodes` addresses, never connected to: for tests
+    /// that replace the dispatch.
+    pub(crate) fn sdk_with_nodes(nodes: usize) -> dash_sdk::Sdk {
+        sdk((0..nodes)
+            .map(|n| {
+                dash_sdk::sdk::Address::from_str(&format!("http://127.0.0.1:{}", 20_001 + n))
+                    .expect("an address")
+            })
+            .collect::<AddressList>())
     }
 
     /// A loopback port that refuses every connection for as long as this is
@@ -447,13 +567,27 @@ pub(crate) mod test_sdks {
     /// that does so while it is held: every dispatch fails in transport, the
     /// way an offline attempt does.
     pub(crate) fn sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
+        let (addresses, port) = refusing_port();
+        (sdk(addresses), port)
+    }
+
+    /// [`sdk_refusing_connections`], unpinned and still at its starting protocol version, as an
+    /// SDK is before its first proved read: a query for the network's version fails in
+    /// transport, so no verified answer can show it.
+    pub(crate) fn cold_sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
+        let (addresses, port) = refusing_port();
+        (builder(addresses).build().expect("a network SDK"), port)
+    }
+
+    /// The address of a loopback port that refuses every connection, and the port.
+    fn refusing_port() -> (AddressList, RefusingPort) {
         let bound = tokio::net::TcpSocket::new_v4().expect("a socket");
         bound
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
             .expect("a loopback port");
         let address = bound.local_addr().expect("its address");
         (
-            sdk(AddressList::from_str(&format!("http://{address}")).expect("an address")),
+            AddressList::from_str(&format!("http://{address}")).expect("an address"),
             RefusingPort { _bound: bound },
         )
     }
@@ -818,6 +952,175 @@ mod tests {
             matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
             "{delivery:?}"
         );
+    }
+
+    /// A broadcast that tracks its node returns a node only when one is known
+    /// to hold the transition: never for a broadcast never delivered, nor for
+    /// a dispatch whose connection failed. The shared SDK's list stays as it
+    /// was.
+    #[tokio::test]
+    async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition() {
+        let transition = withdrawal();
+
+        let (delivery, endpoint) =
+            broadcast_tracking_endpoint(&test_sdks::sdk_without_addresses(), &transition).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::NeverDelivered(_)),
+            "{delivery:?}"
+        );
+        assert!(endpoint.is_none());
+
+        let (refusing, _port) = test_sdks::sdk_refusing_connections();
+        let node = refusing.address_list().get_live_addresses();
+        let (delivery, endpoint) = broadcast_tracking_endpoint(&refusing, &transition).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+            "{delivery:?}"
+        );
+        assert!(endpoint.is_none(), "a failed connection delivered nothing");
+        assert_eq!(
+            refusing.address_list().get_live_addresses(),
+            node,
+            "the shared list neither loses nor bans the node"
+        );
+    }
+
+    /// The nodes [`track_endpoint`] sends `transition`'s dispatches to, in
+    /// order, the outcome `outcome` gives each by dispatch number, from 0,
+    /// and what it returns, over an SDK with `nodes` addresses.
+    async fn tracked_endpoint(
+        nodes: usize,
+        outcome: impl Fn(usize) -> Result<(), dash_sdk::Error>,
+    ) -> (
+        BroadcastDelivery,
+        Option<dash_sdk::sdk::Address>,
+        Vec<Option<dash_sdk::sdk::Address>>,
+    ) {
+        let sdk = test_sdks::sdk_with_nodes(nodes);
+        let sent = Mutex::new(Vec::new());
+        let (delivery, endpoint) = track_endpoint(&sdk, &withdrawal(), |address| {
+            let mut sent = sent.lock().expect("sent");
+            let result = outcome(sent.len());
+            sent.push(address);
+            std::future::ready(result)
+        })
+        .await;
+        (delivery, endpoint, sent.into_inner().expect("sent"))
+    }
+
+    /// A node that admits the first dispatch is the node returned: the
+    /// success path every identity create from the shielded pool reads its
+    /// outcome through.
+    #[tokio::test]
+    async fn should_return_the_node_that_admitted_the_transition() {
+        let (delivery, endpoint, sent) = tracked_endpoint(2, |_| Ok(())).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::Admitted),
+            "{delivery:?}"
+        );
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].is_some(), "the dispatch went to a selected node");
+        assert_eq!(endpoint, sent[0]);
+    }
+
+    /// A dispatch that may have been delivered without an answer keeps no
+    /// node; the next goes to a node not tried yet, and the node that admits
+    /// it, or answers that it already holds it, is the node returned.
+    #[tokio::test]
+    async fn should_return_the_later_node_that_admitted_after_an_ambiguous_dispatch() {
+        let admissions = [
+            || Ok(()),
+            || {
+                Err(dash_sdk::Error::AlreadyExists(
+                    "state transition already in mempool".to_string(),
+                ))
+            },
+        ];
+        for admission in admissions {
+            let (delivery, endpoint, sent) = tracked_endpoint(2, |dispatch| match dispatch {
+                0 => Err(grpc(Code::Unavailable)),
+                _ => admission(),
+            })
+            .await;
+            assert!(
+                matches!(delivery, BroadcastDelivery::Admitted),
+                "{delivery:?}"
+            );
+            assert_eq!(sent.len(), 2);
+            let (first, second) = (sent[0].clone(), sent[1].clone());
+            assert!(first.is_some() && second.is_some());
+            assert_ne!(first, second, "the second dispatch went to another node");
+            assert_eq!(endpoint, second, "the node that admitted it, not the first");
+        }
+    }
+
+    /// A later dispatch goes to a node no earlier one went to, while there is
+    /// one, wherever the shared rotation stands: other requests move it
+    /// between the dispatches, here back to the node of the first.
+    #[tokio::test]
+    async fn should_send_a_later_dispatch_to_a_node_not_tried_wherever_the_rotation_stands() {
+        const NODES: usize = 2;
+        let sdk = test_sdks::sdk_with_nodes(NODES);
+        let sent = Mutex::new(Vec::new());
+        let (delivery, endpoint) = track_endpoint(&sdk, &withdrawal(), |address| {
+            for _ in 1..NODES {
+                sdk.address_list().get_live_address();
+            }
+            sent.lock().expect("sent").push(address);
+            std::future::ready(Err(grpc(Code::Unavailable)))
+        })
+        .await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+            "{delivery:?}"
+        );
+        assert!(endpoint.is_none());
+        let sent = sent.into_inner().expect("sent");
+        assert!(sent[0].is_some() && sent[1].is_some());
+        assert_ne!(
+            sent[0], sent[1],
+            "the second dispatch repeated a tried node"
+        );
+    }
+
+    /// With no live address, the dispatch goes through the shared SDK and
+    /// keeps no node, even when it is admitted.
+    #[tokio::test]
+    async fn should_keep_no_node_from_a_dispatch_through_the_shared_sdk() {
+        let (delivery, endpoint, sent) = tracked_endpoint(0, |_| Ok(())).await;
+        assert!(
+            matches!(delivery, BroadcastDelivery::Admitted),
+            "{delivery:?}"
+        );
+        assert_eq!(sent, vec![None]);
+        assert!(endpoint.is_none());
+    }
+
+    /// Only an admission or a node's answer that it already holds the
+    /// transition shows the node received it.
+    #[test]
+    fn should_read_only_an_admission_or_a_duplicate_as_the_node_holding_the_transition() {
+        use dash_sdk::dapi_client::DapiClientError;
+
+        assert!(dispatch_reached_node(&Ok(())));
+        assert!(dispatch_reached_node(&Err(dash_sdk::Error::AlreadyExists(
+            "held".to_string()
+        ))));
+        assert!(dispatch_reached_node(&Err(
+            dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                dash_sdk::Error::AlreadyExists("held".to_string())
+            ))
+        )));
+        for not_received in [
+            dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+            dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(1), "wait".to_string()),
+            dash_sdk::Error::Generic("connection refused".to_string()),
+        ] {
+            assert!(
+                !dispatch_reached_node(&Err(not_received)),
+                "a dispatch that does not show the node holds it keeps no node"
+            );
+        }
     }
 
     /// A node that reads an input address's nonce as ahead of its own state

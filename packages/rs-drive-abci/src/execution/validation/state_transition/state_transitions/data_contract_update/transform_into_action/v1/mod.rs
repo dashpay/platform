@@ -34,6 +34,11 @@ impl DataContractUpdateStateTransitionTransformIntoActionV1 for DataContractUpda
     /// the contract may be created earlier in the same block, and the block is not yet known. So
     /// it measures the updated contract with all six time fields at their widest encodings,
     /// which no block can exceed, and charges that compile.
+    ///
+    /// From protocol version 16 the same measure also holds the update to `max_serialized_size`
+    /// in schema form (`DataContractMaxSerializedSizeExceededError`, 10285). Both are upper
+    /// bounds: an update within a few dozen bytes of either cap can be refused here and still be
+    /// one a block would store, never the other way.
     fn transform_into_action_v1(
         &self,
         block_info: &BlockInfo,

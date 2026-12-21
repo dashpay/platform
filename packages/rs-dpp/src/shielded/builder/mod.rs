@@ -73,7 +73,7 @@ pub use token_pool_paid::{
 pub use token_shield::build_token_shield_transition;
 pub use token_shielded_transfer::build_token_shielded_transfer_transition;
 pub use token_unshield::build_token_unshield_transition;
-pub use unshield::build_unshield_transition;
+pub use unshield::{build_unshield_transition, check_unshield_output_address};
 
 // Prove-then-assemble form of the external-signer `ShieldFromAssetLock` builder, for proving
 // while the asset lock's InstantSend lock is still awaited.
@@ -618,11 +618,12 @@ mod mod_tests {
     // output-only bundle to its 2-action minimum) and the dummies are
     // zero-value, so the bundle's `value_balance` still equals exactly
     // the real recipient amount. This is the invariant the pool-seeding
-    // flow relies on: one transition publishes up to 6 actions (the most
-    // that fits the 20 KiB transition-size limit), all but one carrying
-    // no value. The cases stop at 5 dummies — the seeding maximum — to
-    // keep this real-proving test inside the CI shielded-step budget
-    // (proof cost grows with the action count).
+    // flow relies on: one transition publishes up to
+    // `max_shielded_actions_per_transition` actions (16 from protocol
+    // version 16, and 6 before, the most that fit the 20 KiB
+    // transition-size limit there), all but one carrying no value. The
+    // cases stop at 5 dummies to keep this real-proving test inside the
+    // CI shielded-step budget (proof cost grows with the action count).
     // ------------------------------------------------------------------
 
     #[test]

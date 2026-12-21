@@ -31,8 +31,8 @@ The route decision is logged as `store_migration_route` with the validated
 `source_version`, `source_checksum` and one of `new-store`,
 `accepted-v1-to-v3`, `historical-v2-to-v3`, `previous-live-v2-current-shape`,
 `unsupported-v2`, `published-v3-to-v4`, `published-v4-to-v5`,
-`labelled-current-v5`, `ordinary-current-plan` or, from the
-bridge, `legacy-v1-bridge-to-v3`. Resolving a frozen schema's identity builds
+`published-v5-to-v6`, `labelled-current-v6`, `ordinary-current-plan` or, from
+the bridge, `legacy-v1-bridge-to-v3`. Resolving a frozen schema's identity builds
 a temporary store, so it is memoized per process and consulted only where a
 label is undecidable without it (`1.0.0`, `2.0.0`); a `3.0.0` label takes the
 default plan without any probe, and a probe failure on the undecidable labels
@@ -270,6 +270,26 @@ before pushing your own edits to the draft. A base change landing in the minute
 before you merge can still be missed: check that the PR's latest CI run started
 after it.
 
+Until a freeze PR merges, the release it records is not in the registry, so
+`DashReleasedSchemaTests` on other pull requests cannot see it. **Swift schema
+freeze guard** covers that window: while a freeze PR is open, every other pull
+request to the same base gets a failing `Swift schema freeze guard` status if
+it changes what the models store compared with its merge base: a stored
+property, its type, default or macros, an `#Index`/`#Unique`, a stored value
+type, the model inventory, the models `modelTypes` registers, or a
+`DashSchemaVN` declaration. Comments, methods,
+computed and `@Transient` members do not count. The status says to merge the
+freeze PR first; do that, then update the refused pull request from its base.
+If the live schema there is still the released version, the pull request needs
+the next version and its migration. If the freeze PR already introduced an
+unreleased live version, change that version and its migration instead of
+adding another stage. The guard compares declarations as text
+(`schema_freeze_guard.py`); it narrows the window and does not replace the
+native hash and index checks. Opening, reopening or closing a freeze PR
+re-evaluates every open pull request to that base, so a build that was green
+before the release was published is refused too. The status blocks merging
+only where branch protection requires it.
+
 Fixtures contain synthetic records created by the release code on an arm64
 simulator in Release configuration. They are not extracted from the device IPA
 and never contain user wallet material.
@@ -302,6 +322,13 @@ and never contain user wallet material.
   or an invalid token. Merge the base into the branch, or replace the token,
   then rerun the workflow on that base branch with `dry_run` cleared. Manual
   runs default to a dry run that only reports PRs that are behind.
+- A pull request refused by **Swift schema freeze guard** is released when the
+  freeze PR merges or is closed; nothing needs to be pushed. If a status looks
+  stale, or the guard reports that it cannot read the model shape, run the
+  workflow manually on the base branch: with `dry_run` it only prints each
+  open pull request's verdict, without it the statuses are set again. A freeze
+  PR closed without merging lifts the guard while its release is still
+  unregistered; reopen it rather than leaving that release unprotected.
 
 Run the automation tests with:
 

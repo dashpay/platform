@@ -1,5 +1,6 @@
 //! C-compatible types for core wallet changeset FFI.
 
+use key_wallet::account::AccountType;
 use platform_wallet::masternode::{provider_payload_fields, MasternodeRecord};
 use std::os::raw::c_char;
 
@@ -664,7 +665,7 @@ impl WalletChangeSetFFI {
 
         let mut ffi_accounts = Vec::with_capacity(by_account.len());
         for (account_type, tx_rows, utxo_slices) in by_account {
-            let type_name = CString::new(format!("{:?}", account_type))
+            let type_name = CString::new(legacy_account_type_name(&account_type))
                 .unwrap_or_else(|_| CString::new("Unknown").unwrap());
             let account_index = account_index_of(&account_type);
 
@@ -851,6 +852,40 @@ pub(crate) fn build_sweep_batches_for_callback(
     (batches, storage)
 }
 
+/// The text of `AccountChangeSetFFI::account_type_name`: the derived
+/// `Debug` of [`AccountType`] as key-wallet printed it while its index
+/// fields were plain `u32`s, e.g. `Standard { index: 0,
+/// standard_account_type: BIP44Account }`.
+///
+/// key-wallet now wraps those fields in `ChildIndex`, whose derived `Debug`
+/// prints `ChildIndex(0)`, so each `ChildIndex(<digits>)` is rewritten to
+/// `<digits>`. Rewriting the derived text, rather than spelling out each
+/// variant, keeps any variant upstream adds formatted the same way.
+fn legacy_account_type_name(account_type: &AccountType) -> String {
+    const WRAPPER: &str = "ChildIndex(";
+    let debug = format!("{account_type:?}");
+    let mut name = String::with_capacity(debug.len());
+    let mut rest = debug.as_str();
+    // Every offset sliced at is one `find` returned for an ASCII needle,
+    // or that plus the needle's length, so each is a char boundary.
+    while let Some(start) = rest.find(WRAPPER) {
+        let inner = &rest[start + WRAPPER.len()..];
+        match inner.find(')') {
+            Some(end) if end > 0 && inner[..end].bytes().all(|b| b.is_ascii_digit()) => {
+                name.push_str(&rest[..start]);
+                name.push_str(&inner[..end]);
+                rest = &inner[end + 1..];
+            }
+            _ => {
+                name.push_str(&rest[..start + WRAPPER.len()]);
+                rest = inner;
+            }
+        }
+    }
+    name.push_str(rest);
+    name
+}
+
 /// Returns the account "index" the FFI surfaces in `account_index`.
 ///
 /// For variants with a natural index field (`Standard`, `CoinJoin`,
@@ -865,9 +900,9 @@ fn account_index_of(at: &key_wallet::account::AccountType) -> u32 {
         AccountType::Standard { index, .. }
         | AccountType::CoinJoin { index }
         | AccountType::DashpayReceivingFunds { index, .. }
-        | AccountType::DashpayExternalAccount { index, .. } => *index,
-        AccountType::IdentityTopUp { registration_index } => *registration_index,
-        AccountType::PlatformPayment { account, .. } => *account,
+        | AccountType::DashpayExternalAccount { index, .. } => index.get(),
+        AccountType::IdentityTopUp { registration_index } => registration_index.get(),
+        AccountType::PlatformPayment { account, .. } => account.get(),
         _ => 0,
     }
 }
@@ -1115,7 +1150,7 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             index,
             standard_account_type,
         } => {
-            tags.index = *index;
+            tags.index = index.get();
             tags.type_tag = AccountTypeTagFFI::Standard;
             tags.standard_tag = match standard_account_type {
                 StandardAccountType::BIP44Account => StandardAccountTypeTagFFI::Bip44,
@@ -1124,14 +1159,14 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
         }
         AccountType::CoinJoin { index } => {
             tags.type_tag = AccountTypeTagFFI::CoinJoin;
-            tags.index = *index;
+            tags.index = index.get();
         }
         AccountType::IdentityRegistration => {
             tags.type_tag = AccountTypeTagFFI::IdentityRegistration;
         }
         AccountType::IdentityTopUp { registration_index } => {
             tags.type_tag = AccountTypeTagFFI::IdentityTopUp;
-            tags.registration_index = *registration_index;
+            tags.registration_index = registration_index.get();
         }
         AccountType::IdentityTopUpNotBoundToIdentity => {
             tags.type_tag = AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity;
@@ -1163,7 +1198,7 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             friend_identity_id,
         } => {
             tags.type_tag = AccountTypeTagFFI::DashpayReceivingFunds;
-            tags.index = *index;
+            tags.index = index.get();
             tags.user_identity_id = *user_identity_id;
             tags.friend_identity_id = *friend_identity_id;
         }
@@ -1173,14 +1208,14 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             friend_identity_id,
         } => {
             tags.type_tag = AccountTypeTagFFI::DashpayExternalAccount;
-            tags.index = *index;
+            tags.index = index.get();
             tags.user_identity_id = *user_identity_id;
             tags.friend_identity_id = *friend_identity_id;
         }
         AccountType::PlatformPayment { account, key_class } => {
             tags.type_tag = AccountTypeTagFFI::PlatformPayment;
-            tags.index = *account;
-            tags.key_class = *key_class;
+            tags.index = account.get();
+            tags.key_class = key_class.get();
         }
     }
     tags
@@ -1822,7 +1857,9 @@ pub unsafe fn free_wallet_changeset_ffi(cs: &WalletChangeSetFFI) {
 mod tests {
     use super::*;
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use platform_wallet::changeset::{CoreChangeSet, HighestUsedIndexes};
+    use std::ffi::CStr;
 
     /// A batch can carry a highest-used advance for an account with no
     /// record of its own in the same `store()` round (idempotent
@@ -1833,7 +1870,7 @@ mod tests {
     #[test]
     fn watermark_only_account_survives_from_changeset() {
         let account = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let mut cs = CoreChangeSet::default();
@@ -1865,6 +1902,63 @@ mod tests {
         let cs = CoreChangeSet::default();
         let ffi = WalletChangeSetFFI::from_changeset(&cs);
         assert_eq!(ffi.accounts_count, 0);
+        unsafe { free_wallet_changeset_ffi(&ffi) };
+    }
+
+    /// `account_type_name` keeps the text key-wallet printed before its
+    /// index fields became `ChildIndex`: bare numbers, no `ChildIndex(..)`.
+    #[test]
+    fn should_emit_account_type_name_with_bare_indexes() {
+        let cases = [
+            (
+                AccountType::Standard {
+                    index: ChildIndex::ZERO,
+                    standard_account_type: StandardAccountType::BIP44Account,
+                },
+                "Standard { index: 0, standard_account_type: BIP44Account }",
+            ),
+            (
+                AccountType::CoinJoin {
+                    index: ChildIndex::new_const(5),
+                },
+                "CoinJoin { index: 5 }",
+            ),
+            (AccountType::IdentityRegistration, "IdentityRegistration"),
+            (
+                AccountType::IdentityTopUp {
+                    registration_index: ChildIndex::new_const(12),
+                },
+                "IdentityTopUp { registration_index: 12 }",
+            ),
+            (
+                AccountType::PlatformPayment {
+                    account: ChildIndex::new_const(3),
+                    key_class: ChildIndex::new_const(1),
+                },
+                "PlatformPayment { account: 3, key_class: 1 }",
+            ),
+        ];
+        for (account, expected) in cases {
+            assert_eq!(legacy_account_type_name(&account), expected);
+        }
+
+        // The string the FFI row carries is that same text.
+        let account = AccountType::CoinJoin {
+            index: ChildIndex::new_const(5),
+        };
+        let mut cs = CoreChangeSet::default();
+        cs.account_highest_used.insert(
+            account,
+            HighestUsedIndexes {
+                external: Some(1),
+                internal: None,
+            },
+        );
+        let ffi = WalletChangeSetFFI::from_changeset(&cs);
+        assert_eq!(ffi.accounts_count, 1);
+        let bucket = unsafe { &*ffi.accounts };
+        let name = unsafe { CStr::from_ptr(bucket.account_type_name) };
+        assert_eq!(name.to_str().unwrap(), "CoinJoin { index: 5 }");
         unsafe { free_wallet_changeset_ffi(&ffi) };
     }
 
@@ -1949,9 +2043,11 @@ mod tests {
         use key_wallet::transaction_checking::transaction_router::TransactionType;
         use key_wallet::transaction_checking::TransactionContext;
 
-        let coinjoin = AccountType::CoinJoin { index: 0 };
+        let coinjoin = AccountType::CoinJoin {
+            index: ChildIndex::ZERO,
+        };
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let SendWithChange {
@@ -2071,7 +2167,7 @@ mod tests {
         use key_wallet::transaction_checking::TransactionContext;
 
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let SendWithChange {
@@ -2133,7 +2229,7 @@ mod tests {
         use key_wallet::transaction_checking::TransactionContext;
 
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let provider = AccountType::ProviderOwnerKeys;
