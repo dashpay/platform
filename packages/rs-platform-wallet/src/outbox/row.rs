@@ -490,8 +490,11 @@ impl HostOutboxStore {
     /// left the wallet, and nothing of this process is recorded before its
     /// first call here. So are the closed rows older than
     /// [`CLOSED_RETENTION`]. Both go by a row's plain values, so a row this
-    /// build cannot read is taken too. A sweep the host fails is tried again
-    /// by the next call.
+    /// build cannot read is taken too, as long as its body can be framed:
+    /// the host lists bodies alone, so a row whose body cannot be framed
+    /// tells the adapter neither its id nor when it closed, and stays until
+    /// its wallet is removed. A sweep the host fails is tried again by the
+    /// next call.
     fn lock(&self) -> Result<MutexGuard<'_, Adapter>, OutboxStoreError> {
         let mut adapter = self.adapter.lock().unwrap_or_else(PoisonError::into_inner);
         if !adapter.swept {

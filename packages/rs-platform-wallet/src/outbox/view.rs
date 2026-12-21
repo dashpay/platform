@@ -124,7 +124,12 @@ impl PendingOperationInfo {
                 tag: summary.kind_tag,
             },
         };
+        // An open record this build cannot load is not looked at by the
+        // resume loop, whatever its state tag says: it is shown as
+        // unreadable, not as one the wallet is still resolving.
+        let unresolvable = summary.open && !summary.readable;
         let status = match summary.state {
+            _ if unresolvable => PendingOperationStatus::Unreadable,
             Some(OperationState::Recorded) => PendingOperationStatus::Recorded,
             Some(OperationState::Dispatched) => PendingOperationStatus::Dispatched,
             Some(OperationState::Landed { height, .. }) => {
