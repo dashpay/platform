@@ -57,6 +57,12 @@ test('should keep characters the field has not masked yet as the value has them'
   expect(unmaskEdit(VALUE, `${MASK.repeat(2)}c`, 3)).toBe('abc');
 });
 
+test('should read a pasted bullet as a character of the old value', () => {
+  // `•X` pasted over `a`: the bullet is taken for the kept `a`. The bullet is
+  // reserved (see `masking.ts`).
+  expect(unmaskEdit(VALUE, `${MASK}X${MASK.repeat(3)}`, 2)).toBe('aXbcd');
+});
+
 test('should leave the value as it is when the field reports it unchanged', () => {
   expect(unmaskEdit(VALUE, SHOWN, 2)).toBe(VALUE);
   expect(unmaskEdit(VALUE, SHOWN)).toBe(VALUE);

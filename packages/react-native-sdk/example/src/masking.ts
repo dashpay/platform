@@ -9,6 +9,10 @@
  * pasted. A character typed earlier that the field has not shown as a bullet
  * yet is reported as itself, which is also the value's character there.
  * Lengths and positions count UTF-16 code units, as the native field does.
+ *
+ * The bullet is reserved: a bullet typed or pasted into the field may be read
+ * as a character of the old value, so the value can then differ from what was
+ * entered. Recovery phrases and private key encodings have no bullets.
  */
 
 /** What a masked field shows in place of each character. */

@@ -156,7 +156,10 @@ On iOS the app masks it instead: the native field holds only bullets, whether
 the text was typed or filled in by the app, and its accessibility value is
 those bullets. iOS takes a secure field for a password, opens its strong
 password sheet on focus, and once that sheet is dismissed can show the field's
-text in clear (`src/masking.ts`).
+text in clear (`src/masking.ts`). Unlike a secure field, an iOS masked field
+does not keep third-party keyboards out: such a keyboard receives what is
+typed. Type secrets with the system keyboard, and use disposable test
+mnemonics and keys only.
 
 `createWallet`'s `mnemonicStorage` choice is left out, `stored` or
 `hostHeld`. A `hostHeld` wallet has no stored mnemonic: after the app is
