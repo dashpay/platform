@@ -8631,6 +8631,16 @@ async fn register_sender_and_external_account() -> (
     Identifier,
 ) {
     let (manager, persister, wallet_id) = make_wallet().await;
+    let (owner_id, contact_id) =
+        install_sender_and_external_account(&manager, &persister, wallet_id).await;
+    (manager, persister, wallet_id, owner_id, contact_id)
+}
+
+async fn install_sender_and_external_account(
+    manager: &Arc<PlatformWalletManager<RecordingPersister>>,
+    persister: &Arc<RecordingPersister>,
+    wallet_id: WalletId,
+) -> (Identifier, Identifier) {
     let wallet_arc = manager.registered_wallet(&wallet_id).await;
     let iw = wallet_arc.identity();
 
@@ -8644,7 +8654,7 @@ async fn register_sender_and_external_account() -> (
                 bare_identity([0x11; 32]),
                 0,
                 wallet_id,
-                &fixtures::writer(wallet_id, &persister),
+                &fixtures::writer(wallet_id, persister),
             )
             .unwrap();
     }
@@ -8662,7 +8672,7 @@ async fn register_sender_and_external_account() -> (
         .await
         .unwrap();
 
-    (manager, persister, wallet_id, owner_id, contact_id)
+    (owner_id, contact_id)
 }
 
 #[tokio::test]
@@ -9518,6 +9528,100 @@ async fn should_refuse_a_removed_wallets_prepared_payment_before_the_network() {
         .await
         .unwrap_err();
     assert_matches!(err, PlatformWalletError::WalletRemovedBeforeSend(_));
+}
+
+/// A DashPay view kept across a removal must neither prepare nor send a payment through the core
+/// handle of the wallet registered again under its id: the payment would change the replacement's
+/// state while its records went through the old registration's persister. Both are refused before
+/// anything is reserved, stored or broadcast, and the replacement's own view still sends.
+#[tokio::test]
+async fn should_refuse_a_replacements_payment_through_a_removed_wallets_view() {
+    let (manager, persister, wallet_id, owner_id, contact_id) =
+        register_sender_and_external_account().await;
+    let old = manager.registered_wallet(&wallet_id).await;
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let current = manager.seeded_wallet(Network::Testnet, &seed).await;
+    assert_eq!(current.wallet_id(), wallet_id);
+    install_sender_and_external_account(&manager, &persister, wallet_id).await;
+    fund_bip44_account_0(&manager, wallet_id, 0xE2, 120_000).await;
+    let (signer, provider) = test_signer_and_provider();
+    let core = core_with(current.core(), AcceptingBroadcaster);
+    let writes = || persister.stores.lock().unwrap().len();
+
+    let before = writes();
+    let Err(err) = old
+        .test_dashpay()
+        .prepare_payment(
+            &core,
+            &owner_id,
+            &contact_id,
+            50_000,
+            None,
+            &signer,
+            &provider,
+        )
+        .await
+    else {
+        panic!("a removed wallet's view prepared a payment");
+    };
+    assert_matches!(err, PlatformWalletError::WalletRemovedBeforeSend(_));
+    assert_eq!(writes(), before);
+
+    let prepared = current
+        .test_dashpay()
+        .prepare_payment(
+            &core,
+            &owner_id,
+            &contact_id,
+            50_000,
+            None,
+            &signer,
+            &provider,
+        )
+        .await
+        .unwrap();
+    let before = writes();
+    let err = old
+        .test_dashpay()
+        .send_prepared_payment(prepared)
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::WalletRemovedBeforeSend(_));
+    assert_eq!(writes(), before);
+    assert!(current
+        .state()
+        .await
+        .managed(&owner_id)
+        .dashpay()
+        .payments
+        .is_empty());
+
+    let prepared = current
+        .test_dashpay()
+        .prepare_payment(
+            &core,
+            &owner_id,
+            &contact_id,
+            50_000,
+            None,
+            &signer,
+            &provider,
+        )
+        .await
+        .unwrap();
+    let (txid, _, _) = current
+        .test_dashpay()
+        .send_prepared_payment(prepared)
+        .await
+        .unwrap();
+    assert!(current
+        .state()
+        .await
+        .managed(&owner_id)
+        .dashpay()
+        .payments
+        .contains_key(&txid.to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

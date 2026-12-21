@@ -182,8 +182,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// Takes the funding generation's lifecycle gate itself: a caller must not hold it, since a
     /// teardown queued between the two reads would wait on the outer one forever. A wallet removed
-    /// or re-created since the payment was prepared fails it with
-    /// [`PlatformWalletError::WalletRemovedBeforeSend`], nothing sent.
+    /// or re-created since the payment was prepared, or a payment prepared by another registration
+    /// under this wallet's id, fails it with [`PlatformWalletError::WalletRemovedBeforeSend`],
+    /// nothing sent.
     pub async fn send_prepared_payment<Bc>(
         &self,
         prepared: PreparedDashPayPayment<Bc>,
@@ -330,15 +331,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         Bc: TransactionBroadcaster + ?Sized,
     {
-        if core.wallet_id == self.core.wallet_id
-            && core.ledger().shares_registry_with(self.core.ledger())
+        if core.wallet_id != self.core.wallet_id
+            || !core.ledger().shares_registry_with(self.core.ledger())
         {
-            Ok(())
-        } else {
-            Err(PlatformWalletError::InvalidParameter(
+            return Err(PlatformWalletError::InvalidParameter(
                 "the core wallet does not belong to this identity wallet".to_string(),
-            ))
+            ));
         }
+        // The payment's state is the core handle's registration and its records go through this
+        // view's persister: across a removal and re-creation under the same id they would belong
+        // to different registrations.
+        if !self.core.is_same_generation(core) {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.core.wallet_id,
+            )));
+        }
+        Ok(())
     }
 
     async fn next_contact_payment_address(
