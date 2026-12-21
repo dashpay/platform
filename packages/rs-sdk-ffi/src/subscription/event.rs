@@ -41,12 +41,13 @@ pub struct DashSDKSubscriptionEvent {
     pub block_time_ms: u64,
     /// State transition: the protocol version the block executed under.
     pub protocol_version: u32,
-    /// State transition: SHA-256 of the transition as committed (its Tenderdash hash),
-    /// computed by the SDK.
+    /// State transition: SHA-256 of the transition as the block holds it (its Tenderdash
+    /// hash), computed by the SDK. Not always the hash of `state_transition`.
     pub state_transition_hash: [u8; 32],
     /// State transition: the transition serialized as `StateTransition::serialize_to_bytes`
-    /// writes it (the tagged form `platform_wallet_parse_state_transition` reads). Null when
-    /// unset.
+    /// writes it (the tagged form `platform_wallet_parse_state_transition` reads). The SDK
+    /// writes it from the decoded transition, so these are not always the block's bytes, and
+    /// hashing them need not give `state_transition_hash`. Null when unset.
     pub state_transition: *mut u8,
     /// Length of `state_transition`.
     pub state_transition_len: usize,

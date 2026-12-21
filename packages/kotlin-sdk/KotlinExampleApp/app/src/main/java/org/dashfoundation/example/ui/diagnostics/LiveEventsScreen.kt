@@ -190,11 +190,12 @@ class LiveEventsViewModel(private val store: ResumeHeightStore) : ViewModel() {
     /** Show the saved resume height of [choice] on [networkName]; null clears it. */
     fun showSaved(choice: LiveFilterChoice?, networkName: String) {
         val key = choice?.storeKey(networkName)
-        shownKey = key
-        if (key == null) {
+        if (key != shownKey) {
+            // The height shown belongs to another filter: it is not this one's to resume from.
             savedHeight = null
-            return
         }
+        shownKey = key
+        if (key == null) return
         viewModelScope.launch {
             val saved = runCatching { store.load(key) }.getOrNull()
             if (shownKey == key) savedHeight = saved
@@ -370,6 +371,11 @@ fun LiveEventsScreen(navController: NavHostController) {
                         "Platform addresses",
                         addresses.size.toString(),
                         modifier = Modifier.testTag("liveEvents.walletAddressesText"),
+                    )
+                    Text(
+                        "Names every listed address to the nodes streamed from, so they learn " +
+                            "the addresses belong together.",
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 } else {
                     OutlinedTextField(
