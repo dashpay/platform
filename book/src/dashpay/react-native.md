@@ -430,7 +430,9 @@ particular order, from the SDK's own store and with no network request. A paymen
 as pending before it is broadcast, and the same entry (the same `account` and `entryId`)
 later becomes confirmed, failed or unknown: `status` is 0 pending, 1 confirmed, 2 failed and
 3 unknown. That is where the outcome of a shielded payment that rejected with `maybeSent` is
-read, after a sync.
+read, after a sync. Show an entry's memo by its `memoText`, the text the wallet reads from it
+(a text memo, or a payment reference that is text), and by its `memo` bytes, in hexadecimal,
+only when `memoText` is `null`. Do not decode `memo` in the app.
 
 ### Receiving
 

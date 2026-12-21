@@ -31,6 +31,7 @@ import type {
   ManagerId,
   Network,
   ShieldedAddress,
+  Txid,
   UInt64String,
   WalletId,
 } from './types';
@@ -187,8 +188,8 @@ export interface ShieldedFundFromAssetLockArgs {
 /** Arguments of {@link shieldedResumeFundFromAssetLock}. */
 export interface ShieldedResumeFundFromAssetLockArgs {
   walletId: WalletId;
-  /** The lock's 32-byte txid in wire (little-endian) order. */
-  txid: Hex;
+  /** The lock's txid in display order (see {@link Txid}): the txid part of its {@link ShieldedAssetLock.outPoint}. */
+  txid: Txid;
   vout: number;
   recipient: ShieldedAddress;
   surplusOutput?: Hex;
@@ -263,8 +264,11 @@ export type WalletDrainState = 'notSent' | 'pending' | 'completed';
 
 /** The asset lock of a wallet drain. */
 export interface WalletDrainOutpoint {
-  /** 32-byte txid in wire order, the order {@link shieldedResumeFundFromAssetLock} takes. */
-  txid: Hex;
+  /**
+   * The lock's txid in display order (see {@link Txid}): the txid part of
+   * its {@link ShieldedAssetLock.outPoint}, as {@link shieldedResumeFundFromAssetLock} takes it.
+   */
+  txid: Txid;
   vout: number;
 }
 
@@ -449,9 +453,10 @@ export interface ShieldedTokenMintToPoolFromIdentityArgs {
  * modules' events.
  *
  * - `shieldedAssetLockBuilt`: {@link shieldedFundFromAssetLock} built its
- *   asset lock, before the lock was stored or broadcast. `txid` is in wire
- *   order, the order {@link shieldedResumeFundFromAssetLock} takes;
- *   `outPoint` is the stored row's key ({@link ShieldedAssetLock}). Both SDKs
+ *   asset lock, before the lock was stored or broadcast. `txid` is in
+ *   display order (see {@link Txid}), the order
+ *   {@link shieldedResumeFundFromAssetLock} takes; `outPoint` is the stored
+ *   row's key ({@link ShieldedAssetLock}), `<txid>:<vout>`. Both SDKs
  *   report it (Swift and Kotlin `onAssetLockBuilt`).
  * - `shieldedSeedProgress`: {@link seedShieldedPoolNotes} is about to run,
  *   or has run, batch `batchIndex`. Both SDKs report it before and after
@@ -465,7 +470,7 @@ export type ShieldedEvent =
       managerId: ManagerId;
       walletId: WalletId;
       operationId: string | null;
-      txid: Hex;
+      txid: Txid;
       vout: number;
       outPoint: string;
     }

@@ -54,6 +54,36 @@ const tiers: TokenSetPriceTiersArgs = {
 };
 const purchase: TokenPurchaseArgs = { ...target, amount: '10', expectedTotalCost: '900', signingKeyId: 0 };
 const maxSupply: TokenUpdateConfigArgs = { ...target, change: { kind: 'maxSupply', maxSupply: null }, signingKeyId: 0 };
+const maxSupplySet: TokenUpdateConfigArgs = {
+  ...target,
+  change: { kind: 'maxSupply', maxSupply: '18446744073709551615' },
+  signingKeyId: 0,
+};
+const destinationRemoved: TokenUpdateConfigArgs = {
+  ...target,
+  change: { kind: 'newTokensDestinationIdentity', identityId: null },
+  signingKeyId: 0,
+};
+const mainGroupRemoved: TokenUpdateConfigArgs = {
+  ...target,
+  change: { kind: 'mainControlGroup', position: null },
+  signingKeyId: 0,
+};
+/** A missing `maxSupply` with a `$nullFields` the caller passed: the list is dropped, so native refuses it. */
+const maxSupplyMissing = {
+  ...target,
+  change: { kind: 'maxSupply', $nullFields: ['maxSupply'] },
+  signingKeyId: 0,
+} as unknown as TokenUpdateConfigArgs;
+
+/**
+ * `value` as the native module receives it: with `$nullFields` naming its
+ * `null` fields, so iOS, where React Native drops them, can read them
+ * (`src/internal/null-fields.ts`).
+ */
+function withNulls<T extends object>(value: T, ...fields: string[]): T {
+  return { ...value, $nullFields: fields };
+}
 const conventions: TokenUpdateConfigArgs = {
   ...target,
   change: {
@@ -198,6 +228,20 @@ const batch: ExecuteBatchArgs = {
   ],
 };
 
+/** `batch` as the native module receives it: each item with a `null` field names it in `$nullFields`. */
+const batchAsSent: ExecuteBatchArgs = {
+  ...batch,
+  items: batch.items.map((item) => {
+    if (item.kind === 'documentDelete') {
+      return withNulls(item, 'payment');
+    }
+    if (item.kind === 'tokenSetPrice' && item.pricing === null) {
+      return withNulls(item, 'pricing');
+    }
+    return item;
+  }),
+};
+
 /** A batch the wallet signed and holds, as native sends it. */
 const pendingIntent: BatchIntent = {
   intentId: A,
@@ -322,7 +366,46 @@ export const cases: ForwardCase[] = [
   forward('tokenSetPrice', [M, W, setPrice], 'tokenSetPrice', [M, W, setPrice], undefined),
   forward('tokenSetPriceTiers', [M, W, tiers], 'tokenSetPriceTiers', [M, W, tiers], undefined),
   forward('tokenPurchase', [M, W, purchase], 'tokenPurchase', [M, W, purchase], undefined),
-  forward('tokenUpdateConfig', [M, W, maxSupply], 'tokenUpdateConfig', [M, W, maxSupply], applied),
+  forward(
+    'tokenUpdateConfig',
+    [M, W, maxSupply],
+    'tokenUpdateConfig',
+    [M, W, { ...maxSupply, change: withNulls(maxSupply.change, 'maxSupply') }],
+    applied,
+    'null removes the max supply',
+  ),
+  forward(
+    'tokenUpdateConfig',
+    [M, W, maxSupplySet],
+    'tokenUpdateConfig',
+    [M, W, maxSupplySet],
+    applied,
+    'a max supply',
+  ),
+  forward(
+    'tokenUpdateConfig',
+    [M, W, destinationRemoved],
+    'tokenUpdateConfig',
+    [M, W, { ...destinationRemoved, change: withNulls(destinationRemoved.change, 'identityId') }],
+    applied,
+    'null removes the new tokens destination',
+  ),
+  forward(
+    'tokenUpdateConfig',
+    [M, W, mainGroupRemoved],
+    'tokenUpdateConfig',
+    [M, W, { ...mainGroupRemoved, change: withNulls(mainGroupRemoved.change, 'position') }],
+    applied,
+    'null removes the main control group',
+  ),
+  forward(
+    'tokenUpdateConfig',
+    [M, W, maxSupplyMissing],
+    'tokenUpdateConfig',
+    [M, W, { ...target, change: { kind: 'maxSupply' }, signingKeyId: 0 }],
+    applied,
+    'a missing max supply with a list the caller passed',
+  ),
   forward('tokenUpdateConfig', [M, W, conventions], 'tokenUpdateConfig', [M, W, conventions], pending, 'conventions'),
   forward('tokenUpdateConfig', [M, W, takers], 'tokenUpdateConfig', [M, W, takers], pending, 'action takers'),
   forward('tokenCoSignConfigUpdate', [M, W, coSign], 'tokenCoSignConfigUpdate', [M, W, coSign], {
@@ -446,12 +529,12 @@ export const cases: ForwardCase[] = [
   forward('getContractGroupInfo', [M, A], 'getContractGroupInfo', [M, A], null, 'Android, no such group'),
 
   // Batch transactions
-  forward('executeBatch', [M, W, batch], 'executeBatch', [M, W, batch], batchResult),
+  forward('executeBatch', [M, W, batch], 'executeBatch', [M, W, batchAsSent], batchResult),
   forward(
     'executeBatch',
     [M, W, { ...batch, userFeeIncrease: 2 }],
     'executeBatch',
-    [M, W, { ...batch, userFeeIncrease: 2 }],
+    [M, W, { ...batchAsSent, userFeeIncrease: 2 }],
     { ...batchResult, receipt: null, ownerBalance: null },
     'a fee increase, and an answer without a receipt',
   ),

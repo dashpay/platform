@@ -153,54 +153,56 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let platform_version = self.core.sdk.version();
+        // Everything up to the first signature refuses without sending anything.
+        let (document_type, document, settings) = async {
+            let platform_version = self.core.sdk.version();
 
-        let data_contract = DataContract::fetch(&self.core.sdk, *contract_id)
-            .await
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch contract {contract_id} for document create: {e}"
-                ))
-            })?
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Data contract {contract_id} not found on Platform; cannot create document"
-                ))
-            })?;
+            let data_contract = DataContract::fetch(&self.core.sdk, *contract_id)
+                .await
+                .map_err(PlatformWalletError::Sdk)?
+                .ok_or_else(|| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Data contract {contract_id} not found on Platform; cannot create document"
+                    ))
+                })?;
 
-        self.register_contract_for_proof_verification(&data_contract);
+            self.register_contract_for_proof_verification(&data_contract);
 
-        let document_type = data_contract
-            .document_type_cloned_for_name(document_type_name)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Document type {document_type_name:?} not found on contract {contract_id}: {e}"
-                ))
-            })?;
+            let document_type = data_contract
+                .document_type_cloned_for_name(document_type_name)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Document type {document_type_name:?} not found on contract {contract_id}: {e}"
+                    ))
+                })?;
 
-        let properties = document_properties_from_json(document_type.as_ref(), properties_json)?;
+            let properties = document_properties_from_json(document_type.as_ref(), properties_json)?;
 
-        let document = document_type
-            .as_ref()
-            .create_document_from_data(
-                properties.into(),
-                *owner_identity_id,
-                0, // block_height — set by Platform
-                0, // core_block_height — set by Platform
-                [0u8; 32],
-                platform_version,
-            )
-            .map_err(PlatformWalletError::identity_failure(
-                "Failed to build document",
-            ))?;
+            let document = document_type
+                .as_ref()
+                .create_document_from_data(
+                    properties.into(),
+                    *owner_identity_id,
+                    0, // block_height: set by Platform
+                    0, // core_block_height: set by Platform
+                    [0u8; 32],
+                    platform_version,
+                )
+                .map_err(PlatformWalletError::identity_failure(
+                    "Failed to build document",
+                ))?;
 
-        let settings = contest_fund.map(|contest_fund| PutSettings {
-            state_transition_creation_options: Some(StateTransitionCreationOptions {
-                contest_fund: Some(contest_fund),
+            let settings = contest_fund.map(|contest_fund| PutSettings {
+                state_transition_creation_options: Some(StateTransitionCreationOptions {
+                    contest_fund: Some(contest_fund),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        });
+            });
+            Ok::<_, PlatformWalletError>((document_type, document, settings))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
         self.put_document_with_chosen_key(
             &document,
             &document_type,
@@ -332,11 +334,7 @@ impl IdentityWallet {
     ) -> WalletResult<Arc<DataContract>> {
         let data_contract = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch contract {contract_id} for document operation: {e}"
-                ))
-            })?
+            .map_err(PlatformWalletError::Sdk)?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(format!(
                     "Data contract {contract_id} not found on Platform; cannot operate on document"
@@ -495,36 +493,42 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let data_contract = self
-            .fetch_contract_arc_for_document_op(contract_id, document_type_name)
-            .await?;
+        // Everything up to the first signature refuses without sending anything.
+        let (data_contract, document_type, document, write_options) = async {
+            let data_contract = self
+                .fetch_contract_arc_for_document_op(contract_id, document_type_name)
+                .await?;
 
-        let document_type = data_contract
-            .document_type_cloned_for_name(document_type_name)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Document type {document_type_name:?} not found on contract {contract_id}: {e}"
-                ))
-            })?;
+            let document_type = data_contract
+                .document_type_cloned_for_name(document_type_name)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Document type {document_type_name:?} not found on contract {contract_id}: {e}"
+                    ))
+                })?;
 
-        let mut document = self
-            .fetch_current_document(&data_contract, document_type_name, document_id)
-            .await?;
-        let write_options = Self::document_write_options(
-            &document,
-            document_type.as_ref(),
-            owner_identity_id,
-            self.core.sdk.version(),
-        )?;
+            let mut document = self
+                .fetch_current_document(&data_contract, document_type_name, document_id)
+                .await?;
+            let write_options = Self::document_write_options(
+                &document,
+                document_type.as_ref(),
+                owner_identity_id,
+                self.core.sdk.version(),
+            )?;
 
-        let properties = document_properties_from_json(document_type.as_ref(), properties_json)?;
-        document.set_properties(properties);
+            let properties = document_properties_from_json(document_type.as_ref(), properties_json)?;
+            document.set_properties(properties);
 
-        document
-            .increment_revision()
-            .map_err(PlatformWalletError::identity_failure(
-                "Failed to increment document revision",
-            ))?;
+            document
+                .increment_revision()
+                .map_err(PlatformWalletError::identity_failure(
+                    "Failed to increment document revision",
+                ))?;
+            Ok::<_, PlatformWalletError>((data_contract, document_type, document, write_options))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document_type, document) = (&data_contract, &document_type, &document);
@@ -582,7 +586,8 @@ impl IdentityWallet {
     {
         let data_contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let signer = &SigningAttempts::new(signer);
         let data_contract = &data_contract;
@@ -641,9 +646,11 @@ impl IdentityWallet {
     {
         let data_contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
-        let (values, created_at) = values_from_json(properties_json)?;
+        let (values, created_at) =
+            values_from_json(properties_json).map_err(PlatformWalletError::before_dispatch)?;
         let delete_by_values = || {
             DocumentDeleteTransitionBuilder::from_values(
                 Arc::clone(&data_contract),
@@ -656,7 +663,9 @@ impl IdentityWallet {
             )
             .map_err(delete_preparation_error)
         };
-        let checked = std::sync::Mutex::new(Some(delete_by_values()?));
+        let checked = std::sync::Mutex::new(Some(
+            delete_by_values().map_err(PlatformWalletError::before_dispatch)?,
+        ));
 
         let signer = &SigningAttempts::new(signer);
         let (data_contract, delete_by_values, checked) =
@@ -783,7 +792,8 @@ impl IdentityWallet {
     {
         let data_contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         self.transfer_document_in_contract(
             owner_identity_id,
@@ -808,20 +818,26 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let mut document = self
-            .fetch_current_document(&data_contract, document_type_name, document_id)
-            .await?;
-        let write_options = Self::document_write_options(
-            &document,
-            document_type_of(&data_contract, document_type_name)?.as_ref(),
-            owner_identity_id,
-            self.core.sdk.version(),
-        )?;
-        document
-            .increment_revision()
-            .map_err(PlatformWalletError::identity_failure(
-                "Failed to increment document revision",
-            ))?;
+        // Everything up to the first signature refuses without sending anything.
+        let (document, write_options) = async {
+            let mut document = self
+                .fetch_current_document(&data_contract, document_type_name, document_id)
+                .await?;
+            let write_options = Self::document_write_options(
+                &document,
+                document_type_of(&data_contract, document_type_name)?.as_ref(),
+                owner_identity_id,
+                self.core.sdk.version(),
+            )?;
+            document
+                .increment_revision()
+                .map_err(PlatformWalletError::identity_failure(
+                    "Failed to increment document revision",
+                ))?;
+            Ok::<_, PlatformWalletError>((document, write_options))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document) = (&data_contract, &document);
@@ -895,7 +911,8 @@ impl IdentityWallet {
     {
         let data_contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         self.set_document_price_in_contract(
             owner_identity_id,
@@ -920,20 +937,26 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let mut document = self
-            .fetch_current_document(&data_contract, document_type_name, document_id)
-            .await?;
-        let write_options = Self::document_write_options(
-            &document,
-            document_type_of(&data_contract, document_type_name)?.as_ref(),
-            owner_identity_id,
-            self.core.sdk.version(),
-        )?;
-        document
-            .increment_revision()
-            .map_err(PlatformWalletError::identity_failure(
-                "Failed to increment document revision",
-            ))?;
+        // Everything up to the first signature refuses without sending anything.
+        let (document, write_options) = async {
+            let mut document = self
+                .fetch_current_document(&data_contract, document_type_name, document_id)
+                .await?;
+            let write_options = Self::document_write_options(
+                &document,
+                document_type_of(&data_contract, document_type_name)?.as_ref(),
+                owner_identity_id,
+                self.core.sdk.version(),
+            )?;
+            document
+                .increment_revision()
+                .map_err(PlatformWalletError::identity_failure(
+                    "Failed to increment document revision",
+                ))?;
+            Ok::<_, PlatformWalletError>((document, write_options))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document) = (&data_contract, &document);
@@ -1002,7 +1025,8 @@ impl IdentityWallet {
     {
         let data_contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         self.purchase_document_in_contract(
             data_contract,
@@ -1027,14 +1051,20 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let mut document = self
-            .fetch_current_document(&data_contract, document_type_name, document_id)
-            .await?;
-        document
-            .increment_revision()
-            .map_err(PlatformWalletError::identity_failure(
-                "Failed to increment document revision",
-            ))?;
+        // Everything up to the first signature refuses without sending anything.
+        let document = async {
+            let mut document = self
+                .fetch_current_document(&data_contract, document_type_name, document_id)
+                .await?;
+            document
+                .increment_revision()
+                .map_err(PlatformWalletError::identity_failure(
+                    "Failed to increment document revision",
+                ))?;
+            Ok::<_, PlatformWalletError>(document)
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
 
         let signer = &SigningAttempts::new(signer);
         let (data_contract, document) = (&data_contract, &document);

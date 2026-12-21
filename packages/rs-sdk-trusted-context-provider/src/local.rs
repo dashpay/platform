@@ -11,7 +11,7 @@ use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
 
-use crate::known_contracts::hold_unless_newer_held;
+use crate::known_contracts::{held_token_configuration, hold_unless_newer_held};
 use crate::system_contracts::{is_inactive_system_contract, system_data_contract};
 
 /// The data contracts and token configurations a context provider can serve
@@ -160,13 +160,22 @@ impl LocalContextResolver {
         system_data_contract(id, platform_version)
     }
 
-    /// The token configuration registered under `token_id`, if any.
+    /// The token configuration registered under `token_id`, else the one in the known
+    /// contract that defines the token, if any.
     pub fn token_configuration(&self, token_id: &Identifier) -> Option<TokenConfiguration> {
-        let known = self
+        let registered = self
             .known_token_configurations
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        known.get(token_id).cloned()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(token_id)
+            .cloned();
+        registered.or_else(|| {
+            let known = self
+                .known_contracts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            held_token_configuration(&known, token_id)
+        })
     }
 }
 

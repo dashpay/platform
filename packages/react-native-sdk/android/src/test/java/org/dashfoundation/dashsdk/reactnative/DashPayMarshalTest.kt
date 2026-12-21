@@ -30,6 +30,13 @@ import java.util.Date
  * a BridgeException naming the field, every result copies the SDK's value.
  */
 class DashPayMarshalTest {
+    private companion object {
+        /** A txid in wire order (bytes 0x00 to 0x1f), as the Kotlin SDK hands it over. */
+        val WIRE_TXID = ByteArray(32) { it.toByte() }
+
+        /** [WIRE_TXID] in display order, as explorers and the payments list show it. */
+        val DISPLAY_TXID = (31 downTo 0).joinToString("") { "%02x".format(it) }
+    }
 
     private val owner = ByteArray(32) { 0x11 }
     private val contact = ByteArray(32) { 0x22 }
@@ -279,9 +286,25 @@ class DashPayMarshalTest {
         )
         // A fee above Long.MAX_VALUE is Rust's u64, written unsigned.
         assertEquals(
-            mapOf("txid" to "ab".repeat(32), "feeDuffs" to "18446744073709551615"),
-            DashPayMarshal.paymentSent(Dashpay.SendPaymentResult(ByteArray(32) { 0xab.toByte() }, -1L)),
+            mapOf("txid" to DISPLAY_TXID, "feeDuffs" to "18446744073709551615"),
+            DashPayMarshal.paymentSent(Dashpay.SendPaymentResult(WIRE_TXID, -1L)),
         )
+    }
+
+    /**
+     * The Kotlin SDK returns a sent payment's txid in wire order, while the
+     * payments list (`refreshDashPayPayments`) and block explorers name the
+     * transaction in display order: the result must use the same order, or
+     * the payment cannot be found in either.
+     */
+    @Test
+    fun shouldWriteASentPaymentTxidInTheOrderThePaymentsListUses() {
+        val sent = DashPayMarshal.paymentSent(Dashpay.SendPaymentResult(WIRE_TXID, 22_600L))
+        val listed = DashPayMarshal.payments(
+            """[{"counterpartyId":"${"33".repeat(32)}","amountDuffs":1000000,"direction":0,"status":0,"txid":"$DISPLAY_TXID"}]""",
+        )
+        assertEquals(DISPLAY_TXID, sent["txid"])
+        assertEquals(listed.single()["txid"], sent["txid"])
     }
 
     @Test
@@ -401,8 +424,9 @@ class DashPayMarshalTest {
             ),
         )
         val invitation = InvitationEntity(
-            outPointHex = "${"cd".repeat(32)}:1",
-            rawOutPoint = ByteArray(36) { 0x0f },
+            outPointHex = "$DISPLAY_TXID:1",
+            // The txid in wire order, then vout 0xFFFFFFFE little-endian.
+            rawOutPoint = WIRE_TXID + byteArrayOf(0xfe.toByte(), 0xff.toByte(), 0xff.toByte(), 0xff.toByte()),
             walletId = owner,
             fundingIndexRaw = 3,
             amountDuffs = 120_000L,
@@ -414,8 +438,9 @@ class DashPayMarshalTest {
         )
         assertEquals(
             mapOf(
-                "outPointHex" to "${"cd".repeat(32)}:1",
-                "rawOutPoint" to "0f".repeat(36),
+                "outPointHex" to "$DISPLAY_TXID:1",
+                "outPointTxid" to DISPLAY_TXID,
+                "outPointVout" to 4294967294.0,
                 "walletId" to "11".repeat(32),
                 "fundingIndex" to 3.0,
                 "amountDuffs" to "120000",

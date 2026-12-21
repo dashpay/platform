@@ -172,7 +172,7 @@ export function ShieldedPendingScreen() {
       >
         <TextField
           testID="shieldedResumeFundFromAssetLock-txid-input"
-          label="txid (wire order, hex)"
+          label="txid (hex, as explorers show it)"
           value={resumeTxid}
           onChangeText={setResumeTxid}
         />

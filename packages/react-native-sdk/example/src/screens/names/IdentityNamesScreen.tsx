@@ -10,7 +10,6 @@
  * refreshed or the marketplace syncs.
  */
 import React, { useState } from 'react';
-import { Text } from 'react-native';
 import {
   contestedDpnsNames,
   identityDpnsNames,
@@ -25,6 +24,7 @@ import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { Rows, creditsAsDash } from './Rows';
 import { isMainName, useMainName } from './state';
+import { IdText } from '../../components/identified';
 
 export function IdentityNamesScreen({ params }: ScreenProps) {
   const palette = usePalette();
@@ -44,9 +44,9 @@ export function IdentityNamesScreen({ params }: ScreenProps) {
           value={identityId}
           onChangeText={setIdentityId}
         />
-        <Text testID="identityNames-main-name" style={{ color: palette.text }}>
+        <IdText testID="identityNames-main-name" style={{ color: palette.text }}>
           Main name: {mainName === undefined ? 'none' : `${mainName}.dash`}
-        </Text>
+        </IdText>
         <Button
           testID="identityNames-select-main-button"
           title="Select main name"

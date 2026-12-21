@@ -3085,6 +3085,29 @@ class PlatformWalletManager(
         }
     }
 
+    // ── Shielded activity ──────────────────────────────────────────────
+
+    /**
+     * The text a shielded note memo carries, for display, or null when it
+     * carries none. Port of Swift's `PlatformWalletManager.shieldedMemoText`
+     * (`PlatformWalletManagerShieldedActivity.swift`). A pure read: no
+     * wallet, no network, and it does not wait.
+     *
+     * Rust owns the rule (`platform-wallet`'s `shielded_memo_text`): a text
+     * memo's text, or a payment reference that is text once its zero padding
+     * is removed. Null for no memo, an empty text, a memo that is not text (a
+     * payment reference that is a hash, or a kind this version does not
+     * read), bytes that are not one 36-byte memo, and a text with a NUL
+     * character in it. Show the memo's bytes in hexadecimal then. Do not
+     * parse the memo on the host.
+     *
+     * @param memo the memo bytes a shielded activity row stores
+     *   ([org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity.memo]),
+     *   passed as stored; empty when the row has none.
+     */
+    fun shieldedMemoText(memo: ByteArray): String? =
+        mapNativeErrors { FundingNative.shieldedMemoText(memo) }
+
     // ── Shielded tips to a DashPay username ────────────────────────────
     //
     // A tip is an ordinary shielded transfer to the shielded address a
