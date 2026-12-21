@@ -1714,7 +1714,10 @@ mod tests {
                 block_time_ms,
                 previous_block_time_ms,
             );
-            proposal.set_paid_failures(paid_failures_among(&tx_results));
+            proposal.set_paid_failures(paid_failures_among(
+                &tx_results,
+                raw_state_transitions.len(),
+            ));
             app.block_execution_context
                 .write()
                 .unwrap()

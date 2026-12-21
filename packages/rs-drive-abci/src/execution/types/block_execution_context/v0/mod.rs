@@ -62,10 +62,21 @@ pub struct BlockExecutionContextV0 {
     pub paid_failures: BTreeSet<usize>,
 }
 
-/// The positions in `tx_results`, the execution results of a block's transactions in block
-/// order, of the paid failures: a transaction a block keeps either executed, with code 0, or
-/// was refused with a consensus error and paid its fee.
-pub fn paid_failures_among(tx_results: &[ExecTxResult]) -> BTreeSet<usize> {
+/// The positions in `tx_results` of the paid failures, when `tx_results` are the execution
+/// results of the `block_transactions` transactions a block keeps, one for each, in block
+/// order: a transaction a block keeps either executed, with code 0, or was refused with a
+/// consensus error and paid its fee.
+///
+/// When there is not one result for each of the block's transactions, a position here is not a
+/// position in the block, so none is given: the proving then leaves no transaction out, as
+/// before it knew of paid failures.
+pub fn paid_failures_among(
+    tx_results: &[ExecTxResult],
+    block_transactions: usize,
+) -> BTreeSet<usize> {
+    if tx_results.len() != block_transactions {
+        return BTreeSet::new();
+    }
     tx_results
         .iter()
         .enumerate()
@@ -73,6 +84,7 @@ pub fn paid_failures_among(tx_results: &[ExecTxResult]) -> BTreeSet<usize> {
         .map(|(position, _)| position)
         .collect()
 }
+
 /// A trait defining getter methods for interacting with a BlockExecutionContextV0.
 pub trait BlockExecutionContextV0Getters {
     /// Returns the block_state_info field.
@@ -265,5 +277,32 @@ impl BlockExecutionContextV0OwnedGetters for BlockExecutionContextV0 {
     /// Consumes the object and returns the owned `ProposerResults`.
     fn proposer_results_owned(self) -> Option<ProposerResults> {
         self.proposer_results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(code: u32) -> ExecTxResult {
+        ExecTxResult {
+            code,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn should_give_the_positions_of_the_paid_failures_of_a_block() {
+        let tx_results = [result(0), result(10212), result(0), result(40105)];
+        assert_eq!(paid_failures_among(&tx_results, 4), BTreeSet::from([1, 3]));
+    }
+
+    /// Results that are not one for each of the block's transactions do not index the block,
+    /// so no transaction is left out on their word.
+    #[test]
+    fn should_give_no_position_when_the_results_are_not_one_for_each_transaction() {
+        let tx_results = [result(0), result(10212)];
+        assert!(paid_failures_among(&tx_results, 3).is_empty());
+        assert!(paid_failures_among(&tx_results, 1).is_empty());
     }
 }

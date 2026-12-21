@@ -259,6 +259,7 @@ where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
     C: CoreRPCLike,
 {
+    let block_transactions = request.txs.len();
     // Get transaction
     let transaction_guard = if request.height == app.platform().config.abci.genesis_height as i64 {
         // special logic on init chain
@@ -445,7 +446,10 @@ where
 
     // An accepted block holds only executed transactions and paid failures, so there is one
     // result for each of its transactions, in block order
-    block_execution_context.set_paid_failures(paid_failures_among(&response.tx_results));
+    block_execution_context.set_paid_failures(paid_failures_among(
+        &response.tx_results,
+        block_transactions,
+    ));
 
     // Cache accepted sidecar verdicts. A validator re-executes a block
     // without a sidecar on a repeat request unless it prepared the block.

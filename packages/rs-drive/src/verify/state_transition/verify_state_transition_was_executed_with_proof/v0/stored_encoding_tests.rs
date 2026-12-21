@@ -469,6 +469,17 @@ fn should_refuse_a_member_the_callers_copy_of_the_contract_does_not_declare() {
 /// A reading type with an optional `meta` object, none of whose members is required, one of
 /// them an object itself.
 fn fixture_with_meta() -> Fixture {
+    fixture_with_meta_required(false)
+}
+
+/// The same type, with `meta` itself required when `meta_required`: a required object is
+/// stored without the marker that says an optional one is present.
+fn fixture_with_meta_required(meta_required: bool) -> Fixture {
+    let required: &[&str] = if meta_required {
+        &["value", "meta"]
+    } else {
+        &["value"]
+    };
     fixture_with(reading_contract(
         1,
         json!({
@@ -493,7 +504,7 @@ fn fixture_with_meta() -> Fixture {
                     "additionalProperties": false
                 }
             },
-            "required": ["value"],
+            "required": required,
             "additionalProperties": false
         }),
     ))
@@ -562,6 +573,34 @@ fn should_verify_a_create_or_a_replace_carrying_an_object_without_members() {
             .verify(&replace, PlatformVersion::latest())
             .unwrap_or_else(|error| panic!("the replace of {meta:?} verifies: {error:?}"));
         assert!(outcome.is_execution_proved(), "{outcome:?}");
+    }
+}
+
+/// A required object takes its own path through the serializer and the comparison, so its two
+/// forms without a value are checked there too: each verifies as the write that stored it, and
+/// neither as the write of the other.
+#[test]
+fn should_compare_a_required_object_without_members_as_stored() {
+    let forms = [platform_value!({}), platform_value!({ "inner": {} })];
+    for (stored_index, stored) in forms.iter().enumerate() {
+        for (carried_index, carried) in forms.iter().enumerate() {
+            let fixture = fixture_with_meta_required(true);
+            let (_, stored_create) = fixture.create_with(reading_with_meta(Some(stored.clone())));
+            fixture.store_created(&stored_create);
+            let (create, _) = fixture.create_with(reading_with_meta(Some(carried.clone())));
+            let verified = fixture.verify(&create, PlatformVersion::latest());
+            if stored_index == carried_index {
+                let (_, outcome) = verified.unwrap_or_else(|error| {
+                    panic!("the create of {carried:?} verifies: {error:?}")
+                });
+                assert!(outcome.is_execution_proved(), "{outcome:?}");
+            } else {
+                assert!(
+                    matches!(verified, Err(Error::Proof(ProofError::IncorrectProof(_)))),
+                    "a create of {carried:?} over a stored {stored:?}: {verified:?}"
+                );
+            }
+        }
     }
 }
 

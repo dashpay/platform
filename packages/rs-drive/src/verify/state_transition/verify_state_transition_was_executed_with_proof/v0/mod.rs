@@ -23,7 +23,9 @@ use dpp::data_contract::associated_token::token_configuration::accessors::v0::To
 use dpp::data_contract::associated_token::token_keeps_history_rules::accessors::v0::TokenKeepsHistoryRulesV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
-use dpp::data_contract::document_type::{DecodedValueBudget, DocumentTypeRef};
+use dpp::data_contract::document_type::{
+    DecodedValueBudget, DocumentPropertyType, DocumentTypeRef,
+};
 use dpp::data_contract::serialized_version::{
     DataContractInSerializationFormat, DataContractMismatch,
 };
@@ -4053,8 +4055,8 @@ pub(super) type WrittenDocumentComparison = fn(
 /// A document stores an object none of whose members is present apart from an absent one, and
 /// `proved`, read as any document is, holds neither. So the properties compared are those of
 /// `stored`, read again with such objects kept: a create or a replace carrying `{}` is the
-/// write of a document that stores `{}`, and of no other. Without `stored`, `proved` is
-/// compared as it was read.
+/// write of a document that stores `{}`, and of no other. Without `stored`, or for a type that
+/// declares no object property, `proved` is compared as it was read.
 pub(super) fn written_document_as_stored(
     proved: &Document,
     stored: Option<&[u8]>,
@@ -4062,7 +4064,14 @@ pub(super) fn written_document_as_stored(
     document_type: DocumentTypeRef,
     platform_version: &PlatformVersion,
 ) -> Result<bool, Error> {
+    // Only an object can be stored without members, and only an object holds another, so a
+    // type that declares none stores every document as it reads, and `proved` is compared
+    let stores_an_object = document_type
+        .properties()
+        .values()
+        .any(|property| matches!(property.property_type, DocumentPropertyType::Object(_)));
     let as_stored = stored
+        .filter(|_| stores_an_object)
         .map(|stored| {
             let mut budget = DecodedValueBudget::for_encoded_payload(stored.len(), document_type)
                 .keeping_objects_without_members();
