@@ -7,13 +7,17 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dpp::identity::KeyType;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::version::{FeatureVersionBounds, PlatformVersion};
 use platform_wallet::outbox::kind::Attribution;
 use platform_wallet::outbox::record::{LandedBy, OperationState};
 use platform_wallet::outbox::store::{
     InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION,
 };
 use platform_wallet::outbox::store_contract::{
-    attempt, dispatched, gate, inserted, operation, probe, stored, CREATED_AT, OTHER_WALLET, WALLET,
+    attempt, dispatched, gate, inserted, operation, probe, stored, transition, CREATED_AT,
+    OTHER_WALLET, WALLET,
 };
 use platform_wallet_storage::{SqliteOutboxStore, SqlitePersister, SqlitePersisterConfig};
 use rusqlite::params;
@@ -372,4 +376,37 @@ fn should_leave_no_purged_attempt_legible_in_the_database_file() {
 
     assert!(occurrences(KEPT) > 0, "the scan sees what is still there");
     assert_eq!(occurrences(PURGED), 0);
+}
+
+#[test]
+fn should_keep_the_witness_on_reopen_without_changing_the_transaction_id() {
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    let id = inserted(&*store, operation(WALLET, "split", &[]));
+    let mut version = PlatformVersion::latest().clone();
+    version
+        .dpp
+        .state_transition_serialization_versions
+        .split_form = Some(FeatureVersionBounds {
+        min_version: 0,
+        max_version: 0,
+        default_current_version: 0,
+    });
+    let mut withdrawal = transition();
+    withdrawal.set_signature(vec![7; 65].into());
+    let raw =
+        RawStateTransition::split(&withdrawal, Some(KeyType::ECDSA_SECP256K1), &version).unwrap();
+    let mut signed = attempt();
+    signed.protocol_version = version.protocol_version;
+    signed.hash = raw.id();
+    signed.bytes = raw.transaction;
+    signed.witness = raw.witness;
+    store.record_attempt(id, signed.clone()).unwrap();
+    store.claim_dispatch(id, CREATED_AT).unwrap();
+    drop((store, persister));
+    let reopened = reopened(&path);
+    let record = stored(&*store_of(&reopened), id);
+    assert_eq!(record.attempts[0].bytes, signed.bytes);
+    assert_eq!(record.attempts[0].witness, signed.witness);
+    assert_eq!(record.attempts[0].hash, signed.hash);
 }

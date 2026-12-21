@@ -76,13 +76,13 @@ fn record(tx: Transaction, context: TransactionContext) -> TransactionRecord {
     )
 }
 
-// Keep every persisted blob and lock but remove V030's evidence column.
-fn rewind_to_v029(store: &SqlitePersister) {
+// Keep every persisted blob and lock but remove V031's evidence column.
+fn rewind_to_v030(store: &SqlitePersister) {
     store
         .lock_conn_for_test()
         .execute_batch(
             "ALTER TABLE core_instant_locks DROP COLUMN verified;
-         DELETE FROM refinery_schema_history WHERE version = 30;",
+         DELETE FROM refinery_schema_history WHERE version = 31;",
         )
         .unwrap();
 }
@@ -155,7 +155,7 @@ fn should_reopen_only_unconfirmed_sent_payments_on_upgrade() {
             },
         )
         .unwrap();
-    rewind_to_v029(&store);
+    rewind_to_v030(&store);
     drop(store);
     let store = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
     let payments = || {
@@ -285,7 +285,7 @@ async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_
     let (store, _tmp, path) = common::fresh_persister();
     let w = wallet.wallet_id;
     store.store(w, snapshot).unwrap();
-    rewind_to_v029(&store);
+    rewind_to_v030(&store);
     drop(store);
 
     let store = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
@@ -370,7 +370,7 @@ async fn should_keep_a_legacy_proofless_observation_instant_send_locked_after_th
     let (store, _tmp, path) = common::fresh_persister();
     let w = wallet.wallet_id;
     store.store(w, snapshot).unwrap();
-    rewind_to_v029(&store);
+    rewind_to_v030(&store);
     drop(store);
 
     let store = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();

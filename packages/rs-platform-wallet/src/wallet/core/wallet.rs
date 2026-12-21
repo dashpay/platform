@@ -18,6 +18,7 @@ use key_wallet_manager::WalletManager;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::outbox::Outbox;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// Core wallet providing UTXO, balance, and address functionality.
@@ -27,6 +28,9 @@ pub struct CoreWallet<B: TransactionBroadcaster + ?Sized> {
     pub(crate) wallet_id: WalletId,
     pub(crate) broadcaster: Arc<B>,
     generation: Arc<WalletGeneration>,
+    /// The operations this wallet sent and does not know the outcome of. A store of its own
+    /// until the manager hands the wallet its own ([`Self::with_outbox`]).
+    pub(crate) outbox: Arc<Outbox>,
 }
 
 enum AddressBranch {
@@ -48,7 +52,15 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             wallet_id,
             broadcaster,
             generation,
+            outbox: Arc::new(Outbox::in_memory()),
         }
+    }
+
+    /// The wallet keeping its pending operations in `outbox`, the manager's: one store for every
+    /// wallet of the manager, purged of a wallet's records when the wallet is removed.
+    pub(crate) fn with_outbox(mut self, outbox: Arc<Outbox>) -> Self {
+        self.outbox = outbox;
+        self
     }
 
     /// Lock-free balance snapshot for UI reads.
@@ -339,6 +351,7 @@ impl<B: TransactionBroadcaster + ?Sized> Clone for CoreWallet<B> {
             wallet_id: self.wallet_id,
             broadcaster: Arc::clone(&self.broadcaster),
             generation: Arc::clone(&self.generation),
+            outbox: Arc::clone(&self.outbox),
         }
     }
 }

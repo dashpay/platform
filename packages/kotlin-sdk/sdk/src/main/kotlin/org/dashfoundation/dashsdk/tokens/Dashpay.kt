@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.tokens
 import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +38,8 @@ import org.dashfoundation.dashsdk.ffi.TokensNative
  */
 class Dashpay internal constructor(private val walletHandle: Long,
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    private val paymentNative: DashPayPaymentNativeCall =
+        DashPayPaymentNativeCall(TokensNative::sendDashPayPayment),
 ) {
 
     /**
@@ -140,6 +143,16 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * [amountDuffs] is in duffs (not DASH). Returns the 32-byte transaction
      * id plus the exact network fee (Σin − Σout, sub-dust change folded in)
      * — the Swift `sendPayment` `(txid, feeDuffs)` shape — or null.
+     *
+     * Cancellation: the native call cannot observe it, so a payment can go
+     * out after the caller was cancelled. Its result is then still returned
+     * to the immediate caller instead of a `CancellationException` (see
+     * `opReturningCompletedResult`), so the caller can tell the payment was
+     * sent and does not send it again. Swift's detached task hands its value
+     * back the same way. The calling coroutine stays cancelled: record the
+     * result before the next cancellable suspension. A cancellation that
+     * lands before the call is dispatched still throws, and nothing is sent.
+     * ← Swift `ManagedPlatformWallet.sendDashPayPayment(fromIdentityId:toContactIdentityId:amountDuffs:memo:)`.
      */
     suspend fun sendPayment(
         fromIdentityId: ByteArray,
@@ -147,14 +160,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
         amountDuffs: Long,
         coreSignerHandle: Long,
         memo: String? = null,
-    ): SendPaymentResult? = gate.op {
+    ): SendPaymentResult? = gate.opReturningCompletedResult {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         val packed = mapNativeErrors {
-            TokensNative.sendDashPayPayment(
+            paymentNative.call(
                 walletHandle, fromIdentityId, toContactIdentityId, amountDuffs, memo,
                 coreSignerHandle,
             )
-        } ?: return@op null
+        } ?: return@opReturningCompletedResult null
         // The payment already went out: a result Kotlin cannot read carries
         // Rust's handback class.
         readingPaidOutput("the DashPay payment result") {
@@ -660,6 +673,56 @@ class Dashpay internal constructor(private val walletHandle: Long,
             mapNativeErrors { DashpayNative.searchDpnsNames(walletHandle, prefix, limit) }
         }
 
+    /**
+     * Resolve a DPNS name (`"alice"` or `"alice.dash"`) to the 32-byte id of
+     * the identity that owns it, against Platform with proof
+     * (wallet-scoped). Returns null when the name is unregistered; a network
+     * or proof failure throws. Blocking network call; runs on IO.
+     *
+     * Counted by the teardown gate although it borrows no handle teardown
+     * frees: the native call holds the wallet registry's read lock for the
+     * whole network round trip, so a close that destroyed the wallet
+     * meanwhile would wait on that lock and hold up every other registry
+     * reader. Under the gate the close waits for the resolve first, holding
+     * no lock, and a resolve started during a close fails fast.
+     * ← Swift `ManagedPlatformWallet.resolveDpnsName(_:)`.
+     */
+    suspend fun resolveDpnsName(name: String): ByteArray? = gate.op {
+        mapNativeErrors { DashpayNative.resolveDpnsName(walletHandle, name) }
+    }
+
+    /**
+     * Reserve a fresh Core payout address of the established contact
+     * [toContactIdentityId] for [fromIdentityId], to send them a Platform or
+     * shielded withdrawal, keying the contact's account through
+     * [coreSignerHandle] (the manager's `MnemonicResolverHandle`,
+     * `PlatformWalletManager.mnemonicResolverHandle`). Call it only after
+     * the user confirmed the withdrawal: the wallet persists the reservation
+     * before returning, so each successful call consumes an address for
+     * good, shared with Core sends. It submits no payment and records no
+     * history. Returns the address string. Blocking; runs on IO.
+     *
+     * A caller cancelled while the native call runs still gets the address
+     * once the call returns, instead of a `CancellationException` (see
+     * `opReturningCompletedResult`): the reservation is already saved, so an
+     * address dropped here would be used up without anyone being told. Swift's
+     * detached task hands its value back the same way. Handle the address
+     * before suspending again: the coroutine stays cancelled.
+     * ← Swift `ManagedPlatformWallet.reserveDashPayPaymentAddress(fromIdentityId:toContactIdentityId:)`.
+     */
+    suspend fun reservePaymentAddress(
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        coreSignerHandle: Long,
+    ): String = gate.opReturningCompletedResult {
+        val address = mapNativeErrors {
+            DashpayNative.reservePaymentAddress(
+                walletHandle, fromIdentityId, toContactIdentityId, coreSignerHandle,
+            )
+        }
+        checkNotNull(address) { "native reservePaymentAddress returned no address" }
+    }
+
     // ── DIP-15 auto-accept QR (upstream #3841 parity) ──────────────────
 
     /**
@@ -1017,6 +1080,21 @@ class EstablishedContactRef internal constructor(handle: Long) : AutoCloseable {
             if (h != 0L) TokensNative.establishedContactDestroy(h)
         }
     }
+}
+
+/**
+ * The JNI call behind [Dashpay.sendPayment] ([TokensNative.sendDashPayPayment]),
+ * replaceable in tests, which never load the native library.
+ */
+internal fun interface DashPayPaymentNativeCall {
+    fun call(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        toContactIdentityId: ByteArray,
+        amountDuffs: Long,
+        memo: String?,
+        coreSignerHandle: Long,
+    ): ByteArray?
 }
 
 // ── Free functions (unit-testable, no `this`) ─────────────────────────

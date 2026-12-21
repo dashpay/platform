@@ -13,7 +13,7 @@ use refinery_core::error::WrapMigrationError;
 mod legacy_v008;
 mod v022;
 mod v024;
-mod v030;
+mod v031;
 
 #[cfg(any(test, feature = "__test-helpers"))]
 pub use v024::encode_legacy_contact_request;
@@ -59,7 +59,7 @@ fn run_with_runner(
         pool_sql: hook_sql(11),
         accounting_sql: hook_sql(22),
         contact_requests_sql: hook_sql(24),
-        verified_locks_sql: hook_sql(30),
+        verified_locks_sql: hook_sql(31),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -91,7 +91,7 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
         let mut count = 0;
         for query in queries {
             if query == self.verified_locks_sql {
-                v030::add_verified_column(&self.tx, query)?;
+                v031::add_verified_column(&self.tx, query)?;
                 count += 1;
                 continue;
             }

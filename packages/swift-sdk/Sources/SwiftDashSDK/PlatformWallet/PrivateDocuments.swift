@@ -248,8 +248,8 @@ extension ManagedPlatformWallet {
             // Keep the wallet and the resolver alive across the synchronous
             // FFI call: the wallet's `deinit` destroys the handle the call
             // uses, and the resolver's vtable callback fires during it.
-            let result = withExtendedLifetime((self, coreSigner)) {
-                contractId.withFFIBytes { contractPtr in
+            let result = try withExtendedLifetime((self, coreSigner)) {
+                try contractId.withFFIBytes { contractPtr in
                     documentTypeName.withCString { namePtr in
                         withOptionalPointer(to: fromFFI) { fromPtr in
                             platform_wallet_read_private_document_entries(
@@ -359,7 +359,7 @@ extension PlatformWalletManager {
         return try await Task.detached(priority: .userInitiated) {
             () -> [PrivateDocumentRecipientKey] in
             var keys = PrivateDocumentRecipientKeysFFI()
-            let result = identityId.withFFIBytes { idPtr in
+            let result = try identityId.withFFIBytes { idPtr in
                 platform_wallet_manager_private_document_recipient_keys(handle, idPtr, &keys)
             }
             defer { platform_wallet_private_document_recipient_keys_free(&keys) }

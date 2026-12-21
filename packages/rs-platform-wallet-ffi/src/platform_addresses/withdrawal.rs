@@ -567,6 +567,9 @@ enum PreflightOutcome {
 /// * `OnlyDustInputs` / `AddressOperation` — the planner's typed "can't fund"
 ///   states (dust-only, fee/per-input/minimum headroom, too-many-inputs,
 ///   above-maximum, no funded addresses) → [`PreflightOutcome::DisabledWithReason`].
+/// * `PendingOperationInProgress` — a pending operation holds one of the plan's input addresses,
+///   so the withdrawal would be refused before it is signed until that operation settles →
+///   [`PreflightOutcome::DisabledWithReason`].
 /// * `Sdk(e)` where `e.can_retry()` — the balance query
 ///   (`AddressInfo::fetch_many`) failed transiently (stale node, timeout, or
 ///   proof-verification error, per [`CanRetry::can_retry`]); a retry could
@@ -581,7 +584,8 @@ fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOutcome {
     match err {
         PlatformWalletError::OnlyDustInputs { .. }
         | PlatformWalletError::AddressOperation(_)
-        | PlatformWalletError::WithdrawalAmountOutOfRange { .. } => {
+        | PlatformWalletError::WithdrawalAmountOutOfRange { .. }
+        | PlatformWalletError::PendingOperationInProgress { .. } => {
             PreflightOutcome::DisabledWithReason
         }
         PlatformWalletError::Sdk(e) if e.can_retry() => PreflightOutcome::DisabledWithReason,
@@ -1064,6 +1068,20 @@ mod tests {
         let op = PlatformWalletError::AddressOperation("net below minimum withdrawal".to_string());
         assert_eq!(
             classify_preflight_error(&op),
+            PreflightOutcome::DisabledWithReason
+        );
+    }
+
+    /// An input a pending operation holds disables the withdrawal with the reason, as a state
+    /// that cannot fund does: the withdrawal itself would be refused until that operation
+    /// settles. Both preflight entry points present errors through this one classification.
+    #[test]
+    fn an_input_held_by_a_pending_operation_is_disabled_with_reason() {
+        let held = PlatformWalletError::PendingOperationInProgress {
+            operation: "an-operation".to_string(),
+        };
+        assert_eq!(
+            classify_preflight_error(&held),
             PreflightOutcome::DisabledWithReason
         );
     }

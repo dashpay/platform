@@ -2,12 +2,13 @@
 //! Keep the typed cases stable across an SDK major version.
 
 use super::helpers::{action_status_to_string, doc_to_wasm};
+use crate::platform_address::PlatformAddressWasm;
 use crate::state_transitions::batch::token_pricing_schedule::TokenPricingScheduleWasm;
 use crate::tokens::info::IdentityTokenInfoWasm;
 use crate::{DocumentWasm, IdentifierWasm, impl_wasm_type_info};
 use dpp::state_transition::proof_result::{
-    BatchItemKind, BatchItemResult, CellState, StateCell, StateKey, StateTransitionProofGuarantee,
-    StateValue, VerifiedBatchFinalState,
+    BatchItemKind, BatchItemResult, EntryState, StateEntry, StateKey,
+    StateTransitionProofGuarantee, StateValue, VerifiedBatchFinalState,
 };
 use js_sys::Uint8Array;
 use std::rc::Rc;
@@ -34,20 +35,38 @@ impl From<StateTransitionProofGuarantee> for ProofGuaranteeWasm {
 pub struct VerifiedBatchFinalStateWasm {
     #[wasm_bindgen(readonly)]
     pub items: Vec<BatchItemResultWasm>,
-    #[wasm_bindgen(readonly, js_name = batchCells)]
-    pub batch_cells: Vec<StateCellWasm>,
+    #[wasm_bindgen(readonly, js_name = batchEntries)]
+    pub batch_entries: Vec<StateEntryWasm>,
 }
 
 impl From<VerifiedBatchFinalState> for VerifiedBatchFinalStateWasm {
     fn from(value: VerifiedBatchFinalState) -> Self {
         Self {
             items: value.items.into_iter().map(Into::into).collect(),
-            batch_cells: value.batch_cells.into_iter().map(Into::into).collect(),
+            batch_entries: value.batch_entries.into_iter().map(Into::into).collect(),
         }
     }
 }
 
 impl_wasm_type_info!(VerifiedBatchFinalStateWasm, VerifiedBatchFinalState);
+
+/// The state of the keys a state transition's proof names, each as a value or as absent.
+#[wasm_bindgen(js_name = VerifiedStateEntries, getter_with_clone)]
+#[derive(Clone)]
+pub struct VerifiedStateEntriesWasm {
+    #[wasm_bindgen(readonly)]
+    pub entries: Vec<StateEntryWasm>,
+}
+
+impl From<Vec<StateEntry>> for VerifiedStateEntriesWasm {
+    fn from(entries: Vec<StateEntry>) -> Self {
+        Self {
+            entries: entries.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl_wasm_type_info!(VerifiedStateEntriesWasm, VerifiedStateEntries);
 
 #[wasm_bindgen(js_name = BatchItemResult, getter_with_clone)]
 #[derive(Clone)]
@@ -57,7 +76,7 @@ pub struct BatchItemResultWasm {
     #[wasm_bindgen(readonly)]
     pub kind: BatchItemKindWasm,
     #[wasm_bindgen(readonly)]
-    pub cells: Vec<StateCellWasm>,
+    pub entries: Vec<StateEntryWasm>,
 }
 
 impl From<BatchItemResult> for BatchItemResultWasm {
@@ -65,7 +84,7 @@ impl From<BatchItemResult> for BatchItemResultWasm {
         Self {
             item_index: value.item_index,
             kind: BatchItemKindWasm(value.kind),
-            cells: value.cells.into_iter().map(Into::into).collect(),
+            entries: value.entries.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -119,17 +138,17 @@ impl BatchItemKindWasm {
     }
 }
 
-#[wasm_bindgen(js_name = StateCell, getter_with_clone)]
+#[wasm_bindgen(js_name = StateEntry, getter_with_clone)]
 #[derive(Clone)]
-pub struct StateCellWasm {
+pub struct StateEntryWasm {
     #[wasm_bindgen(readonly)]
     pub key: StateKeyWasm,
     #[wasm_bindgen(readonly)]
-    pub state: CellStateWasm,
+    pub state: EntryStateWasm,
 }
 
-impl From<StateCell> for StateCellWasm {
-    fn from(value: StateCell) -> Self {
+impl From<StateEntry> for StateEntryWasm {
+    fn from(value: StateEntry) -> Self {
         Self {
             key: StateKeyWasm(Rc::new(value.key)),
             state: value.state.into(),
@@ -145,7 +164,7 @@ pub struct StateKeyWasm(Rc<StateKey>);
 
 #[wasm_bindgen(js_class = StateKey)]
 impl StateKeyWasm {
-    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'indexOnly' | 'tokenBalance' | 'tokenInfo' | 'tokenHistoryDocument' | 'tokenDirectPurchasePrice' | 'tokenPoolNullifier' | 'tokenPoolState' | 'groupActionSigner' | 'groupActionStatus' | 'identityCreditBalance' | 'other'")]
+    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'indexOnly' | 'tokenBalance' | 'tokenInfo' | 'tokenHistoryDocument' | 'tokenDirectPurchasePrice' | 'tokenPoolNullifier' | 'tokenPoolState' | 'groupActionSigner' | 'groupActionStatus' | 'identityCreditBalance' | 'identityRevision' | 'addressBalance' | 'creditPoolNullifier' | 'other'")]
     pub fn kind(&self) -> String {
         match self.0.as_ref() {
             StateKey::Document { .. } => "document",
@@ -159,6 +178,9 @@ impl StateKeyWasm {
             StateKey::GroupActionSigner { .. } => "groupActionSigner",
             StateKey::GroupActionStatus { .. } => "groupActionStatus",
             StateKey::IdentityCreditBalance { .. } => "identityCreditBalance",
+            StateKey::IdentityRevision { .. } => "identityRevision",
+            StateKey::AddressBalance { .. } => "addressBalance",
+            StateKey::CreditPoolNullifier { .. } => "creditPoolNullifier",
             _ => "other",
         }
         .into()
@@ -240,7 +262,17 @@ impl StateKeyWasm {
         match self.0.as_ref() {
             StateKey::TokenBalance { identity_id, .. }
             | StateKey::TokenInfo { identity_id, .. }
-            | StateKey::IdentityCreditBalance { identity_id } => Some((*identity_id).into()),
+            | StateKey::IdentityCreditBalance { identity_id }
+            | StateKey::IdentityRevision { identity_id } => Some((*identity_id).into()),
+            _ => None,
+        }
+    }
+
+    /// The platform address whose funds the key holds.
+    #[wasm_bindgen(getter)]
+    pub fn address(&self) -> Option<PlatformAddressWasm> {
+        match self.0.as_ref() {
+            StateKey::AddressBalance { address } => Some((*address).into()),
             _ => None,
         }
     }
@@ -248,7 +280,8 @@ impl StateKeyWasm {
     #[wasm_bindgen(getter)]
     pub fn nullifier(&self) -> Option<Vec<u8>> {
         match self.0.as_ref() {
-            StateKey::TokenPoolNullifier { nullifier, .. } => Some(nullifier.to_vec()),
+            StateKey::TokenPoolNullifier { nullifier, .. }
+            | StateKey::CreditPoolNullifier { nullifier } => Some(nullifier.to_vec()),
             _ => None,
         }
     }
@@ -288,9 +321,9 @@ impl StateKeyWasm {
     }
 }
 
-#[wasm_bindgen(js_name = CellState, getter_with_clone)]
+#[wasm_bindgen(js_name = EntryState, getter_with_clone)]
 #[derive(Clone, Default)]
-pub struct CellStateWasm {
+pub struct EntryStateWasm {
     kind: &'static str,
     #[wasm_bindgen(readonly)]
     pub value: Option<StateValueWasm>,
@@ -302,8 +335,8 @@ pub struct CellStateWasm {
     pub bytes: Option<Vec<u8>>,
 }
 
-impl CellStateWasm {
-    fn unmodeled(state: &CellState) -> Self {
+impl EntryStateWasm {
+    fn unmodeled(state: &EntryState) -> Self {
         let bytes = serde_json::to_vec(state).unwrap_or_else(|_| format!("{state:?}").into_bytes());
         Self {
             kind: "other",
@@ -313,19 +346,19 @@ impl CellStateWasm {
     }
 }
 
-impl From<CellState> for CellStateWasm {
-    fn from(state: CellState) -> Self {
+impl From<EntryState> for EntryStateWasm {
+    fn from(state: EntryState) -> Self {
         match state {
-            CellState::Value(value) => Self {
+            EntryState::Value(value) => Self {
                 kind: "present",
                 value: Some(StateValueWasm(Rc::new(value))),
                 ..Default::default()
             },
-            CellState::Absent => Self {
+            EntryState::Absent => Self {
                 kind: "absent",
                 ..Default::default()
             },
-            CellState::Commitment {
+            EntryState::Commitment {
                 stored,
                 matches_item,
             } => Self {
@@ -334,7 +367,7 @@ impl From<CellState> for CellStateWasm {
                 matches_item: Some(matches_item),
                 ..Default::default()
             },
-            CellState::Other(bytes) => Self {
+            EntryState::Other(bytes) => Self {
                 kind: "other",
                 bytes: Some(bytes),
                 ..Default::default()
@@ -344,8 +377,8 @@ impl From<CellState> for CellStateWasm {
     }
 }
 
-#[wasm_bindgen(js_class = CellState)]
-impl CellStateWasm {
+#[wasm_bindgen(js_class = EntryState)]
+impl EntryStateWasm {
     #[wasm_bindgen(getter = type, unchecked_return_type = "'present' | 'absent' | 'commitment' | 'other'")]
     pub fn kind(&self) -> String {
         self.kind.into()
@@ -358,7 +391,7 @@ pub struct StateValueWasm(Rc<StateValue>);
 
 #[wasm_bindgen(js_class = StateValue)]
 impl StateValueWasm {
-    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'credits' | 'tokenAmount' | 'tokenInfo' | 'tokenPricingSchedule' | 'groupSignerPower' | 'groupActionStatus' | 'rawBytes' | 'other'")]
+    #[wasm_bindgen(getter = type, unchecked_return_type = "'document' | 'credits' | 'tokenAmount' | 'tokenInfo' | 'tokenPricingSchedule' | 'groupSignerPower' | 'groupActionStatus' | 'revision' | 'addressFunds' | 'rawBytes' | 'other'")]
     pub fn kind(&self) -> String {
         match self.0.as_ref() {
             StateValue::Document(_) => "document",
@@ -368,6 +401,8 @@ impl StateValueWasm {
             StateValue::TokenPricingSchedule(_) => "tokenPricingSchedule",
             StateValue::GroupSignerPower { .. } => "groupSignerPower",
             StateValue::GroupActionStatus(_) => "groupActionStatus",
+            StateValue::Revision(_) => "revision",
+            StateValue::AddressFunds { .. } => "addressFunds",
             StateValue::RawBytes(_) => "rawBytes",
             _ => "other",
         }
@@ -394,6 +429,25 @@ impl StateValueWasm {
     pub fn amount(&self) -> Option<u64> {
         match self.0.as_ref() {
             StateValue::Credits(n) | StateValue::TokenAmount(n) => Some(*n),
+            StateValue::AddressFunds { balance, .. } => Some(*balance),
+            _ => None,
+        }
+    }
+
+    /// An identity's revision.
+    #[wasm_bindgen(getter)]
+    pub fn revision(&self) -> Option<u64> {
+        match self.0.as_ref() {
+            StateValue::Revision(revision) => Some(*revision),
+            _ => None,
+        }
+    }
+
+    /// The nonce of a platform address's last spend.
+    #[wasm_bindgen(getter)]
+    pub fn nonce(&self) -> Option<u32> {
+        match self.0.as_ref() {
+            StateValue::AddressFunds { nonce, .. } => Some(*nonce),
             _ => None,
         }
     }
@@ -452,17 +506,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn should_preserve_unmodeled_cell_payloads() {
-        let raw = CellStateWasm::from(CellState::Other(vec![0, 255, 42]));
+    fn should_preserve_unmodeled_entry_payloads() {
+        let raw = EntryStateWasm::from(EntryState::Other(vec![0, 255, 42]));
         assert_eq!(raw.kind(), "other");
         assert_eq!(raw.bytes.as_deref(), Some(&[0, 255, 42][..]));
 
         // Exercise the fallback with a serializable state that carries a payload.
-        let state = CellState::Commitment {
+        let state = EntryState::Commitment {
             stored: [7; 32],
             matches_item: true,
         };
-        let fallback = CellStateWasm::unmodeled(&state);
+        let fallback = EntryStateWasm::unmodeled(&state);
         assert_eq!(fallback.kind(), "other");
         assert_eq!(fallback.bytes.unwrap(), serde_json::to_vec(&state).unwrap());
     }
@@ -472,12 +526,12 @@ mod tests {
         let item = BatchItemResultWasm::from(BatchItemResult {
             item_index: 7,
             kind: BatchItemKind::Other(233),
-            cells: vec![StateCell {
+            entries: vec![StateEntry {
                 key: StateKey::Other {
                     path: vec![vec![1]],
                     key: vec![2],
                 },
-                state: CellState::Value(StateValue::Other {
+                state: EntryState::Value(StateValue::Other {
                     tag: 234,
                     bytes: vec![3],
                 }),
@@ -485,10 +539,10 @@ mod tests {
         });
         assert_eq!(item.kind.kind(), "other");
         assert_eq!(item.kind.tag(), Some(233));
-        let cell = &item.cells[0];
-        assert_eq!(cell.key.kind(), "other");
-        assert_eq!(cell.key.key(), Some(vec![2]));
-        let value = cell.state.value.as_ref().unwrap();
+        let entry = &item.entries[0];
+        assert_eq!(entry.key.kind(), "other");
+        assert_eq!(entry.key.key(), Some(vec![2]));
+        let value = entry.state.value.as_ref().unwrap();
         assert_eq!(value.kind(), "other");
         assert_eq!(value.tag(), Some(234));
         assert_eq!(value.bytes(), Some(vec![3]));

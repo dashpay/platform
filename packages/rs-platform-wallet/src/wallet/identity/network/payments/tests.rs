@@ -8783,6 +8783,7 @@ fn core_with_shared<Bc: TransactionBroadcaster>(
         broadcaster,
         Arc::clone(real.generation()),
     )
+    .with_outbox(Arc::clone(&real.outbox))
 }
 
 fn test_signer_and_provider() -> (WalletSigner, SeedCryptoProvider) {

@@ -140,7 +140,7 @@ unsafe fn write_error_json(out_error_json: *mut *mut c_char, json: Option<serde_
 ///   otherwise null (free it with `dash_sdk_string_free`)
 ///
 /// # Returns
-/// On success a string result: the JSON of the outcome, `{"items": [...], "batch_cells":
+/// On success a string result: the JSON of the outcome, `{"items": [...], "batch_entries":
 /// [...], "guarantee": {...}, "owner_balance": ..., "metadata": {...}, "receipt": ... }`, with
 /// one item per batch item in wire order and `receipt` null when the node sent none. On
 /// failure an error, and in `out_error_json` the typed refusal (`insufficient_balance`,

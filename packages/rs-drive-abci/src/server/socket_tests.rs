@@ -8,7 +8,7 @@ use tenderdash_abci::proto::abci::{
     request, response, Request, RequestPrepareProposal, RequestProcessProposal, Response,
     ResponseException, ResponsePrepareProposal, ResponseProcessProposal, TxRecord,
 };
-use tenderdash_abci::Application;
+use tenderdash_abci::{Application, Error};
 
 // Exercise framing independently of execution. The combined block and sidecar
 // limit is 99 MiB. The messages also carry protobuf tags and lengths.
@@ -107,6 +107,9 @@ fn should_carry_limit_proposals_over_the_consensus_socket_and_close_on_oversize(
         stream.write_all(&prefix).unwrap();
         assert_eq!(stream.read(&mut [0]).unwrap(), 0);
     });
-    server.next_client().unwrap();
+    match server.next_client() {
+        Ok(()) | Err(Error::Cancelled()) => {}
+        Err(error) => panic!("unexpected consensus socket error: {error}"),
+    }
     client.join().unwrap();
 }

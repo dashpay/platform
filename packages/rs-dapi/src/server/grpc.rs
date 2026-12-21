@@ -151,7 +151,7 @@ impl TimeoutLayer {
             "/org.dash.platform.dapi.v0.Core/subscribeToTransactionsWithProofs",
             "/org.dash.platform.dapi.v0.Core/subscribeToMasternodeList",
             "/org.dash.platform.dapi.v0.Platform/waitForStateTransitionResult",
-            "/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions",
+            "/org.dash.platform.dapi.v0.Platform/subscribeToEvents",
         ];
 
         // Check if this is a known streaming method
@@ -289,6 +289,7 @@ mod tests {
         for version in PLATFORM_VERSIONS {
             let limit = version.system_limits.max_contract_state_transition_size as usize;
             let request = BroadcastStateTransitionRequest {
+                witness: Vec::new(),
                 state_transition: vec![0; limit],
             };
             assert!(request.encoded_len() <= MAX_PLATFORM_DECODING_BYTES);
