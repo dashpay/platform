@@ -209,6 +209,34 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         await other.shutdown()
     }
 
+    /// A switch to another network that fails to configure leaves the
+    /// active manager working, so a manager built for that network later in
+    /// the background does not take the active place.
+    func testShouldKeepTheActiveManagerAfterAFailedSwitchAndABackgroundRetry() async throws {
+        let store = WalletManagerStore(
+            modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
+        try await store.activate(
+            network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
+        let active = store.activeManager
+
+        let other = try SDK(network: .testnet, contextProvider: .spv)
+        let slotHolder = try PlatformWalletManager(sdk: other)
+        do {
+            try await store.activate(network: .testnet, sdk: other)
+            XCTFail("a second manager on one SDK must fail to configure")
+        } catch {}
+        XCTAssertIdentical(store.activeManager, active)
+        XCTAssertTrue(active.isConfigured)
+        await slotHolder.shutdown()
+
+        try await store.activate(network: .testnet, sdk: other, makeActive: false)
+
+        XCTAssertIdentical(store.activeManager, active)
+        XCTAssertNotNil(store.manager(for: .testnet))
+        await store.manager(for: .testnet)?.shutdown()
+        await active.shutdown()
+    }
+
     /// The store has the manager keep pending operations in its model
     /// container, where a restart finds them.
     func testShouldKeepPendingOperationsInTheModelContainer() async throws {

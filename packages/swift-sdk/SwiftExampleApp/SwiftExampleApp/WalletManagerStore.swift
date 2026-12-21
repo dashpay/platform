@@ -305,6 +305,8 @@ final class WalletManagerStore: ObservableObject {
                 ]
             )
         }
+        // The active manager, when this activation shuts it down.
+        var replacedActive: PlatformWalletManager?
         if let stale = managers[network] {
             // The stale manager goes first: it uses this network's pending
             // operations until its native teardown ends, and its sync workers
@@ -316,6 +318,7 @@ final class WalletManagerStore: ObservableObject {
                 // start suspended in peer resolution must bail instead of
                 // resuming against the torn-down manager.
                 invalidatePendingSpvStarts()
+                replacedActive = stale
             }
             await stale.shutdown()
         }
@@ -345,10 +348,12 @@ final class WalletManagerStore: ObservableObject {
             managers[network] = nil
             managerSdks[network] = nil
             activationFailures[network] = error.localizedDescription
-            if becomesActive {
+            if let replacedActive, activeManager === replacedActive {
                 // `activeManager` still names the manager shut down above.
                 // The next manager built for this network takes its place,
-                // even one built in the background.
+                // even one built in the background. A failed switch to a
+                // network that was not active owes nothing: the manager
+                // that was active still is, and still works.
                 networkOwedAnActiveManager = network
             }
             SDKLogger.event(
