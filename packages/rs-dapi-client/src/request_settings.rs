@@ -64,9 +64,10 @@ pub struct RequestSettings {
     ///
     /// For a request that would tell the nodes answering the client's other requests something
     /// they should not learn together, such as the identity a payment just sent to. Best effort:
-    /// no node in the active set when an attempt is sent answers it, but the node that does
-    /// sees it, nothing stops operators from sharing what they log, and the set changes over
-    /// minutes, so that node may take the client's other requests before or after.
+    /// each attempt goes to a node that is outside the active set when it is picked, but that
+    /// node sees the request, nothing stops operators from sharing what they log, and the set
+    /// changes, even between the pick and the send, so that node may take the client's other
+    /// requests before or after.
     ///
     /// The request opens a connection to a node the client may not have one to, and advances no
     /// rotation. Each attempt goes to an address none of the request's earlier attempts went
