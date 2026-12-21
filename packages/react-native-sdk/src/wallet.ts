@@ -722,8 +722,10 @@ export function deriveIdentityKeyAtSlot(
  * the Keychain item the signer reads for this data, checked by Rust as the
  * key's private key (without `keyType`, as the type its metadata records);
  * a Keychain that cannot be read (a locked device) rejects. Android:
- * `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])`
- * (a real decrypt, no prompt).
+ * `WalletStorage.probeIdentityKeyRecoverability(pubkeyHex[, keyType])`,
+ * no prompt: a decrypt, or, while the authentication window is closed, a
+ * match of the stored key fingerprint, so `true` there means recoverable and
+ * signing can still need an authentication.
  */
 export function probeIdentityKeyRecoverability(
   managerId: ManagerId,

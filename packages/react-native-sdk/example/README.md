@@ -357,6 +357,15 @@ to try the other policy, uninstall the app first. With `authGated`, signing
 needs a device unlock or authentication within the last 30 seconds, and the
 module never shows a prompt.
 
+## QA test plan
+
+[`TEST_PLAN.md`](TEST_PLAN.md) is the app's QA test plan: one row per flow,
+with a status for iOS and one for Android, the screen and buttons to press,
+the fixtures a row needs and what counts as a pass. Its rows follow the
+Kotlin and Swift example apps' plans, so a result here can be set beside the
+native app's result for the same row. When a screen, a call or a platform's
+support changes, change its row in the same pull request.
+
 ## Checks
 
 ```bash
