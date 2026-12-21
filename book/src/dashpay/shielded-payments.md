@@ -47,15 +47,19 @@ the user, so a wallet built on them shows what they return and decides nothing i
 
 1. **Parse the amount.** `parseShieldedTipAmount(text)` turns what the user typed, in DASH,
    into credits. Show the parsed amount in the confirmation, not the typed text.
-2. **Review.** `reviewShieldedTip(walletId, username)` resolves the name and reads the
-   profile, both with proof, and returns:
+2. **Review.** `reviewShieldedTip(walletId, source, username)` resolves the name and reads
+   the profile, both with proof, and returns, for the account that will pay (`source`, as
+   for the send):
    - `recipient`: the identity id and the 43-byte address;
-   - `change`, against the recipient the user last confirmed for this name: `new` when
-     there is none, `unchanged`, or `changed(previous)` when the name now points at
-     another identity or publishes another address. The SDK confirms the recipient once a
-     send to it may have left the wallet; a send that sent nothing leaves the recipient
-     on file as it was. A send whose outcome was never recorded (the app stopped) shows
-     the same change again. `unchanged` does not mean the name was paid before;
+   - `change`, against the recipient this payer last confirmed for this name: `new` when
+     there is none, `unchanged`, `changed(previous)` when the name now points at another
+     identity or publishes another address, or `maybePaid(recipient)` when an earlier tip
+     to the name may have been paid and the wallet can no longer tell whether it was (its
+     saved transfer is gone, as after a shielded Clear). The SDK confirms a recipient once
+     the tip to it executed, whether the send saw it or a later shielded sync did, also
+     after the app was stopped; a tip that could not execute leaves the recipient on file
+     as it was. For `maybePaid`, show that the earlier tip may have gone and send again
+     only if the user confirms;
    - `unresolved`: an earlier payment to this recipient may still execute, so a send now
      would be refused.
 
