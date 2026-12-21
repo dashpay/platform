@@ -2530,6 +2530,7 @@ mod dashpay_private_contact_request_v2_tests {
     };
     use crate::data_contract::document_type::encode_private_document_payload;
     use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+    use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
     use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
     use data_contracts::dashpay_contract;
     use platform_value::Value;
@@ -2583,6 +2584,48 @@ mod dashpay_private_contact_request_v2_tests {
             .errors
             .first()
             .map(|error| error.to_string())
+    }
+
+    /// From protocol version 16 the only contact request that can be created is a
+    /// `privateContactRequestV2`. The public `contactRequest` and the `privateContactRequest` of
+    /// protocol version 15 stay in DashPay v4 with their properties, so that what was sent
+    /// before still reads, and both are closed to new ones. Protocol version 15 takes both.
+    #[test]
+    fn should_close_the_older_contact_request_types_to_new_ones_in_dashpay_v4() {
+        let v4 = dashpay(PlatformVersion::latest());
+        for (name, mode) in [
+            ("contactRequest", CreationRestrictionMode::NoCreationAllowed),
+            (
+                "privateContactRequest",
+                CreationRestrictionMode::NoCreationAllowed,
+            ),
+            (NAME, CreationRestrictionMode::NoRestrictions),
+        ] {
+            let document_type = v4.document_type_for_name(name).expect("the type");
+            assert_eq!(document_type.creation_restriction_mode(), mode, "{name}");
+        }
+        assert!(v4
+            .document_type_for_name("privateContactRequest")
+            .expect("the type")
+            .private_document()
+            .is_some());
+
+        let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let v3 = dashpay(protocol_version_15);
+        for name in ["contactRequest", "privateContactRequest"] {
+            let document_type = v3.document_type_for_name(name).expect("the type");
+            assert_eq!(
+                document_type.creation_restriction_mode(),
+                CreationRestrictionMode::NoRestrictions,
+                "{name}"
+            );
+            let closed = v4.document_type_for_name(name).expect("the type");
+            assert_eq!(
+                closed.properties().keys().collect::<Vec<_>>(),
+                document_type.properties().keys().collect::<Vec<_>>(),
+                "{name} keeps its properties"
+            );
+        }
     }
 
     /// The type registers under full validation in DashPay v4 with exactly the decided shape: a
@@ -2681,17 +2724,30 @@ mod dashpay_private_contact_request_v2_tests {
             .is_ok());
     }
 
-    /// The classical private contact request's definition in DashPay v4 is the one v3 has,
-    /// to the byte: the new type is added beside it and changes nothing in it. It keeps its
-    /// 589-byte entries.
+    /// The two older contact request types are defined in DashPay v4 as v3 defines them, to
+    /// the byte, but for the `creationRestrictionMode` 2 that closes each to new ones: the new
+    /// type is added beside them and changes nothing they hold. The classical private one
+    /// keeps its 589-byte entries.
     #[test]
-    fn should_keep_the_classical_private_contact_request_as_it_is() {
+    fn should_keep_the_older_contact_request_types_as_they_are_but_closed() {
         let v3 = dashpay_contract::v3::load_documents_schemas().expect("DashPay v3");
         let v4 = dashpay_contract::v4::load_documents_schemas().expect("DashPay v4");
-        assert_eq!(
-            serde_json::to_vec(&v4["privateContactRequest"]).expect("serializes"),
-            serde_json::to_vec(&v3["privateContactRequest"]).expect("serializes")
-        );
+        for name in ["contactRequest", "privateContactRequest"] {
+            let mut reopened = v4[name].clone();
+            assert_eq!(
+                reopened
+                    .as_object_mut()
+                    .expect("a type is an object")
+                    .shift_remove("creationRestrictionMode"),
+                Some(serde_json::json!(2)),
+                "{name}"
+            );
+            assert_eq!(
+                serde_json::to_vec(&reopened).expect("serializes"),
+                serde_json::to_vec(&v3[name]).expect("serializes"),
+                "{name}"
+            );
+        }
         assert_eq!(
             dashpay(PlatformVersion::latest())
                 .document_type_for_name("privateContactRequest")
