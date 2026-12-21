@@ -184,8 +184,8 @@ suspend fun PlatformWalletManager.platformAddressProviderState(
 
 /**
  * Every asset lock the manager tracks in memory for [walletId], of any type
- * and status: Swift `trackedAssetLocks(for:)`. A failed read throws (the Swift
- * SDK answers an empty list there).
+ * and status: Swift `trackedAssetLocks(for:)`. A failed read throws, as it
+ * does in the Swift SDK.
  */
 suspend fun PlatformWalletManager.trackedAssetLocksSnapshot(walletId: ByteArray): List<TrackedAssetLockSnapshot> {
     requireWalletId(walletId)

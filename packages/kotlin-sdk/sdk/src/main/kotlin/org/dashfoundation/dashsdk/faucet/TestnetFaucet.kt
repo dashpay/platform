@@ -161,6 +161,9 @@ class TestnetFaucet {
                 requestMethod = "GET"
                 connectTimeout = HTTP_TIMEOUT_MS
                 readTimeout = HTTP_TIMEOUT_MS
+                // A redirect is a failure, never followed: every request goes
+                // only to the faucet host it names.
+                instanceFollowRedirects = false
             }
             if (conn.responseCode != 200) throw IllegalStateException("status ${conn.responseCode}")
             json.decodeFromString(deserializer, conn.inputStream.bufferedReader().use { it.readText() })
@@ -180,6 +183,10 @@ class TestnetFaucet {
             connectTimeout = HTTP_TIMEOUT_MS
             readTimeout = HTTP_TIMEOUT_MS
             doOutput = true
+            // Never follow a redirect: the body (the captcha token, the
+            // challenge answer, the address) goes only to the host named
+            // here, and any other status is a failure.
+            instanceFollowRedirects = false
             setRequestProperty("Content-Type", "application/json")
         }
 
