@@ -90,7 +90,11 @@ internal class PlatformSubscriptions(
     private var closed = false
 
     private class Record(val managerId: String, val source: SubscriptionSource) {
-        /** JavaScript's acknowledgements: one is kept until the collector takes it; more are not counted. */
+        /**
+         * JavaScript's acknowledgements. One given while the collector is not
+         * waiting is kept until it takes it; further ones meanwhile are not
+         * counted.
+         */
         val credit = Channel<Unit>(Channel.CONFLATED)
 
         /** Set by the first cancel. */
@@ -130,7 +134,7 @@ internal class PlatformSubscriptions(
             onManagerClose { cancelManager(managerId) }
         }
         val opened = CompletableDeferred<ULong>()
-        scope.launch { collect(id, record, opened) }
+        scope.launch { readToEnd(id, record, opened) }
         return opened.await().toString()
     }
 
@@ -171,7 +175,12 @@ internal class PlatformSubscriptions(
         ofManager.forEach { it.cancel(MANAGER_CLOSED) }
     }
 
-    private suspend fun collect(id: String, record: Record, opened: CompletableDeferred<ULong>) {
+    /**
+     * Collects [record]'s subscription to its end, one event per
+     * acknowledgement, settles [opened] if nothing did, and delivers `ended`
+     * for a subscription that opened.
+     */
+    private suspend fun readToEnd(id: String, record: Record, opened: CompletableDeferred<ULong>) {
         val source = record.source
         // Resolves the open as soon as the SDK reports it, before any event.
         val watcher = scope.launch(start = CoroutineStart.UNDISPATCHED) {

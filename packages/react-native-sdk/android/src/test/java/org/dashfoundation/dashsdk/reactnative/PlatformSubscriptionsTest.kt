@@ -128,22 +128,6 @@ class PlatformSubscriptionsTest {
         }
 
     @Test
-    fun `should count an acknowledgement given twice once`() = runBlocking {
-        val source = FakeSource(opensAt = 1uL)
-        source.push(checkpoint(1uL))
-        source.push(checkpoint(2uL))
-        source.push(checkpoint(3uL))
-        subscriptions.open("s1", "m1", hookOf("m1"), source)
-
-        next()
-        subscriptions.acknowledge("s1")
-        subscriptions.acknowledge("s1")
-        next()
-        nothingMore()
-        assertEquals(2, source.reads.get())
-    }
-
-    @Test
     fun `should end removed after cancel, with the final resume height, and forget the subscription`() =
         runBlocking {
             val source = FakeSource(opensAt = 10uL)

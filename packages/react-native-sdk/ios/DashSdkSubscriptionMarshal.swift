@@ -18,7 +18,7 @@ enum DashSdkSubscriptionMarshal {
 
     /// `filters`: a required array of `StateTransitionFilter` objects.
     static func filters(_ value: Any?, _ name: String) throws -> [PlatformEventFilter] {
-        try objects(value, name).map(filter)
+        try objects(value, name).map(Self.filter)
     }
 
     /// One `StateTransitionFilter`, by its `type`.
@@ -31,7 +31,7 @@ enum DashSdkSubscriptionMarshal {
                 dataContractId: try filter.string("dataContractId"),
                 documentTypeName: try filter.optionalString("documentTypeName"),
                 batchOwnerId: try filter.optionalString("batchOwnerId"),
-                actions: try actions.map { try $0.map(actionMatch) }))
+                actions: try actions.map { try $0.map(Self.actionMatch) }))
         case "addresses":
             return .addresses(AddressEventFilter(
                 addresses: try strings(given.fields["addresses"], "\(given.name).addresses"),
