@@ -39,6 +39,7 @@ use dpp::{
         split_form::{sign::AddressInput, RawStateTransition},
         StateTransition,
     },
+    version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
     ProtocolError,
 };
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
@@ -1761,6 +1762,13 @@ async fn should_refuse_a_spend_from_an_address_a_pending_top_up_holds() {
     let operation = dispatched_top_up(&wallet, Identifier::from([9; 32]), held);
     let signer = AddressSigner::default();
     let other = PlatformAddress::P2pkh([8; 20]);
+    // The destination must still be creditable for the transfer to reach the pending input check.
+    wallet
+        .sdk()
+        .mock_verified_protocol_version(
+            POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1,
+        )
+        .expect("a mock SDK accepts the network version");
 
     let transfer = wallet
         .platform()

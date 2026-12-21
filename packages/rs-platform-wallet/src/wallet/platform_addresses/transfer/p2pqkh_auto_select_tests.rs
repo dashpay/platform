@@ -11,6 +11,7 @@ use crate::{
             P2pqkhAddressBranch, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
         },
     },
+    PaymentDelivery,
 };
 use dash_sdk::{platform::address_sync::AddressFunds, SdkBuilder};
 use dpp::{
@@ -901,7 +902,7 @@ async fn should_refuse_a_transfer_that_names_a_post_quantum_address_until_the_ne
                 pinned: false,
                 ..
             }) if *required == since
-        ) && error.payment_delivery() == crate::PaymentDelivery::NotSent
+        ) && error.payment_delivery() == PaymentDelivery::NotSent
     };
 
     for (network, refused) in [(since - 1, true), (since, false)] {
@@ -1008,7 +1009,7 @@ async fn should_refuse_a_transfer_to_an_address_type_no_longer_credited_as_not_s
                     ),
                     "{destination}, an SDK {sdk_case}: {error:?}"
                 );
-                assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+                assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
             }
         }
     }

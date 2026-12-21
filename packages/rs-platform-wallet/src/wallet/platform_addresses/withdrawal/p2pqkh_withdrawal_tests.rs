@@ -7,6 +7,7 @@ use crate::{
         transfer::p2pqkh_auto_select_tests::{wallet_on, SignsP2pqkhOnly},
         P2pqkhAddressBook, P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
     },
+    PaymentDelivery,
 };
 use dash_sdk::SdkBuilder;
 use dpp::{
@@ -407,7 +408,7 @@ async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key(
         .await
         .unwrap_err();
 
-    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(
         error
             .to_string()
@@ -480,7 +481,7 @@ async fn should_refuse_a_named_p2pqkh_input_where_the_type_does_not_exist() {
                 if *required == POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
             "{error}"
         );
-        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 }
 
