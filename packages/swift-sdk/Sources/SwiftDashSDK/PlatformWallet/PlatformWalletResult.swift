@@ -502,7 +502,7 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// (`operationId`); the typed case decodes it.
     case errorEarlierOperationExecuted = 102
     /// The store of pending operations could not be read or written.
-    /// Nothing was signed or sent.
+    /// Nothing of the request was sent; it may have been signed first.
     case errorPendingOperationStore = 103
     /// A pending operation was not given up on; nothing was changed.
     case errorPendingOperationNotAbandoned = 104
@@ -1100,8 +1100,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// result. The same request made again is a new operation.
     case earlierOperationExecuted(operationId: Data, payment: PlatformPaymentClass? = nil)
     /// The store of pending operations could not be read or written (code
-    /// 103); the message carries the reason. Nothing was signed or sent. The
-    /// same request works again once the store does.
+    /// 103); the message carries the reason. Nothing of the request was
+    /// sent; it may have been signed first, when the store failed while its
+    /// signed bytes were recorded. The same request works again once the
+    /// store does.
     case pendingOperationStore(String, payment: PlatformPaymentClass? = nil)
     /// A pending operation was not given up on (code 104): the wallet holds
     /// no such open operation, it is not one that can be given up on, or
@@ -2016,7 +2018,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .pendingOperationInProgress(let operationId, _):
             return "An earlier operation (\(operationId.map { String(format: "%02x", $0) }.joined())) "
                 + "is still in progress and its outcome is not known yet. Nothing was sent for "
-                + "this request; try again once it has settled."
+                + "this request. Check the earlier operation's outcome before asking again."
         case .earlierOperationExecuted(let operationId, _):
             return "An earlier request for this operation "
                 + "(\(operationId.map { String(format: "%02x", $0) }.joined())) was found to have "

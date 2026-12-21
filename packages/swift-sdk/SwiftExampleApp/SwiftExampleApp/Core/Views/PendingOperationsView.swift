@@ -109,9 +109,9 @@ struct PendingOperationsView: View {
         "This is not a cancel. The operation was handed to the network, or may have been: "
         + "it may already have executed, and it may still execute later. "
         + "Stopping only makes the wallet forget it and frees the addresses it holds. "
-        + "A new spend from the same Platform addresses is safe: at most one of the two executes. "
-        + "It does not protect you from asking for the same thing again from other addresses: "
-        + "both can then execute, and you would pay twice."
+        + "It does not make sending again safe: if the operation executed, or executes later, "
+        + "a new one can execute too, and you would pay twice. "
+        + "Check the balance before you send again."
 
     @ViewBuilder
     private var storeSection: some View {

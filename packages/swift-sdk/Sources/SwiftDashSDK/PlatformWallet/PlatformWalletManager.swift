@@ -788,6 +788,10 @@ public class PlatformWalletManager: ObservableObject {
     /// them), so no lock is needed. A shutdown before configuration remains
     /// an uncached no-op because the manager can still be configured later.
     private var shutdownTask: Task<PlatformWalletShutdownMetrics, Never>?
+    /// The store Rust keeps this manager's pending operations in, when it
+    /// was configured with a model container. Retired once the native
+    /// teardown has ended.
+    private var pendingOperationRowStore: PendingOperationRowStore?
 
     /// Set before shutdown suspends. Together with immediate public handle
     /// revocation, closes admission while already-admitted operations drain.
@@ -1153,8 +1157,10 @@ public class PlatformWalletManager: ObservableObject {
                 severity: .warning,
                 fields: ["fallback_teardown_scheduled": .boolean(true)]
             )
+            let rowStore = pendingOperationRowStore
             Self.destroyQueue.async {
                 _ = Self.performNativeTeardown(h, calls: calls)
+                rowStore?.retire()
             }
         }
     }
@@ -1232,6 +1238,8 @@ public class PlatformWalletManager: ObservableObject {
         let walletQueue = walletPollQueue
         let reconcileQueue = coreTxoReconcileQueue
         let drainTimeout = pollDrainTimeout
+        let rowStore = pendingOperationRowStore
+        pendingOperationRowStore = nil
         let task = Task {
             let shieldedStop = await withCheckedContinuation { continuation in
                 stopQueue.async {
@@ -1275,8 +1283,13 @@ public class PlatformWalletManager: ObservableObject {
             await Self.drainQueue(reconcileQueue, within: drainTimeout)
             return await withCheckedContinuation { (continuation: CheckedContinuation<PlatformWalletShutdownMetrics, Never>) in
                 Self.destroyQueue.async {
-                    continuation.resume(returning: Self.performNativeTeardown(
-                        h, calls: calls, completedShieldedStop: shieldedStop))
+                    let metrics = Self.performNativeTeardown(
+                        h, calls: calls, completedShieldedStop: shieldedStop)
+                    // A worker that missed its join budget still holds the
+                    // store. From here it is refused, so the manager
+                    // configured next has the rows to itself.
+                    rowStore?.retire()
+                    continuation.resume(returning: metrics)
                 }
             }
         }
@@ -1508,6 +1521,11 @@ public class PlatformWalletManager: ObservableObject {
     /// together with `modelContainer`: without it the DashPay drain of a
     /// wallet that is not loaded yet has no identity signer and skips
     /// auto-accept.
+    ///
+    /// A manager configured this way keeps its pending operations in
+    /// memory, whatever container it is given: only `configure(sdk:...)`
+    /// keeps them in the container. `pendingOperationStoreStatus()` reports
+    /// which.
     public func configure(
         sdkPointer: UnsafeRawPointer,
         modelContainer: ModelContainer? = nil,
@@ -1595,10 +1613,11 @@ public class PlatformWalletManager: ObservableObject {
                     // Rust copies the table during the call and owns the
                     // store's reference from then on, whether or not the
                     // manager is created (`release_fn`).
-                    var store = PendingOperationRowStore(
-                        modelContainer: modelContainer, network: network
-                    ).makeCallbacks()
+                    let rowStore = PendingOperationRowStore(
+                        modelContainer: modelContainer, network: network)
+                    var store = rowStore.makeCallbacks()
                     try create(&store).check()
+                    pendingOperationRowStore = rowStore
                 } else {
                     try create(nil).check()
                 }

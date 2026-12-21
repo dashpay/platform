@@ -21,4 +21,11 @@ final class DeleteWalletMessageTests: XCTestCase {
             XCTAssertTrue(message.contains("only removes the records"), message)
         }
     }
+
+    func testShouldKeepTheWarningWhenThePendingOperationsCouldNotBeRead() {
+        let message = WalletInfoView.deleteWalletMessage(openPendingOperations: nil)
+        XCTAssertTrue(message.contains("cannot be undone"), message)
+        XCTAssertTrue(message.contains("could not be read"), message)
+        XCTAssertTrue(message.contains("may already have executed or may still execute"), message)
+    }
 }

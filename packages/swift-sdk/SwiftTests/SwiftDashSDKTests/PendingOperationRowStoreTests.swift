@@ -90,6 +90,19 @@ final class PendingOperationRowStoreTests: XCTestCase {
         XCTAssertNil(released)
     }
 
+    /// What a worker that outlived its manager's teardown meets: every call
+    /// is refused, so it cannot write over the next manager's rows.
+    func testShouldRefuseEveryCallOnceItIsRetired() throws {
+        let container = try DashModelContainer.createInMemory()
+        let store = PendingOperationRowStore(modelContainer: container, network: .testnet)
+        XCTAssertNil(check(store))
+
+        store.retire()
+
+        let failure = try XCTUnwrap(check(store))
+        XCTAssertTrue(failure.contains("PendingOperationRowStore.retired"), failure)
+    }
+
     func testShouldFailRustsCheckWithTheReasonWhileSavesFail() throws {
         let container = try DashModelContainer.createInMemory()
         let store = PendingOperationRowStore(modelContainer: container, network: .testnet)

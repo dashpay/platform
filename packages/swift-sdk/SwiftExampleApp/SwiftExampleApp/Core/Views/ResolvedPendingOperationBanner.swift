@@ -42,10 +42,22 @@ struct ResolvedPendingOperationBanner: View {
                 .accessibilityIdentifier("pendingOperations.resolved.banner")
             }
         }
+        // One settled before this view appeared is not a change it sees.
+        .onAppear { show(walletManager.lastResolvedPendingOperation) }
         .onChange(of: walletManager.lastResolvedPendingOperation) { _, resolved in
-            if let resolved, PendingOperationsView.resolvedNotice(resolved) != nil {
-                shown = resolved
-            }
+            show(resolved)
+        }
+    }
+
+    /// A manager that shuts down clears what it reported, and the banner
+    /// with it: a notice of the previous network does not outlive it.
+    private func show(_ resolved: PendingOperation?) {
+        guard let resolved else {
+            shown = nil
+            return
+        }
+        if PendingOperationsView.resolvedNotice(resolved) != nil {
+            shown = resolved
         }
     }
 }

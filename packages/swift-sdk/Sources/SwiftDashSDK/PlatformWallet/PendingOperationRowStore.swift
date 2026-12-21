@@ -17,7 +17,10 @@ import DashSDKFFI
 ///   or gate key and inserts only when there is none, as one step: every
 ///   callback runs on one serial queue with its own `ModelContext`.
 /// - No callback calls back into the wallet.
-/// - One configured manager per network uses the rows at a time.
+/// - One configured manager per network uses the rows at a time. The
+///   manager retires its store once its native teardown has ended
+///   (`retire()`): a worker that outlived the teardown is then refused, so
+///   it cannot write over the rows of the manager configured next.
 ///
 /// ## What a saved row survives
 ///
@@ -34,7 +37,9 @@ import DashSDKFFI
 /// one to rely on. A sync that cannot be issued does not fail the save.
 ///
 /// Rows are kept per network: a manager sees only its own network's rows.
-final class PendingOperationRowStore {
+// `@unchecked Sendable`: every stored property is immutable or confined to
+// `queue`.
+final class PendingOperationRowStore: @unchecked Sendable {
     private let queue = DispatchQueue(
         label: "org.dash.platform-wallet.pending-operations",
         qos: .userInitiated
@@ -42,6 +47,8 @@ final class PendingOperationRowStore {
     /// Confined to `queue`.
     private let context: ModelContext
     private let networkRaw: UInt32
+    /// Whether the store was retired. Confined to `queue`.
+    private var retired = false
     /// Test seam, confined to `queue`: the error every save fails with.
     private var saveFailure: Error?
     /// The store's file and its write-ahead log; empty for a store in memory.
@@ -61,6 +68,12 @@ final class PendingOperationRowStore {
 
     /// How many full syncs of the store's files the system has accepted.
     var fullSyncsIssued: Int { queue.sync { fullSyncs } }
+
+    /// Refuse every later call: the manager this store served is gone. What
+    /// is still running for it gets an error and stores nothing.
+    func retire() {
+        queue.sync { retired = true }
+    }
 
     /// Make every save fail with `error` until it is set back to `nil`.
     func failSaves(with error: Error?) {
@@ -251,14 +264,23 @@ final class PendingOperationRowStore {
     /// is discarded, so a failed call stores nothing.
     private func onQueue<T>(_ body: () throws -> T) throws -> T {
         try queue.sync {
-            do {
-                return try body()
-            } catch {
-                context.rollback()
-                throw error
+            // The caller is a Rust thread, which has no pool of its own.
+            try autoreleasepool {
+                if retired { throw Self.retiredError }
+                do {
+                    return try body()
+                } catch {
+                    context.rollback()
+                    throw error
+                }
             }
         }
     }
+
+    /// What a retired store answers every call with. Rust reports a host
+    /// error by its domain and code.
+    static let retiredError = NSError(
+        domain: "SwiftDashSDK.PendingOperationRowStore.retired", code: 1)
 
     private func stored(_ id: Data) throws -> PersistentPendingOperation? {
         let network = networkRaw

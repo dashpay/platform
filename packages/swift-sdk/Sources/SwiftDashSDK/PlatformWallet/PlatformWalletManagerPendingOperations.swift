@@ -99,7 +99,7 @@ public enum PendingOperationStoreStatus: Sendable, Equatable {
     case file
     /// In the model container the manager was configured with
     /// (`PersistentPendingOperation`). While a save there fails, what needs
-    /// the store is refused before anything is signed
+    /// the store is refused and nothing of it is sent
     /// (`PlatformWalletError.pendingOperationStore`).
     case modelContainer
 }
@@ -244,10 +244,11 @@ extension PlatformWalletManager {
     /// and what it reserved is free again.
     ///
     /// This is not a cancel. The operation may already have executed, and it
-    /// may still execute later. Giving up is safe against a new spend from
-    /// the same Platform addresses, of which at most one executes. It is not
-    /// safe against asking for the same thing again from other inputs: both
-    /// can then execute. Say so to the user first, and pass
+    /// may still execute later. Giving up does not make asking for the same
+    /// thing again safe: a new spend from the same Platform addresses
+    /// competes with the old one only while the old one has not executed,
+    /// and one from other inputs never does, so both can execute. The user
+    /// checks the balance before sending again. Say so to the user first, and pass
     /// `acknowledgingPossibleExecution: true` only once they accepted it;
     /// Rust refuses the call without it, and refuses an operation whose
     /// `canAbandon` is not set (`PlatformWalletError.pendingOperationNotAbandoned`).
