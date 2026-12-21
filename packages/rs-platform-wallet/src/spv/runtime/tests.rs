@@ -22,7 +22,10 @@ use super::{classify_spv_send_error, quorum_lookup_key, SpvRuntime};
 use crate::{
     broadcaster::BroadcastError,
     events::{EventHandler, PlatformEventManager},
-    masternode::{live_provider_key_candidates_blocking, LocateOptions, MasternodeLocateError},
+    masternode::{
+        live_provider_key_candidates_blocking, LocateOptions, MasternodeLocateError,
+        MasternodeStatus,
+    },
     test_support::{sync_test_platform_wallet, test_platform_wallet_manager},
     wallet::{asset_lock::sync::locate::HeaderLookup, provider_key_at_index::ProviderKeyKind},
 };
@@ -1038,6 +1041,11 @@ fn should_report_why_the_masternode_list_is_unavailable() {
         assert_eq!(rt.block_on(runtime.check_masternode_list()), Err(reason));
         assert_matches!(rt.block_on(runtime.current_masternode_list()), Err(PlatformWalletError::MasternodeListUnavailable(actual)) if actual == reason);
         assert_matches!(runtime.current_masternode_list_summaries_blocking(), Err(PlatformWalletError::MasternodeListUnavailable(actual)) if actual == reason);
+        assert_eq!(runtime.masternode_validity_snapshot_blocking(), None);
+        assert_matches!(
+            runtime.masternodes_by_voting_key_blocking(&PubkeyHash::from_byte_array([7; 20])),
+            Err(PlatformWalletError::MasternodeListUnavailable(actual)) if actual == reason
+        );
     };
     check(
         &unstarted_runtime(),
@@ -1110,13 +1118,6 @@ fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
     rt.block_on(run_offline(&runtime));
     rt.block_on(hold_restored_list(&runtime));
 
-    assert_eq!(
-        runtime
-            .masternode_list_summaries_blocking()
-            .map(|summaries| summaries.len()),
-        Some(1)
-    );
-
     let read = runtime.current_masternode_list_summaries_blocking();
     assert_matches!(
         read,
@@ -1170,6 +1171,47 @@ fn should_not_take_key_references_from_a_list_restored_from_disk() {
         Err(PlatformWalletError::MasternodeListUnavailable(
             MasternodeListNotCurrentError::Syncing
         ))
+    );
+
+    rt.block_on(runtime.stop()).unwrap();
+}
+
+/// The validity snapshot, the voting-key lookup and the tracked-masternode
+/// reads do not answer from a list restored from disk while sync catches up:
+/// the node may have replaced its keys or left the list since. The snapshot
+/// and the tracked records report the status as unknown and the lookup
+/// fails, so a key a node still uses never comes back as unused.
+#[test]
+fn should_refuse_the_remaining_blocking_reads_from_a_list_restored_from_disk() {
+    let rt = blocking_test_runtime();
+    let storage = tempfile::tempdir().unwrap();
+    let (manager, _wallet_id) = rt.block_on(test_platform_wallet_manager());
+    let runtime = manager.spv_arc();
+    rt.block_on(runtime.start(offline_config(&storage)))
+        .unwrap();
+    rt.block_on(run_offline(&runtime));
+    let listed = rt.block_on(hold_restored_list(&runtime));
+    let tracked = manager.tracked_masternodes_service();
+
+    assert_eq!(runtime.masternode_validity_snapshot_blocking(), None);
+    assert_matches!(
+        runtime.masternodes_by_voting_key_blocking(&PubkeyHash::from_byte_array([7; 20])),
+        Err(PlatformWalletError::MasternodeListUnavailable(
+            MasternodeListNotCurrentError::Syncing
+        ))
+    );
+    let record = tracked.track_blocking(listed, None).unwrap();
+    assert_eq!(record.status, MasternodeStatus::Unknown);
+    let snapshot = tracked.get(&listed).unwrap().snapshot;
+    assert_eq!((snapshot.list, snapshot.ever_listed), (None, false));
+    assert_eq!(
+        tracked
+            .list_blocking()
+            .unwrap()
+            .iter()
+            .map(|record| record.status)
+            .collect::<Vec<_>>(),
+        vec![MasternodeStatus::Unknown]
     );
 
     rt.block_on(runtime.stop()).unwrap();
