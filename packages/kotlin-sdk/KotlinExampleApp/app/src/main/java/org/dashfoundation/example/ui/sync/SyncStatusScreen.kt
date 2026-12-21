@@ -522,24 +522,24 @@ private fun StateTransitionWatchRows(
         Switch(
             checked = streamAddresses,
             onCheckedChange = { container.setStreamPlatformAddresses(it) },
-            modifier = Modifier.testTag("sync.streamPlatformAddresses"),
+            modifier = Modifier.testTag("sync.platform.streamAddressesToggle"),
         )
     }
     Text(
         STREAM_PLATFORM_ADDRESSES_NOTE,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.testTag("sync.streamPlatformAddressesNote"),
+        modifier = Modifier.testTag("sync.platform.streamAddressesNote"),
     )
     LabeledContent(
         "Watch running",
         yesNo(watchRunning),
-        modifier = Modifier.testTag("sync.stateTransitionWatchRunning"),
+        modifier = Modifier.testTag("sync.platform.watchRunning"),
     )
     LabeledContent(
         "Streaming",
         yesNo(watchStreaming),
-        modifier = Modifier.testTag("sync.stateTransitionWatchStreaming"),
+        modifier = Modifier.testTag("sync.platform.watchStreaming"),
     )
 }
 

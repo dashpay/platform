@@ -58,7 +58,9 @@ import java.util.concurrent.atomic.AtomicLong
  * keeps alive until it returns. Once open, the subscription keeps its own share of the SDK,
  * so closing the [org.dashfoundation.dashsdk.Sdk] does not end it.
  *
- * Swift counterpart: the event subscription API of `SwiftDashSDK` over the same C functions.
+ * Swift counterpart: `PlatformEventSubscription`
+ * (`Sources/SwiftDashSDK/Subscriptions/PlatformEventSubscription.swift`), over the same C
+ * functions.
  */
 class EventSubscription internal constructor(
     private val filtersJson: String,

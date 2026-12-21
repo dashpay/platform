@@ -369,7 +369,7 @@ fun LiveEventsScreen(navController: NavHostController) {
                     LabeledContent(
                         "Platform addresses",
                         addresses.size.toString(),
-                        modifier = Modifier.testTag("liveEvents.addressCount"),
+                        modifier = Modifier.testTag("liveEvents.walletAddressesText"),
                     )
                 } else {
                     OutlinedTextField(
@@ -378,7 +378,7 @@ fun LiveEventsScreen(navController: NavHostController) {
                         label = { Text("Data contract id (base58)") },
                         singleLine = true,
                         enabled = !running,
-                        modifier = Modifier.fillMaxWidth().testTag("liveEvents.contractId"),
+                        modifier = Modifier.fillMaxWidth().testTag("liveEvents.contractIdField"),
                     )
                     OutlinedTextField(
                         value = documentType,
@@ -386,7 +386,7 @@ fun LiveEventsScreen(navController: NavHostController) {
                         label = { Text("Document type (optional)") },
                         singleLine = true,
                         enabled = !running,
-                        modifier = Modifier.fillMaxWidth().testTag("liveEvents.documentType"),
+                        modifier = Modifier.fillMaxWidth().testTag("liveEvents.documentTypeField"),
                     )
                 }
             }
@@ -400,12 +400,12 @@ fun LiveEventsScreen(navController: NavHostController) {
                         LiveEventsViewModel.Status.Stopped -> "Stopped"
                         is LiveEventsViewModel.Status.Failed -> "Failed: ${s.message}"
                     },
-                    modifier = Modifier.testTag("liveEvents.status"),
+                    modifier = Modifier.testTag("liveEvents.statusText"),
                 )
                 LabeledContent(
                     "Resume height",
                     state.resumeHeight?.toString() ?: "None yet",
-                    modifier = Modifier.testTag("liveEvents.resumeHeight"),
+                    modifier = Modifier.testTag("liveEvents.resumeHeightText"),
                 )
                 LabeledContent(
                     "Saved height",
@@ -420,7 +420,7 @@ fun LiveEventsScreen(navController: NavHostController) {
                             state.start(current.liveEventsSubscriber(), picked, network.networkName, fromSaved = false)
                         },
                         enabled = sdk != null && choice != null && !running,
-                        modifier = Modifier.testTag("liveEvents.start"),
+                        modifier = Modifier.testTag("liveEvents.startButton"),
                     ) { Text("Start") }
                     OutlinedButton(
                         onClick = {
@@ -429,13 +429,13 @@ fun LiveEventsScreen(navController: NavHostController) {
                             state.start(current.liveEventsSubscriber(), picked, network.networkName, fromSaved = true)
                         },
                         enabled = sdk != null && choice != null && !running && state.savedHeight != null,
-                        modifier = Modifier.testTag("liveEvents.resume"),
+                        modifier = Modifier.testTag("liveEvents.resumeButton"),
                     ) { Text("Resume from saved height") }
                 }
                 OutlinedButton(
                     onClick = { state.stop() },
                     enabled = running,
-                    modifier = Modifier.testTag("liveEvents.stop"),
+                    modifier = Modifier.testTag("liveEvents.stopButton"),
                 ) { Text("Stop") }
                 Text(
                     "Needs a network at protocol version 16. A checkpoint means every match " +
