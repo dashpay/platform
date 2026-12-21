@@ -1,6 +1,9 @@
 use super::super::list::test_support::{evonode, masternode};
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+use dpp::identity::core_script::CoreScript;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -458,4 +461,93 @@ fn registration_details_lift_from_a_core_v24_proregtx() {
         Some("68.67.122.237:20001")
     );
     assert_eq!(details.platform_http_port, Some(1443));
+}
+
+#[test]
+fn should_refresh_payout_hashes_from_only_the_active_p2pkh_key() {
+    let mut row = tracked();
+    let platform = row.snapshot.platform.as_mut().unwrap();
+    let mut identity = bare_identity(identifier(1));
+    for id in 1..=3 {
+        identity.public_keys_mut().insert(
+            id,
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::TRANSFER,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_HASH160,
+                read_only: true,
+                data: BinaryData::new(vec![id as u8; 20]),
+                disabled_at: (id != 2).then_some(1),
+            }
+            .into(),
+        );
+    }
+    platform.update_owner(&identity);
+    platform.update_operator(&identity);
+    assert_eq!(platform.payout_key_hash, Some([2; 20]));
+    assert_eq!(platform.operator_payout_key_hash, Some([2; 20]));
+
+    identity
+        .public_keys_mut()
+        .get_mut(&2)
+        .unwrap()
+        .set_key_type(KeyType::BIP13_SCRIPT_HASH);
+    platform.update_owner(&identity);
+    platform.update_operator(&identity);
+    assert_eq!(platform.payout_key_hash, None);
+    assert_eq!(platform.operator_payout_key_hash, None);
+    assert_eq!(row.key_reference().payout_key_hash, None);
+    assert_eq!(row.record(None).payout_script, None);
+    let payout = CoreScript::new_p2sh([2; 20]).to_bytes();
+    row.snapshot.registration.as_mut().unwrap().payout_script = payout.clone();
+    assert_eq!(row.record(None).payout_script, Some(payout));
+}
+
+#[tokio::test]
+async fn should_check_the_registered_payout_even_when_the_tracked_platform_cache_disagrees() {
+    let secret = [0x42; 32];
+    let owner = RawSecretCoreSigner::from_bytes(&secret)
+        .unwrap()
+        .public_key_hash160();
+    let mut row = tracked();
+    let hash = row.pro_tx_hash;
+    let platform = row.snapshot.platform.as_mut().unwrap();
+    platform.owner_key_hash = Some(owner);
+    let payout = platform.payout_key_hash.unwrap();
+    row.snapshot.registration.as_mut().unwrap().payout_script =
+        CoreScript::new_p2sh(payout).to_bytes();
+
+    let mut identity = bare_identity(Identifier::from(hash));
+    for (id, purpose, data) in [(0, Purpose::OWNER, owner), (1, Purpose::TRANSFER, payout)] {
+        identity.public_keys_mut().insert(
+            id,
+            IdentityPublicKeyV0 {
+                id,
+                purpose,
+                security_level: SecurityLevel::CRITICAL,
+                contract_bounds: None,
+                key_type: KeyType::ECDSA_HASH160,
+                read_only: true,
+                data: BinaryData::new(data.to_vec()),
+                disabled_at: None,
+            }
+            .into(),
+        );
+    }
+    let mut sdk = mock_testnet();
+    sdk.mock()
+        .expect_fetch::<Identity, Identifier>(identity.id(), Some(identity))
+        .await
+        .unwrap();
+    let (manager, _) = test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
+    let service = manager.tracked_masternodes_service();
+    service.registry.rows.write().unwrap().insert(hash, row);
+    let error = service
+        .withdraw(&hash, 1_000_000, MasternodeKeyRole::Owner, &secret, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message) if message.contains("payout"));
 }
