@@ -76,6 +76,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ ! -f packages/swift-sdk/scripts/schema_freeze_guard.py ]]; then
+            echo "packages/swift-sdk/scripts/schema_freeze_guard.py is absent on the target base branch; skipping."
+            exit 0
+          fi
           if [[ -n "$PR" ]]; then
             args=(--pr "$PR" --action "$ACTION")
             if [[ -n "$PREVIOUS_BASE" ]]; then args+=(--previous-base "$PREVIOUS_BASE"); fi
