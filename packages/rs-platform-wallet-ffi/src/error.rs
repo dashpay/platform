@@ -1150,9 +1150,12 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::PendingOperationStore`: the store of
     /// pending operations could not be read or written, or is unavailable
     /// because its file did not open when the manager was created
-    /// (`platform_wallet_manager_pending_operation_store_status`). Nothing
-    /// of the request was sent; it may have been signed first, when the
-    /// store failed while its signed bytes were recorded. Not retryable on this manager when the store is
+    /// (`platform_wallet_manager_pending_operation_store_status`). A new
+    /// request refused with it was not sent; it may have been signed first,
+    /// when the store failed while its signed bytes were recorded. This
+    /// says nothing of an operation sent earlier: listing or giving up on
+    /// one can fail with this code too, and that operation may have
+    /// executed. Not retryable on this manager when the store is
     /// unavailable: a manager created anew opens the file again.
     ErrorPendingOperationStore = 103,
 
