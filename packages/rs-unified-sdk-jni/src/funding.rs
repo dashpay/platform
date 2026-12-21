@@ -48,6 +48,7 @@ use crate::support::{
     guard, paid_byte_array, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError,
     JStringError, JVM,
 };
+use crate::wallet_manager::asset_lock_built_trampoline;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -334,6 +335,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// is the optional remainder platform address as its storage bytes (21 or
 /// 33 bytes; null = none), passed with its length and decoded by the FFI. The
 /// ~30s Halo 2 proof runs inside the call; nothing is returned on success.
+///
+/// `on_asset_lock_built` is a Kotlin `AssetLockBuiltBridge` (or null). Rust
+/// calls its `onAssetLockBuilt(byte[36])` at most once, as soon as the lock
+/// is built, before its row is stored or it is broadcast, on the SDK's
+/// runtime worker thread (the trampoline attaches it as a daemon and clears
+/// any exception). It is held as a `GlobalRef` until the call returns.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedFundFromAssetLock(
@@ -346,6 +353,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
     recipient_raw43: JByteArray,
     surplus_output: JByteArray,
     core_signer_handle: jlong,
+    on_asset_lock_built: JObject,
 ) {
     guard(&mut env, (), |env| {
         // Reject sign errors at the boundary: negatives would otherwise
@@ -372,6 +380,30 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         let (surplus_ptr, surplus_len) = surplus
             .as_ref()
             .map_or((ptr::null(), 0usize), |v| (v.as_ptr(), v.len()));
+        // Boxed so the trampoline gets a stable `*const GlobalRef`, alive
+        // until the blocking call below has returned.
+        let built_global: Option<Box<GlobalRef>> = if on_asset_lock_built.is_null() {
+            None
+        } else {
+            // `NewGlobalRef` reports a failed allocation as a null reference,
+            // not as an error: refuse it before anything is built.
+            match env.new_global_ref(&on_asset_lock_built) {
+                Ok(global) if !global.as_obj().is_null() => Some(Box::new(global)),
+                _ => {
+                    let _ = env.exception_clear();
+                    throw_sdk_exception(env, 99, "NewGlobalRef(asset-lock-built bridge) failed");
+                    return;
+                }
+            }
+        };
+        let (built_fn, built_ctx): (platform_wallet_ffi::AssetLockBuiltFn, *mut c_void) =
+            match built_global.as_ref() {
+                Some(global) => (
+                    Some(asset_lock_built_trampoline),
+                    global.as_ref() as *const GlobalRef as *mut c_void,
+                ),
+                None => (None, ptr::null_mut()),
+            };
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_manager_shielded_fund_from_asset_lock(
                 manager_handle as Handle,
@@ -384,11 +416,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
                 surplus_ptr,
                 surplus_len,
                 core_signer_handle as *mut MnemonicResolverHandle,
-                // Kotlin hosts do not take the callback.
-                None,
-                std::ptr::null_mut(),
+                built_fn,
+                built_ctx,
             )
         };
+        drop(built_global);
         let _ = take_pwffi_error(env, result);
     })
 }

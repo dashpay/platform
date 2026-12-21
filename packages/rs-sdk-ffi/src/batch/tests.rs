@@ -20,12 +20,13 @@ use dash_sdk::dpp::prelude::{DataContract, Identifier};
 use dash_sdk::dpp::state_transition::proof_result::{
     StateTransitionProofOutcome, StateTransitionProofResult,
 };
+use dash_sdk::dpp::state_transition::split_form::RawStateTransition;
 use dash_sdk::dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use dash_sdk::dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dash_sdk::dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dash_sdk::platform::transition::batch::{
-    BatchError, BatchItemKind, BatchItemResult, BatchRefusal, CellState, StateCell, StateKey,
+    BatchError, BatchItemKind, BatchItemResult, BatchRefusal, EntryState, StateEntry, StateKey,
     StateValue, VerifiedBatchFinalState, VerifiedTransactionReceipt,
 };
 use dash_sdk::platform::transition::batch::{BatchItemRequest, TokenGroupRequest};
@@ -214,10 +215,13 @@ fn should_refuse_malformed_items_without_panicking() {
     let mut missing = mint(&contract);
     missing.as_object_mut().unwrap().remove("amount");
     refused(json!([missing]));
-    refused(
-        json!([{"kind": "token_burn", "contract_id": contract, "token_position": 0,
-                    "amount": 1, "group": {"position": 0, "proposer": false}}]),
-    );
+    let missing_action = json!([mint(&contract), {
+        "kind": "token_burn", "contract_id": contract, "token_position": 0,
+        "amount": 1, "group": {"position": 0, "proposer": false}
+    }]);
+    assert!(matches!(batch_items_from_json(&missing_action.to_string()),
+        Err(FFIError::InvalidParameter(message)) if message.contains("batch item 1") && message.contains("action")
+    ));
     refused(json!([{"kind": "document_create", "contract_id": contract,
                     "document_type": "note", "properties": {}, "entropy": "abcd"}]));
     assert!(batch_items_from_json("not json").is_err());
@@ -410,13 +414,13 @@ fn should_carry_a_typed_refusal_across_the_boundary() {
     destroy_mock_sdk_handle(sdk);
 }
 
-fn token_cell(amount: u64) -> StateCell {
-    StateCell {
+fn token_entry(amount: u64) -> StateEntry {
+    StateEntry {
         key: StateKey::TokenBalance {
             token_id: Identifier::new([5; 32]),
             identity_id: Identifier::new(OWNER),
         },
-        state: CellState::Value(StateValue::TokenAmount(amount)),
+        state: EntryState::Value(StateValue::TokenAmount(amount)),
     }
 }
 
@@ -426,55 +430,55 @@ fn result(receipt: Option<VerifiedTransactionReceipt>) -> StateTransitionWaitRes
             BatchItemResult {
                 item_index: 0,
                 kind: BatchItemKind::TokenMint,
-                cells: vec![token_cell(100)],
+                entries: vec![token_entry(100)],
             },
             BatchItemResult {
                 item_index: 1,
                 kind: BatchItemKind::DocumentReplace,
-                cells: vec![
-                    StateCell {
+                entries: vec![
+                    StateEntry {
                         key: StateKey::IndexOnly {
                             contract_id: Identifier::new([3; 32]),
                             document_type: "note".into(),
                             path: vec![vec![1, 2]],
                             key: vec![3],
                         },
-                        state: CellState::Commitment {
+                        state: EntryState::Commitment {
                             stored: [6; 32],
                             matches_item: false,
                         },
                     },
-                    StateCell {
+                    StateEntry {
                         key: StateKey::Document {
                             contract_id: Identifier::new([3; 32]),
                             document_type: "note".into(),
                             document_id: Identifier::new([9; 32]),
                             contested: false,
                         },
-                        state: CellState::Absent,
+                        state: EntryState::Absent,
                     },
                 ],
             },
             BatchItemResult {
                 item_index: 2,
                 kind: BatchItemKind::Other(42),
-                cells: vec![StateCell {
+                entries: vec![StateEntry {
                     key: StateKey::Other {
                         path: vec![vec![0xaa]],
                         key: vec![0xbb],
                     },
-                    state: CellState::Value(StateValue::Other {
+                    state: EntryState::Value(StateValue::Other {
                         tag: 7,
                         bytes: vec![0xcc],
                     }),
                 }],
             },
         ],
-        batch_cells: vec![StateCell {
+        batch_entries: vec![StateEntry {
             key: StateKey::IdentityCreditBalance {
                 identity_id: Identifier::new(OWNER),
             },
-            state: CellState::Other(vec![0xdd]),
+            state: EntryState::Other(vec![0xdd]),
         }],
     };
     StateTransitionWaitResult {
@@ -521,7 +525,7 @@ fn should_write_the_whole_outcome_in_wire_order_with_tags() {
         json!({
             "item_index": 0,
             "kind": {"type": "token_mint", "tag": 9},
-            "cells": [{
+            "entries": [{
                 "key": {"type": "token_balance", "tag": 2,
                         "token_id": b58([5; 32]), "identity_id": b58(OWNER)},
                 "state": {"type": "value", "tag": 0,
@@ -530,13 +534,16 @@ fn should_write_the_whole_outcome_in_wire_order_with_tags() {
         })
     );
     assert_eq!(
-        json["items"][1]["cells"][0]["state"],
+        json["items"][1]["entries"][0]["state"],
         json!({"type": "commitment", "tag": 2, "stored": hex::encode([6u8; 32]),
                "matches_item": false})
     );
-    assert_eq!(json["items"][1]["cells"][0]["key"]["path"], json!(["0102"]));
     assert_eq!(
-        json["items"][1]["cells"][1]["state"],
+        json["items"][1]["entries"][0]["key"]["path"],
+        json!(["0102"])
+    );
+    assert_eq!(
+        json["items"][1]["entries"][1]["state"],
         json!({"type": "absent", "tag": 1})
     );
     assert_eq!(
@@ -551,10 +558,10 @@ fn should_write_the_whole_outcome_in_wire_order_with_tags() {
         json!({"block_height": 42, "code": 0, "gas_used": 123})
     );
     assert_eq!(
-        json["batch_cells"][0],
+        json["batch_entries"][0],
         json!({
             "key": {"type": "identity_credit_balance", "tag": 10, "identity_id": b58(OWNER)},
-            "state": {"type": "other", "tag": OTHER_CELL_STATE_TAG, "bytes": "dd"},
+            "state": {"type": "other", "tag": OTHER_ENTRY_STATE_TAG, "bytes": "dd"},
         })
     );
     // The execution part says so when the node sent no receipt.
@@ -573,11 +580,11 @@ fn should_deliver_a_kind_the_sdk_does_not_model_as_other() {
         json!({"type": "other", "tag": OTHER_ITEM_KIND_TAG, "wire_tag": 42})
     );
     assert_eq!(
-        item["cells"][0]["key"],
+        item["entries"][0]["key"],
         json!({"type": "other", "tag": OTHER_STATE_KEY_TAG, "path": ["aa"], "key": "bb"})
     );
     assert_eq!(
-        item["cells"][0]["state"]["value"],
+        item["entries"][0]["state"]["value"],
         json!({"type": "other", "tag": OTHER_STATE_VALUE_TAG, "wire_tag": 7, "bytes": "cc"})
     );
     // Every typed tag differs from the tag of `other`, and from each other.
@@ -760,9 +767,11 @@ fn should_free_a_string_result_and_its_error_once() {
 /// A test protocol version: the latest one with room for a few items, as the cap will be
 /// once it is raised. The SDK reads its version tables by number, so the version is
 /// registered with the test versions.
-fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
+pub(crate) fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
     use dash_sdk::dpp::version::PlatformVersion;
-    use platform_version::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
+    use platform_version::version::mocks::{
+        v8_test::TEST_PLATFORM_V8, TEST_PROTOCOL_VERSION_SHIFT_BYTES,
+    };
     use platform_version::version::PLATFORM_TEST_VERSIONS;
     const BATCH_TEST_PROTOCOL_VERSION: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 0xBA7C;
     PLATFORM_TEST_VERSIONS
@@ -770,7 +779,7 @@ fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
             let mut version = PlatformVersion::latest().clone();
             version.protocol_version = BATCH_TEST_PROTOCOL_VERSION;
             version.system_limits.max_transitions_in_documents_batch = 6;
-            vec![version]
+            vec![version, TEST_PLATFORM_V8]
         })
         .iter()
         .find(|version| version.protocol_version == BATCH_TEST_PROTOCOL_VERSION)
@@ -778,7 +787,7 @@ fn batch_version() -> &'static dash_sdk::dpp::version::PlatformVersion {
 }
 
 /// An AUTHENTICATION key at CRITICAL, which every batch item admits.
-fn critical_key() -> IdentityPublicKey {
+pub(crate) fn critical_key() -> IdentityPublicKey {
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
     use dash_sdk::dpp::platform_value::BinaryData;
@@ -864,7 +873,12 @@ fn should_report_a_batch_that_failed_after_it_was_signed() {
     let attempts = intent["attempts"].as_array().unwrap();
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0]["form"], "legacy");
-    assert_eq!(attempts[0]["id"].as_str().unwrap().len(), 64);
+    let raw = RawStateTransition {
+        transaction: hex::decode(attempts[0]["transaction"].as_str().unwrap()).unwrap(),
+        witness: None,
+    };
+    assert_eq!(attempts[0]["witness"], Value::Null);
+    assert_eq!(attempts[0]["id"], hex::encode(raw.id()));
     assert_eq!(intent["intent_id"], attempts[0]["id"]);
     unsafe {
         dash_sdk_string_free(error_json);
@@ -875,17 +889,21 @@ fn should_report_a_batch_that_failed_after_it_was_signed() {
 
 #[test]
 fn should_write_one_envelope_for_every_failure_after_signing() {
+    let split = RawStateTransition {
+        transaction: vec![255, 1],
+        witness: Some(vec![2]),
+    };
+    let legacy = RawStateTransition {
+        transaction: vec![0, 1],
+        witness: None,
+    };
+    let split_id = split.id();
+    let legacy_id = legacy.id();
     let signed = SignedBatch {
-        intent_id: [1; 32],
+        intent_id: split_id,
         attempts: vec![
-            BatchIntentAttempt {
-                id: [1; 32],
-                form: dash_sdk::dpp::state_transition::split_form::StateTransitionForm::Split,
-            },
-            BatchIntentAttempt {
-                id: [2; 32],
-                form: dash_sdk::dpp::state_transition::split_form::StateTransitionForm::Legacy,
-            },
+            BatchIntentAttempt { raw: split },
+            BatchIntentAttempt { raw: legacy },
         ],
         state: BatchIntentState::Unresolved,
     };
@@ -893,14 +911,17 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     assert_eq!(
         intent,
         json!({
-            "intent_id": hex::encode([1u8; 32]),
+            "intent_id": hex::encode(split_id),
             "attempts": [
-                {"id": hex::encode([1u8; 32]), "form": "split"},
-                {"id": hex::encode([2u8; 32]), "form": "legacy"},
+                {"id": hex::encode(split_id), "form": "split", "transaction": "ff01", "witness": "02"},
+                {"id": hex::encode(legacy_id), "form": "legacy", "transaction": "0001", "witness": null},
             ],
             "state": {"type": "unresolved", "tag": 0},
         })
     );
+    let outcome = result_json::signed_batch_result_to_json(&result(None), &signed).unwrap();
+    assert_eq!(outcome["intent"], intent);
+    assert!(outcome["items"].is_array());
     let network = BatchError::from(dash_sdk::Error::Generic("timed out".into()));
     assert_eq!(
         batch_failure_to_json(&network, Some(intent.clone())),
@@ -912,7 +933,7 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     assert_eq!(refused["intent"], Value::Null);
     let paid = SignedBatch {
         state: BatchIntentState::Included {
-            attempt_id: [2; 32],
+            attempt_id: legacy_id,
             receipt: VerifiedTransactionReceipt {
                 block_height: 42,
                 code: 10431,
@@ -923,7 +944,7 @@ fn should_write_one_envelope_for_every_failure_after_signing() {
     };
     assert_eq!(
         signed_batch_to_json(&paid)["state"],
-        json!({"type": "included", "tag": 1, "attempt_id": hex::encode([2u8; 32]),
+        json!({"type": "included", "tag": 1, "attempt_id": hex::encode(legacy_id),
                "receipt": {"block_height": 42, "code": 10431, "gas_used": 9}})
     );
     let consumed = SignedBatch {

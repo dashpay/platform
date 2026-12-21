@@ -40,7 +40,7 @@ if (identityId === undefined) {
 |---|---|
 | JavaScript | `sdk.dpns.resolveName(name)` returns the identity id in Base58, or `undefined` |
 | Swift | `ManagedPlatformWallet.resolveDpnsName(_:)` returns an `Identifier?`. Without a wallet, `SDK.dpnsResolve(name:)` returns the id as a hex string, and throws `SDKError.internalError` for an unregistered name, the same error as a failed request |
-| Kotlin | `sdk.dpns.resolve(name)` returns JSON, `{"identityId": "<Base58 id>"}`, and throws for an unregistered name |
+| Kotlin | `ManagedPlatformWallet.dashpay.resolveDpnsName(name)` returns the 32-byte id as a `ByteArray?`, null for an unregistered name. Without a wallet, `sdk.dpns.resolve(name)` returns JSON, `{"identityId": "<Base58 id>"}`, and throws for an unregistered name |
 | Rust | `Sdk::resolve_dpns_name(name)` returns `Option<Identifier>` |
 
 The identity a name points at is the `records.identity` of its document, and that is the
@@ -117,8 +117,12 @@ const fields = profile?.properties;
 Byte fields arrive as `Uint8Array`. In Rust, `Sdk::get_profiles(&dashpay_contract, &owner_ids)`
 reads up to 100 owners per query and returns the documents keyed by owner. The Swift and
 Kotlin wallets keep the profiles of the wallet's own identities and of its contacts in their
-local store (`getDashPayProfile`, `getContactProfile`), and read a recipient's profile from
-the network, with proof, inside the payment call that needs it.
+local store (`getDashPayProfile`, `getContactProfile`). To read any other identity's
+profile, both have `PlatformWalletManager.fetchDashPayProfile(identityId)` (in Rust,
+`platform_wallet::fetch_dashpay_profile(&sdk, identity_id)`): it reads the network, with
+proof, needs no wallet, and returns the same profile the local reads return, or nothing when
+the identity has no profile. The payment calls that need a recipient's
+profile read it themselves, so a wallet does not pass one in.
 
 ### Fields
 

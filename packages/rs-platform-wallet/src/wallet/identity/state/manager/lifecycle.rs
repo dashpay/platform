@@ -1,5 +1,6 @@
 //! Construction & lifecycle for [`IdentityManager`].
 
+use crate::WalletResult;
 use std::collections::BTreeSet;
 
 use super::{IdentityLocation, IdentityManager};
@@ -71,7 +72,7 @@ impl IdentityManager {
         identity_index: u32,
         wallet_id: WalletId,
         persister: &WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let identity_id = identity.id();
         self.add_identity_unstored(identity, identity_index, wallet_id)?;
         let managed_identity = self
@@ -160,7 +161,7 @@ impl IdentityManager {
         identity: Identity,
         identity_index: u32,
         wallet_id: WalletId,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let identity_id = identity.id();
 
         if self.identity(&identity_id).is_some() {
@@ -218,7 +219,7 @@ impl IdentityManager {
         &mut self,
         identity: Identity,
         persister: &WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let identity_id = identity.id();
 
         if self.identity(&identity_id).is_some() {
@@ -255,7 +256,7 @@ impl IdentityManager {
         &mut self,
         identity_id: &Identifier,
         persister: &WalletPersister,
-    ) -> Result<Identity, PlatformWalletError> {
+    ) -> WalletResult<Identity> {
         self.check_removable(identity_id, persister)?;
         let location = self
             .location_index_remove(identity_id)
@@ -299,7 +300,7 @@ impl IdentityManager {
         &self,
         identity_id: &Identifier,
         persister: &WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let Some(managed) = self.managed_identity(identity_id) else {
             return Ok(());
         };

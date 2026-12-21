@@ -4,8 +4,8 @@ use crate::check_ptr;
 use crate::error::*;
 use crate::event_handler::{
     DpnsMarketplaceSyncCompletedFn, EventExtensionCallbacks, EventHandlerCallbacks,
-    EventHandlerCallbacksExtension, FFIEventHandler, ShieldedBalanceChangedFn,
-    PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
+    EventHandlerCallbacksExtension, FFIEventHandler, PlatformAddressSyncPassCompletedFn,
+    ShieldedBalanceChangedFn, PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::handle::*;
 use crate::persistence::{
@@ -480,6 +480,10 @@ unsafe fn event_extension_callbacks(
             DpnsMarketplaceSyncCompletedFn
         ),
         shielded_balance_changed: slot!(on_shielded_balance_changed_fn, ShieldedBalanceChangedFn),
+        platform_address_sync_pass_completed: slot!(
+            on_platform_address_sync_pass_completed_fn,
+            PlatformAddressSyncPassCompletedFn
+        ),
     }
 }
 
@@ -1130,6 +1134,7 @@ mod tests {
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     };
     use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
+    use crate::platform_address_sync::PlatformAddressSyncWalletResultFFI;
     use dash_context_provider::{
         ContextProvider, ContextProviderError, ContractSource, SpvContextProvider,
     };
@@ -2267,6 +2272,77 @@ mod tests {
         let read = unsafe { event_extension_callbacks(&unknown) };
         assert!(read.dpns_marketplace_sync_completed.is_none());
         assert!(read.shielded_balance_changed.is_none());
+    }
+
+    unsafe extern "C" fn platform_address_sync_pass_completed(
+        _context: *mut c_void,
+        _results: *const PlatformAddressSyncWalletResultFFI,
+        _count: usize,
+        _sync_unix_seconds: u64,
+        _pass_id: u64,
+    ) {
+    }
+
+    /// The event extension as a host compiled before the platform-address
+    /// sync pass slot existed lays it out.
+    #[repr(C)]
+    struct ShieldedBalanceEventCallbacksExtension {
+        struct_size: usize,
+        version: u32,
+        reserved: u32,
+        on_dpns_marketplace_sync_completed_fn: Option<DpnsMarketplaceSyncCompletedFn>,
+        on_shielded_balance_changed_fn: Option<ShieldedBalanceChangedFn>,
+    }
+
+    /// The platform-address sync pass slot is read only when the host's
+    /// `struct_size` covers it: an extension that stops before it, whether
+    /// laid out by an older host or declared short with the slot set, leaves
+    /// it `None` and keeps the earlier slots, so that host keeps the legacy
+    /// callback.
+    #[test]
+    fn should_read_the_platform_address_sync_pass_slot_only_when_the_event_extension_covers_it() {
+        let full = EventHandlerCallbacksExtension {
+            on_dpns_marketplace_sync_completed_fn: Some(dpns_marketplace_sync_completed),
+            on_shielded_balance_changed_fn: Some(shielded_balance_changed),
+            on_platform_address_sync_pass_completed_fn: Some(platform_address_sync_pass_completed),
+            ..EventHandlerCallbacksExtension::default()
+        };
+        let read = unsafe { event_extension_callbacks(&full) };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_balance_changed.is_some());
+        assert!(read.platform_address_sync_pass_completed.is_some());
+
+        let older = ShieldedBalanceEventCallbacksExtension {
+            struct_size: std::mem::size_of::<ShieldedBalanceEventCallbacksExtension>(),
+            version: PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
+            reserved: 0,
+            on_dpns_marketplace_sync_completed_fn: Some(dpns_marketplace_sync_completed),
+            on_shielded_balance_changed_fn: Some(shielded_balance_changed),
+        };
+        let slot_offset = std::mem::offset_of!(
+            EventHandlerCallbacksExtension,
+            on_platform_address_sync_pass_completed_fn
+        );
+        assert_eq!(older.struct_size, slot_offset);
+        let read = unsafe {
+            event_extension_callbacks(
+                (&older as *const ShieldedBalanceEventCallbacksExtension).cast(),
+            )
+        };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_balance_changed.is_some());
+        assert!(read.platform_address_sync_pass_completed.is_none());
+
+        // The slot is set but the declared size stops before it: the gate
+        // must refuse it without looking.
+        let short = EventHandlerCallbacksExtension {
+            struct_size: slot_offset,
+            ..full
+        };
+        let read = unsafe { event_extension_callbacks(&short) };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_balance_changed.is_some());
+        assert!(read.platform_address_sync_pass_completed.is_none());
     }
 
     /// The exact cross-version pairing the size-negotiated extension

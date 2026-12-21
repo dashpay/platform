@@ -434,8 +434,8 @@ async fn should_sign_an_update_with_the_next_key_unless_it_was_reviewed() {
     .await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
             .unwrap()
             .identity_manager
             .managed_identity_mut(&Identifier::default())
@@ -490,8 +490,8 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
         wallet_and_signer_disabling_key_2(sdk_answering_the_identity_nonce().await).await;
     {
         let identity_wallet = wallet.identity();
-        let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+        let mut wm = identity_wallet.core.wallet_manager.write().await;
+        wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
             .unwrap()
             .identity_manager
             .managed_identity_mut(&Identifier::default())

@@ -38,7 +38,10 @@ use tenderdash_abci::proto::types::{
 use tenderdash_abci::proto::version::Consensus;
 use tenderdash_abci::Application;
 
-fn ready(p: &mut Platform, version: &PlatformVersion) {
+pub(in crate::execution::validation::state_transition) fn ready(
+    p: &mut Platform,
+    version: &PlatformVersion,
+) {
     p.config.testing_configs.block_commit_signature_verification = false;
     p.core_rpc.expect_get_best_chain_lock().returning(|| {
         Ok(ChainLock {
@@ -68,6 +71,13 @@ fn ready(p: &mut Platform, version: &PlatformVersion) {
 }
 
 fn process(pairs: &[RawStateTransition]) -> RequestProcessProposal {
+    process_at(pairs, VERSION)
+}
+
+pub(in crate::execution::validation::state_transition) fn process_at(
+    pairs: &[RawStateTransition],
+    version: &PlatformVersion,
+) -> RequestProcessProposal {
     let sidecar = pairs
         .iter()
         .any(|raw| raw.witness.as_ref().is_some_and(|w| !w.is_empty()));
@@ -99,16 +109,19 @@ fn process(pairs: &[RawStateTransition]) -> RequestProcessProposal {
         core_chain_locked_height: 1,
         proposer_pro_tx_hash: vec![0; 32],
         quorum_hash: vec![0; 32],
-        proposed_app_version: VERSION.protocol_version.into(),
+        proposed_app_version: version.protocol_version.into(),
         version: Some(Consensus {
             block: 0,
-            app: VERSION.protocol_version.into(),
+            app: version.protocol_version.into(),
         }),
         ..Default::default()
     }
 }
 
-fn prepare(r: &RequestProcessProposal, max_witness_bytes: i64) -> RequestPrepareProposal {
+pub(in crate::execution::validation::state_transition) fn prepare(
+    r: &RequestProcessProposal,
+    max_witness_bytes: i64,
+) -> RequestPrepareProposal {
     RequestPrepareProposal {
         txs: r.txs.clone(),
         witnesses: r.witnesses.clone(),
@@ -131,7 +144,11 @@ fn omitted(mut r: RequestProcessProposal) -> RequestProcessProposal {
     r
 }
 
-fn finalize(p: &Platform, r: &RequestProcessProposal, app_hash: Vec<u8>) -> RequestFinalizeBlock {
+pub(in crate::execution::validation::state_transition) fn finalize(
+    p: &Platform,
+    r: &RequestProcessProposal,
+    app_hash: Vec<u8>,
+) -> RequestFinalizeBlock {
     RequestFinalizeBlock {
         height: r.height,
         hash: r.hash.clone(),

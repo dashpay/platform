@@ -89,6 +89,7 @@ pub fn attempt() -> Attempt {
     let bytes = transition().serialize_to_bytes().expect("serialize");
     Attempt {
         hash: hash_single(&bytes),
+        witness: None,
         bytes,
         protocol_version: 12,
         dispatch: DispatchState::NotYet,

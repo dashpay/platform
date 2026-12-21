@@ -324,7 +324,7 @@ fn catch_key_query_panic(
 
 /// The identity wallet behind `wallet_handle` and the wallet's id, refused as `NotFound` for an
 /// unknown handle.
-fn identity_wallet_of(
+pub(crate) fn identity_wallet_of(
     wallet_handle: Handle,
 ) -> Result<([u8; 32], IdentityWallet), PlatformWalletFFIResult> {
     PLATFORM_WALLET_STORAGE

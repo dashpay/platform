@@ -16,6 +16,7 @@ use v1::ValidateStateTransitionIdentitySignatureV1;
 mod v2;
 use v2::ValidateStateTransitionIdentitySignatureV2;
 mod v3;
+pub(in crate::execution) use v3::recheck_batch_key;
 use v3::ValidateStateTransitionIdentitySignatureV3;
 
 pub trait ValidateStateTransitionIdentitySignature {

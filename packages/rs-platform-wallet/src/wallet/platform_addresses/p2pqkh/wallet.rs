@@ -1,6 +1,7 @@
 //! The `P2pqkh` addresses of a [`PlatformAddressWallet`]: reading them, and deriving more of
 //! them from the wallet's seed.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::query::ProtocolRequirement;
@@ -106,7 +107,7 @@ impl PlatformAddressWallet {
     pub async fn refresh_p2pqkh_addresses(
         &self,
         addresses: impl IntoIterator<Item = PlatformAddress>,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddressChangeSet> {
         let addresses: BTreeSet<PlatformAddress> = addresses.into_iter().collect();
         if let Some(foreign) = addresses
             .iter()
@@ -186,7 +187,7 @@ impl PlatformAddressWallet {
     /// # Errors
     /// The SDK's error when the network had to be asked and the query failed. It is not taken
     /// as a network without the type.
-    pub async fn p2pqkh_addresses_active(&self) -> Result<bool, PlatformWalletError> {
+    pub async fn p2pqkh_addresses_active(&self) -> WalletResult<bool> {
         Ok(self
             .sdk
             .can_use_protocol_version(p2pqkh_addresses_since())
@@ -201,7 +202,7 @@ impl PlatformAddressWallet {
     ///
     /// # Errors
     /// The SDK's error when the network had to be asked and the query failed.
-    pub(crate) async fn p2pqkh_addresses_on_network(&self) -> Result<bool, PlatformWalletError> {
+    pub(crate) async fn p2pqkh_addresses_on_network(&self) -> WalletResult<bool> {
         Ok(!self
             .sdk
             .network_proven_below(p2pqkh_addresses_since())
@@ -222,7 +223,7 @@ impl PlatformAddressWallet {
         operation: &str,
         method: &'static str,
         feature: &'static str,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         // Every failure here comes before `operation` builds anything, so none of them may be
         // classed as possibly sent: a query that could not reach a node is refused before
         // dispatch too.
@@ -282,7 +283,7 @@ impl PlatformAddressWallet {
         &self,
         account_index: u32,
         key_type: KeyType,
-    ) -> Result<PlatformAddress, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddress> {
         // A handle of a wallet that is no longer registered is told so first, with no
         // question to the network. The guard is not held across that question, so the
         // check is made again below, under the guard the book is read under.
@@ -331,10 +332,7 @@ impl PlatformAddressWallet {
     /// - [`PlatformWalletError::AccountNotFound`] when the wallet has no platform payment
     ///   account: it takes no seed, and has nowhere to derive an address in.
     /// - [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
-    pub async fn p2pqkh_addresses_to_derive(
-        &self,
-        key_type: KeyType,
-    ) -> Result<usize, PlatformWalletError> {
+    pub async fn p2pqkh_addresses_to_derive(&self, key_type: KeyType) -> WalletResult<usize> {
         self.require_p2pqkh_address_storage()?;
         if !AddressPublicKey::is_allowed_key_type(key_type) {
             return Err(PlatformWalletError::KeyDerivation(format!(
@@ -389,7 +387,7 @@ impl PlatformAddressWallet {
         &self,
         seed: &[u8; 64],
         key_type: KeyType,
-    ) -> Result<Vec<P2pqkhAddressRecord>, PlatformWalletError> {
+    ) -> WalletResult<Vec<P2pqkhAddressRecord>> {
         self.require_p2pqkh_address_storage()?;
         let (network, accounts) = self.platform_payment_accounts().await?;
         self.refuse_a_seed_of_another_wallet(seed, network, &accounts)?;
@@ -465,11 +463,7 @@ impl PlatformAddressWallet {
         left_out
     }
 
-    /// Refuses unless the wallet's backend stores and restores `P2pqkh` addresses
-    /// (the `PLATFORM_P2PQKH_ADDRESSES` persistence capability). An address the backend does
-    /// not store is one a restarted wallet no longer watches: on such a backend the wallet
-    /// holds none, and takes no seed to derive any.
-    fn require_p2pqkh_address_storage(&self) -> Result<(), PlatformWalletError> {
+    fn require_p2pqkh_address_storage(&self) -> WalletResult<()> {
         if self.persister.persists_p2pqkh_addresses() {
             return Ok(());
         }
@@ -481,7 +475,7 @@ impl PlatformAddressWallet {
     fn require_a_platform_payment_account(
         &self,
         accounts: &[(u32, ExtendedPubKey)],
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         if accounts.is_empty() {
             return Err(PlatformWalletError::AccountNotFound(format!(
                 "wallet {} has no platform payment account to hold P2PQKH addresses in",
@@ -503,7 +497,7 @@ impl PlatformAddressWallet {
         seed: &[u8; 64],
         network: Network,
         accounts: &[(u32, ExtendedPubKey)],
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.require_a_platform_payment_account(accounts)?;
         for (account_index, account_xpub) in accounts {
             if !seed_derives_platform_payment_account(
@@ -665,10 +659,7 @@ impl PlatformAddressWallet {
     ///   account: there is nothing to check the seed against, so no seed is taken.
     /// - [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet is no longer the one
     ///   registered under its id.
-    pub async fn p2pqkh_signer(
-        &self,
-        seed: &[u8; 64],
-    ) -> Result<P2pqkhSeedSigner, PlatformWalletError> {
+    pub async fn p2pqkh_signer(&self, seed: &[u8; 64]) -> WalletResult<P2pqkhSeedSigner> {
         self.require_registered_before_send().await?;
         let (network, accounts) = self
             .platform_payment_accounts()
@@ -845,7 +836,8 @@ impl PlatformAddressWallet {
         {
             return self
                 .plan_withdrawal(account_index, amount, core_fee_per_byte, other, None)
-                .await;
+                .await
+                .and_then(|plan| self.not_held_by_a_pending_operation(plan));
         }
         let signer = HeldP2pqkhAddresses {
             held: self
@@ -858,6 +850,7 @@ impl PlatformAddressWallet {
         };
         self.plan_withdrawal(account_index, amount, core_fee_per_byte, &signer, None)
             .await
+            .and_then(|plan| self.not_held_by_a_pending_operation(plan))
     }
 
     pub(crate) fn hold_p2pqkh_addresses(&self, derived: &P2pqkhAddressBook) {
@@ -874,7 +867,7 @@ impl PlatformAddressWallet {
 
     async fn platform_payment_accounts(
         &self,
-    ) -> Result<(Network, Vec<(u32, ExtendedPubKey)>), PlatformWalletError> {
+    ) -> WalletResult<(Network, Vec<(u32, ExtendedPubKey)>)> {
         let wm = self.wallet_manager.read().await;
         let wallet = wm.get_wallet(&self.wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound(format!(

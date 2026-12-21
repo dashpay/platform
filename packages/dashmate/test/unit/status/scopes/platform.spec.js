@@ -143,6 +143,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: false,
           latestBlockHash: 'DEADBEEF',
           latestBlockHeight: 1,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: 1337,
           latestAppHash: 'DEADBEEF',
           peers: 6,
@@ -179,9 +181,11 @@ describe('getPlatformScopeFactory', () => {
      * @param {string} options.nodeInfoApp - node_info.protocol_version.app (process-start snapshot)
      * @param {number} options.abciAppVersion - abci_info app_version (installed/desired)
      * @param {*} [options.latestAppVersion] - /status sync_info.latest_app_version
+     * @param {*} [options.witnessBase] - /status sync_info.witness_base
+     * @param {*} [options.validatedBase] - /status sync_info.validated_base
      */
     function mockHealthyPlatform({
-      nodeInfoApp, abciAppVersion, latestAppVersion,
+      nodeInfoApp, abciAppVersion, latestAppVersion, witnessBase, validatedBase,
     }) {
       mockDetermineDockerStatus.returns(DockerStatusEnum.running);
       mockRpcClient.mnsync.withArgs('status').returns({ result: { IsSynced: true } });
@@ -211,6 +215,8 @@ describe('getPlatformScopeFactory', () => {
         sync_info: {
           catching_up: false,
           latest_app_version: latestAppVersion,
+          witness_base: witnessBase,
+          validated_base: validatedBase,
           latest_app_hash: 'DEADBEEF',
           latest_block_height: 1,
           latest_block_hash: 'DEADBEEF',
@@ -235,6 +241,23 @@ describe('getPlatformScopeFactory', () => {
         .onThirdCall()
         .resolves({ json: () => Promise.resolve(mockAbciInfo) });
     }
+
+    [
+      ['reported', '120', 110, 120, 110],
+      ['omitted', undefined, undefined, null, null],
+      ['zero', 0, '0', null, null],
+      ['invalid', '120.5', '-110', null, null],
+    ].forEach(([label, witnessBase, validatedBase, expectedWitness, expectedValidated]) => {
+      it(`should handle ${label} witness and validated base heights`, async () => {
+        mockHealthyPlatform({
+          nodeInfoApp: '3', abciAppVersion: 4, witnessBase, validatedBase,
+        });
+
+        const { tenderdash } = await getPlatformScope(config);
+        expect(tenderdash.witnessBase).to.equal(expectedWitness);
+        expect(tenderdash.validatedBase).to.equal(expectedValidated);
+      });
+    });
 
     it('should fall back to node_info app version when status omits latest_app_version', async () => {
       mockHealthyPlatform({
@@ -488,6 +511,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: true,
           latestBlockHash: 'DEADBEEF',
           latestBlockHeight: 1337,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: 1337,
           latestAppHash: 'DEADBEEF',
           peers: 6,
@@ -546,6 +571,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: null,
           latestBlockHash: null,
           latestBlockHeight: null,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: null,
           latestAppHash: null,
           peers: null,
@@ -602,6 +629,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: null,
           latestBlockHash: null,
           latestBlockHeight: null,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: null,
           latestAppHash: null,
           peers: null,
@@ -662,6 +691,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: null,
           latestBlockHash: null,
           latestBlockHeight: null,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: null,
           latestAppHash: null,
           peers: null,
@@ -767,6 +798,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: false,
           latestBlockHash: 'DEADBEEF',
           latestBlockHeight: 1,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: 1337,
           latestAppHash: 'DEADBEEF',
           peers: 6,
@@ -826,6 +859,8 @@ describe('getPlatformScopeFactory', () => {
           catchingUp: null,
           latestBlockHash: null,
           latestBlockHeight: null,
+          witnessBase: null,
+          validatedBase: null,
           latestBlockTime: null,
           latestAppHash: null,
           peers: null,

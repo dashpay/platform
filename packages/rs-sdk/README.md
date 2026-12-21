@@ -43,9 +43,8 @@ The active protocol limits the item count. A balance below the local floor or th
 higher admission reserve returns `BatchError::InsufficientBalance` with `required` and
 `found`. The SDK never sends items separately.
 
-Call `build` and keep the returned `BatchIntent` across submission and waits. Supply a verified
-positive witness limit for the target height only when a `SplitBatchTransport` is available.
-The legacy DAPI broadcast accepts only transaction bytes. A wallet with shielded actions
+Call `build` and keep the returned `BatchIntent` across submission and waits. The SDK
+implements `SplitBatchTransport`, so pass `None` for the relay to use DAPI. A wallet with shielded actions
 implements `BatchBundleSigner` to prove and sign them for the selected form.
 Call `submit` again after a timeout or a top-up to resend the current signed bytes and ID
 without reserving new nonces. On `WitnessesForbidden`, the SDK can sign one legacy attempt
@@ -79,6 +78,45 @@ If a proved contract window shows the first nonce is permanently unavailable, ne
 can land again. In that case `is_resolved()` is true even if `resolution()` has no receipt.
 Only proved usable holes at or after the refusal or nonce barrier return to the cache.
 An admission refusal or a spent nullifier alone releases nothing.
+
+### Signed bytes, retries and activation
+
+The batch builder and identity credit transfers select split signing when the active
+`PlatformVersion` enables segregated witnesses with a positive block witness limit and
+a supported split codec. Do not seed or pin the SDK above the network protocol version.
+The stored version follows verified metadata upwards. A verified target-height limit
+can override the default with `with_verified_max_witness_bytes`. Zero selects legacy.
+
+For transitions with one identity signature, use
+`platform::transition::identity_intent::IdentityTransitionIntent`. WASM/JS and
+FFI/Swift/Kotlin bindings should expose the Rust handle and marshal the signer,
+storage callback, settings and proof result. Rust owns form selection, fallback
+and proof waits.
+
+1. Call `IdentityTransitionIntent::sign` with the unsigned transition, key and signer.
+   Pass the verified witness limit if available. Persist `first_attempt()` and its
+   `id()` before sending.
+2. Call `submit_with_before_fallback_send` to broadcast and wait for a verified
+   outcome. Only a definite witness refusal can trigger one new legacy signature
+   with the original nonce. Save the fallback and its ID alongside the original
+   in the callback. If storage fails, the SDK keeps the fallback unsent and
+   retries the callback on the next call.
+3. Keep the handle across timeouts. `current_attempt()` gives the exact pair used
+   for the next submission. After restart, resend the latest persisted
+   `RawStateTransition` through `BroadcastStateTransition` without signing again.
+   A reported committed height is a hint. Only a verified proof establishes the outcome.
+
+Use `broadcast_request::sign_identity_transition` for signing alone. Other
+authorization types use the corresponding DPP signer. A signed legacy
+`StateTransition` keeps its original form across activation.
+
+The wallet stores batch attempts before dispatch. After restart use
+`IdentityWallet::retry_pending_batch` with the original intent ID and store.
+It has no signer. If a restored split attempt has no legacy fallback and witnesses
+are refused, the error leaves the batch pinned. Retry once witnesses are accepted
+or call `resolve_pending_batch` to prove inclusion or consumption of the first nonce.
+`Sdk::verified_transition_receipt` checks the original transaction bytes against
+the proved block even after its witness has been pruned.
 
 ### Mocking
 

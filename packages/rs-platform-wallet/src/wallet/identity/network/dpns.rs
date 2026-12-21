@@ -3,6 +3,7 @@
 use super::document::{check_document_signing_key, document_signing_key};
 use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
+use crate::WalletResult;
 
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::fee::Credits;
@@ -136,6 +137,7 @@ impl IdentityWallet {
         signer: S,
     ) -> Result<String, dash_sdk::Error> {
         let registration = self
+            .core
             .sdk
             .prepare_dpns_name_registration(name, identity.id())
             .await?;
@@ -146,6 +148,7 @@ impl IdentityWallet {
             registration.dpns_contract_id(),
         )?;
         let (result, _owner_balance, _metadata) = self
+            .core
             .sdk
             .submit_dpns_name_registration(
                 registration,
@@ -186,13 +189,13 @@ impl IdentityWallet {
         name: &str,
         contest_fund: Option<Credits>,
         signer: &S,
-    ) -> Result<String, PlatformWalletError>
+    ) -> WalletResult<String>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
                 crate::error::PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -203,6 +206,7 @@ impl IdentityWallet {
         }
 
         let registration = self
+            .core
             .sdk
             .prepare_dpns_name_registration(name, *identity_id)
             .await
@@ -211,7 +215,7 @@ impl IdentityWallet {
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             let identity = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self.core.wallet_manager.read().await;
                 self.current_wallet_info(&wm)?
                     .identity_manager
                     .identity(identity_id)
@@ -223,7 +227,7 @@ impl IdentityWallet {
                 &attempts,
                 requirement,
                 registration.dpns_contract_id(),
-                &self.sdk.stopped_key_types(),
+                &self.core.sdk.stopped_key_types(),
             )?
             .cloned()
             .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
@@ -243,7 +247,8 @@ impl IdentityWallet {
             .sign_with_a_usable_key_after(auth_key, select_signing_key, |auth_key| {
                 let preorder_placed_by_callback = Arc::clone(preorder_placed_ref);
                 async move {
-                    self.sdk
+                    self.core
+                        .sdk
                         .submit_dpns_name_registration(
                             registration.clone(),
                             auth_key,
@@ -273,8 +278,8 @@ impl IdentityWallet {
             .ok();
         let label_to_store = name.to_string();
         {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
                 if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                     if !managed
                         .dpns_names
@@ -299,11 +304,8 @@ impl IdentityWallet {
     /// Resolve a DPNS name to an identity identifier.
     ///
     /// Accepts both "alice" and "alice.dash" formats.
-    pub async fn resolve_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<Identifier>, PlatformWalletError> {
-        self.sdk.resolve_dpns_name(name).await.map_err(|e| {
+    pub async fn resolve_name(&self, name: &str) -> WalletResult<Option<Identifier>> {
+        self.core.sdk.resolve_dpns_name(name).await.map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Failed to resolve DPNS name '{}': {}",
                 name, e
@@ -317,6 +319,7 @@ impl IdentityWallet {
         acquired_at: Option<u64>,
     ) -> Result<(Vec<DpnsNameInfo>, DpnsFetch), dash_sdk::Error> {
         let (usernames, complete) = self
+            .core
             .sdk
             .get_all_dpns_usernames_by_identity(
                 identity_id,
@@ -339,34 +342,9 @@ impl IdentityWallet {
         Ok((names, fetch))
     }
 
-    /// Fetch the DPNS usernames owned by `identity_id` from Platform
-    /// and reconcile the local
-    /// [`ManagedIdentity.dpns_names`](crate::wallet::identity::ManagedIdentity)
-    /// cache with them.
-    ///
-    /// The query pages until a page comes back short. For an identity the
-    /// wallet only watches, that complete owned set replaces the cache (names
-    /// that left drop out); a wallet-owned identity only gains labels, since
-    /// the marketplace sweep owns its departures. If the page bound is
-    /// reached first, or the platform version cannot continue a full page
-    /// (protocol version <= 13), the result is only a lower bound and is
-    /// merged — see `ManagedIdentity::apply_fetched_dpns_names`. Known labels keep their
-    /// timestamp; new labels get an
-    /// `acquired_at` timestamp of best-effort wall-clock millis —
-    /// DPNS documents carry their own `$createdAt` but
-    /// `DpnsUsername` doesn't surface it on the query result today.
-    ///
-    /// Returns the number of newly-added labels.
-    ///
-    /// Use this from the iOS load path instead of
-    /// [`Sdk::get_dpns_usernames_by_identity`] directly — the wallet
-    /// path additionally updates the persister changeset, so
-    /// `PersistentIdentity` + in-app views see the refresh via
-    /// `on_persist_identities_fn`.
-    pub async fn sync_dpns_names(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<u32, PlatformWalletError> {
+    /// Fetch the DPNS usernames owned by `identity_id` from Platform and reconcile the local
+    /// [`ManagedIdentity.dpns_names`](crate::wallet::identity::ManagedIdentity) cache with them.
+    pub async fn sync_dpns_names(&self, identity_id: &Identifier) -> WalletResult<u32> {
         let acquired_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -382,8 +360,8 @@ impl IdentityWallet {
 
         let added;
         {
-            let mut wm = self.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.write().await;
+            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
                 return Ok(0);
             };
             let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -401,8 +379,9 @@ impl IdentityWallet {
     pub async fn sync_contested_dpns_names(
         &self,
         identity_id: &Identifier,
-    ) -> Result<Vec<String>, PlatformWalletError> {
+    ) -> WalletResult<Vec<String>> {
         let contests = self
+            .core
             .sdk
             .get_non_resolved_dpns_contests_for_identity(*identity_id, None)
             .await
@@ -415,8 +394,8 @@ impl IdentityWallet {
         let labels: Vec<String> = contests.keys().cloned().collect();
 
         {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
                 if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                     managed.set_contested_dpns_names(labels.clone(), &self.persister);
                 }
@@ -431,10 +410,11 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
         label: &str,
-    ) -> Result<Option<ContestVoteState>, PlatformWalletError> {
+    ) -> WalletResult<Option<ContestVoteState>> {
         use dpp::voting::vote_info_storage::contested_document_vote_poll_winner_info::ContestedDocumentVotePollWinnerInfo;
 
         let contests = self
+            .core
             .sdk
             .get_non_resolved_dpns_contests_for_identity(*identity_id, None)
             .await
@@ -482,8 +462,9 @@ impl IdentityWallet {
         &self,
         prefix: &str,
         limit: Option<u32>,
-    ) -> Result<Vec<dash_sdk::platform::dpns_usernames::DpnsUsername>, PlatformWalletError> {
-        self.sdk
+    ) -> WalletResult<Vec<dash_sdk::platform::dpns_usernames::DpnsUsername>> {
+        self.core
+            .sdk
             .search_dpns_names(prefix, limit)
             .await
             .map_err(|e| {
