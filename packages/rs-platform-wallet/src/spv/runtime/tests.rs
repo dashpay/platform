@@ -1131,6 +1131,32 @@ fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
     rt.block_on(runtime.stop()).unwrap();
 }
 
+/// A tracked refresh does not take the node's entry from a list restored from
+/// disk while sync catches up: the node may have changed its keys or left the
+/// list since, and the persisted entry would outlive a restart.
+#[test]
+fn should_not_refresh_a_tracked_masternode_from_a_list_restored_from_disk() {
+    let rt = blocking_test_runtime();
+    let storage = tempfile::tempdir().unwrap();
+    let (manager, _wallet_id) = rt.block_on(test_platform_wallet_manager());
+    let runtime = manager.spv_arc();
+    rt.block_on(runtime.start(offline_config(&storage)))
+        .unwrap();
+    rt.block_on(run_offline(&runtime));
+    let tracked = manager.tracked_masternodes_service();
+    let node = [7; 32];
+    tracked.track_blocking(node, None).unwrap();
+    assert_eq!(rt.block_on(hold_restored_list(&runtime)), node);
+
+    // The mock SDK answers no Platform or Core request; only the list step counts here.
+    let _ = rt.block_on(tracked.refresh(&node));
+
+    let snapshot = tracked.get(&node).unwrap().snapshot;
+    assert_eq!((snapshot.list, snapshot.ever_listed), (None, false));
+
+    rt.block_on(runtime.stop()).unwrap();
+}
+
 #[test]
 fn should_not_take_key_references_from_a_list_restored_from_disk() {
     let rt = blocking_test_runtime();

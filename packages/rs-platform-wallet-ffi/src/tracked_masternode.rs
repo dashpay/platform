@@ -184,10 +184,12 @@ pub unsafe extern "C" fn platform_wallet_manager_list_tracked_masternodes(
 }
 
 /// Refresh everything the wallet layer can learn about a tracked
-/// masternode: its list entry (local), its Platform owner / operator
-/// identities (owner + payout key hashes, claimable balance), and — once —
-/// its ProRegTx via DAPI Core (registration height, collateral, original
-/// keys). Blocks on the network round-trips. Partial results are kept and
+/// masternode: its list entry (local, only while the list follows the
+/// chain; otherwise the cached entry stays and the status is Unknown), its
+/// Platform owner / operator identities (owner + payout key hashes,
+/// claimable balance), and — once — its ProRegTx via DAPI Core
+/// (registration height, collateral, original keys). Blocks on the network
+/// round-trips. Partial results are kept and
 /// persisted even when a step fails (the error is still returned). On
 /// success returns the refreshed record as a one-entry array (free with
 /// `platform_wallet_manager_free_masternodes_v2`).

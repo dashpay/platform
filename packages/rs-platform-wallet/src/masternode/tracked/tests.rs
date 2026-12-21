@@ -1,7 +1,9 @@
 use super::super::list::test_support::{evonode, masternode};
 use super::*;
 use crate::test_support::prelude::*;
-use crate::test_support::{test_platform_wallet_manager_on, NoopTestPersister};
+use crate::test_support::{
+    test_platform_wallet_manager_on, NoopTestEventHandler, NoopTestPersister,
+};
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 
@@ -659,4 +661,50 @@ async fn should_refuse_a_tracked_owner_withdrawal_without_a_registered_payout() 
         assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidParameter(message)
             if message.contains("registered payout script"));
     }
+}
+
+/// A refresh that could not read a list following the chain is no full
+/// refresh: `refreshed_at` keeps its last value although every other
+/// step succeeded. A manager whose SPV never started has no such list.
+#[tokio::test]
+async fn should_not_advance_refreshed_at_while_the_list_is_unavailable() {
+    let pro_tx_hash = [7u8; 32];
+    let snapshot = TrackedMasternodeSnapshot {
+        list: None,
+        ..snapshot_full()
+    };
+    let operator_key = snapshot
+        .registration
+        .as_ref()
+        .expect("fixture has a registration")
+        .operator_public_key;
+    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+    sdk.mock()
+        .expect_fetch::<Identity, Identifier>(Identifier::from(pro_tx_hash), None)
+        .await
+        .expect("owner identity expectation");
+    for id in operator_identity_ids(&pro_tx_hash, &operator_key) {
+        sdk.mock()
+            .expect_fetch::<Identity, Identifier>(id, None)
+            .await
+            .expect("operator identity expectation");
+    }
+    let manager = PlatformWalletManager::new(
+        Arc::new(sdk),
+        Arc::new(NoPlatformPersistence),
+        Arc::new(NoopTestEventHandler) as Arc<dyn PlatformEventHandler>,
+    );
+
+    let (learned, outcome) = manager
+        .tracked_masternodes_service()
+        .learn(&pro_tx_hash, snapshot)
+        .await;
+
+    assert!(outcome.list_now.is_none(), "the list must be unavailable");
+    assert!(
+        outcome.first_error.is_none(),
+        "every other step must succeed: {:?}",
+        outcome.first_error
+    );
+    assert_eq!(learned.refreshed_at, Some(1_700_000_000));
 }

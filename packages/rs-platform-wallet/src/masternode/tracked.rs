@@ -766,11 +766,12 @@ impl TrackedMasternodes {
     }
 
     /// Refresh everything the wallet layer can learn about a tracked masternode: its DML entry
-    /// (local), its owner / operator identities on Platform (owner + payout key hashes, claimable
-    /// balance), and — once — its ProRegTx via DAPI Core (registration height, collateral, original
-    /// keys). Partial results are kept and persisted before an error is returned, so a flaky step
-    /// never discards what an earlier step learned; `refreshed_at` advances only on a fully
-    /// successful pass.
+    /// (local, only while the list follows the chain; otherwise the cached entry stays and the
+    /// status is Unknown), its owner / operator identities on Platform (owner + payout key hashes,
+    /// claimable balance), and — once — its ProRegTx via DAPI Core (registration height,
+    /// collateral, original keys). Partial results are kept and persisted before an error is
+    /// returned, so a flaky step never discards what an earlier step learned; `refreshed_at`
+    /// advances only on a fully successful pass that read a current list.
     pub async fn refresh(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<MasternodeRecord> {
         let (tracked, outcome) = refresh_row_and_persist(
             self.registry.as_ref(),
@@ -806,7 +807,8 @@ impl TrackedMasternodes {
         pro_tx_hash: &[u8; 32],
         mut snapshot: TrackedMasternodeSnapshot,
     ) -> (TrackedMasternodeSnapshot, RefreshOutcome) {
-        let list_now = self.spv.masternode_list_summaries().await;
+        // A list that does not follow the chain is no current entry: the cached one stays.
+        let list_now = self.spv.current_masternode_list_summaries().await;
         if let Some(Some(entry)) = list_now
             .as_ref()
             .map(|s| s.iter().find(|e| e.pro_tx_hash == *pro_tx_hash))
@@ -883,7 +885,8 @@ impl TrackedMasternodes {
             }
         }
 
-        if first_error.is_none() {
+        // A pass without a current list is partial, however the rest went.
+        if first_error.is_none() && list_now.is_some() {
             snapshot.refreshed_at = Some(now_unix());
         }
 
