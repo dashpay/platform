@@ -7497,6 +7497,35 @@ async fn seedless_sweep_enqueues_contact_info_decrypt() {
 // The full drain-then-send of a queued `RegisterExternal` is exercised
 // end-to-end by the live DashPay e2e flow.
 
+/// A payment address for a contact the wallet holds no payment account for is refused before
+/// anything is reserved or sent, as not sent, and the message names no internal step.
+#[tokio::test]
+async fn reserve_payment_address_for_a_contact_without_an_account_is_not_sent() {
+    let (manager, _persister, wallet_id, owner, _contact) =
+        register_sender_and_external_account().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
+
+    let error = wallet
+        .identity()
+        .dashpay()
+        .reserve_payment_address(&owner, &identifier(0x99), &provider)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert!(
+        error
+            .to_string()
+            .contains("the contact is not established in this wallet")
+            && !error
+                .to_string()
+                .contains("register_external_contact_account"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn reserve_payment_address_needs_no_core_funds_and_rotates_with_core_send() {
     let (manager, persister, wallet_id, owner, contact) =
@@ -7951,9 +7980,9 @@ async fn send_payment_passes_external_lookup_once_account_built() {
         .await
         .unwrap_err();
 
-    if let PlatformWalletError::InvalidIdentityData(msg) = &err {
+    if let PlatformWalletError::InvalidIdentityData(msg) = err.dispatched_source() {
         assert!(
-            !msg.contains("No DashpayExternalAccount found"),
+            !msg.contains("holds no DashPay payment account"),
             "send_payment must get PAST the external-account lookup once \
              the account is built, got: {msg}"
         );
@@ -9536,6 +9565,28 @@ async fn should_refuse_a_removed_wallets_prepared_payment_before_the_network() {
         .await
         .unwrap_err();
     assert_matches!(err, PlatformWalletError::WalletRemovedBeforeSend(_));
+}
+
+/// A removed wallet's handle that reserves a contact's payment address is refused before anything
+/// is built: the refusal is classed `NotSent`, so a host may pay again through the current wallet.
+#[tokio::test]
+async fn should_class_a_removed_wallets_payment_address_reservation_as_not_sent() {
+    let (manager, _persister, wallet_id, owner_id, contact_id) =
+        register_sender_and_external_account().await;
+    let old = manager.registered_wallet(&wallet_id).await;
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let (_signer, provider) = test_signer_and_provider();
+
+    let err = old
+        .test_dashpay()
+        .reserve_payment_address(&owner_id, &contact_id, &provider)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.payment_delivery(),
+        crate::PaymentDelivery::NotSent,
+        "{err:?}"
+    );
 }
 
 /// A DashPay view kept across a removal must neither prepare nor send a payment through the core

@@ -63,6 +63,13 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
+/// The invitation a link names, read before a claim looks anything up or sends anything: a
+/// malformed link is refused before dispatch (`NotSent`), with the parser's reason.
+pub fn parse_invitation_link_for_claim(uri: &str) -> WalletResult<ParsedInvitation> {
+    crate::wallet::identity::crypto::parse_invitation_uri(uri)
+        .map_err(|error| PlatformWalletError::from(error).before_dispatch())
+}
+
 fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     match path.as_ref().last().copied() {
         Some(ChildNumber::Hardened(index)) | Some(ChildNumber::Normal(index)) => Some(index.get()),

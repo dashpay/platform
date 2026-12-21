@@ -6237,12 +6237,17 @@ extension ManagedPlatformWallet {
     /// row, so the transition carries the values that identify its entries
     /// and `deleteDocument(...)` (ids only) is refused for it. Any other
     /// document type is refused here before anything is signed.
-    /// `documentId` is the id `createDocument` returned and `propertiesJSON`
-    /// the document's own properties as it was created with them, in
-    /// `createDocument`'s format. A type whose entries commit to
-    /// `$createdAt` also needs that timestamp as a `"$createdAt"` number of
-    /// milliseconds in the same object; no other `$` field and no property
-    /// the type does not declare is accepted. Routes through
+    /// Take `documentId` from the document as a search returns it (its
+    /// `$id`), not from `createDocument`'s result, which can differ:
+    /// Platform identifies the entries by their values and does not match
+    /// `documentId` against them. `propertiesJSON` is the document's own
+    /// properties as it was created with them, in `createDocument`'s
+    /// format. A type whose entries commit to `$createdAt` also needs that
+    /// timestamp as a `"$createdAt"` number of milliseconds in the same
+    /// object; no other `$` field and no property the type does not declare
+    /// is accepted. A refusal before anything is signed has delivery
+    /// `.notSent`; only a failure from signing onward can be `.maybeSent`.
+    /// Routes through
     /// `IdentityWallet::delete_document_by_values_with_signer` (via
     /// `platform_wallet_document_delete_by_values`).
     public func deleteDocument(

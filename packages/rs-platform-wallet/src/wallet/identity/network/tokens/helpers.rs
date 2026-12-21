@@ -131,7 +131,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
     ) -> WalletResult<IdentityPublicKey> {
-        let info = self.core.ledger().read().await?;
+        // Chosen before the transition is signed, or again after the signer refused a key: either
+        // way nothing was sent.
+        let info = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let identity = info
             .identity_manager
@@ -234,6 +241,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(chosen?.cloned())
     }
 
+    /// The token contract a token write reads before it signs anything, so a failed read (the SDK
+    /// error kept) or a missing contract is refused before dispatch (`NotSent`).
     pub(super) async fn token_fetch_data_contract(
         &self,
         contract_id: Identifier,
@@ -242,13 +251,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
         let contract = DataContract::fetch(&self.core.sdk, contract_id)
             .await
-            .map_err(|e| PlatformWalletError::TokenError(format!("Fetch contract failed: {}", e)))?
-            .ok_or_else(|| {
-                PlatformWalletError::TokenError(format!(
-                    "Data contract {} not found on Platform",
-                    contract_id
-                ))
-            })?;
+            .map_err(PlatformWalletError::Sdk)
+            .and_then(|contract| {
+                contract.ok_or_else(|| {
+                    PlatformWalletError::TokenError(format!(
+                        "Data contract {} not found on Platform",
+                        contract_id
+                    ))
+                })
+            })
+            .map_err(PlatformWalletError::before_dispatch)?;
         let contract = Arc::new(contract);
         // Register the fetched contract with the SDK context provider so the
         // returned-proof verification after a token state-transition broadcast

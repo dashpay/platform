@@ -355,7 +355,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
     ) -> WalletResult<(Address, Option<PlatformWalletChangeSet>)> {
-        let mut state = ledger.write().await?;
+        let mut state = ledger
+            .write()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         let found_paid =
             record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?;
         let (contact_xpub, external_account) =

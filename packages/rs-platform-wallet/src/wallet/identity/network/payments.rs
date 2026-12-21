@@ -995,6 +995,8 @@ enum ContactAddressClaim {
     Reserved,
 }
 
+/// The account this wallet pays `to_contact_id` from `from_identity_id` into. Every caller reads it
+/// before a payment is built or sent, so its refusals are refused before dispatch (`NotSent`).
 pub(super) fn contact_external_account<'w>(
     state: &'w mut WalletWrite<'_>,
     from_identity_id: &Identifier,
@@ -1004,30 +1006,26 @@ pub(super) fn contact_external_account<'w>(
     &'w mut key_wallet::managed_account::ManagedCoreFundsAccount,
 )> {
     let key = contact_key(from_identity_id, to_contact_id);
+    let no_contact_account = || {
+        PlatformWalletError::InvalidIdentityData(format!(
+            "This wallet holds no DashPay payment account from identity {from_identity_id} to \
+             contact {to_contact_id}: the contact is not established in this wallet"
+        ))
+        .before_dispatch()
+    };
     let (wallet, info) = state.wallet_and_info_mut();
     let contact_xpub = wallet
         .accounts
         .dashpay_external_accounts
         .get(&key)
         .map(|a| a.account_xpub)
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "No DashpayExternalAccount found for contact {} — call \
-                 register_external_contact_account first",
-                to_contact_id
-            ))
-        })?;
+        .ok_or_else(no_contact_account)?;
     let external_account = info
         .core_wallet
         .accounts
         .dashpay_external_accounts
         .get_mut(&key)
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "No managed DashpayExternalAccount found for contact {}",
-                to_contact_id
-            ))
-        })?;
+        .ok_or_else(no_contact_account)?;
     Ok((contact_xpub, external_account))
 }
 
@@ -1151,7 +1149,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await?;
         let _payment_guard = self.persister.lock_contact_payments().await;
         let (address, changeset) = {
-            let mut state = self.core.ledger().write().await?;
+            let mut state = self
+                .core
+                .ledger()
+                .write()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
             record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?;
             reserve_contact_payment_address(
                 &mut state,
@@ -1269,7 +1272,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // memory and rides the contact's next stored pool snapshot. (The
         // prepared path likewise returns this store's failure, on refusal.)
         let found_paid = {
-            let mut state = self.core.ledger().write().await?;
+            let mut state = self
+                .core
+                .ledger()
+                .write()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
             record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?
         };
         if let Some(changeset) = found_paid {

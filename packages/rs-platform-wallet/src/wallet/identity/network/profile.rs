@@ -140,14 +140,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let dashpay_contract = self.profile_write_contract(&input).await?;
-
-        let fields = profile_fields(input)?;
-
         let signer = &SigningAttempts::new(signer);
+        // Everything up to the first signature refuses without sending anything.
+        let (dashpay_contract, fields, first_key) = async {
+            let dashpay_contract = self.profile_write_contract(&input).await?;
+            let fields = profile_fields(input)?;
+            let first_key = self
+                .profile_signing_key_now(identity_id, dashpay_contract.id(), signer)
+                .await?;
+            Ok::<_, PlatformWalletError>((dashpay_contract, fields, first_key))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
         let (created, owner_balance, metadata) = signer
-            .sign_with_a_usable_key(
+            .sign_with_a_usable_key_after(
+                first_key,
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.core
@@ -179,14 +187,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let dashpay_contract = self.profile_write_contract(&input).await?;
-
-        let fields = profile_fields(input)?;
-
         let signer = &SigningAttempts::new(signer);
+        // Everything up to the first signature refuses without sending anything.
+        let (dashpay_contract, fields, first_key) = async {
+            let dashpay_contract = self.profile_write_contract(&input).await?;
+            let fields = profile_fields(input)?;
+            let first_key = self
+                .profile_signing_key_now(identity_id, dashpay_contract.id(), signer)
+                .await?;
+            Ok::<_, PlatformWalletError>((dashpay_contract, fields, first_key))
+        }
+        .await
+        .map_err(PlatformWalletError::before_dispatch)?;
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
         let (merged, owner_balance, metadata) = signer
-            .sign_with_a_usable_key(
+            .sign_with_a_usable_key_after(
+                first_key,
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
                     self.core
