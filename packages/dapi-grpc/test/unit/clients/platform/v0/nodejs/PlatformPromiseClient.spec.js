@@ -32,7 +32,7 @@ describe('PlatformPromiseClient', () => {
       getRecentStateTransitionStatus: this.sinon.stub().resolves(response),
       getOwnerTransactionsInBlock: this.sinon.stub().resolves(response),
       getBlocks: this.sinon.stub().resolves(response),
-      subscribeToStateTransitions: this.sinon.stub().returns(response),
+      subscribeToEvents: this.sinon.stub().returns(response),
     };
   });
 
@@ -460,25 +460,25 @@ describe('PlatformPromiseClient', () => {
     });
   });
 
-  describe('#subscribeToStateTransitions', () => {
+  describe('#subscribeToEvents', () => {
     it('should return the stream of the service without waiting for it', () => {
-      const stream = platformPromiseClient.subscribeToStateTransitions(request);
+      const stream = platformPromiseClient.subscribeToEvents(request);
 
       expect(stream).to.equal(response);
-      expect(platformPromiseClient.client.subscribeToStateTransitions)
+      expect(platformPromiseClient.client.subscribeToEvents)
         .to.be.calledOnceWith(request);
     });
 
     it('should keep the message conversion when the caller passes interceptors', () => {
       const passThrough = (options, nextCall) => nextCall(options);
 
-      platformPromiseClient.subscribeToStateTransitions(
+      platformPromiseClient.subscribeToEvents(
         request,
         {},
         { interceptors: [passThrough], deadline: 5 },
       );
 
-      const [, , callOptions] = platformPromiseClient.client.subscribeToStateTransitions
+      const [, , callOptions] = platformPromiseClient.client.subscribeToEvents
         .firstCall.args;
       expect(callOptions.deadline).to.equal(5);
       expect(callOptions.interceptors).to.have.lengthOf(2);
@@ -488,7 +488,7 @@ describe('PlatformPromiseClient', () => {
 
     it('should throw an error when metadata is not an object', () => {
       try {
-        platformPromiseClient.subscribeToStateTransitions({}, 'metadata');
+        platformPromiseClient.subscribeToEvents({}, 'metadata');
 
         expect.fail('Error was not thrown');
       } catch (e) {

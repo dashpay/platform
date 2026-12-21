@@ -478,7 +478,9 @@ internal object QueriesNative {
 
     /**
      * Group actions at a position filtered by [status] (u8 enum discriminant).
-     * [startAtActionId] may be null. Returns JSON, or null.
+     * [startAtActionId] may be null; [startActionIdIncluded] says whether that
+     * action belongs to the page. A position, status or limit that does not
+     * fit the FFI's width is refused by the JNI layer. Returns JSON, or null.
      */
     external fun groupGetActions(
         sdk: Long,
@@ -486,6 +488,7 @@ internal object QueriesNative {
         groupContractPosition: Int,
         status: Int,
         startAtActionId: String?,
+        startActionIdIncluded: Boolean,
         limit: Int,
     ): String?
 
@@ -514,8 +517,9 @@ internal object QueriesNative {
     external fun tokenGetDirectPurchasePrices(sdk: Long, tokenIds: String): String?
 
     /**
-     * Pre-programmed distributions for a token, paginated. [startRecipient]
-     * (base58) may be null. Returns JSON, or null.
+     * Pre-programmed distributions for a token, paginated. [startTimeMs] is
+     * the raw bits of a `u64` (`ULong.toLong()`). [startRecipient] (base58)
+     * may be null. Returns JSON, or null.
      */
     external fun tokenGetPreProgrammedDistributions(
         sdk: Long,

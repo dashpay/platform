@@ -20,32 +20,6 @@
 //! that keeps them in memory. The types a store reads and writes are public
 //! for that; the engine itself is not.
 
-// No operation sends through the engine yet: the manager is given the
-// store and purges a removed wallet's records, and the rest waits for its
-// first caller. Outside tests there is no kind of operation either, so a
-// record cannot be built and the code that handles one is unreachable. Each
-// expectation fails by itself once the first kind exists.
-#![cfg_attr(
-    not(any(test, feature = "test-utils")),
-    expect(
-        dead_code,
-        unreachable_code,
-        unused_variables,
-        unused_mut,
-        reason = "the engine has no operation migrated to it yet"
-    )
-)]
-// The tests drive the engine through a scripted kind, which reads no
-// evidence and never fails, so what only a real kind reads is unused there;
-// a build with `test-utils` has that kind and still no caller of the engine.
-#![cfg_attr(
-    any(test, feature = "test-utils"),
-    allow(
-        dead_code,
-        reason = "the scripted test kind reads no evidence and never fails"
-    )
-)]
-
 pub mod kind;
 pub mod record;
 pub(crate) mod resolve;
@@ -59,21 +33,26 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
+use dash_sdk::platform::transition::broadcast_request::{
+    checked_raw_broadcast_request, decode_submission, BroadcastRequestForStateTransition,
+};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
+use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
+#[cfg(test)]
 use dpp::util::hash::hash_single;
+use dpp::version::PlatformVersion;
 use tokio::sync::Mutex as AsyncMutex;
 
-use self::kind::OperationKind;
+use self::kind::{DurablyApplied, OperationKind};
 use self::record::{
-    Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, PendingOperation,
+    Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
+    PendingOperation,
 };
-use self::store::{InsertOutcome, OutboxStore, OutboxStoreError};
-use crate::broadcast_outcome::{
-    broadcast_tracking_delivery_checked, BroadcastDelivery, DispatchStopped,
-};
+use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
+use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery, DispatchStopped};
+use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
@@ -105,6 +84,21 @@ pub(crate) enum ReserveError {
     /// The store failed. Nothing was recorded.
     #[error(transparent)]
     Store(OutboxStoreError),
+}
+
+impl From<ReserveError> for PlatformWalletError {
+    fn from(error: ReserveError) -> Self {
+        match error {
+            ReserveError::InProgress { by } | ReserveError::GateHeld { by, .. } => {
+                PlatformWalletError::PendingOperationInProgress {
+                    operation: by.to_string(),
+                }
+            }
+            ReserveError::Store(error) => {
+                PlatformWalletError::PendingOperationStore(error.to_string())
+            }
+        }
+    }
 }
 
 /// A recorded operation of which nothing was dispatched yet.
@@ -156,8 +150,7 @@ impl Drop for Reservation {
 pub(crate) struct Sent {
     /// The operation.
     pub(crate) id: OperationId,
-    /// The hash of the bytes that were sent, the id the network knows the
-    /// transition by.
+    /// The transaction ID, excluding the separate witness.
     pub(crate) hash: [u8; 32],
     /// What the dispatches proved.
     pub(crate) delivery: SentDelivery,
@@ -241,6 +234,12 @@ impl Outbox {
         Arc::clone(resolving.entry(id).or_default())
     }
 
+    /// An engine over a store of its own, in memory: what a wallet handle
+    /// built outside a manager has.
+    pub(crate) fn in_memory() -> Self {
+        Self::new(Arc::new(InMemoryOutboxStore::new()))
+    }
+
     /// The store the engine keeps its records in.
     pub(crate) fn store(&self) -> &Arc<dyn OutboxStore> {
         &self.store
@@ -304,6 +303,68 @@ impl Outbox {
         self.store.open_operations(wallet_id)
     }
 
+    /// Record the outcome of a dispatched operation that its sender proved
+    /// itself, and close it: `_applied` is the proof that the outcome is
+    /// durably in the wallet's state.
+    pub(crate) fn close_applied(
+        &self,
+        id: OperationId,
+        outcome: OperationState,
+        _applied: DurablyApplied,
+    ) -> Result<(), OutboxStoreError> {
+        self.record_outcome(id, outcome)?;
+        self.store.mark_applied(id, now())
+    }
+
+    /// Record the outcome of a dispatched operation that is not in the
+    /// wallet's state yet: the record stays open, and resolving it applies
+    /// the outcome.
+    pub(crate) fn record_outcome(
+        &self,
+        id: OperationId,
+        outcome: OperationState,
+    ) -> Result<(), OutboxStoreError> {
+        match self.store.set_outcome(id, outcome) {
+            // A resolution running beside the sender recorded an outcome
+            // first, from its own proved read. It stands.
+            Err(OutboxStoreError::NotAllowed { .. }) => Ok(()),
+            stored => stored,
+        }
+    }
+
+    /// Record an operation and bring it to
+    /// [`OperationState::Dispatched`] with `bytes` stored, as a send that
+    /// claimed its dispatch leaves it.
+    #[cfg(test)]
+    pub(crate) fn dispatched_for_test(
+        &self,
+        wallet_id: WalletId,
+        kind: OperationKind,
+        intent_key: IntentKey,
+        gates: Vec<Gate>,
+        bytes: Vec<u8>,
+    ) -> OperationId {
+        let mut reservation = self
+            .reserve(wallet_id, kind, intent_key, gates)
+            .expect("reserved");
+        let id = reservation.id();
+        self.store
+            .record_attempt(
+                id,
+                Attempt {
+                    hash: hash_single(&bytes),
+                    witness: None,
+                    bytes,
+                    protocol_version: 12,
+                    dispatch: DispatchState::NotYet,
+                },
+            )
+            .expect("attempt recorded");
+        self.store.claim_dispatch(id, now()).expect("claimed");
+        reservation.withdraw_on_drop = false;
+        id
+    }
+
     /// Remove every record of the wallet. The caller holds the wallet's
     /// teardown gate, so none of its operations is being sent.
     pub(crate) fn purge_wallet(&self, wallet_id: WalletId) -> Result<usize, OutboxStoreError> {
@@ -326,8 +387,9 @@ impl Outbox {
         sdk: &dash_sdk::Sdk,
         wallet: &PlatformWallet,
         mut reservation: Reservation,
-        state_transition: &StateTransition,
+        signed: &(impl BroadcastRequestForStateTransition + Sync),
         settings: Option<PutSettings>,
+        version: &PlatformVersion,
     ) -> Result<Sent, SendError> {
         let id = reservation.id;
         if reservation.wallet_id != wallet.wallet_id() {
@@ -338,13 +400,20 @@ impl Outbox {
         if !wallet.core().is_current_generation().await {
             return Err(SendError::WalletRemoved);
         }
-        let bytes = checked_broadcast_request(state_transition, sdk.version())
-            .map_err(SendError::NeverSent)?
-            .state_transition;
-        if !decodes_back(&bytes) {
+        let request = signed
+            .broadcast_request_for_state_transition()
+            .map_err(SendError::NeverSent)?;
+        let raw = RawStateTransition {
+            transaction: request.state_transition,
+            witness: (!request.witness.is_empty()).then_some(request.witness),
+        };
+        checked_raw_broadcast_request(&raw, version).map_err(SendError::NeverSent)?;
+        let state_transition =
+            decode_submission(&raw, version).map_err(|_| SendError::NotReplayable)?;
+        if raw.witness.is_none() && !decodes_back(&raw.transaction) {
             return Err(SendError::NotReplayable);
         }
-        let hash = hash_single(&bytes);
+        let hash = raw.id();
         let stored = |error| match error {
             OutboxStoreError::NotFound(_) => SendError::WalletRemoved,
             other @ (OutboxStoreError::NotAllowed { .. }
@@ -355,9 +424,10 @@ impl Outbox {
             .record_attempt(
                 id,
                 Attempt {
-                    bytes,
+                    bytes: raw.transaction.clone(),
+                    witness: raw.witness.clone(),
                     hash,
-                    protocol_version: sdk.version().protocol_version,
+                    protocol_version: version.protocol_version,
                     dispatch: DispatchState::NotYet,
                 },
             )
@@ -368,14 +438,21 @@ impl Outbox {
         // it inside the check, so a send cancelled while a dispatch is in
         // flight leaves the record dispatched.
         let unclaimed = &mut reservation.withdraw_on_drop;
-        let delivery = broadcast_tracking_delivery_checked(sdk, state_transition, settings, || {
-            if !*unclaimed {
-                return Ok(());
-            }
-            self.store.claim_dispatch(id, now())?;
-            *unclaimed = false;
-            Ok::<(), OutboxStoreError>(())
-        })
+        let delivery = broadcast_stored_checked(
+            sdk,
+            &state_transition,
+            &raw,
+            settings,
+            || {
+                if !*unclaimed {
+                    return Ok(());
+                }
+                self.store.claim_dispatch(id, now())?;
+                *unclaimed = false;
+                Ok::<(), OutboxStoreError>(())
+            },
+            version,
+        )
         .await;
         let claimed = !reservation.withdraw_on_drop;
 

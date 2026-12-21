@@ -10,7 +10,7 @@ import kotlinx.serialization.json.JsonObject
  */
 data class BatchResult(
     val items: List<BatchItemResult>,
-    val batchCells: List<StateCell>,
+    val batchEntries: List<StateEntry>,
     val guarantee: ProofGuarantee,
     val ownerBalance: ULong?,
     val metadata: BatchResponseMetadata,
@@ -32,9 +32,9 @@ data class BatchResponseMetadata(
 @Serializable
 data class VerifiedTransactionReceipt(val blockHeight: ULong, val code: UInt, val gasUsed: Long)
 
-data class BatchItemResult(val itemIndex: UInt, val kind: BatchItemKind, val cells: List<StateCell>)
+data class BatchItemResult(val itemIndex: UInt, val kind: BatchItemKind, val entries: List<StateEntry>)
 
-data class StateCell(val key: StateKey, val state: CellState)
+data class StateEntry(val key: StateKey, val state: EntryState)
 
 sealed interface ProofGuarantee {
     data object ExecutionProved : ProofGuarantee
@@ -120,11 +120,11 @@ sealed interface StateKey {
     data class Other(val tag: Int, val payload: JsonObject) : StateKey
 }
 
-sealed interface CellState {
-    data class Value(val value: StateValue) : CellState
-    data object Absent : CellState
-    data class Commitment(val stored: String, val matchesItem: Boolean) : CellState
-    data class Other(val tag: Int, val payload: JsonObject) : CellState
+sealed interface EntryState {
+    data class Value(val value: StateValue) : EntryState
+    data object Absent : EntryState
+    data class Commitment(val stored: String, val matchesItem: Boolean) : EntryState
+    data class Other(val tag: Int, val payload: JsonObject) : EntryState
 }
 
 sealed interface StateValue {

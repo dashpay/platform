@@ -1,14 +1,14 @@
 //! Classifying the outcome of a state-transition broadcast / result wait.
 
+use dash_sdk::dapi_client::TenderdashErrorCode;
+use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::StateTransition;
+use dpp::version::PlatformVersion;
 
 pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
-    match err {
-        dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(_)) => true,
-        dash_sdk::Error::StateTransitionBroadcastError(e) => e.cause.is_some(),
-        dash_sdk::Error::NoAvailableAddressesToRetry(inner) => carries_consensus_rejection(inner),
-        _ => false,
-    }
+    err.is_definite_consensus_refusal()
 }
 
 /// A final consensus or server refusal, failed connection or lack of addresses can explain a
@@ -121,8 +121,6 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     settings: Option<PutSettings>,
     check: impl FnMut() -> Result<(), E>,
 ) -> Result<BroadcastDelivery, DispatchStopped<E>> {
-    use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
-
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
     track_delivery_checked(state_transition, dispatches, check, || {
@@ -130,6 +128,25 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     })
     .await
 }
+
+/// Dispatch a stored pair verbatim. Only the decoded inputs are needed for
+/// the address nonce check, never to reconstruct the outgoing bytes.
+pub(crate) async fn broadcast_stored_checked<E>(
+    sdk: &dash_sdk::Sdk,
+    transition: &StateTransition,
+    raw: &RawStateTransition,
+    settings: Option<PutSettings>,
+    check: impl FnMut() -> Result<(), E>,
+    platform_version: &PlatformVersion,
+) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+    let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
+    let single_dispatch = single_dispatch_settings(settings);
+    track_delivery_checked(transition, dispatches, check, || {
+        sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
+    })
+    .await
+}
+
 /// Track the admitting node while checking the creation fee schedule before each attempt.
 #[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn broadcast_tracking_endpoint<E>(
@@ -137,8 +154,6 @@ pub(crate) async fn broadcast_tracking_endpoint<E>(
     state_transition: &dpp::state_transition::StateTransition,
     check: impl FnMut() -> Result<(), E>,
 ) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
-    use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
-
     let single_dispatch = single_dispatch_settings(None);
     track_endpoint(sdk, state_transition, check, |address| async move {
         match address {
@@ -153,6 +168,7 @@ pub(crate) async fn broadcast_tracking_endpoint<E>(
     })
     .await
 }
+
 #[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn track_endpoint<E, F, Fut>(
     sdk: &dash_sdk::Sdk,
@@ -208,6 +224,7 @@ where
     };
     Ok((delivery, endpoint))
 }
+
 #[cfg(test)]
 pub(crate) async fn track_delivery<F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
@@ -272,7 +289,11 @@ where
                 None => BroadcastDelivery::NeverDelivered(error),
             });
         }
-        if carries_consensus_rejection(&error) && !is_address_nonce_ahead(state_transition, &error)
+        if matches!(
+            error.tenderdash_code(),
+            Some(TenderdashErrorCode::TxMalformed | TenderdashErrorCode::WitnessesForbidden)
+        ) || carries_consensus_rejection(&error)
+            && !is_address_nonce_ahead(state_transition, &error)
         {
             return Ok(BroadcastDelivery::MaybeDelivered(error));
         }
@@ -285,6 +306,7 @@ where
         )),
     })
 }
+
 #[cfg(any(test, feature = "shielded"))]
 pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> bool {
     match result {
@@ -294,6 +316,9 @@ pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> boo
 }
 
 fn node_holds_transition(error: &dash_sdk::Error) -> bool {
+    if error.tenderdash_code() == Some(TenderdashErrorCode::TxAlreadyCommitted) {
+        return true;
+    }
     match error {
         dash_sdk::Error::AlreadyExists(_) => true,
         dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
@@ -371,7 +396,7 @@ pub(crate) mod test_sdks {
         builder(addresses)
             .with_version(PlatformVersion::latest())
             .build()
-            .expect("a network SDK")
+            .unwrap()
     }
 
     fn builder(addresses: AddressList) -> dash_sdk::SdkBuilder {
@@ -388,7 +413,7 @@ pub(crate) mod test_sdks {
         sdk((0..nodes)
             .map(|n| {
                 dash_sdk::sdk::Address::from_str(&format!("http://127.0.0.1:{}", 20_001 + n))
-                    .expect("an address")
+                    .unwrap()
             })
             .collect::<AddressList>())
     }
@@ -406,17 +431,17 @@ pub(crate) mod test_sdks {
 
     pub(crate) fn cold_sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
         let (addresses, port) = refusing_port();
-        (builder(addresses).build().expect("a network SDK"), port)
+        (builder(addresses).build().unwrap(), port)
     }
 
     fn refusing_port() -> (AddressList, RefusingPort) {
-        let bound = tokio::net::TcpSocket::new_v4().expect("a socket");
+        let bound = tokio::net::TcpSocket::new_v4().unwrap();
         bound
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("a loopback port");
-        let address = bound.local_addr().expect("its address");
+            .unwrap();
+        let address = bound.local_addr().unwrap();
         (
-            AddressList::from_str(&format!("http://{address}")).expect("an address"),
+            AddressList::from_str(&format!("http://{address}")).unwrap(),
             RefusingPort { _bound: bound },
         )
     }

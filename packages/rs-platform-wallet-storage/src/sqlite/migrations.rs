@@ -576,14 +576,14 @@ mod tests {
         assert_eq!(row, (None, vec![0xca, 0xfe]));
     }
 
-    /// V030 over a populated V029 database: the row reads back with no
+    /// V031 over a populated V030 database: the row reads back with no
     /// recipients and keeps what the earlier columns hold; the column then
     /// takes only a 1..=8192-byte blob, and a stored record never changes.
     #[test]
     fn should_migrate_existing_asset_locks_without_platform_address_recipients() {
         let mut conn = Connection::open_in_memory().unwrap();
         runner()
-            .set_target(refinery::Target::Version(29))
+            .set_target(refinery::Target::Version(30))
             .run(&mut conn)
             .unwrap();
         let wallet = [1u8; 32];

@@ -534,7 +534,7 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
         let replacing = SlotProvider::new(
             &seed,
             OnDerive::ReplaceKeys {
-                keys: Arc::clone(&wallet.shielded_keys),
+                keys: Arc::clone(&wallet.shielded().keys),
                 account,
                 with,
             },
