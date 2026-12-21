@@ -145,7 +145,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     })
 }
 
-/// Fetch an identity's balance in credits, as a decimal string.
+/// Fetch an identity's balance in credits, as a decimal string. Null if the
+/// identity does not exist.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchBalance(
     mut env: JNIEnv,
@@ -306,7 +307,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsSea
     })
 }
 
-/// Fetch a data contract as JSON.
+/// Fetch a data contract as JSON. Null if the contract does not exist.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataContractFetchJson(
     mut env: JNIEnv,
@@ -725,7 +726,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
 
 // ── Identity: keys, revision, nonce, by-pubkey-hash, batch balances ──────
 
-/// Fetch an identity's public keys as a JSON array. Null if absent.
+/// Fetch an identity's public keys as a JSON object keyed by key id; `{}` for
+/// an identity Platform does not hold.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchPublicKeys(
     mut env: JNIEnv,

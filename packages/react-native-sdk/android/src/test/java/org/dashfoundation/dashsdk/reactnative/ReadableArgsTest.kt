@@ -112,6 +112,18 @@ class ReadableArgsTest {
         assertArrayEquals(ByteArray(0), args("autoAcceptProof", "").optBytes("autoAcceptProof"))
     }
 
+    /** A txid argument is given in display order and reaches the SDK in wire order. */
+    @Test
+    fun shouldReadADisplayOrderTxidAsWireBytes() {
+        val display = (31 downTo 0).joinToString("") { "%02x".format(it) }
+        assertArrayEquals(ByteArray(32) { it.toByte() }, args("outPointTxid", display).txid("outPointTxid"))
+        assertArrayEquals(ByteArray(32) { it.toByte() }, args("outPointTxid", display.uppercase()).txid("outPointTxid"))
+        assertRefused("short", "args.outPointTxid must be 32 bytes, got 31") {
+            args("outPointTxid", "aa".repeat(31)).txid("outPointTxid")
+        }
+        assertRefused("missing", "args.outPointTxid is missing") { args().txid("outPointTxid") }
+    }
+
     /** Nested objects (`source`, `expectedRecipient`) are read the same way, and named by their path. */
     @Test
     fun shouldRefuseBadNestedObjectsByPath() {

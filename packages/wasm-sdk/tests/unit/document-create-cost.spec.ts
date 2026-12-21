@@ -136,6 +136,14 @@ describe('documentCreateCost()', () => {
     expect(cost({ signatureKeyType: 'BIP13_SCRIPT_HASH' }, 'note', 16).archiveCredits).to.equal(undefined);
   });
 
+  it('should price the hash of the signed bytes from protocol version 16', () => {
+    expect(cost(undefined, 'note', 15).processing.map((p) => p.code)).to.not.include('signedBytesHash');
+    const hash = cost(undefined, 'note', 16).processing.find((p) => p.code === 'signedBytesHash');
+    expect(hash?.exact).to.equal(true);
+    expect((hash?.credits.newValues ?? 0) % 5000).to.equal(100);
+    expect(hash?.credits.knownValues).to.equal(hash?.credits.newValues);
+  });
+
   it('should include transient field bytes in the archive fee', () => {
     const short = cost({ fields: { hint: { length: 10 } } }, 'note', 16);
     const long = cost({ fields: { hint: { length: 20 } } }, 'note', 16);

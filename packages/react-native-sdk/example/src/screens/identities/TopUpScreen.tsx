@@ -68,7 +68,7 @@ export function TopUpScreen({ params }: ScreenProps) {
         <TextField testID="topUpIdentityFromCore-accountIndex-input" label="accountIndex" value={accountIndex} onChangeText={setAccountIndex} />
       </Action>
 
-      <Section title="Tracked asset lock" note="The outpoint of a tracked top-up lock (wire-order txid); filled in when opened from a lock.">
+      <Section title="Tracked asset lock" note="The outpoint of a tracked top-up lock (its txid as explorers show it); filled in when opened from a lock.">
         <TextField testID="identity-top-up-txid-input" label="txid" value={txid} onChangeText={setTxid} />
         <TextField testID="identity-top-up-vout-input" label="vout" value={vout} onChangeText={setVout} />
       </Section>

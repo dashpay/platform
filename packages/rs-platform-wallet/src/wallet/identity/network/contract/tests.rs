@@ -4,6 +4,7 @@ use super::super::signing_key::tests::{
 };
 use super::*;
 use crate::test_support::prelude::*;
+use crate::PaymentDelivery;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::{data_contract::factory::DataContractFactory, platform_value::platform_value};
 use serde_json::json;
@@ -466,6 +467,95 @@ async fn should_refuse_a_stale_reviewed_version_through_the_public_update() {
     );
 }
 
+/// A contract create refuses documents that are no JSON before it signs or sends anything, so
+/// the refusal is not sent and the signer is never asked.
+#[tokio::test]
+async fn should_refuse_a_contract_create_of_malformed_documents_as_not_sent() {
+    let (wallet, signer) = wallet_without_epoch(15).await;
+    for (what, documents) in [
+        ("documents cut short", r#"{"note": {"type": "object""#),
+        (
+            "documents with trailing characters",
+            r#"{"note": {}} trailing"#,
+        ),
+    ] {
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &Identifier::default(),
+                documents,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .expect_err(what);
+
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{what}: {error:?}"
+        );
+        assert!(
+            matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+                if message.contains("documents_schema_json")),
+            "{what}: {error:?}"
+        );
+    }
+    assert!(signer.asked().is_empty());
+}
+
+/// An update bound to a version the contract has moved past is refused before its nonce is read
+/// or anything is signed: not sent, so the caller reviews it again and sends it.
+#[tokio::test]
+async fn should_refuse_an_update_of_a_moved_contract_version_as_not_sent() {
+    let owner = Identifier::default();
+    let contract = DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .unwrap()
+        .create_with_value_config(
+            owner,
+            1,
+            platform_value!({
+                "note": { "type": "object",
+                "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}},
+                "additionalProperties": false }
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .data_contract_owned();
+    let wallet = wallet_answering_only_the_fetch_of(&contract).await;
+    let signer = MismatchedStoredKeys::new(&[]);
+
+    let error = wallet
+        .identity()
+        .update_data_contract_with_signer(
+            &owner,
+            &contract.id(),
+            "{}",
+            None,
+            None,
+            None,
+            Some("new description"),
+            None,
+            Some(contract.version() + 4),
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        error.to_string().contains("not the reviewed version"),
+        "{error:?}"
+    );
+    assert!(signer.asked().is_empty());
+}
+
 #[tokio::test]
 async fn should_send_a_contract_create_and_update_once_signed_with_the_next_key() {
     use dash_sdk::query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
@@ -877,7 +967,7 @@ async fn should_refuse_a_contract_no_version_builds_with_its_schema_error_from_a
             .expect_err("no protocol version builds the contract");
 
         assert!(
-            matches!(&error, PlatformWalletError::InvalidIdentityData(message)
+            matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
                 if message.contains("Failed to build contract: JsonSchemaError")),
             "from {started_at}: {error:?}"
         );
@@ -920,7 +1010,7 @@ async fn should_refuse_a_contract_only_a_later_version_builds_where_the_network_
             );
         } else {
             assert!(
-                matches!(&error, PlatformWalletError::InvalidIdentityData(message) if message.contains("Failed to build contract")),
+                matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message) if message.contains("Failed to build contract")),
                 "{what}: {error:?}"
             );
         }
@@ -970,7 +1060,7 @@ async fn should_refuse_a_malformed_section_before_asking_the_network_for_permiss
             .expect_err("the section is malformed");
 
         assert!(
-            matches!(&error, PlatformWalletError::InvalidIdentityData(message) if message.contains(error_names)),
+            matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message) if message.contains(error_names)),
             "{what}: {error:?}"
         );
         assert!(signer.asked().is_empty(), "{what}: {error:?}");
@@ -1476,4 +1566,17 @@ fn build_config_object_refuses_roles_at_protocol_versions_14_and_15() {
             other => panic!("protocol version {protocol_version}: {other:?}"),
         }
     }
+}
+
+#[test]
+fn should_name_the_malformed_contract_json_without_an_identity_prefix() {
+    // The wallet owns the subject; the parser's own wording follows it.
+    let error = parse_required_json("documents", "")
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("Invalid documents JSON: "), "{error}");
+    let error = parse_optional_json("tokens", Some("{} x"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.starts_with("Invalid tokens JSON: "), "{error}");
 }

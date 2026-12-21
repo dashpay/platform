@@ -38,11 +38,13 @@ fn ids_json(ids: &[CString]) -> Result<CString, String> {
 }
 
 /// The history of the keep-history contract `contractId` (base58), as the
-/// JSON object `{"entries":[{"block_height", "contract":{"id","owner_id"}}]}`
+/// JSON object
+/// `{"entries":[{"time_ms","version","contract":{"id","owner_id"}}]}`
 /// (`dash_sdk_data_contract_fetch_history`); null after throwing.
 ///
 /// `limit` and `offset` must fit a `u32` and are passed as they are, 0
-/// included (which the C function reads as no bound and no offset);
+/// included (which the C function reads as Platform's default count and no
+/// offset);
 /// `startAtMs` is an unsigned 64-bit time crossing as its two's-complement
 /// `long`.
 #[no_mangle]
