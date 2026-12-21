@@ -6,7 +6,7 @@ use super::address_funds::{
     VerifiedAddressInfosWasm, VerifiedIdentityFullWithAddressInfosWasm,
     VerifiedIdentityWithAddressInfosWasm,
 };
-use super::batch::VerifiedBatchFinalStateWasm;
+use super::batch::{VerifiedBatchFinalStateWasm, VerifiedStateEntriesWasm};
 use super::data_contract::{
     VerifiedContractDocumentRemovalWasm, VerifiedContractFeeClaimWasm,
     VerifiedContractModerationListStatusesWasm, VerifiedContractTeamActionSignatureWasm,
@@ -21,8 +21,8 @@ use super::identity::{
 };
 use super::shielded::{
     VerifiedAssetLockConsumedWasm, VerifiedAssetLockConsumedWithAddressInfosWasm,
-    VerifiedIdentityWithShieldedNullifiersWasm, VerifiedShieldedNullifiersWasm,
-    VerifiedShieldedNullifiersWithAddressInfosWasm,
+    VerifiedIdentityWithShieldedNullifiersWasm, VerifiedPartialIdentityWithShieldedNullifiersWasm,
+    VerifiedShieldedNullifiersWasm, VerifiedShieldedNullifiersWithAddressInfosWasm,
     VerifiedShieldedNullifiersWithWithdrawalDocumentWasm,
     VerifiedTokenGroupActionWithShieldedNullifiersWasm,
 };
@@ -86,7 +86,9 @@ export type StateTransitionProofResultType =
   | VerifiedContractDocumentRemoval
   | VerifiedTokenGroupActionWithShieldedPoolBalance
   | VerifiedTokenGroupActionWithShieldedNullifiers
-  | VerifiedContractTeamActionSignature;
+  | VerifiedContractTeamActionSignature
+  | VerifiedStateEntries
+  | VerifiedPartialIdentityWithShieldedNullifiers;
 "#;
 
 #[wasm_bindgen]
@@ -475,6 +477,17 @@ pub fn convert_proof_result(
         StateTransitionProofResult::VerifiedBatchFinalState(state) => {
             VerifiedBatchFinalStateWasm::from(state).into()
         }
+        StateTransitionProofResult::VerifiedStateEntries(entries) => {
+            VerifiedStateEntriesWasm::from(entries).into()
+        }
+        StateTransitionProofResult::VerifiedPartialIdentityWithShieldedNullifiers(
+            partial_identity,
+            nullifiers,
+        ) => VerifiedPartialIdentityWithShieldedNullifiersWasm::new(
+            partial_identity.into(),
+            build_nullifier_map(nullifiers),
+        )
+        .into(),
     };
 
     Ok(js_value.into())

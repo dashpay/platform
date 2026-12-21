@@ -1,5 +1,4 @@
 use super::*;
-
 use crate::test_support::prelude::*;
 use dashcore::Txid;
 
@@ -359,13 +358,21 @@ fn existing_lock_role_validation_binds_identity_funding() {
         7,
     )
     .is_ok());
-    for error in [
+    // A registration lock resumed for another slot is refused as such.
+    assert_matches!(
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,
             AssetLockFundingType::IdentityRegistration,
             8,
         ),
+        Err(PlatformWalletError::AssetLockRegistrationSlotMismatch {
+            recorded_identity_index: 8,
+            requested_identity_index: 7,
+            ..
+        })
+    );
+    for error in [
         validate(
             AssetLockFundingType::IdentityRegistration,
             7,
@@ -647,9 +654,9 @@ impl TrackedLockContext {
             .insert(
                 out_point,
                 TrackedAssetLock {
+                    identity_recipient: None,
                     operation_id: None,
                     shielded_recipient: None,
-                    identity_recipient: None,
                     minimum_recipient_credits: None,
                     out_point,
                     transaction,
@@ -905,9 +912,9 @@ async fn instant_reconciliation_context_with(
         wm.info_mut(&wallet_id).tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
+                identity_recipient: None,
                 operation_id: None,
                 shielded_recipient: None,
-                identity_recipient: None,
                 minimum_recipient_credits: None,
                 out_point,
                 transaction: transaction.clone(),

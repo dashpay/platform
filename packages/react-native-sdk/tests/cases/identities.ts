@@ -1,0 +1,314 @@
+/**
+ * Forwarding cases of `identities.ts` (native module `DashSdkIdentities`),
+ * run by `tests/forwarding.test.ts`. Every argument reaches native unchanged,
+ * objects and arrays included, and every result comes back as native sent it.
+ */
+import type { IdentityKey } from '../../src/identities';
+import { forward, I, M, W } from '../helpers/forwarding';
+
+const TXID = 'ee'.repeat(32);
+const HASH = '11'.repeat(20);
+const B58 = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
+
+const key: IdentityKey = {
+  keyId: 0,
+  keyType: 0,
+  purpose: 0,
+  securityLevel: 0,
+  publicKey: '02'.concat('ab'.repeat(32)),
+  readOnly: false,
+  contractBounds: null,
+  totalBudget: null,
+  expiresAt: null,
+};
+
+const boundKey: IdentityKey = {
+  ...key,
+  keyId: 2,
+  purpose: 1,
+  securityLevel: 3,
+  contractBounds: { kind: 'singleContractDocumentType', id: 'cc'.repeat(32), documentTypeName: 'contactRequest' },
+  totalBudget: '1000',
+  expiresAt: '1700000000000',
+};
+
+const keySet = { identityIndex: 3, keys: [key], takesClassicalDashPayKeys: true, fundingMinimumCredits: null };
+
+const lock = {
+  outPointTxid: TXID,
+  outPointVout: 1,
+  fundingType: 0,
+  status: 2,
+  registrationIndex: 3,
+  instantLockPresent: true,
+  chainLockHeight: 0,
+  identityRecipient: null,
+  identityRecipientUnassigned: false,
+};
+
+const storedIdentity = {
+  identityId: I,
+  walletId: W,
+  identityIndex: 0,
+  balance: '18446744073709551615',
+  revision: '1',
+  isLocal: true,
+  alias: null,
+  dpnsName: 'alice',
+  mainDpnsName: null,
+  identityType: 'User',
+  createdAt: '1700000000000',
+  lastUpdated: '1700000000000',
+  lastSyncedAt: null,
+};
+
+const storedKey = {
+  keyId: 1,
+  purpose: '0',
+  securityLevel: '2',
+  keyType: '0',
+  readOnly: false,
+  disabledAt: null,
+  totalBudget: null,
+  expiresAt: null,
+  publicKey: key.publicKey,
+  contractBoundsKind: null,
+  contractBoundsData: null,
+  contractBoundsDocumentTypeName: null,
+  hasPrivateKey: true,
+};
+
+const withdrawal = {
+  id: 'ff'.repeat(32),
+  ownerId: I,
+  amountCredits: '100000',
+  coreFeePerByte: 1,
+  status: 3,
+  statusLabel: 'Complete',
+  isFinal: true,
+  destination: 'yP8A3cbdxRtLRduy5mXDsBnJtMzHWs6ZXr',
+  outputScript: '76a914'.concat(HASH, '88ac'),
+  transactionIndex: '7',
+  transactionSignHeight: 1000,
+  createdAtMs: '1700000000000',
+  updatedAtMs: '1700000000001',
+};
+
+const preview = {
+  identityId: I,
+  keyId: 2,
+  signingKeyId: 0,
+  currentTotalBudget: '1000',
+  currentExpiresAt: null,
+  newTotalBudget: '2000',
+  newExpiresAt: null,
+};
+
+const inputs = [{ addressType: 0, hash: HASH, credits: '5000' }];
+/** A P2PQKH destination (type byte `02`, then a 32-byte hash) and a P2PKH one (`00`, 20 bytes). */
+const destinations = [
+  { destination: '02'.concat('22'.repeat(32)), credits: '5000' },
+  { destination: '00'.concat(HASH), credits: '1' },
+];
+const outPoint = { txid: TXID, vout: 1 };
+
+/** The calls of `identities.ts`, over the native module `DashSdkIdentities`. */
+export const cases = [
+  // Registration
+  forward('newIdentityTakesClassicalDashPayKeys', [M, W], 'newIdentityTakesClassicalDashPayKeys', [M, W], true),
+  forward('newIdentityFundingMinimumCredits', [M, W, true], 'newIdentityFundingMinimumCredits', [M, W, true], '220000'),
+  forward('newIdentityFundingMinimumCredits', [M, W, false], 'newIdentityFundingMinimumCredits', [M, W, false], '200000', 'without the pair'),
+  forward('prepareNewIdentityKeys', [M, W, 3], 'prepareNewIdentityKeys', [M, W, 3], keySet),
+  forward(
+    'prepareNewIdentityKeys',
+    [M, W, 3],
+    'prepareNewIdentityKeys',
+    [M, W, 3],
+    { ...keySet, fundingMinimumCredits: '210000', takesClassicalDashPayKeys: false },
+    "Android's figure",
+  ),
+  forward(
+    'deriveAndStoreIdentityKey',
+    [M, W, { identityIndex: 3, keyId: 2, keyType: 0, purpose: 1, securityLevel: 3 }],
+    'deriveAndStoreIdentityKey',
+    [M, W, { identityIndex: 3, keyId: 2, keyType: 0, purpose: 1, securityLevel: 3 }],
+    { publicKey: key.publicKey, derivationPath: "m/9'/1'/5'/0'/0'/3'/2'" },
+  ),
+  forward(
+    'deriveAndStoreIdentityKey',
+    [M, W, { identityIndex: 0, keyId: 5, keyType: 2, purpose: 0, securityLevel: 2, identityId: I }],
+    'deriveAndStoreIdentityKey',
+    [M, W, { identityIndex: 0, keyId: 5, keyType: 2, purpose: 0, securityLevel: 2, identityId: I }],
+    { publicKey: HASH, derivationPath: null },
+    'for an existing identity, no path on Android',
+  ),
+  forward(
+    'registerIdentityWithFunding',
+    [M, W, { amountDuffs: '250000', accountIndex: 0, identityIndex: 3, keys: [key, boundKey] }],
+    'registerIdentityWithFunding',
+    [M, W, { amountDuffs: '250000', accountIndex: 0, identityIndex: 3, keys: [key, boundKey] }],
+    I,
+  ),
+  forward(
+    'registerIdentityFromAddresses',
+    [M, W, { accountIndex: 0, amountCredits: '100000000', identityIndex: 3, keys: [key] }],
+    'registerIdentityFromAddresses',
+    [M, W, { accountIndex: 0, amountCredits: '100000000', identityIndex: 3, keys: [key] }],
+    I,
+  ),
+  forward('trackedAssetLocks', [M, W], 'trackedAssetLocks', [M, W], [lock]),
+  forward('trackedAssetLocks', [M, W], 'trackedAssetLocks', [M, W], [], 'none'),
+  forward(
+    'resumeIdentityWithAssetLock',
+    [M, W, { outPointTxid: TXID, outPointVout: 1, keySet }],
+    'resumeIdentityWithAssetLock',
+    [M, W, { outPointTxid: TXID, outPointVout: 1, keySet }],
+    I,
+  ),
+
+  // Identities on the device
+  forward('storedIdentities', [M, W], 'storedIdentities', [M, W], [storedIdentity]),
+  forward('storedIdentityKeys', [M, I], 'storedIdentityKeys', [M, I], [storedKey]),
+  forward('refreshIdentity', [M, W, I], 'refreshIdentity', [M, W, I], undefined),
+  forward(
+    'fetchIdentity',
+    [M, B58],
+    'fetchIdentity',
+    [M, B58],
+    `{"balance":18446744073709551615,"id":"${B58}","publicKeys":[]}`,
+    'its JSON text, 64-bit numbers exact',
+  ),
+  forward('fetchIdentity', [M, I], 'fetchIdentity', [M, I], null, 'not found on Android, by hex id'),
+  forward(
+    'previewIdentityRegistrationKeys',
+    [M, W, { startIndex: 0, count: 2 }],
+    'previewIdentityRegistrationKeys',
+    [M, W, { startIndex: 0, count: 2 }],
+    [{ identityIndex: 0, derivationPath: "m/9'/1'/5'/0'/0'/0'/0'", publicKey: key.publicKey, privateKey: 'aa'.repeat(32), privateKeyWif: null }],
+  ),
+  forward('previewIdentityRegistrationKeys', [M, W], 'previewIdentityRegistrationKeys', [M, W, {}], [], 'options omitted'),
+  forward('removeIdentityFromDevice', [M, I], 'removeIdentityFromDevice', [M, I], { wasManaged: true, keysLeft: [] }),
+  forward('removeIdentityFromDevice', [M, I], 'removeIdentityFromDevice', [M, I], { wasManaged: false, keysLeft: null }, 'iOS'),
+
+  // Credits
+  forward('topUpIdentityFromAddresses', [M, W, I, inputs], 'topUpIdentityFromAddresses', [M, W, I, inputs], '15000'),
+  forward(
+    'topUpIdentityFromCore',
+    [M, W, I, { amountDuffs: '100000', accountIndex: 0 }],
+    'topUpIdentityFromCore',
+    [M, W, I, { amountDuffs: '100000', accountIndex: 0 }],
+    '100000000',
+  ),
+  forward('resumeTopUpWithAssetLock', [M, W, I, outPoint], 'resumeTopUpWithAssetLock', [M, W, I, outPoint], '100000000'),
+  forward(
+    'resumeTopUpToRecordedRecipient',
+    [M, W, outPoint],
+    'resumeTopUpToRecordedRecipient',
+    [M, W, outPoint],
+    { identityId: I, newBalance: '100000000' },
+  ),
+  forward(
+    'assignTopUpRecipient',
+    [M, W, { outPointTxid: TXID, outPointVout: 1, identityId: I, acknowledgeUnknownConsumption: false }],
+    'assignTopUpRecipient',
+    [M, W, { outPointTxid: TXID, outPointVout: 1, identityId: I, acknowledgeUnknownConsumption: false }],
+    undefined,
+  ),
+  forward(
+    'transferCredits',
+    [M, W, { fromIdentityId: I, toIdentityId: 'cc'.repeat(32), amount: '1000' }],
+    'transferCredits',
+    [M, W, { fromIdentityId: I, toIdentityId: 'cc'.repeat(32), amount: '1000' }],
+    undefined,
+  ),
+  forward(
+    'transferCreditsToAddresses',
+    [M, W, I, destinations],
+    'transferCreditsToAddresses',
+    [M, W, I, destinations],
+    '95000',
+  ),
+  forward(
+    'withdrawCredits',
+    [M, W, { identityId: I, amount: '200000', toAddress: withdrawal.destination }],
+    'withdrawCredits',
+    [M, W, { identityId: I, amount: '200000', toAddress: withdrawal.destination }],
+    undefined,
+  ),
+  forward('identityWithdrawals', [M, W, I], 'identityWithdrawals', [M, W, I], [withdrawal]),
+
+  // Keys
+  forward(
+    'updateIdentity',
+    [M, W, I, { addPublicKeys: [boundKey], disablePublicKeyIds: [1] }],
+    'updateIdentity',
+    [M, W, I, { addPublicKeys: [boundKey], disablePublicKeyIds: [1] }],
+    undefined,
+  ),
+  forward(
+    'previewIdentityKeyLimitsUpdate',
+    [M, W, { identityId: I, keyId: 2, addBudget: '1000' }],
+    'previewIdentityKeyLimitsUpdate',
+    [M, W, { identityId: I, keyId: 2, addBudget: '1000' }],
+    preview,
+  ),
+  forward('updateIdentityKeyLimitsAsReviewed', [M, W, preview], 'updateIdentityKeyLimitsAsReviewed', [M, W, preview], undefined),
+  forward(
+    'fetchKeysRemainingBudgets',
+    [M, B58, [1, 2]],
+    'fetchKeysRemainingBudgets',
+    [M, B58, [1, 2]],
+    [{ keyId: 1, remaining: null }, { keyId: 2, remaining: '500' }],
+  ),
+  forward('hasIdentityPrivateKey', [M, key.publicKey], 'hasIdentityPrivateKey', [M, key.publicKey], false),
+  forward('hasIdentityPrivateKey', [M, key.publicKey], 'hasIdentityPrivateKey', [M, key.publicKey], true, 'signable'),
+  forward('revealIdentityPrivateKey', [M, key.publicKey], 'revealIdentityPrivateKey', [M, key.publicKey], 'aa'.repeat(32)),
+  forward('revealIdentityPrivateKey', [M, key.publicKey], 'revealIdentityPrivateKey', [M, key.publicKey], null, 'none stored'),
+
+  // Identity queries
+  forward('getIdentityKeys', [M, B58], 'getIdentityKeys', [M, B58], `{"0":{"data":"${key.publicKey}","id":0}}`),
+  forward('getIdentityKeys', [M, B58], 'getIdentityKeys', [M, B58], null, 'not found on Android'),
+  forward(
+    'getIdentitiesContractKeys',
+    [M, { identityIds: [B58], contractId: B58, documentType: 'contactRequest', purposes: [1, 2] }],
+    'getIdentitiesContractKeys',
+    [M, { identityIds: [B58], contractId: B58, documentType: 'contactRequest', purposes: [1, 2] }],
+    `{"${B58}":{"decryption":null,"encryption":null}}`,
+  ),
+  forward('getIdentityNonce', [M, B58], 'getIdentityNonce', [M, B58], '4'),
+  forward('getIdentityContractNonce', [M, B58, B58], 'getIdentityContractNonce', [M, B58, B58], null),
+  forward('getIdentityBalance', [M, B58], 'getIdentityBalance', [M, B58], '18446744073709551615'),
+  forward('getIdentitiesBalances', [M, [I, W]], 'getIdentitiesBalances', [M, [I, W]], [{ identityId: I, balance: '7' }, { identityId: W, balance: null }]),
+  forward(
+    'getIdentityBalanceAndRevision',
+    [M, B58],
+    'getIdentityBalanceAndRevision',
+    [M, B58],
+    '{"balance":9007199254740993,"revision":1}',
+  ),
+  forward('getIdentityByPublicKeyHash', [M, HASH], 'getIdentityByPublicKeyHash', [M, HASH], `{"id":"${B58}"}`),
+  forward('getIdentityByPublicKeyHash', [M, HASH], 'getIdentityByPublicKeyHash', [M, HASH], null, 'none on Android'),
+  forward(
+    'getIdentitiesByNonUniquePublicKeyHash',
+    [M, HASH, null],
+    'getIdentitiesByNonUniquePublicKeyHash',
+    [M, HASH, null],
+    `[{"id":"${B58}"}]`,
+  ),
+  forward(
+    'getIdentitiesByNonUniquePublicKeyHash',
+    [M, HASH, B58],
+    'getIdentitiesByNonUniquePublicKeyHash',
+    [M, HASH, B58],
+    '[]',
+    'next page',
+  ),
+  forward(
+    'getIdentitiesByNonUniquePublicKeyHash',
+    [M, HASH, null],
+    'getIdentitiesByNonUniquePublicKeyHash',
+    [M, HASH, null],
+    null,
+    'no result on Android',
+  ),
+];

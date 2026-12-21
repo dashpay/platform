@@ -101,7 +101,7 @@ internal class PersistedIdentityKeyBookkeeping(
         isStillStored: suspend () -> Boolean,
     ) {
         logged("sign-time verification bookkeeping FAILED for key type $keyType key ${pubkeyHex.take(16)}…") {
-            handler().recordSigningKeyAccepted(pubkeyHex, keyType, isStillStored)
+            handler().recordSigningKeyAccepted(pubkeyHex, keyType, isStillStored = isStillStored)
         }
     }
 

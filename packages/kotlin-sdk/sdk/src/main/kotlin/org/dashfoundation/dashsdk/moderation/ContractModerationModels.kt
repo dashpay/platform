@@ -295,18 +295,18 @@ data class ContractFeePots(
  */
 internal object ContractModerationJson {
 
-    fun status(json: String): ContractModerationStatus = parseObject(json).let { o ->
-        ContractModerationStatus(
-            lists = o.array("lists").map { element ->
-                ContractModerationList.fromJsonName(stringOf(element, "lists"))
-            },
-            banned = o.optionalBoolean("banned"),
-            banReason = o.optionalObj("banReason")?.let(::reason),
-            suspendedUntilMs = o.optionalLong("suspendedUntil"),
-            suspensionReason = o.optionalObj("suspensionReason")?.let(::reason),
-            warnings = o.optionalArray("warnings")?.map { warning(objectOf(it, "warnings")) },
-        )
-    }
+    fun status(json: String): ContractModerationStatus = status(parseObject(json))
+
+    private fun status(o: JsonObject) = ContractModerationStatus(
+        lists = o.array("lists").map { element ->
+            ContractModerationList.fromJsonName(stringOf(element, "lists"))
+        },
+        banned = o.optionalBoolean("banned"),
+        banReason = o.optionalObj("banReason")?.let(::reason),
+        suspendedUntilMs = o.optionalLong("suspendedUntil"),
+        suspensionReason = o.optionalObj("suspensionReason")?.let(::reason),
+        warnings = o.optionalArray("warnings")?.map { warning(objectOf(it, "warnings")) },
+    )
 
     fun entriesPage(json: String): ContractModerationEntriesPage = parseObject(json).let { o ->
         ContractModerationEntriesPage(
@@ -326,23 +326,22 @@ internal object ContractModerationJson {
 
     fun removalsPage(json: String): ContractDocumentRemovalsPage = parseObject(json).let { o ->
         ContractDocumentRemovalsPage(
-            removals = o.array("removals").map { element ->
-                val entry = objectOf(element, "removals")
-                ContractDocumentRemovalEntry(
-                    documentId = entry.string("documentId"),
-                    documentOwnerId = entry.string("documentOwnerId"),
-                    moderatorId = entry.string("moderatorId"),
-                    reason = reason(entry.obj("reason")),
-                    removedAtMs = entry.long("removedAt"),
-                    documentHash = entry.string("documentHash"),
-                    restoredBy = entry.optionalString("restoredBy"),
-                    restoredAtMs = entry.optionalLong("restoredAt"),
-                    keptFields = entry.obj("keptFields").mapValues { (_, value) -> keptValue(value) },
-                )
-            },
+            removals = o.array("removals").map { element -> removal(objectOf(element, "removals")) },
             nextStartAfter = o.optionalString("nextStartAfter"),
         )
     }
+
+    private fun removal(entry: JsonObject) = ContractDocumentRemovalEntry(
+        documentId = entry.string("documentId"),
+        documentOwnerId = entry.string("documentOwnerId"),
+        moderatorId = entry.string("moderatorId"),
+        reason = reason(entry.obj("reason")),
+        removedAtMs = entry.long("removedAt"),
+        documentHash = entry.string("documentHash"),
+        restoredBy = entry.optionalString("restoredBy"),
+        restoredAtMs = entry.optionalLong("restoredAt"),
+        keptFields = entry.obj("keptFields").mapValues { (_, value) -> keptValue(value) },
+    )
 
     fun teamActionsPage(json: String): ContractTeamActionsPage = parseObject(json).let { o ->
         ContractTeamActionsPage(
@@ -379,6 +378,139 @@ internal object ContractModerationJson {
 
     fun feePots(json: String): ContractFeePots = parseObject(json).let { o ->
         ContractFeePots(owner = feePot(o.obj("owner")), moderators = feePot(o.obj("moderators")))
+    }
+
+    // ── The wallet's claims and moderation writes ──────────────────────
+    //
+    // The JSON `platform-wallet-ffi` writes for them (`contract_fee_claim.rs`,
+    // `contract_user_moderation.rs`); a status and a removal record in the reads' shapes.
+
+    fun feeClaimEligibility(json: String): ContractFeeClaimEligibility = parseObject(json).let { o ->
+        ContractFeeClaimEligibility(
+            contractId = o.string("contractId"),
+            ownerPotClaimants = o.strings("ownerPotClaimants"),
+            moderatorsPotClaimants = o.strings("moderatorsPotClaimants"),
+            moderatorsPotTeam = named(o.string("moderatorsPotTeam"), "moderatorsPotTeam", ContractModeratorsPotTeam.entries) {
+                it.jsonName
+            },
+        )
+    }
+
+    fun claimedFees(json: String): ClaimedContractFees = parseObject(json).let { o ->
+        ClaimedContractFees(
+            contractId = o.string("contractId"),
+            pot = named(o.string("pot"), "pot", ContractFeePot.entries) { it.jsonName },
+            potAfterClaim = feePot(o.obj("potAfterClaim")),
+            balances = o.array("balances").map { element ->
+                val balance = objectOf(element, "balances")
+                ContractFeeClaimBalance(
+                    identityId = balance.string("identityId"),
+                    balance = numberContent(balance["balance"]).toULongOrNull() ?: throw malformed("balance"),
+                )
+            },
+        )
+    }
+
+    fun moderationOffer(json: String): ContractModerationOffer = parseObject(json).let { o ->
+        ContractModerationOffer(
+            contractId = o.string("contractId"),
+            moderatorsTeam = named(o.string("moderatorsTeam"), "moderatorsTeam", ContractModeratorsPotTeam.entries) {
+                it.jsonName
+            },
+            identities = o.array("identities").map { identityOffer(objectOf(it, "identities")) },
+        )
+    }
+
+    fun moderatedUser(json: String): ModeratedContractUser = parseObject(json).let { o ->
+        ModeratedContractUser(
+            contractId = o.string("contractId"),
+            identityId = o.string("identityId"),
+            status = status(o.obj("status")),
+        )
+    }
+
+    fun documentDeletion(json: String): ContractDocumentDeletion = parseObject(json).let { o ->
+        ContractDocumentDeletion(
+            contractId = o.string("contractId"),
+            documentTypeName = o.string("documentTypeName"),
+            documentId = o.string("documentId"),
+            removal = o.optionalObj("removal")?.let(::removal),
+            documentBytes = o.optionalString("documentBytes"),
+        )
+    }
+
+    fun documentRestore(json: String): ContractDocumentRestore = parseObject(json).let { o ->
+        ContractDocumentRestore(
+            contractId = o.string("contractId"),
+            documentTypeName = o.string("documentTypeName"),
+            documentId = o.string("documentId"),
+            removal = removal(o.obj("removal")),
+        )
+    }
+
+    fun teamActionSignature(json: String): ContractTeamActionSignature = parseObject(json).let { o ->
+        ContractTeamActionSignature(
+            contractId = o.string("contractId"),
+            actionId = o.string("actionId"),
+            status = named(o.string("status"), "status", ContractTeamActionStatus.entries) { it.jsonName },
+        )
+    }
+
+    /**
+     * The document a field change left: its `$id` and `$revision` read out of it, and the
+     * document itself as JSON text with its keys sorted at every level, as Swift's
+     * `ContractDocumentFieldsChange.decode` writes it.
+     */
+    fun fieldsChange(json: String): ContractDocumentFieldsChange = parseObject(json).let { o ->
+        val document = o.obj("document")
+        ContractDocumentFieldsChange(
+            contractId = o.string("contractId"),
+            documentTypeName = o.string("documentTypeName"),
+            documentId = document.string("\$id"),
+            revision = when (val revision = document["\$revision"]) {
+                null, JsonNull -> null
+                else -> numberContent(revision).toULongOrNull() ?: throw malformed("\$revision")
+            },
+            documentJson = sortedKeys(document).toString(),
+        )
+    }
+
+    private fun identityOffer(o: JsonObject) = ContractIdentityModerationOffer(
+        identityId = o.string("identityId"),
+        role = named(o.string("role"), "role", ContractModeratorRole.entries) { it.jsonName },
+        userActions = o.strings("userActions").map { action ->
+            named(action, "userActions", ContractUserModerationAction.entries) { it.jsonName }
+        },
+        documentTypes = o.array("documentTypes").map { element ->
+            val type = objectOf(element, "documentTypes")
+            ContractDocumentTypeModerationOffer(
+                documentTypeName = type.string("documentTypeName"),
+                delete = type.boolean("delete"),
+                deleteWithinSeconds = type.optionalLong("deleteWithinSeconds"),
+                restore = type.boolean("restore"),
+                changeableFields = type.strings("changeableFields"),
+                settledDeletion = type.optionalObj("settledDeletion")?.let { rule ->
+                    ContractSettledDeletionRule(
+                        approvals = rule.long("approvals").toIntChecked("approvals"),
+                        leader = rule.boolean("leader"),
+                        approversPredateDocument = rule.boolean("approversPredateDocument"),
+                    )
+                },
+            )
+        },
+        approveTeamActions = o.boolean("approveTeamActions"),
+    )
+
+    /** The value of [entries] whose [nameOf] is [name]; a name this build does not know is malformed. */
+    private fun <T> named(name: String, field: String, entries: List<T>, nameOf: (T) -> String): T =
+        entries.firstOrNull { nameOf(it) == name }
+            ?: throw DashSdkError.SerializationError("Contract moderation JSON has an unknown \"$field\": \"$name\"")
+
+    /** [element] with the keys of every object in it sorted. */
+    private fun sortedKeys(element: JsonElement): JsonElement = when (element) {
+        is JsonObject -> JsonObject(element.entries.sortedBy { it.key }.associate { (key, value) -> key to sortedKeys(value) })
+        is JsonArray -> JsonArray(element.map(::sortedKeys))
+        else -> element
     }
 
     // ── Pieces ─────────────────────────────────────────────────────────
@@ -508,6 +640,11 @@ internal object ContractModerationJson {
         null, JsonNull -> null
         else -> number(value) ?: throw malformed(name)
     }
+
+    private fun JsonObject.strings(name: String): List<String> = array(name).map { stringOf(it, name) }
+
+    private fun JsonObject.boolean(name: String): Boolean =
+        (this[name] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: throw malformed(name)
 
     private fun JsonObject.optionalBoolean(name: String): Boolean? = when (val value = this[name]) {
         null, JsonNull -> null

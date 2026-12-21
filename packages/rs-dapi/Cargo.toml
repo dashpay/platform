@@ -102,6 +102,7 @@ bytes = "1"
 
 
 [dev-dependencies]
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 # Blocks signed by a test quorum, to run the proofs built here through the client's verifier
 drive-proof-verifier = { path = "../rs-drive-proof-verifier", default-features = false, features = [
     "mocks",

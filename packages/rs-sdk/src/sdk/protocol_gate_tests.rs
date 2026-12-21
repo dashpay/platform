@@ -4156,7 +4156,7 @@ mod document_history {
     }
 }
 
-/// A 5.1 node does not know `subscribeToStateTransitions`. An SDK at protocol version 16,
+/// A 5.1 node does not know `subscribeToEvents`. An SDK at protocol version 16,
 /// seeded or pinned, on a network a verified answer shows below it opens no stream; once the
 /// network is verified at 16 it does.
 #[tokio::test]
@@ -4171,12 +4171,12 @@ async fn should_open_no_state_transition_stream_until_the_network_is_verified_at
         let sdk = mock_sdk(PROTOCOL_VERSION_16, pinned, V14);
         answer_probe(&sdk, "pv14").await;
         match sdk
-            .subscribe_to_state_transitions(filters.clone(), Some(42), None)
+            .subscribe_to_events(filters.clone(), Some(42), None)
             .await
             .map(drop)
         {
             Err(Error::ProtocolVersionNotActive {
-                method: "subscribe_to_state_transitions",
+                method: "subscribe_to_events",
                 required: PROTOCOL_VERSION_16,
                 network: V14,
                 pinned: false,
@@ -4193,7 +4193,7 @@ async fn should_open_no_state_transition_stream_until_the_network_is_verified_at
     // The mock holds no stream to answer with, so the open fails, but it was sent.
     let sdk = mock_sdk(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16);
     let result = sdk
-        .subscribe_to_state_transitions(filters, Some(42), None)
+        .subscribe_to_events(filters, Some(42), None)
         .await
         .map(drop);
     assert!(
@@ -4219,7 +4219,7 @@ async fn should_start_a_live_subscription_after_the_block_a_proved_read_shows() 
         answer_probe(&sdk, "pv15").await;
         // The mock holds no stream to answer with, so the open fails, but it was sent.
         let result = sdk
-            .subscribe_to_state_transitions(filters.clone(), None, None)
+            .subscribe_to_events(filters.clone(), None, None)
             .await
             .map(drop);
         assert!(

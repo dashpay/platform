@@ -108,12 +108,16 @@ for (const { identityIndex, identity } of found) {
 
 ### Top up an identity
 
+A top up is funded by an asset lock, like a new identity: the lock's value is credited to the
+identity at 1,000 credits per duff.
+
 ```typescript
-await sdk.identities.topUp({
-  identityId: 'BxPVr5...',
-  amount: 100000,                   // credits (1 credit = 1000 duffs)
-  privateKeyWif: fundingKeyWif,
-});
+// Fund an asset lock in Dash Core, then:
+const identity = await sdk.identities.fetch(identityId);
+if (identity === undefined) throw new Error('no such identity');
+
+const balance = await sdk.identities.topUp({ identity, assetLockProof, assetLockPrivateKey });
+// balance: the identity's new balance, in credits
 ```
 
 ### Transfer credits between identities
@@ -236,15 +240,33 @@ await sdk.tokens.transfer({
 
 ## DPNS name registration
 
+`registerName` submits the preorder, waits for it, then submits the `domain`.
+
 ```typescript
-await sdk.dpns.register({
-  name: 'alice',
-  identityId,
-  privateKeyWif: authKeyWif,
-  signingKeyIndex: 0,
-  nonce: await sdk.identities.contractNonce(identityId, dpnsContractId),
-});
+import { EvoSDK, IdentityPublicKey, IdentitySigner } from '@dashevo/evo-sdk';
+
+async function registerUsername(
+  sdk: EvoSDK,
+  identityId: string,
+  label: string, // without .dash
+  identityKey: IdentityPublicKey, // see below
+  signer: IdentitySigner, // holds the private key of identityKey
+) {
+  const identity = await sdk.identities.fetch(identityId);
+  if (identity === undefined) throw new Error('no such identity');
+
+  return sdk.dpns.registerName({ label, identity, identityKey, signer });
+}
 ```
+
+`identityKey` is one of the identity's public keys that can sign a document: purpose
+`AUTHENTICATION`, level `HIGH` or `CRITICAL` (never the `MASTER` key), enabled, not bound to
+another contract, and, for a key with a budget or an expiry, with budget left and not
+expired. Pick it from the keys whose private keys the wallet's signer holds; the wallet that
+created the identity knows which those are.
+
+For a contested name, pass `contestFund`: the most, in credits, the registration may pay into
+the contest (see [Giving Your Users a Username](../dashpay/receiving.md#contested-names)).
 
 ## Waiting for results
 

@@ -1143,15 +1143,15 @@ impl Sdk {
     ///
     /// The whole operation is boxed: it holds `sign`, which owns what the builder signs, beside
     /// the nonce read, and every write of the SDK awaits it.
-    pub(crate) fn sign_with_identity_nonce<'a, F, Fut>(
+    pub(crate) fn sign_with_identity_nonce<'a, F, Fut, T: 'a>(
         &'a self,
         identity_id: Identifier,
         settings: Option<PutSettings>,
         sign: F,
-    ) -> Pin<Box<impl Future<Output = Result<StateTransition, Error>> + 'a>>
+    ) -> Pin<Box<impl Future<Output = Result<T, Error>> + 'a>>
     where
         F: FnOnce(IdentityNonce) -> Fut + 'a,
-        Fut: Future<Output = Result<StateTransition, Error>> + 'a,
+        Fut: Future<Output = Result<T, Error>> + 'a,
     {
         Box::pin(async move {
             let reservation = self

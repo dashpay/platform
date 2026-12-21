@@ -86,7 +86,7 @@ final class TokenPriceTierMarshallingTests: XCTestCase {
         )
     }
 
-    /// Lowering a wrong-length id traps, so it is refused first.
+    /// A wrong-length id is refused first, naming the argument.
     func testShouldThrowForAnIdThatIsNot32Bytes() {
         let short = Data(repeating: 7, count: 31)
         assertInvalidParameter(try require(identityId: short))
