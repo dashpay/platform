@@ -5856,6 +5856,11 @@ mod payment_delivery_tests {
                     PlatformWalletError::PublicContactRequestUnconfirmed(Identifier::from([4; 32])),
                     PlatformWalletFFIResultCode::ErrorPublicContactRequestUnconfirmed,
                 ),
+                // A tracked owner-key withdrawal the read owner identity cannot sign.
+                (
+                    PlatformWalletError::InvalidIdentityData("no enabled owner key".into()),
+                    PlatformWalletFFIResultCode::ErrorUnknown,
+                ),
             ]
         };
         let refused = |index: usize| {
@@ -5881,9 +5886,13 @@ mod payment_delivery_tests {
             assert!(!result.retryable, "{rendered}");
             unsafe { platform_wallet_ffi_result_free(&mut result) };
             // The spend mapping keeps the codes it maps typed (the marketplace
-            // codes are not among them, unwrapped or not).
+            // codes and the catch-all are not among them, unwrapped or not).
             #[cfg(feature = "shielded")]
-            if code != PlatformWalletFFIResultCode::ErrorDocumentPriceChanged {
+            if !matches!(
+                code,
+                PlatformWalletFFIResultCode::ErrorDocumentPriceChanged
+                    | PlatformWalletFFIResultCode::ErrorUnknown
+            ) {
                 let mut spent =
                     map_spend_result(Err(refused(index).0), "shielded shield from identity");
                 assert_eq!(spent.code, code, "{rendered}");
