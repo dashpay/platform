@@ -20,6 +20,12 @@ class FakeSubscription {
 
   freeCalls = 0;
 
+  /**
+   * The resume height once a read that was waiting at `close()` has settled: the WASM
+   * subscription moves it as that read gives the subscription back, after `close()` returned.
+   */
+  resumeHeightAfterWaitingRead?: bigint;
+
   private waiting: Array<(event: undefined) => void> = [];
 
   constructor(events: Event[], error?: Error) {
@@ -46,7 +52,16 @@ class FakeSubscription {
 
   close(): void {
     this.closeCalls += 1;
-    this.waiting.splice(0).forEach((resolve) => resolve(undefined));
+    const waiting = this.waiting.splice(0);
+    if (waiting.length === 0) {
+      return;
+    }
+    Promise.resolve().then(() => {
+      if (this.resumeHeightAfterWaitingRead !== undefined) {
+        this.resumeHeight = this.resumeHeightAfterWaitingRead;
+      }
+      waiting.forEach((resolve) => resolve(undefined));
+    });
   }
 
   free(): void {
@@ -191,6 +206,41 @@ describe('EventsFacade', () => {
     expect(await subscription.next()).to.deep.equal({ done: true, value: undefined });
     // Let the subscription finish opening.
     await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(fake.closeCalls).to.equal(1);
+    expect(fake.freeCalls).to.equal(1);
+    // The height it opened at is still the one to resume from.
+    expect(subscription.resumeHeight).to.equal(1n);
+  });
+
+  it('should end a read at once when closed while the subscription opens', async function test() {
+    let failOpening: (error: Error) => void = () => {};
+    this.sinon.stub(wasmSdk, 'subscribeToEvents').returns(
+      new Promise((_resolve, reject) => { failOpening = reject; }),
+    );
+    const subscription = client.events.subscribe(filters);
+    const read = subscription.next();
+    // Let the read reach the opening it waits on.
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    subscription.close();
+    expect(await read).to.deep.equal({ done: true, value: undefined });
+    // An opening that fails after the close is nobody's error.
+    failOpening(new Error('refused after the close'));
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    expect(await subscription.next()).to.deep.equal({ done: true, value: undefined });
+    expect(subscription.resumeHeight).to.equal(undefined);
+  });
+
+  it('should keep the resume height a waiting read leaves when closed', async function test() {
+    const fake = new FakeSubscription([]);
+    fake.resumeHeightAfterWaitingRead = 77n;
+    stubSubscription(this.sinon, fake);
+    const subscription = client.events.subscribe(filters);
+    const read = subscription.next();
+    // Let the read reach the WASM subscription and wait there.
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    subscription.close();
+    expect(await read).to.deep.equal({ done: true, value: undefined });
+    expect(subscription.resumeHeight).to.equal(77n);
     expect(fake.closeCalls).to.equal(1);
     expect(fake.freeCalls).to.equal(1);
   });
