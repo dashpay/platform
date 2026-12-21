@@ -3788,6 +3788,7 @@ async fn should_leave_no_pending_row_after_a_restart_from_a_spend_stopped_before
         .settle_activity(
             &[(id, views.clone())],
             &mut ShieldedChangeSet::default(),
+            None,
             &CancellationToken::new(),
         )
         .await;
@@ -3813,4 +3814,12 @@ async fn should_leave_no_pending_row_after_a_restart_from_a_spend_stopped_before
         .map(|row| row.status)
         .next_back();
     assert_ne!(host_last, Some(ShieldedActivityStatus::Pending));
+}
+
+#[test]
+fn should_report_a_spend_whose_activity_row_was_not_saved_as_not_sent() {
+    assert_eq!(
+        unsaved_pending_row(&"injected").payment_delivery(),
+        crate::error::PaymentDelivery::NotSent
+    );
 }

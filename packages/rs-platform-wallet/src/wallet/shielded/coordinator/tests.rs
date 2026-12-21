@@ -4053,23 +4053,34 @@ async fn end_completed_pass(
     id: SubwalletId,
     keys: AccountViewingKeys,
 ) {
+    end_pass_covering(coordinator, &[(id, keys)], Some(u64::MAX)).await;
+}
+
+/// [`end_completed_pass`] for a pass whose scan read the whole tree up to `covered_height`.
+async fn end_pass_covering(
+    coordinator: &NetworkShieldedCoordinator,
+    subwallets: &[(SubwalletId, AccountViewingKeys)],
+    covered_height: Option<u64>,
+) {
     coordinator
         .settle_activity(
-            &[(id, keys)],
+            subwallets,
             &mut ShieldedChangeSet::default(),
+            covered_height,
             &CancellationToken::new(),
         )
         .await;
 }
 
-/// The statuses the host was handed for `entry_id`, in order.
+/// The statuses the host took for `entry_id`, in order (a refused store is not taken).
 fn host_statuses(
     host: &crate::test_support::RecordingPersister,
     id: SubwalletId,
     entry_id: &[u8; 32],
 ) -> Vec<ShieldedActivityStatus> {
-    host.stored_changesets()
+    host.committed(&id.wallet_id)
         .into_iter()
+        .chain(host.buffered(&id.wallet_id))
         .flat_map(|changeset| changeset.shielded)
         .flat_map(|shielded| shielded.activity_entries.into_iter())
         .filter(|(owner, _)| *owner == id)
@@ -4104,6 +4115,7 @@ async fn should_fail_a_pending_spend_nothing_resolves_and_tell_the_host_without_
             coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
         if note == "spent by another transition" {
             let mut store = coordinator.store().write().await;
+            store.note_spend_scan_height(20).unwrap();
             store.mark_spent(id, &LEFT_INPUT_NF).unwrap();
             let mut other = test_note([0xB8; 32], 1, false);
             other.cmx = [0xB9; 32];
@@ -4297,6 +4309,164 @@ async fn should_fail_no_pending_spend_of_a_wallet_with_a_damaged_record() {
     assert_eq!(
         row_status(&coordinator, id, &row.id).await,
         ShieldedActivityStatus::Pending
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_keep_pending_a_spend_whose_note_was_seen_spent_before_its_block_was_read_whole() {
+    for live_op_waits in [false, true] {
+        let dir = temp_dir("spent_before_covered");
+        let (coordinator, host, id, keys, row) =
+            coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+        {
+            let mut store = coordinator.store().write().await;
+            store.note_spend_scan_height(20).unwrap();
+            store.mark_spent(id, &LEFT_INPUT_NF).unwrap();
+        }
+        let subwallets = [(id, keys.clone())];
+        for covered in [None, Some(19)] {
+            end_pass_covering(&coordinator, &subwallets, covered).await;
+            assert_eq!(
+                row_status(&coordinator, id, &row.id).await,
+                ShieldedActivityStatus::Pending,
+                "covered {covered:?}"
+            );
+        }
+        if live_op_waits {
+            settle_affected_state_spend(
+                coordinator.store(),
+                None,
+                id.wallet_id,
+                id,
+                &Some(row.clone()),
+                &[],
+                None,
+                "transfer",
+            )
+            .await
+            .expect("a live op is not told its spend did not execute");
+            assert_eq!(
+                row_status(&coordinator, id, &row.id).await,
+                ShieldedActivityStatus::Confirmed
+            );
+        } else {
+            end_pass_covering(&coordinator, &subwallets, Some(20)).await;
+            assert_eq!(
+                row_status(&coordinator, id, &row.id).await,
+                ShieldedActivityStatus::Failed
+            );
+            assert_eq!(
+                host_statuses(&host, id, &row.id),
+                vec![ShieldedActivityStatus::Failed]
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test]
+async fn should_send_a_failed_row_again_after_the_host_refused_it() {
+    let dir = temp_dir("failed_row_refused");
+    let (coordinator, host, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    host.fail_next_store(crate::changeset::PersistenceErrorKind::Transient);
+    end_completed_pass(&coordinator, id, keys.clone()).await;
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Failed
+    );
+    assert_eq!(host_statuses(&host, id, &row.id), vec![]);
+
+    end_completed_pass(&coordinator, id, keys.clone()).await;
+    assert_eq!(
+        host_statuses(&host, id, &row.id),
+        vec![ShieldedActivityStatus::Failed]
+    );
+    end_completed_pass(&coordinator, id, keys).await;
+    assert_eq!(
+        host_statuses(&host, id, &row.id),
+        vec![ShieldedActivityStatus::Failed],
+        "sent until taken, then not again"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_never_fail_a_change_less_send_whose_sent_output_was_recovered() {
+    let dir = temp_dir("sent_output_seen");
+    let (coordinator, _, id, keys, row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    coordinator
+        .store()
+        .write()
+        .await
+        .record_outgoing_note(
+            id,
+            &crate::wallet::shielded::ShieldedOutgoingNote {
+                cmx: LEFT_CHANGE_CMX,
+                recipient: vec![0x55; 43],
+                value: 900,
+                memo: vec![0; 36],
+                block_height: 100,
+            },
+        )
+        .unwrap();
+    // The sweep alone, without the deriver that would confirm the row first.
+    coordinator
+        .fail_unresolvable_pending_spends(&[(id, keys)], Some(u64::MAX))
+        .await;
+    assert_eq!(
+        row_status(&coordinator, id, &row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn should_sweep_every_account_whose_derivation_ran_when_another_account_s_failed() {
+    let dir = temp_dir("one_derivation_failed");
+    let (coordinator, _, first, first_keys, first_row) =
+        coordinator_with_left_pending_spend(&dir, ShieldedActivityKind::ShieldedSpend).await;
+    let wallet_id = first.wallet_id;
+    let second = SubwalletId::new(wallet_id, 1);
+    let second_keys = fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys();
+    coordinator
+        .accounts
+        .write()
+        .await
+        .insert(second, second_keys.clone());
+    let second_row = ShieldedActivityEntry {
+        spent_nullifiers: vec![[0xBC; 32]],
+        ..first_row.clone()
+    };
+    {
+        let mut store = coordinator.store().write().await;
+        let mut input = test_note([0xBC; 32], 0, false);
+        input.cmx = [0xBD; 32];
+        store.save_note(second, &input).unwrap();
+        store.save_activity(second, &second_row).unwrap();
+    }
+    coordinator
+        .failing_derivations
+        .lock()
+        .unwrap()
+        .insert(first);
+
+    end_pass_covering(
+        &coordinator,
+        &[(first, first_keys), (second, second_keys)],
+        Some(u64::MAX),
+    )
+    .await;
+
+    assert_eq!(
+        row_status(&coordinator, first, &first_row.id).await,
+        ShieldedActivityStatus::Pending
+    );
+    assert_eq!(
+        row_status(&coordinator, second, &second_row.id).await,
+        ShieldedActivityStatus::Failed
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

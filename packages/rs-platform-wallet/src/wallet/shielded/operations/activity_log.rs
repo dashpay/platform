@@ -97,13 +97,21 @@ pub(super) async fn stage_pending_activity<S: ShieldedStore>(
         "live activity entry recorded (pending)"
     );
     // Without the row in memory the scan would derive a second row for the same outputs: the
-    // spend is refused before anything is armed or sent.
-    store.write().await.save_activity(id, &entry).map_err(|e| {
-        PlatformWalletError::ShieldedStoreError(format!(
-            "the spend's activity row could not be saved, so it is not broadcast: {e}"
-        ))
-    })?;
+    // spend is refused before anything is armed or sent, and every op reports it not sent.
+    store
+        .write()
+        .await
+        .save_activity(id, &entry)
+        .map_err(|e| unsaved_pending_row(&e))?;
     Ok(Some(entry))
+}
+
+/// The refusal of a spend whose activity row was not saved: before dispatch, so not sent.
+pub(super) fn unsaved_pending_row(error: &dyn std::fmt::Display) -> PlatformWalletError {
+    PlatformWalletError::ShieldedStoreError(format!(
+        "the spend's activity row could not be saved, so it is not broadcast: {error}"
+    ))
+    .before_dispatch()
 }
 
 /// Queue a row [`stage_pending_activity`] built to the host's persister.

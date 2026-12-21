@@ -134,6 +134,12 @@ pub struct NetworkShieldedCoordinator {
     /// write. Lock order is `lifecycle` → `sync_pass` → `fan_out` → `store`.
     fan_out: tokio::sync::Mutex<()>,
     balance_change: BalanceChangeSignal,
+    /// Rows [`Self::fail_unresolvable_pending_spends`] failed whose Failed status the host's
+    /// persister refused: sent again on each later pass until one is taken.
+    undelivered_failed_rows: std::sync::Mutex<BTreeSet<(SubwalletId, [u8; 32])>>,
+    /// Accounts whose activity derivation a test makes fail ([`Self::settle_activity`]).
+    #[cfg(test)]
+    failing_derivations: std::sync::Mutex<BTreeSet<SubwalletId>>,
 }
 
 fn is_token_pool_spend(kind: &super::activity::ShieldedActivityKind) -> bool {
@@ -363,6 +369,9 @@ impl NetworkShieldedCoordinator {
             store_epoch: StoreEpoch::default(),
             sync_pass: tokio::sync::Mutex::new(()),
             fan_out: tokio::sync::Mutex::new(()),
+            undelivered_failed_rows: std::sync::Mutex::new(BTreeSet::new()),
+            #[cfg(test)]
+            failing_derivations: std::sync::Mutex::new(BTreeSet::new()),
         }
     }
 
@@ -1649,8 +1658,13 @@ impl NetworkShieldedCoordinator {
         // cluster that a later note at the same height could only
         // confirm, never extend.
         let mut notes = notes;
-        self.settle_activity(&subwallets, &mut notes.changeset, cancel)
-            .await;
+        self.settle_activity(
+            &subwallets,
+            &mut notes.changeset,
+            notes.covered_height,
+            cancel,
+        )
+        .await;
 
         let wallet_ids: HashSet<WalletId> = subwallets.iter().map(|(id, _)| id.wallet_id).collect();
         for wallet_id in wallet_ids {
@@ -2395,14 +2409,30 @@ impl NetworkShieldedCoordinator {
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         changeset: &mut ShieldedChangeSet,
+        covered_height: Option<u64>,
         cancel: &CancellationToken,
     ) {
         let mut derived = Vec::with_capacity(subwallets.len());
         for subwallet in subwallets {
-            match self
-                .derive_activity_into_changeset(std::slice::from_ref(subwallet), changeset)
-                .await
+            #[cfg(test)]
+            let derivation = if self
+                .failing_derivations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&subwallet.0)
             {
+                Err(PlatformWalletError::ShieldedStoreError(
+                    "injected derivation failure".to_string(),
+                ))
+            } else {
+                self.derive_activity_into_changeset(std::slice::from_ref(subwallet), changeset)
+                    .await
+            };
+            #[cfg(not(test))]
+            let derivation = self
+                .derive_activity_into_changeset(std::slice::from_ref(subwallet), changeset)
+                .await;
+            match derivation {
                 Ok(()) => derived.push(subwallet.clone()),
                 Err(e) => tracing::warn!(
                     wallet_id = %hex::encode(subwallet.0.wallet_id),
@@ -2413,7 +2443,8 @@ impl NetworkShieldedCoordinator {
             }
         }
         if !cancel.is_cancelled() {
-            self.fail_unresolvable_pending_spends(&derived).await;
+            self.fail_unresolvable_pending_spends(&derived, covered_height)
+                .await;
         }
     }
 
@@ -2421,9 +2452,13 @@ impl NetworkShieldedCoordinator {
     /// after a completed scan whose activity deriver ran for the account. Such a row has no saved
     /// record and no reserved note, the store knows every note it spent, and none of its own
     /// output cmxs was seen. Each of its notes is then unspent, so the spend never executed, or
-    /// spent by another transition: a transition's nullifiers and its outputs land in the same
-    /// block, which a completed scan reads whole, so a spend that executed shows its outputs, and
-    /// the deriver confirms its row. Such a row was left by a spend stopped before its record was
+    /// spent by another transition. A spent note counts only once the scan read whole every block
+    /// a scan marked a note spent in: a pass whose `covered_height` (the height of a chunk that
+    /// read the whole tree) reaches the store's [`ShieldedStore::spend_scan_height`]. A
+    /// transition's nullifiers and outputs land in one block, so a spend that executed then
+    /// shows its outputs, and the deriver confirms its row; before that, a spend whose actions
+    /// straddle chunks proved at different heights may show its nullifier and not yet its
+    /// outputs, and its row stays Pending. Such a row was left by a spend stopped before its record was
     /// saved, by a build that handed its row to the host before the record, or by a stop between
     /// a record's retirement and its row's flip. Only the status changes, and it reaches the host
     /// at once, not with the pass's changeset, which a superseded pass drops.
@@ -2434,13 +2469,28 @@ impl NetworkShieldedCoordinator {
     async fn fail_unresolvable_pending_spends(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
+        covered_height: Option<u64>,
     ) {
         let persisters = self.persisters.read().await;
+        self.redeliver_failed_rows(&persisters).await;
         for (id, _) in subwallets {
             let mut store = self.store.write().await;
             if store.has_unloaded_note_spends(id.wallet_id) {
                 continue;
             }
+            let spends_read_whole = match store.spend_scan_height() {
+                Ok(spend_height) => {
+                    spend_height > 0 && covered_height.is_some_and(|c| c >= spend_height)
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "unresolvable pending spends: the scan height of spent notes was not \
+                         read; no spent note counts"
+                    );
+                    false
+                }
+            };
             let read = (|| {
                 let rows = store.get_activity(*id, 0, usize::MAX)?;
                 let recorded: HashSet<[u8; 32]> = store
@@ -2483,7 +2533,7 @@ impl NetworkShieldedCoordinator {
             };
             // A note the store does not know, or one a spend holds, may still be this row's.
             let settled = |nullifier: &[u8; 32]| match spent.get(nullifier) {
-                Some(true) => true,
+                Some(true) => spends_read_whole,
                 Some(false) => free.contains(nullifier),
                 None => false,
             };
@@ -2513,11 +2563,79 @@ impl NetworkShieldedCoordinator {
                     entry_id = %hex::encode(row.id),
                     "a pending spend with no record, no held note and no output seen is failed"
                 );
-                super::operations::queue_shielded_changeset(
-                    persisters.get(&id.wallet_id),
-                    id.wallet_id,
-                    changeset_for_entry(*id, failed),
+                if !Self::deliver_failed_row(&persisters, *id, failed) {
+                    self.undelivered_failed_rows
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert((*id, row.id));
+                }
+            }
+        }
+    }
+
+    /// Send again each failed row whose Failed status the host refused, while the store still
+    /// holds it Failed.
+    async fn redeliver_failed_rows(&self, persisters: &BTreeMap<WalletId, WalletPersister>) {
+        let undelivered = std::mem::take(
+            &mut *self
+                .undelivered_failed_rows
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if undelivered.is_empty() {
+            return;
+        }
+        let store = self.store.read().await;
+        for (id, entry_id) in undelivered {
+            let row = match store.get_activity_by_entry_id(id, &entry_id) {
+                Ok(Some(row)) if row.status == ShieldedActivityStatus::Failed => row,
+                Ok(_) => continue,
+                Err(e) => {
+                    tracing::warn!(
+                        entry_id = %hex::encode(entry_id),
+                        error = %e,
+                        "a failed row the host refused was not read; sent again next pass"
+                    );
+                    self.undelivered_failed_rows
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert((id, entry_id));
+                    continue;
+                }
+            };
+            if !Self::deliver_failed_row(persisters, id, row) {
+                self.undelivered_failed_rows
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert((id, entry_id));
+            }
+        }
+    }
+
+    /// Hand a failed row to its wallet's persister. False when the persister refused it; a
+    /// wallet with no persister has no host left to tell.
+    fn deliver_failed_row(
+        persisters: &BTreeMap<WalletId, WalletPersister>,
+        id: SubwalletId,
+        row: super::activity::ShieldedActivityEntry,
+    ) -> bool {
+        let Some(persister) = persisters.get(&id.wallet_id) else {
+            return true;
+        };
+        let entry_id = row.id;
+        let full = PlatformWalletChangeSet {
+            shielded: Some(changeset_for_entry(id, row)),
+            ..Default::default()
+        };
+        match persister.store(full) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(
+                    entry_id = %hex::encode(entry_id),
+                    error = %e,
+                    "the host refused a failed pending spend row; it is sent again next pass"
                 );
+                false
             }
         }
     }
