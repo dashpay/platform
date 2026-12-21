@@ -1476,30 +1476,36 @@ impl DapiRequestExecutor for DapiClient {
         // another, as a failed standby is not in the rotation an eviction would take it out of,
         // and the caller may have turned banning off.
         let mut tried_standbys: HashSet<Address> = HashSet::new();
+        // Set once no standby was left to try: the rest of the execution stays on the active
+        // set, as the fallback's own selection may retire members a later standby pick would
+        // then take.
+        let mut on_active_set = !applied_settings.outside_active_set;
 
         let result: ExecutionResult<R::Response, DapiClientError> = async {
             loop {
                 // Try to get an address to initialize transport on: outside the active set for a
                 // request that asks for it, while one is live.
-                let address = if applied_settings.outside_active_set {
-                    match self
-                        .address_list
-                        .get_live_standby_address_excluding(&tried_standbys)
-                    {
-                        Some(standby) => {
-                            tried_standbys.insert(standby.clone());
-                            Some(standby)
-                        }
-                        None => {
-                            tracing::debug!(
-                                "no live address outside the active set left to try; taking \
-                                 the active set's next"
-                            );
-                            self.address_list.get_live_address()
-                        }
-                    }
+                let standby = if on_active_set {
+                    None
                 } else {
-                    self.address_list.get_live_address()
+                    let standby = self
+                        .address_list
+                        .get_live_standby_address_excluding(&tried_standbys);
+                    if standby.is_none() {
+                        tracing::debug!(
+                            "no live address outside the active set left to try; taking the \
+                             active set's next for the rest of the request"
+                        );
+                        on_active_set = true;
+                    }
+                    standby
+                };
+                let address = match standby {
+                    Some(standby) => {
+                        tried_standbys.insert(standby.clone());
+                        Some(standby)
+                    }
+                    None => self.address_list.get_live_address(),
                 };
                 let Some(address) = address else {
                     // No available addresses - wrap with last meaningful error if we have one

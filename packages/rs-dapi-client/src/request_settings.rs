@@ -70,10 +70,11 @@ pub struct RequestSettings {
     /// requests before or after.
     ///
     /// The request opens a connection to a node the client may not have one to, and advances no
-    /// rotation. Each attempt goes to an address none of the request's earlier attempts went
-    /// to. Once no live address outside the active set is left, as with a list of no more
-    /// addresses than the set holds, an attempt takes the active set's next address, as
-    /// without this setting. Defaults to `false`.
+    /// rotation. Each attempt to a standby goes to an address none of the request's earlier
+    /// attempts went to. Once no live address outside the active set is left untried, as with a
+    /// list of no more addresses than the set holds, that attempt and the rest of the request's
+    /// take the active set's next address, as without this setting, and may repeat one an
+    /// earlier attempt used. Defaults to `false`.
     pub outside_active_set: Option<bool>,
 }
 
@@ -481,6 +482,7 @@ mod tests {
             retries: Some(1),
             ban_failed_address: Some(false),
             ban_busy_address: Some(false),
+            outside_active_set: Some(true),
             ..RequestSettings::default()
         }
         .finalize();
@@ -489,7 +491,7 @@ mod tests {
         assert_eq!(
             custom.connection_key(),
             default.connection_key(),
-            "timeout/retries/banning must not split pooled connections"
+            "timeout/retries/banning/node choice must not split pooled connections"
         );
     }
 

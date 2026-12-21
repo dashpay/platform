@@ -417,8 +417,8 @@ impl AddressList {
         // poison it and permanently disable address selection.
         let mut rng = SmallRng::from_entropy();
 
-        // Lock ordering: `addresses` before `rotation`; this is the only place
-        // both locks are held at once.
+        // Lock ordering: `addresses` before `rotation`; the standby pick in
+        // `get_live_standby_address_excluding` takes both in the same order.
         let mut rotation = self.rotation.write().unwrap();
         let mut retired = mem::take(&mut rotation.evicted);
 
@@ -536,8 +536,8 @@ impl AddressList {
                         .iter()
                         .any(|member| member.address == **address)
             })
-            .map(|(address, _)| address.clone())
             .choose(&mut rng)
+            .map(|(address, _)| address.clone())
     }
 
     /// Drop `address` from the sticky active set, leaving its ban state
