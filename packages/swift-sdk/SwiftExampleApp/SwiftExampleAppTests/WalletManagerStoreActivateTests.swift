@@ -15,9 +15,11 @@ import XCTest
 ///   managers would run against the same wallets;
 /// - the replaced manager is shut down before its replacement is configured,
 ///   because both keep the network's pending operations in the same model
-///   container. A replacement that then
-///   fails to configure is published in `activationFailures` and leaves no
-///   cached manager, so the next activation builds one;
+///   container. When the replacement then fails to configure, a manager is
+///   put back on the SDK the app keeps, which has had no SPV quorum source
+///   since the shutdown. Only when that fails too is the network left with
+///   no cached manager, which is thrown and published in
+///   `activationFailures`, and the next activation builds one;
 /// - an activation for a network whose previous activation is still waiting
 ///   for the replaced manager's shutdown is refused before it configures
 ///   anything. Both would otherwise replace the same cached manager, and the
@@ -77,13 +79,12 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         await store.activeManager.shutdown()
     }
 
-    func testShouldReportAFailedReplacementAndBuildAManagerOnTheNextActivation() async throws {
+    func testShouldPutAManagerBackOnTheKeptSdkWhenTheReplacementFails() async throws {
         let store = WalletManagerStore(
             modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
-        try await store.activate(
-            network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
+        let kept = try SDK(network: .regtest, contextProvider: .spv)
+        try await store.activate(network: .regtest, sdk: kept)
         let replaced = store.activeManager
-        XCTAssertNil(store.activationFailures[.regtest])
 
         // Only one manager can hold an SDK's SPV quorum source slot, so a
         // rebuilt SDK whose slot is already held makes the replacement's
@@ -100,20 +101,70 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         }
 
         // The replaced manager was shut down first, because it used this
-        // network's pending operations. The failure is published, not silent,
-        // and the cache holds no manager a later activation would return.
+        // network's pending operations. A manager is back on the SDK the
+        // app keeps and is the active one; nothing is reported as lost.
         XCTAssertFalse(replaced.isConfigured)
-        XCTAssertNil(store.manager(for: .regtest))
-        XCTAssertEqual(
-            store.activationFailures[.regtest]?.contains("already serves this SDK's quorum keys"),
-            true)
-
-        // Once the slot is free, the next activation builds a manager.
-        await slotHolder.shutdown()
-        try await store.activate(network: .regtest, sdk: rebuilt)
         XCTAssertNotIdentical(store.activeManager, replaced)
         XCTAssertTrue(store.activeManager.isConfigured)
         XCTAssertIdentical(store.manager(for: .regtest), store.activeManager)
+        XCTAssertNil(store.activationFailures[.regtest])
+        // It serves the kept SDK's SPV quorum source again: in strict SPV
+        // mode that SDK could verify nothing while the slot stood empty.
+        XCTAssertThrowsError(try PlatformWalletManager(sdk: kept)) { error in
+            XCTAssertTrue(
+                error.localizedDescription.contains("already serves this SDK's quorum keys"),
+                error.localizedDescription)
+        }
+
+        // Once the rebuilt SDK's slot is free, the move to it succeeds.
+        await slotHolder.shutdown()
+        let restored = store.activeManager
+        try await store.activate(network: .regtest, sdk: rebuilt)
+        XCTAssertNotIdentical(store.activeManager, restored)
+        XCTAssertTrue(store.activeManager.isConfigured)
+        await store.activeManager.shutdown()
+    }
+
+    /// Fail every `configure` of `store` from now on.
+    private func failEveryConfigure(of store: WalletManagerStore) {
+        store.configureManager = { _, _, _ in
+            throw PlatformWalletError.invalidParameter("configure refused by the test")
+        }
+    }
+
+    /// When the manager meant for the kept SDK cannot be configured either,
+    /// the network has no manager: that is thrown and published, not
+    /// hidden, and the next activation builds one.
+    func testShouldReportALostManagerWhenTheKeptSdkCannotBeServedEither() async throws {
+        let store = WalletManagerStore(
+            modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
+        try await store.activate(
+            network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
+        let replaced = store.activeManager
+        let configure = store.configureManager
+        failEveryConfigure(of: store)
+
+        let rebuilt = try SDK(network: .regtest, contextProvider: .spv)
+        do {
+            try await store.activate(network: .regtest, sdk: rebuilt)
+            XCTFail("both configures were made to fail")
+        } catch let error as WalletManagerStore.ManagerLost {
+            XCTAssertNotNil(error.restore)
+            XCTAssertTrue(
+                error.localizedDescription.contains("has no working wallet manager"),
+                error.localizedDescription)
+        } catch {
+            XCTFail("expected ManagerLost, got \(error)")
+        }
+        XCTAssertFalse(replaced.isConfigured)
+        XCTAssertNil(store.manager(for: .regtest))
+        XCTAssertEqual(
+            store.activationFailures[.regtest]?.contains("has no working wallet manager"), true)
+
+        // The next activation builds a manager and clears the report.
+        store.configureManager = configure
+        try await store.activate(network: .regtest, sdk: rebuilt)
+        XCTAssertTrue(store.activeManager.isConfigured)
         XCTAssertNil(store.activationFailures[.regtest])
         await store.activeManager.shutdown()
     }
@@ -121,20 +172,21 @@ final class WalletManagerStoreActivateTests: XCTestCase {
     /// A manager built in the background after the active one's replacement
     /// failed takes the active place: the screens still hold the manager
     /// that was shut down.
-    func testShouldMakeABackgroundManagerActiveAfterTheActiveOnesReplacementFailed() async throws {
+    func testShouldMakeABackgroundManagerActiveAfterTheActiveManagerWasLost() async throws {
         let store = WalletManagerStore(
             modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
         try await store.activate(
             network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
         let replaced = store.activeManager
+        let configure = store.configureManager
+        failEveryConfigure(of: store)
         let rebuilt = try SDK(network: .regtest, contextProvider: .spv)
-        let slotHolder = try PlatformWalletManager(sdk: rebuilt)
         do {
             try await store.activate(network: .regtest, sdk: rebuilt)
-            XCTFail("a second manager on one SDK must fail to configure")
+            XCTFail("both configures were made to fail")
         } catch {}
         XCTAssertIdentical(store.activeManager, replaced)
-        await slotHolder.shutdown()
+        store.configureManager = configure
 
         try await store.activate(network: .regtest, sdk: rebuilt, makeActive: false)
 

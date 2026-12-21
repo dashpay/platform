@@ -216,9 +216,36 @@ final class WalletManagerStore: ObservableObject {
 
     /// Why the last activation of a network left it without a working
     /// manager: `configure` failed after the manager it replaced was shut
-    /// down. Cleared when an activation of the network succeeds; the next
-    /// activation always tries again.
+    /// down, and a manager could not be put back on the SDK the app keeps
+    /// either. Cleared when a manager is configured for the network; the
+    /// next activation always tries again.
     @Published private(set) var activationFailures: [Network: String] = [:]
+
+    /// A network left without a working wallet manager: the replacement
+    /// failed to configure, and so did the manager meant to take the
+    /// replaced one's place on the SDK the app keeps (`restore` is nil when
+    /// there was no manager to replace).
+    struct ManagerLost: LocalizedError {
+        let network: Network
+        let replacement: Error
+        let restore: Error?
+
+        var errorDescription: String? {
+            guard let restore else { return replacement.localizedDescription }
+            return "\(replacement.localizedDescription) The previous wallet manager could not be "
+                + "restored either (\(restore.localizedDescription)). \(network.displayName) has no "
+                + "working wallet manager until the SDK is rebuilt from Options or the app restarts."
+        }
+    }
+
+    /// Configures a new manager. A seam for tests, which make it fail.
+    var configureManager: @MainActor (PlatformWalletManager, SDK, ModelContainer) throws -> Void = {
+        manager, sdk, modelContainer in
+        // The SDK stores the wallets' own post-quantum Platform addresses
+        // only when asked: `PostQuantumAddressesView` shows them.
+        try manager.configure(
+            sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
+    }
 
     init(modelContainer: ModelContainer, makeSdk: @escaping @MainActor (Network) throws -> SDK) {
         self.modelContainer = modelContainer
@@ -243,13 +270,17 @@ final class WalletManagerStore: ObservableObject {
     /// sent, which a manager still running beside it may be about to send.
     /// That can take as long as the old manager's workers need to stop.
     ///
-    /// The cost is that a failure in the fresh manager's `configure` no
-    /// longer leaves a usable manager behind. It propagates to the caller,
-    /// the network's cache entry is dropped so the next activation builds a
-    /// manager again, and the failure is published in
-    /// `activationFailures` for the app to show; the replaced manager, if
-    /// it was the active one, stays `activeManager` with its handle
-    /// revoked, and calls on it fail with `invalidHandle`.
+    /// The cost is that a failure in the fresh manager's `configure` finds
+    /// the replaced manager already gone, and with it the SPV quorum source
+    /// it served on its SDK. The store then configures a manager on that
+    /// SDK again, the one the app keeps, and throws the replacement's
+    /// failure: the app is where it was before the call. Only if that
+    /// fails too is the network left without a manager: `ManagerLost` is
+    /// thrown and published in `activationFailures` for the app to show,
+    /// the cache entry is dropped so the next activation builds a manager,
+    /// and the replaced manager, if it was the active one, stays
+    /// `activeManager` with its handle revoked (calls on it fail with
+    /// `invalidHandle`) until a manager is built for the network.
     ///
     /// A call for a network whose activation is still running throws
     /// `ActivationInProgress` before it configures anything or suspends:
@@ -305,14 +336,18 @@ final class WalletManagerStore: ObservableObject {
                 ]
             )
         }
-        // The active manager, when this activation shuts it down.
+        // The active manager, when this activation shuts it down, and the
+        // SDK the replaced manager ran on: the one the app keeps if the
+        // replacement fails.
         var replacedActive: PlatformWalletManager?
+        var keptSdk: SDK?
         if let stale = managers[network] {
             // The stale manager goes first: it uses this network's pending
             // operations until its native teardown ends, and its sync workers
             // keep writing this network's wallets until then. `deinit` only
             // schedules that teardown for whenever the last reference is
             // released.
+            keptSdk = managerSdks[network]
             if stale === activeManager {
                 // Shutting it down stops the active manager's SPV, so a
                 // start suspended in peer resolution must bail instead of
@@ -322,49 +357,78 @@ final class WalletManagerStore: ObservableObject {
             }
             await stale.shutdown()
         }
-        // A replaced active manager was shut down above, so its replacement
-        // must become active even if the caller did not ask for that. So
-        // must the manager built after a replacement of the active one
-        // failed: the cache no longer names the manager it owes one to.
         // Read after the shutdown: another network may have been activated
-        // while it was awaited, and then this one is owed nothing.
-        let becomesActive = makeActive || managers[network] === activeManager
-            || networkOwedAnActiveManager == network
-        let manager = PlatformWalletManager()
+        // while it was awaited, and then the manager shut down above is no
+        // longer the active one.
+        let replacesActive = replacedActive.map { $0 === activeManager } ?? false
+        let replacementFailure: Error
         do {
-            // The SDK stores the wallets' own post-quantum Platform
-            // addresses only when asked: `PostQuantumAddressesView` shows
-            // them.
-            try manager.configure(
-                sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
-            activationFailures[network] = nil
-            // Rust starts every manager with platform address streaming off; the app's choice
-            // applies before any sync coordinator starts the watch.
-            PlatformAddressStreamingPreference.apply(to: manager)
+            // A replaced active manager was shut down above, so its
+            // replacement becomes active even if the caller did not ask.
+            // So does the manager built after a replacement of the active
+            // one failed for good: the cache no longer names the manager it
+            // owes one to.
+            install(
+                try configuredManager(on: sdk), network: network, sdk: sdk,
+                becomesActive: makeActive || replacesActive
+                    || networkOwedAnActiveManager == network)
+            return
         } catch {
-            // The replaced manager is gone for good. Drop it from the cache
-            // so the next activation builds one instead of returning it,
-            // and say why this network has no working manager.
-            managers[network] = nil
-            managerSdks[network] = nil
-            activationFailures[network] = error.localizedDescription
-            if let replacedActive, activeManager === replacedActive {
-                // `activeManager` still names the manager shut down above.
-                // The next manager built for this network takes its place,
-                // even one built in the background. A failed switch to a
-                // network that was not active owes nothing: the manager
-                // that was active still is, and still works.
-                networkOwedAnActiveManager = network
-            }
-            SDKLogger.event(
-                "manager_activation_failed",
-                category: .lifecycle,
-                severity: .error,
-                fields: ["network": .publicText(network.displayName)],
-                error: error
-            )
-            throw error
+            replacementFailure = error
         }
+        SDKLogger.event(
+            "manager_activation_failed",
+            category: .lifecycle,
+            severity: .error,
+            fields: ["network": .publicText(network.displayName)],
+            error: replacementFailure
+        )
+        // The replaced manager is gone, and with it the SPV quorum source
+        // it served on the SDK the app keeps. Put a manager back on that
+        // SDK, so the app is where it was before this activation; it takes
+        // the active place only if the manager shut down above held it.
+        var restoreFailure: Error?
+        if let keptSdk {
+            do {
+                let restored = try configuredManager(on: keptSdk)
+                install(restored, network: network, sdk: keptSdk, becomesActive: replacesActive)
+            } catch {
+                restoreFailure = error
+            }
+            if restoreFailure == nil { throw replacementFailure }
+        }
+        // No working manager is left for this network. Drop the cache entry
+        // so the next activation builds one, and say why.
+        managers[network] = nil
+        managerSdks[network] = nil
+        let failure = ManagerLost(
+            network: network, replacement: replacementFailure, restore: restoreFailure)
+        activationFailures[network] = failure.localizedDescription
+        if replacesActive {
+            // `activeManager` still names the manager shut down above. The
+            // next manager built for this network takes its place, even one
+            // built in the background. A failed switch to a network that
+            // was not active owes nothing: the manager that was active
+            // still is, and still works.
+            networkOwedAnActiveManager = network
+        }
+        throw restoreFailure == nil ? replacementFailure : failure
+    }
+
+    /// A manager configured on `sdk`, with the app's preferences applied.
+    private func configuredManager(on sdk: SDK) throws -> PlatformWalletManager {
+        let manager = PlatformWalletManager()
+        try configureManager(manager, sdk, modelContainer)
+        // Rust starts every manager with platform address streaming off; the app's choice
+        // applies before any sync coordinator starts the watch.
+        PlatformAddressStreamingPreference.apply(to: manager)
+        return manager
+    }
+
+    /// Make a configured manager the one this store holds for `network`.
+    private func install(
+        _ manager: PlatformWalletManager, network: Network, sdk: SDK, becomesActive: Bool
+    ) {
         // Open the shielded store before any wallet is loaded or created:
         // this app's persister keeps the private contact request scan state,
         // so Rust holds every wallet published while no store is configured
@@ -379,6 +443,7 @@ final class WalletManagerStore: ObservableObject {
         restoreWallets(into: manager, network: network)
         managers[network] = manager
         managerSdks[network] = sdk
+        activationFailures[network] = nil
         if becomesActive {
             // A freshly (re)built active manager supersedes any in-flight
             // SPV start against the previous one (defensive backstop; a
