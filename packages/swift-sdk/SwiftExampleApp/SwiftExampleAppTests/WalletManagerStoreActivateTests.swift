@@ -143,6 +143,72 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         await store.activeManager.shutdown()
     }
 
+    /// Another network activated while the replaced manager's shutdown was
+    /// awaited keeps the active place: the failed replacement is owed
+    /// nothing, and a later background manager for it does not take over.
+    func testShouldLeaveTheActivePlaceToANetworkActivatedDuringAFailedReplacement() async throws {
+        let store = WalletManagerStore(
+            modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
+        try await store.activate(
+            network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
+        let replaced = store.activeManager
+
+        // Hold the replaced manager's shutdown open at its first native step.
+        let gate = DispatchSemaphore(value: 0)
+        let log = EventLog()
+        let calls = replaced.nativeTeardownCalls
+        replaced.nativeTeardownCalls = PlatformWalletNativeTeardownCalls(
+            spvStop: calls.spvStop,
+            platformAddressSyncStop: calls.platformAddressSyncStop,
+            shieldedSyncStop: { handle in
+                log.append("shutdown_held")
+                _ = gate.wait(timeout: .now() + 10)
+                return calls.shieldedSyncStop(handle)
+            },
+            dashPaySyncStop: calls.dashPaySyncStop,
+            dpnsSyncStop: calls.dpnsSyncStop,
+            destroy: calls.destroy,
+            spvStart: calls.spvStart)
+
+        // The replacement will fail to configure: its SDK's slot is held.
+        // Nobody asks for it to be active; it would be only because it
+        // replaces the active manager.
+        let rebuilt = try SDK(network: .regtest, contextProvider: .spv)
+        let slotHolder = try PlatformWalletManager(sdk: rebuilt)
+        let replacement = Task {
+            try await store.activate(network: .regtest, sdk: rebuilt, makeActive: false)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !log.events.contains("shutdown_held") {
+            guard ContinuousClock.now < deadline else {
+                gate.signal()
+                return XCTFail("the replacement never reached the replaced manager's shutdown")
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+
+        // Meanwhile the user switches to another network.
+        try await store.activate(
+            network: .testnet, sdk: try SDK(network: .testnet, contextProvider: .spv))
+        let other = store.activeManager
+        XCTAssertNotIdentical(other, replaced)
+
+        gate.signal()
+        do {
+            try await replacement.value
+            XCTFail("a second manager on one SDK must fail to configure")
+        } catch {}
+        XCTAssertIdentical(store.activeManager, other)
+
+        await slotHolder.shutdown()
+        try await store.activate(network: .regtest, sdk: rebuilt, makeActive: false)
+
+        XCTAssertIdentical(store.activeManager, other)
+        XCTAssertNotIdentical(store.manager(for: .regtest), other)
+        await store.manager(for: .regtest)?.shutdown()
+        await other.shutdown()
+    }
+
     /// The store has the manager keep pending operations in its model
     /// container, where a restart finds them.
     func testShouldKeepPendingOperationsInTheModelContainer() async throws {

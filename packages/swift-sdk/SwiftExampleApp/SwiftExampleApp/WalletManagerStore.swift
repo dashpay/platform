@@ -305,12 +305,6 @@ final class WalletManagerStore: ObservableObject {
                 ]
             )
         }
-        // A replaced active manager is shut down below, so its replacement
-        // must become active even if the caller did not ask for that.
-        // So must the manager built after a replacement of the active one
-        // failed: the cache no longer names the manager it owes one to.
-        let becomesActive = makeActive || managers[network] === activeManager
-            || networkOwedAnActiveManager == network
         if let stale = managers[network] {
             // The stale manager goes first: it uses this network's pending
             // operations until its native teardown ends, and its sync workers
@@ -325,6 +319,14 @@ final class WalletManagerStore: ObservableObject {
             }
             await stale.shutdown()
         }
+        // A replaced active manager was shut down above, so its replacement
+        // must become active even if the caller did not ask for that. So
+        // must the manager built after a replacement of the active one
+        // failed: the cache no longer names the manager it owes one to.
+        // Read after the shutdown: another network may have been activated
+        // while it was awaited, and then this one is owed nothing.
+        let becomesActive = makeActive || managers[network] === activeManager
+            || networkOwedAnActiveManager == network
         let manager = PlatformWalletManager()
         do {
             // The SDK stores the wallets' own post-quantum Platform
