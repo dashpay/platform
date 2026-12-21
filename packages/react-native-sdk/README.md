@@ -354,6 +354,15 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
   credits. 1,000 credits are one duff; 10^11 credits are one DASH.
 - Account numbers, indexes, limits and page counts are numbers.
 - A tagged union carries its tag in `kind` (results) or `type` (events).
+- **Document JSON** (`queryDocuments`, `fetchDocumentHistory`, and
+  `fetchDocument` on Android) is the SDKs' JSON text, passed on unchanged, so
+  the hex rule above does not apply to it. Every identifier is a base58
+  string, the form an id argument takes: `$id`, `$ownerId` and the other `$`
+  ids, and each property the document type declares as an identifier (a byte
+  array with `contentMediaType` `application/x.dash.dpp.identifier`, such as
+  the Keyword Search contract's `contractId`), inside objects and arrays too.
+  Other byte arrays are base64 strings. iOS `fetchDocument` returns a flat
+  object of its own instead (see `fetchDocument`).
 
 ## Handles
 

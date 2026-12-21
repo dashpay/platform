@@ -154,6 +154,8 @@ export function LoadContractScreen({ params }: ScreenProps) {
         onSuccess={json => {
           const byContract = new Map<string, string[]>();
           for (const { document } of readDocuments(json)) {
+            // `contractId` is typed as an identifier, so the SDKs write it in
+            // base58, the form the contract id field takes.
             const id =
               typeof document.contractId === 'string'
                 ? document.contractId
