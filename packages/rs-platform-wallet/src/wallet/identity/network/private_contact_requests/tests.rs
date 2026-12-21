@@ -4417,6 +4417,252 @@ async fn should_settle_a_pending_request_read_back_after_a_newer_one() {
     .await;
 }
 
+/// The block the payments of [`send_paid_at_block`] are proved at.
+const PAID_AT: u64 = 20;
+
+/// How the sender's identity, which a read checks the paid entry against, fetches in a read of
+/// the store after a payment.
+#[derive(Clone, Copy)]
+enum SenderFetch {
+    /// Proved at the payment's block.
+    Proved,
+    /// Proved only at the block before the payment's, where the entry is appended: the read fails
+    /// with the retryable `StaleNode`.
+    Stale,
+    /// Not answered: the read fails with an error another node would give too.
+    Fails,
+}
+
+/// How a node answers a read of the store after a payment.
+#[derive(Clone, Copy)]
+struct ReadBack {
+    /// The block it answers the store from.
+    store_at: u64,
+    /// Whether its store holds the paid entry, appended at [`PAID_AT`].
+    holds_entry: bool,
+    sender: SenderFetch,
+    /// Whether the recipient's identity fetches. When it does not, the read holds the sender's
+    /// cursor and does not finish.
+    recipient_fetches: bool,
+}
+
+impl ReadBack {
+    /// A store answered from `store_at`, with every identity proved at the payment's block.
+    const fn store(store_at: u64, holds_entry: bool) -> Self {
+        Self {
+            store_at,
+            holds_entry,
+            sender: SenderFetch::Proved,
+            recipient_fetches: true,
+        }
+    }
+
+    /// The store from the payment's block, holding the entry, with every identity proved.
+    const LANDED: Self = Self::store(PAID_AT, true);
+}
+
+/// How a node answers the n-th read of the store after a payment, counted from 0.
+type StoreAfterPayment = fn(usize) -> ReadBack;
+
+/// Serves DashPay's private contact request store from position 0 as a node answering from block
+/// `read.store_at` holds it: with `entry`, appended at [`PAID_AT`], when `read.holds_entry`.
+async fn serve_store_after_payment(wallet: &PlatformWallet, entry: Vec<u8>, read: ReadBack) {
+    let query = PrivateDocumentEntriesQuery::new(
+        dashpay_contract().unwrap().id(),
+        PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+        0,
+    );
+    let entries = if read.holds_entry {
+        vec![entry]
+    } else {
+        vec![]
+    };
+    let mut page = store_page(0, entries);
+    for entry in &mut page.entries {
+        entry.block_height = PAID_AT;
+    }
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    let mut mock = sdk.mock();
+    mock.remove_fetch_expectation::<PrivateDocumentEntries, _>(query.clone())
+        .await;
+    mock.expect_fetch(query.clone(), Some(page)).await.unwrap();
+    mock.set_response_height_for::<PrivateDocumentEntries, _>(query, read.store_at);
+}
+
+/// Answers the identity fetches of a read as `read` says.
+async fn answer_identities(
+    wallet: &PlatformWallet,
+    sender: &Identity,
+    recipient: &Identity,
+    read: ReadBack,
+) {
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    let mut mock = sdk.mock();
+    for (identity, answered) in [
+        (sender, !matches!(read.sender, SenderFetch::Fails)),
+        (recipient, read.recipient_fetches),
+    ] {
+        mock.remove_fetch_expectation::<Identity, _>(identity.id())
+            .await;
+        if answered {
+            mock.expect_fetch(identity.id(), Some(identity.clone()))
+                .await
+                .unwrap();
+        }
+    }
+    let sender_at = match read.sender {
+        SenderFetch::Stale => PAID_AT - 1,
+        SenderFetch::Proved | SenderFetch::Fails => PAID_AT,
+    };
+    mock.set_response_height_for::<Identity, _>(sender.id(), sender_at);
+}
+
+/// Alice sends Bob a private request whose payment is proved at block [`PAID_AT`], and the n-th
+/// read of the store after it is answered as `store(n)` says. Returns the send's result, whether
+/// the pair is still held for it, and how many reads followed the payment.
+async fn send_paid_at_block(
+    store: StoreAfterPayment,
+) -> (WalletResult<ContactRequest>, bool, usize) {
+    let (alice, bob, _, alice_signer) = signing_pair();
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    (*alice_wallet.identity().core.sdk)
+        .clone()
+        .mock()
+        .set_response_height(PAID_AT);
+    let paid: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut crypto = HookedCrypto::new(ALICE_PHRASE);
+    // A read fetches its pages, scans them, then fetches the identities the entries are checked
+    // against: at the scan, this answers the identities of this read and serves the store of
+    // the next.
+    crypto.before_scan = Some({
+        let (wallet, paid, reads) = (
+            Arc::clone(&alice_wallet),
+            Arc::clone(&paid),
+            Arc::clone(&reads),
+        );
+        let (alice, bob) = (alice.clone(), bob.clone());
+        Arc::new(move || {
+            let (wallet, paid, reads) =
+                (Arc::clone(&wallet), Arc::clone(&paid), Arc::clone(&reads));
+            let (alice, bob) = (alice.clone(), bob.clone());
+            Box::pin(async move {
+                let Some(entry) = paid.lock().unwrap().clone() else {
+                    return;
+                };
+                let read = reads.fetch_add(1, Ordering::SeqCst);
+                answer_identities(&wallet, &alice, &bob, store(read)).await;
+                serve_store_after_payment(&wallet, entry, store(read + 1)).await;
+            })
+        })
+    });
+    let pay = {
+        let (wallet, paid) = (Arc::clone(&alice_wallet), Arc::clone(&paid));
+        move |entry: BinaryData, started: PaymentStarted| {
+            started.mark();
+            async move {
+                serve_store_after_payment(&wallet, entry.to_vec(), store(0)).await;
+                *paid.lock().unwrap() = Some(entry.to_vec());
+                Ok(ResponseMetadata {
+                    height: PAID_AT,
+                    time_ms: BLOCK_TIME_MS,
+                    ..Default::default()
+                })
+            }
+        }
+    };
+    let sent = alice_wallet
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &crypto, pay)
+        .await;
+    let held = pending_to(&alice_wallet, ALICE, &bob).await;
+    (sent, held, reads.load(Ordering::SeqCst))
+}
+
+/// Checks that a send returned the request it paid for, with the pair released, after `reads`
+/// reads of the store.
+fn assert_read_back(sent: WalletResult<ContactRequest>, held: bool, reads: usize, expected: usize) {
+    let sent = sent.expect("a later read records the request");
+    assert_eq!(sent.recipient_id, Identifier::from(BOB));
+    assert!(sent.came_privately());
+    assert!(!held);
+    assert_eq!(reads, expected);
+}
+
+/// Checks that a send reported its paid request pending to Bob, with the pair held, after
+/// `reads` reads of the store.
+fn assert_pending(sent: WalletResult<ContactRequest>, held: bool, reads: usize, expected: usize) {
+    assert_matches!(
+        source_of(&sent),
+        Err(PlatformWalletError::PrivateContactRequestPending(recipient))
+            if *recipient == Identifier::from(BOB)
+    );
+    assert!(held);
+    assert_eq!(reads, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_return_a_paid_private_request_once_a_node_with_its_payment_s_block_reads_it_back() {
+    let (sent, held, reads) = send_paid_at_block(|read| match read {
+        0 => ReadBack::store(PAID_AT - 1, false),
+        _ => ReadBack::LANDED,
+    })
+    .await;
+    assert_read_back(sent, held, reads, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_return_a_paid_private_request_read_back_after_a_read_that_did_not_finish() {
+    let (sent, held, reads) = send_paid_at_block(|read| match read {
+        0 => ReadBack {
+            recipient_fetches: false,
+            ..ReadBack::LANDED
+        },
+        _ => ReadBack::LANDED,
+    })
+    .await;
+    assert_read_back(sent, held, reads, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_return_a_paid_private_request_read_back_after_a_read_another_node_may_answer() {
+    let (sent, held, reads) = send_paid_at_block(|read| match read {
+        0 => ReadBack {
+            sender: SenderFetch::Stale,
+            ..ReadBack::LANDED
+        },
+        _ => ReadBack::LANDED,
+    })
+    .await;
+    assert_read_back(sent, held, reads, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_report_a_paid_private_request_pending_while_every_read_back_is_from_before_its_block(
+) {
+    let (sent, held, reads) = send_paid_at_block(|_| ReadBack::store(PAID_AT - 1, false)).await;
+    assert_pending(sent, held, reads, POST_SEND_READ_BACK_ATTEMPTS);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_read_back_again_a_store_read_from_the_payment_s_block_without_the_request() {
+    let (sent, held, reads) = send_paid_at_block(|_| ReadBack::store(PAID_AT, false)).await;
+    assert_pending(sent, held, reads, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_read_back_again_after_a_read_failing_as_every_node_would() {
+    let (sent, held, reads) = send_paid_at_block(|read| match read {
+        0 => ReadBack {
+            sender: SenderFetch::Fails,
+            ..ReadBack::LANDED
+        },
+        _ => ReadBack::LANDED,
+    })
+    .await;
+    assert_pending(sent, held, reads, 1);
+}
+
 #[tokio::test]
 async fn should_restore_a_pending_request_paid_for_before_a_restart() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();

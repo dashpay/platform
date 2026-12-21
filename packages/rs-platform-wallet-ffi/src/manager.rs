@@ -17,12 +17,12 @@ use crate::persistence::{
     LoadWalletP2pqkhAddressesFn, PersistAssetLockIdentityRecipientFn,
     PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
     PersistIdentityBalanceBlockTimeFn, PersistP2pqkhAddressesFn, PersistPrivateContactScanStateFn,
-    PersistTrackedMasternodesFn, PersistWalletChangesetChainLockHeightFn,
-    PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
-    PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
-    PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
-    RemoveShieldedActivityFn, ResetAccountAddressPoolsFn,
-    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    PersistTrackedMasternodesFn, PersistWalletChangesetAccountBalancesFn,
+    PersistWalletChangesetChainLockHeightFn, PersistWalletChangesetOutpointLocksFn,
+    PersistWalletChangesetSweepsFn, PersistWalletChangesetUtxoVerdictsFn,
+    PersistWalletDashPayBackfillFn, PersistenceCallbacks, PersistenceCallbacksExtension,
+    PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks, RemoveShieldedActivityFn,
+    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -444,6 +444,10 @@ unsafe fn persistence_extension_callbacks(
         load_asset_lock_identity_recipient: slot!(
             on_load_asset_lock_identity_recipient_fn,
             LoadAssetLockIdentityRecipientFn
+        ),
+        wallet_changeset_account_balances: slot!(
+            on_persist_wallet_changeset_account_balances_fn,
+            PersistWalletChangesetAccountBalancesFn
         ),
         remove_shielded_activity: slot!(on_remove_shielded_activity_fn, RemoveShieldedActivityFn),
     }
@@ -2176,6 +2180,49 @@ mod tests {
         assert!(read.persist_p2pqkh_addresses.is_some());
         assert!(read.load_wallet_p2pqkh_addresses.is_some());
         assert!(read.load_wallet_p2pqkh_addresses_free.is_some());
+    }
+
+    /// A host whose `struct_size` stops right before the account-balance
+    /// slot (built before it existed) keeps every earlier slot and never has
+    /// the balance slot read, so its stored account balances stay as they
+    /// are; a host declaring the full size yields the slot.
+    #[test]
+    fn should_gate_the_account_balance_slot_by_struct_size() {
+        use crate::core_wallet_types::AccountBalanceChangeFFI;
+
+        unsafe extern "C" fn load_recipient(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const u8,
+            _: *mut bool,
+            _: *mut u8,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn persist_balances(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const AccountBalanceChangeFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_load_asset_lock_identity_recipient_fn: Some(load_recipient),
+            on_persist_wallet_changeset_account_balances_fn: Some(persist_balances),
+            ..Default::default()
+        };
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_asset_lock_identity_recipient.is_some());
+        assert!(read.wallet_changeset_account_balances.is_some());
+
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_persist_wallet_changeset_account_balances_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_asset_lock_identity_recipient.is_some());
+        assert!(read.wallet_changeset_account_balances.is_none());
     }
 
     #[test]
