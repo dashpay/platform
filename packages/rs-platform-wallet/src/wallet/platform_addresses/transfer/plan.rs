@@ -12,8 +12,9 @@ use dpp::state_transition::StateTransitionStructureValidation;
 use dpp::version::PlatformVersion;
 
 use super::{
-    names_a_p2pqkh_address, select_auto_inputs_within_limits, selected_transfer_size,
-    transfer_size_with_full_witnesses, AutoSelectCandidates, InputSelection,
+    each_input_set_by_witness_kind, names_a_p2pqkh_address, select_auto_inputs_within_limits,
+    selected_transfer_size, transfer_size_with_full_witnesses, AutoSelectCandidates,
+    InputSelection,
 };
 use crate::wallet::platform_addresses::admission_reserve::transfer_admission_reserve;
 use crate::wallet::platform_addresses::archive_reserve::{archive_fee_of_size, ArchiveReserve};
@@ -95,17 +96,24 @@ impl PlatformAddressWallet {
             Ok(plan)
         };
         Ok(TransferPreflight {
-            max_sendable: max_sendable(&candidates, outputs, platform_version, |raised| {
-                plan_auto_transfer(
-                    candidates.clone(),
-                    raised,
-                    fee_strategy,
-                    &p2pqkh_key_types,
-                    platform_version,
-                )
-                .and_then(not_held)
-                .is_ok()
-            }),
+            max_sendable: max_sendable(
+                &candidates,
+                outputs,
+                fee_strategy,
+                &p2pqkh_key_types,
+                platform_version,
+                |raised| {
+                    plan_auto_transfer(
+                        candidates.clone(),
+                        raised,
+                        fee_strategy,
+                        &p2pqkh_key_types,
+                        platform_version,
+                    )
+                    .and_then(not_held)
+                    .is_ok()
+                },
+            ),
             plan: plan_auto_transfer(
                 candidates.clone(),
                 outputs,
@@ -328,64 +336,49 @@ fn require_valid_structure(
 /// `accepts` says whether the transfer of the outputs it is handed can be planned: the
 /// selection is asked, so that no amount is promised that the transfer would then refuse.
 ///
-/// The amounts a transfer accepts are not one range. Each further input raises the fee, so an
-/// amount one input pays for can be accepted where a larger one, which needs a second input
-/// and its fee, is not. So the amounts are searched in stretches, one for each number of
-/// inputs the version allows with the largest balances first, from the stretch that sends
-/// most downwards.
+/// The amounts a transfer accepts are not one range: each further input raises the fee, and
+/// inputs of one witness kind can pay for what larger ones of another kind cannot. So the
+/// amounts are not searched. The most is worked out for each set of inputs the selection can
+/// take, with the fee the selection itself keeps for that set: what the set holds, less the
+/// other outputs and, where an input pays the fee, less the fee. The sets are then asked from
+/// the one that sends most downwards, and the first accepted is the answer.
 ///
-/// Within a stretch an amount is refused for one of two reasons: too large, when the inputs
-/// do not hold it with the fee, or too small, when the output is below the version's minimum
-/// or, with the fee taken from it, below the fee. So the two ends are asked. The top is the
-/// answer where the fee comes out of the output. Otherwise the bottom, the smallest amount
-/// the stretch and the minimum allow, is the amount the inputs afford most easily: where it
-/// is accepted, the largest accepted amount above it is narrowed down, with nothing below it
-/// asked. Every answer was accepted by `accepts`; 0 when no stretch has one.
+/// The fee of a set depends a little on the amount, which takes fewer bytes when it is
+/// smaller. It is taken at the largest amount first, and the answer is then raised as far as
+/// the fee at the smallest amount allows.
+///
+/// A set whose most is below the version's smallest output is not asked, so an account that
+/// can fund nothing costs no planning. The amount of output 0 as given is the answer where it
+/// can be planned and nothing larger was found. 0 when nothing can be sent.
 fn max_sendable(
     candidates: &AutoSelectCandidates,
     outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
     platform_version: &PlatformVersion,
     accepts: impl Fn(&BTreeMap<PlatformAddress, Credits>) -> bool,
 ) -> Credits {
     let Some((first, first_amount)) = outputs.iter().next() else {
         return 0;
     };
-    let others = saturating_sum_credits(outputs.values().copied()).saturating_sub(*first_amount);
     let accepts = |amount: Credits| {
         let mut raised = outputs.clone();
         raised.insert(*first, amount);
         accepts(&raised)
     };
-    let limits = &platform_version.dpp.state_transitions;
-    let min_output = limits.address_funds.min_output_amount;
-    let mut balances: Vec<Credits> = candidates.iter().map(|(_, balance)| *balance).collect();
-    balances.sort_unstable_by(|a, b| b.cmp(a));
-    // What the largest balances hold together, less the other outputs: no transfer from that
-    // many inputs sends more through output 0.
-    let mut ceilings: Vec<Credits> = balances
-        .iter()
-        .take(usize::from(limits.max_address_inputs))
-        .scan(0, |held: &mut Credits, balance| {
-            *held = held.saturating_add(*balance);
-            Some(held.saturating_sub(others))
-        })
-        .collect();
-    ceilings.dedup();
-    for (stretch, ceiling) in ceilings.iter().copied().enumerate().rev() {
-        if accepts(ceiling) {
-            return ceiling;
-        }
-        let above = if stretch == 0 {
-            0
-        } else {
-            ceilings[stretch - 1]
-        };
-        let bottom = above.saturating_add(1).max(min_output);
-        if bottom >= ceiling || !accepts(bottom) {
-            continue;
-        }
-        // The largest accepted amount in [bottom, ceiling).
-        let (mut accepted, mut refused) = (bottom, ceiling);
+    let found = most_of_each_input_set(
+        candidates,
+        outputs,
+        fee_strategy,
+        p2pqkh_key_types,
+        platform_version,
+    )
+    .unwrap_or_default()
+    .into_iter()
+    .find(|(least, _)| accepts(*least))
+    .map_or(0, |(mut accepted, at_most)| {
+        // The largest accepted amount in [accepted, at_most].
+        let mut refused = at_most.saturating_add(1);
         while refused - accepted > 1 {
             let amount = accepted + (refused - accepted) / 2;
             if accepts(amount) {
@@ -394,9 +387,97 @@ fn max_sendable(
                 refused = amount;
             }
         }
-        return accepted;
+        accepted
+    });
+    if found < *first_amount && accepts(*first_amount) {
+        return *first_amount;
     }
-    0
+    found
+}
+
+/// What each set of inputs the selection can take sends through output 0 at most, largest
+/// first: the amount with the fee of the largest amount, and the amount with the fee of the
+/// smallest. The sets are the largest balances together, as the selection takes them first,
+/// and those it turns to when they do not fit.
+fn most_of_each_input_set(
+    candidates: &AutoSelectCandidates,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: &[AddressFundsFeeStrategyStep],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+) -> Result<Vec<(Credits, Credits)>, PlatformWalletError> {
+    let Some((first, first_amount)) = outputs.iter().next() else {
+        return Ok(Vec::new());
+    };
+    let limits = &platform_version.dpp.state_transitions;
+    let min_output = limits.address_funds.min_output_amount.max(1);
+    let others = saturating_sum_credits(outputs.values().copied()).saturating_sub(*first_amount);
+    let first_input_pays_the_fee = matches!(
+        fee_strategy,
+        [AddressFundsFeeStrategyStep::DeductFromInput(0)]
+    );
+    let archive_reserve_with = |amount: Credits| {
+        let mut sized = outputs.clone();
+        sized.insert(*first, amount);
+        ArchiveReserve::new(
+            candidates,
+            move |selected| {
+                selected_transfer_size(
+                    selected,
+                    &sized,
+                    fee_strategy,
+                    p2pqkh_key_types,
+                    platform_version,
+                )
+            },
+            platform_version,
+        )
+    };
+    let (largest_amount, smallest_amount) = (
+        archive_reserve_with(Credits::MAX)?,
+        archive_reserve_with(min_output)?,
+    );
+    let mut most: Vec<(Credits, Credits)> = Vec::new();
+    let mut add = |inputs: AutoSelectCandidates| {
+        let held = saturating_sum_credits(inputs.iter().map(|(_, balance)| *balance))
+            .saturating_sub(others);
+        let less_the_fee = |archive_reserve: &ArchiveReserve| {
+            if !first_input_pays_the_fee {
+                return held;
+            }
+            held.saturating_sub(
+                transfer_admission_reserve(
+                    inputs.iter().map(|(address, _)| address),
+                    outputs.keys(),
+                    platform_version,
+                )
+                .saturating_add(archive_reserve.for_inputs(&inputs)),
+            )
+        };
+        let at_most = less_the_fee(&smallest_amount);
+        if at_most >= min_output {
+            most.push((less_the_fee(&largest_amount).max(min_output), at_most));
+        }
+        Ok(())
+    };
+    let mut largest_together = candidates.clone();
+    largest_together.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
+    for count in 1..=largest_together
+        .len()
+        .min(usize::from(limits.max_address_inputs))
+    {
+        add(largest_together[..count].to_vec())?;
+    }
+    each_input_set_by_witness_kind(
+        candidates,
+        first_input_pays_the_fee,
+        p2pqkh_key_types,
+        platform_version,
+        &mut add,
+    )?;
+    most.sort_unstable_by(|a, b| b.cmp(a));
+    most.dedup();
+    Ok(most)
 }
 
 #[cfg(test)]

@@ -46,9 +46,16 @@ fn most_sendable(
     key_types: &BTreeMap<PlatformAddress, KeyType>,
     version: &PlatformVersion,
 ) -> Credits {
-    max_sendable(candidates, outputs, version, |raised| {
-        plan_auto_transfer(candidates.clone(), raised, fee_strategy, key_types, version).is_ok()
-    })
+    max_sendable(
+        candidates,
+        outputs,
+        fee_strategy,
+        key_types,
+        version,
+        |raised| {
+            plan_auto_transfer(candidates.clone(), raised, fee_strategy, key_types, version).is_ok()
+        },
+    )
 }
 
 /// The last version whose transfers pay `P2pkh` addresses, and the latest, whose transfers pay
@@ -300,6 +307,49 @@ fn should_find_the_most_where_it_is_just_above_the_smallest_output() {
 }
 
 /// A recipient of a type the version does not have yet is refused, as the node refuses it.
+/// Two inputs of different witness kinds, neither of which the largest balance alone or both
+/// together can send from: the larger one cannot pay its own fee out of the output, and the
+/// smaller one, with the smaller witness, can.
+#[test]
+fn should_find_the_most_the_input_with_the_smaller_witness_sends_alone() {
+    let latest = PlatformVersion::latest();
+    let candidates = vec![(p2pqkh(1), 30_000_000), (p2pkh(2), 20_000_000)];
+    let key_types = ml_dsa_65(&candidates);
+    let outputs = BTreeMap::from([(p2pqkh(0xEE), 1)]);
+    let sends = |amount: Credits, strategy: &[AddressFundsFeeStrategyStep]| {
+        let outputs = BTreeMap::from([(p2pqkh(0xEE), amount)]);
+        plan_auto_transfer(candidates.clone(), &outputs, strategy, &key_types, latest).is_ok()
+    };
+
+    let most = most_sendable(&candidates, &outputs, &REDUCE, &key_types, latest);
+    assert_eq!(most, 20_000_000);
+    assert!(sends(most, &REDUCE));
+    assert!(!sends(most + 1, &REDUCE));
+
+    let most = most_sendable(&candidates, &outputs, &DEDUCT, &key_types, latest);
+    assert!(most > 0 && most < 20_000_000, "{most}");
+    assert!(sends(most, &DEDUCT));
+    assert!(!sends(most + 1, &DEDUCT));
+}
+
+/// The amount asked for can be planned, so the most is never below it.
+#[test]
+fn should_find_no_less_than_the_amount_that_can_be_planned() {
+    for (name, candidates, recipient, version) in accounts() {
+        let key_types = ml_dsa_65(&candidates);
+        for strategy in [&DEDUCT, &REDUCE] {
+            let outputs = BTreeMap::from([(recipient, DASH)]);
+            if plan_auto_transfer(candidates.clone(), &outputs, strategy, &key_types, version)
+                .is_err()
+            {
+                continue;
+            }
+            let most = most_sendable(&candidates, &outputs, strategy, &key_types, version);
+            assert!(most >= DASH, "{name} {strategy:?}: {most}");
+        }
+    }
+}
+
 #[test]
 fn should_refuse_to_plan_an_address_type_the_version_does_not_have() {
     let candidates = vec![(p2pkh(1), 3 * DASH)];

@@ -1004,14 +1004,59 @@ fn smallest_selection_that_fits(
     if saturating_sum_credits(candidates.iter().map(|(_, balance)| *balance)) < total_output {
         return Ok(None);
     }
+    let mut looked_at: BTreeSet<Vec<PlatformAddress>> = BTreeSet::new();
+    let mut best: Option<(usize, usize, BTreeMap<PlatformAddress, Credits>)> = None;
+    each_input_set_by_witness_kind(
+        candidates,
+        first_input_pays_the_fee,
+        p2pqkh_key_types,
+        platform_version,
+        |subset| {
+            if saturating_sum_credits(subset.iter().map(|(_, balance)| *balance)) < total_output {
+                return Ok(());
+            }
+            let Ok(selected) = select(subset) else {
+                return Ok(());
+            };
+            if !looked_at.insert(selected.keys().copied().collect()) {
+                return Ok(());
+            }
+            let size = size_of(&selected)?;
+            if validate_state_transition_size(size as u64, platform_version).is_err() {
+                return Ok(());
+            }
+            let fewer_or_smaller = best
+                .as_ref()
+                .is_none_or(|(inputs, bytes, _)| (selected.len(), size) < (*inputs, *bytes));
+            if fewer_or_smaller {
+                best = Some((selected.len(), size, selected));
+            }
+            Ok(())
+        },
+    )?;
+    Ok(best.map(|(_, _, selected)| selected))
+}
+
+/// Hands `visit` every set of inputs [`smallest_selection_that_fits`] selects from, largest
+/// balance first: so many of the largest of each witness kind, within the inputs the version
+/// allows. Where the first input pays the fee, each candidate takes that place in turn, beside
+/// candidates of higher addresses.
+///
+/// The preflight's most that can be sent goes through the same sets, so that the most it finds
+/// is the most of a set the selection can take.
+pub(super) fn each_input_set_by_witness_kind(
+    candidates: &[(PlatformAddress, Credits)],
+    first_input_pays_the_fee: bool,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &PlatformVersion,
+    mut visit: impl FnMut(AutoSelectCandidates) -> WalletResult<()>,
+) -> WalletResult<()> {
     let first_inputs: Vec<Option<(PlatformAddress, Credits)>> = if first_input_pays_the_fee {
         candidates.iter().copied().map(Some).collect()
     } else {
         vec![None]
     };
     let max_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
-    let mut looked_at: BTreeSet<Vec<PlatformAddress>> = BTreeSet::new();
-    let mut best: Option<(usize, usize, BTreeMap<PlatformAddress, Credits>)> = None;
     for first in first_inputs {
         let beside: AutoSelectCandidates = match first {
             Some((first_address, _)) => candidates
@@ -1034,29 +1079,11 @@ fn smallest_selection_that_fits(
                         .flat_map(|(kind, count)| kind[..*count].iter().copied()),
                 )
                 .collect();
-            if saturating_sum_credits(subset.iter().map(|(_, balance)| *balance)) < total_output {
-                continue;
-            }
             subset.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
-            let Ok(selected) = select(subset) else {
-                continue;
-            };
-            if !looked_at.insert(selected.keys().copied().collect()) {
-                continue;
-            }
-            let size = size_of(&selected)?;
-            if validate_state_transition_size(size as u64, platform_version).is_err() {
-                continue;
-            }
-            let fewer_or_smaller = best
-                .as_ref()
-                .is_none_or(|(inputs, bytes, _)| (selected.len(), size) < (*inputs, *bytes));
-            if fewer_or_smaller {
-                best = Some((selected.len(), size, selected));
-            }
+            visit(subset)?;
         }
     }
-    Ok(best.map(|(_, _, selected)| selected))
+    Ok(())
 }
 
 pub(super) type AutoSelectCandidates = Vec<(PlatformAddress, Credits)>;
