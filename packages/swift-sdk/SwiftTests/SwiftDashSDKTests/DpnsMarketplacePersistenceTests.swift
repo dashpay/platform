@@ -93,6 +93,39 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertEqual(labels, ["Alice", "Bob", "Carol"])
     }
 
+    /// An identity row can be shared across networks, so a cold restore
+    /// hands Rust only the owned names of the restoring wallet's network,
+    /// never the ones another network stored for the same identity row.
+    func testColdRestoreCarriesOnlyTheWalletNetworksNamesToRust() throws {
+        let context = ModelContext(container)
+        let wallet = PersistentWallet(walletId: walletId, network: .testnet)
+        context.insert(wallet)
+        let account = PersistentAccount(
+            wallet: wallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard")
+        account.accountExtendedPubKeyBytes = Data(repeating: 0x30, count: 78)
+        context.insert(account)
+        let identity = PersistentIdentity(identityId: ownerId, network: .testnet)
+        identity.wallet = wallet
+        context.insert(identity)
+        for (label, acquiredAt, network) in [
+            ("Alice", UInt64(10), Network.testnet), ("Bob", 20, .devnet), ("Carol", 30, .testnet),
+        ] {
+            let row = PersistentDPNSName(identity: identity, label: label, acquiredAt: acquiredAt)
+            row.network = network
+            context.insert(row)
+        }
+        try context.save()
+
+        let loaded = handler.loadWalletList()
+        XCTAssertFalse(loaded.errored)
+        let entries = try XCTUnwrap(loaded.entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(entries)) }
+        let restored = try XCTUnwrap(entries[0].identities)[0]
+        let names = try XCTUnwrap(restored.dpns_names)
+        let labels = (0..<Int(restored.dpns_names_count)).map { String(cString: names[$0]!) }
+        XCTAssertEqual(labels, ["Alice", "Carol"])
+    }
+
     func testMarketplaceColumnsHaveMigrationSafeDefaults() {
         let identity = PersistentIdentity(
             identityId: ownerId,
