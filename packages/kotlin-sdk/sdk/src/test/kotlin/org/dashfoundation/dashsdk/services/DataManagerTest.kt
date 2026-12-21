@@ -13,6 +13,7 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.PlaintextIdentityKeysKeystore
@@ -84,6 +85,29 @@ class DataManagerTest {
         assertNull(db.identityDao().getByIdentityId(identityId))
         assertFalse(storage.hasPrivateKey(votingIdentifier))
         assertTrue(storage.hasPrivateKey(walletKeyHex))
+    }
+
+    @Test
+    fun shouldDeleteThePostQuantumAddressesWhenClearingEverything() = runBlocking {
+        val walletId = ByteArray(32) { 3 }
+        db.platformP2pqkhAddressDao().upsert(
+            PlatformP2pqkhAddressEntity(
+                walletId = walletId,
+                accountIndex = 0,
+                keyClass = 0,
+                keyType = 12,
+                addressIndex = 0,
+                addressHash = ByteArray(32) { 9 },
+                balance = 5,
+                isUsed = true,
+                createdAtMillis = 1,
+                lastUpdatedMillis = 1,
+            ),
+        )
+
+        manager.clearAll()
+
+        assertTrue(db.platformP2pqkhAddressDao().byWallet(walletId).isEmpty())
     }
 
     /** The keys go first: a clear interrupted after them leaves rows to clear again. */

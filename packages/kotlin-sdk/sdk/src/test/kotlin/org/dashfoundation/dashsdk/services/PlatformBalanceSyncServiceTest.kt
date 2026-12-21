@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressesSyncStateEntity
+import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
 import org.dashfoundation.dashsdk.persistence.syncStateScopeId
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 import org.junit.After
@@ -158,4 +159,26 @@ class PlatformBalanceSyncServiceTest {
         assertEquals(3_500L, service.totalPlatformBalance.first())
         assertEquals(2, service.activeAddressCount.first())
     }
+
+    @Test
+    fun shouldCountTheStoredPostQuantumAddressesInTheTotal() = runTest {
+        db.platformAddressDao().upsert(address(1, 1_000))
+        db.platformP2pqkhAddressDao().upsert(p2pqkhAddress(0, 4_000))
+        db.platformP2pqkhAddressDao().upsert(p2pqkhAddress(1, null)) // never proven: excluded
+
+        assertEquals(5_000L, service.totalPlatformBalance.first())
+        assertEquals(2, service.activeAddressCount.first())
+    }
+
+    private fun p2pqkhAddress(index: Long, balance: Long?) = PlatformP2pqkhAddressEntity(
+        walletId = ByteArray(32) { 4 },
+        accountIndex = 0,
+        keyClass = 0,
+        keyType = 12,
+        addressIndex = index,
+        addressHash = ByteArray(32) { (index + 1).toByte() },
+        balance = balance,
+        createdAtMillis = 1,
+        lastUpdatedMillis = 1,
+    )
 }

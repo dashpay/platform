@@ -104,6 +104,9 @@ class DataManager internal constructor(
         when (category) {
             Category.WALLETS -> {
                 // Children first; wallets cascade accounts but be explicit.
+                // The post-quantum address rows name their wallet without a
+                // foreign key, so they go with the wallets explicitly.
+                db.platformP2pqkhAddressDao().deleteAll()
                 db.accountDao().deleteAll()
                 db.walletDao().deleteAll()
                 db.walletManagerMetadataDao().deleteAll()
@@ -143,6 +146,7 @@ class DataManager internal constructor(
             Category.PLATFORM_ADDRESSES -> {
                 db.platformAddressDao().deleteAllSyncStates()
                 db.platformAddressDao().deleteAll()
+                db.platformP2pqkhAddressDao().deleteAll()
             }
             Category.SHIELDED -> {
                 db.shieldedDao().deleteAllActivity()
