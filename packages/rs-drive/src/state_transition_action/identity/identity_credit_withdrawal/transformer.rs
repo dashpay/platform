@@ -162,6 +162,12 @@ mod tests {
     #[test]
     fn should_resolve_the_destination_at_protocol_version_15_as_before_the_lookup_moved() {
         let version = PlatformVersion::get(15).unwrap();
+        let max = u32::from(
+            PlatformVersion::latest()
+                .system_limits
+                .max_transfer_keys_read_for_withdrawal
+                .expect("withdrawal limit"),
+        );
         let p2pkh = |id| Destination::Script(CoreScript::new_p2pkh(hash(id)).to_bytes());
         for (ids, enabled, expected) in [
             (0..=6, vec![1], p2pkh(1)),
@@ -170,9 +176,9 @@ mod tests {
             (249..=256, vec![256], Destination::Disabled(255)),
             (255..=256, vec![255, 256], p2pkh(255)),
             (255..=256, vec![256], p2pkh(256)),
-            (0..=255, vec![255], p2pkh(255)),
-            (0..=256, vec![256], Destination::Disabled(255)),
-            (0..=256, vec![255], p2pkh(255)),
+            (256 - max..=255, vec![255], p2pkh(255)),
+            (256 - max..=256, vec![256], Destination::Disabled(255)),
+            (256 - max..=256, vec![255], p2pkh(255)),
             (0..=3, vec![], Destination::Disabled(3)),
             (0..=0, vec![0], p2pkh(0)),
         ] {
@@ -197,6 +203,67 @@ mod tests {
             resolve([1, 2], &[1, 2], KeyType::ECDSA_SECP256K1, version),
             Destination::Unsupported
         );
+    }
+
+    #[test]
+    fn should_pay_the_script_of_a_script_hash_key() {
+        assert_eq!(
+            resolve(
+                [1],
+                &[1],
+                KeyType::BIP13_SCRIPT_HASH,
+                PlatformVersion::latest()
+            ),
+            Destination::Script(CoreScript::new_p2sh(hash(1)).to_bytes())
+        );
+    }
+
+    #[test]
+    fn should_pay_the_script_of_a_key_hash_key() {
+        assert_eq!(
+            resolve(
+                [255, 256],
+                &[255, 256],
+                KeyType::ECDSA_HASH160,
+                PlatformVersion::latest()
+            ),
+            Destination::Script(CoreScript::new_p2pkh(hash(256)).to_bytes())
+        );
+    }
+
+    #[test]
+    fn should_refuse_a_signing_type_transfer_key_as_before() {
+        assert_eq!(
+            resolve(
+                [1, 2],
+                &[1, 2],
+                KeyType::ECDSA_SECP256K1,
+                PlatformVersion::latest()
+            ),
+            Destination::Unsupported
+        );
+    }
+
+    #[test]
+    fn should_leave_the_fee_untouched_for_a_withdrawal_that_names_an_output_script() {
+        let drive = setup_drive_with_initial_state_structure(None);
+        let mut fee = FeeResult::new_from_processing_fee(77);
+        let transition =
+            IdentityCreditWithdrawalTransition::V1(IdentityCreditWithdrawalTransitionV1 {
+                output_script: Some(CoreScript::new_p2sh(hash(1))),
+                ..Default::default()
+            });
+        let result = IdentityCreditWithdrawalTransitionAction::try_from_identity_credit_withdrawal(
+            &drive,
+            None,
+            &transition,
+            &BlockInfo::default(),
+            &mut fee,
+            PlatformVersion::latest(),
+        )
+        .unwrap();
+        assert!(result.is_valid());
+        assert_eq!(fee, FeeResult::new_from_processing_fee(77));
     }
 
     #[test]

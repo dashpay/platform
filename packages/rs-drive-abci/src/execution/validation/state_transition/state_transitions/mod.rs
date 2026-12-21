@@ -710,6 +710,24 @@ pub(in crate::execution) mod tests {
         supplied_key: Option<IdentityPublicKey>,
         platform_version: &PlatformVersion,
     ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
+        setup_masternode_owner_identity_with_keys(
+            platform,
+            seed,
+            credits,
+            supplied_key,
+            |_| {},
+            platform_version,
+        )
+    }
+
+    pub(in crate::execution) fn setup_masternode_owner_identity_with_keys(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        credits: Credits,
+        supplied_key: Option<IdentityPublicKey>,
+        adjust_keys: impl FnOnce(&mut BTreeMap<u32, IdentityPublicKey>),
+        platform_version: &PlatformVersion,
+    ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
         let mut signer = SimpleSigner::default();
 
         platform
@@ -748,9 +766,11 @@ pub(in crate::execution) mod tests {
 
         let pro_tx_hash_bytes: [u8; 32] = rng.gen();
 
+        let mut public_keys = BTreeMap::from([(0, transfer_key.clone()), (1, owner_key.clone())]);
+        adjust_keys(&mut public_keys);
         let identity: Identity = IdentityV0 {
             id: pro_tx_hash_bytes.into(),
-            public_keys: BTreeMap::from([(0, transfer_key.clone()), (1, owner_key.clone())]),
+            public_keys,
             balance: credits,
             revision: 0,
         }

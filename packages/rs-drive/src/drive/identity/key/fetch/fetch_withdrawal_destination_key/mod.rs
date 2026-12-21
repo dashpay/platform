@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 mod withdrawal_destination_key;
 
 use crate::drive::Drive;
@@ -23,7 +24,7 @@ impl Drive {
     pub fn fetch_withdrawal_destination_key(
         &self,
         identity_id: [u8; 32],
-        _epoch: &Epoch,
+        epoch: &Epoch,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<(WithdrawalDestinationKey, FeeResult), Error> {
@@ -43,11 +44,20 @@ impl Drive {
                 )?,
                 FeeResult::default(),
             )),
+            1 => self.fetch_withdrawal_destination_key_v1(
+                identity_id,
+                epoch,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "fetch_withdrawal_destination_key".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

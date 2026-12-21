@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod destination_tests;
 mod nonce;
 pub(crate) mod signature_purpose_matches_requirements;
 mod structure;
@@ -24,6 +26,7 @@ use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v0::IdentityCreditWithdrawalStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v1::IdentityCreditWithdrawalStateTransitionStateValidationV1;
+use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v2::IdentityCreditWithdrawalStateTransitionStateValidationV2;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v0::IdentityCreditWithdrawalStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v1::IdentityCreditWithdrawalStateTransitionStructureValidationV1;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v2::IdentityCreditWithdrawalStateTransitionStructureValidationV2;
@@ -67,9 +70,16 @@ impl StateTransitionActionTransformer for IdentityCreditWithdrawalTransition {
                 tx,
                 platform_version,
             ),
+            2 => self.transform_into_action_v2(
+                platform,
+                block_info,
+                execution_context,
+                tx,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity credit withdrawal transition: transform_into_action".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -711,7 +721,15 @@ pub(in crate::execution::validation::state_transition) mod tests {
         #[tokio::test]
         async fn test_credit_withdrawal_without_withdrawal_address_with_a_non_payable_transfer_key()
         {
-            let platform_version = PlatformVersion::latest();
+            for (version, paid) in [
+                (PlatformVersion::get(15).unwrap(), false),
+                (PlatformVersion::latest(), true),
+            ] {
+                non_payable_transfer_key(version, paid).await;
+            }
+        }
+
+        async fn non_payable_transfer_key(platform_version: &PlatformVersion, paid: bool) {
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -724,7 +742,7 @@ pub(in crate::execution::validation::state_transition) mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -778,13 +796,16 @@ pub(in crate::execution::validation::state_transition) mod tests {
                     None,
                 )
                 .expect("expected to process state transition");
+            let error = match processing_result.execution_results().as_slice() {
+                [StateTransitionExecutionResult::PaidConsensusError { error, .. }] if paid => error,
+                [StateTransitionExecutionResult::UnpaidConsensusError(error)] if !paid => error,
+                other => panic!("unexpected refusal {other:?}"),
+            };
             assert_matches!(
-                processing_result.execution_results().as_slice(),
-                [StateTransitionExecutionResult::UnpaidConsensusError(
-                    ConsensusError::StateError(
-                        StateError::NoTransferKeyForCoreWithdrawalAvailableError(_)
-                    )
-                )]
+                error,
+                ConsensusError::StateError(
+                    StateError::NoTransferKeyForCoreWithdrawalAvailableError(_)
+                )
             );
         }
 
