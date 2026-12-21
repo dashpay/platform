@@ -7,6 +7,8 @@ use crate::decision_proposal::{
 };
 use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
 use crate::fee::Credits;
+use crate::identity::KeyType;
+use crate::shielded::archive_fee::legacy_bytes;
 use crate::shielded::compute_shielded_verification_fee;
 use crate::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
@@ -15,13 +17,16 @@ use crate::state_transition::batch_transition::document_base_transition::v1::v1_
 use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
 use crate::state_transition::batch_transition::BatchTransition;
+use crate::state_transition::split_form::{fill_proof_lengths, StateTransitionForm};
 use crate::state_transition::StateTransitionHasUserFeeIncrease;
+use crate::state_transition::{StateTransition, StateTransitionSingleSigned};
 use crate::state_transition::{
     StateTransitionEstimatedFeeValidation, StateTransitionIdentityEstimatedFeeValidation,
     StateTransitionOwned,
 };
 use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use crate::tokens::token_payment_info::v0::v0_accessors::TokenPaymentInfoAccessorsV0;
+use crate::util::witness_signature::identity_entry_len;
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -55,15 +60,17 @@ impl StateTransitionIdentityEstimatedFeeValidation for BatchTransition {
 }
 
 impl BatchTransition {
-    /// Processing for the declared witness, separate from the unscaled archive charge.
-    pub fn witness_processing_fee(
-        bytes: ArchiveBytes,
-        platform_version: &PlatformVersion,
-    ) -> Result<Credits, ProtocolError> {
-        bytes
-            .declared_witness_bytes
-            .checked_mul(platform_version.fee_version.batch_witness_byte_fee)
-            .ok_or(ProtocolError::Overflow("batch witness processing fee"))
+    /// Measure the legacy envelope before signing. The key scheme and action counts
+    /// determine the final signature and proof lengths, including their wire prefixes.
+    pub fn legacy_archive_bytes(&self, key_type: KeyType) -> Result<ArchiveBytes, ProtocolError> {
+        let size = identity_entry_len(key_type).ok_or_else(|| {
+            ProtocolError::NotSupported(format!("unsupported signing key type {key_type:?}"))
+        })?;
+        let mut batch = self.clone();
+        batch.set_signature(vec![0; size].into());
+        let mut transition = StateTransition::Batch(batch);
+        fill_proof_lengths(&mut transition, StateTransitionForm::Legacy);
+        legacy_bytes(&transition)
     }
 
     /// Generation 2 of the signer floor. A single item keeps its sponsorship exemption.
@@ -84,8 +91,7 @@ impl BatchTransition {
         }
         let processing = self
             .calculate_min_required_fee(platform_version)?
-            .saturating_add(self.shielded_bundle_compute_fee(platform_version)?)
-            .saturating_add(Self::witness_processing_fee(bytes, platform_version)?);
+            .saturating_add(self.shielded_bundle_compute_fee(platform_version)?);
         let fees = self
             .fees_raised_by_the_chosen_increase(processing)
             .saturating_add(self.multiple_choice_proposal_fees(platform_version)?)

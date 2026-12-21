@@ -167,6 +167,28 @@ abstract class NativePersistenceBridge {
         const val ASSET_LOCK_IDENTITY_RECIPIENT_SIZE: Int = 32
 
         /**
+         * `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` (bit 17,
+         * `0x20000`): the wallets' own post-quantum (P2PQKH) Platform
+         * addresses are stored and restored. Declaring it is what makes a
+         * wallet hold such addresses at all: native then derives them when a
+         * wallet is registered, looks for what they hold in every Platform
+         * address sync and counts it in the wallet's credits. A store
+         * declaring it implements [onPersistP2pqkhAddresses] and
+         * [onLoadWalletP2pqkhAddresses] and declares
+         * `ATOMIC_CHANGESETS` too. The one Kotlin home of this bit.
+         */
+        const val CAPABILITY_PLATFORM_P2PQKH_ADDRESSES: Long = 1L shl 17
+
+        /**
+         * Packed row width of [onPersistP2pqkhAddresses] and
+         * [onLoadWalletP2pqkhAddresses], little-endian: account index (u32),
+         * key class (u32), address index (u32), key type (1), used (1: 0 or
+         * 1), has funds (1: 0 or 1), nonce (u32), balance (u64), as-of height
+         * (u64), hash (32).
+         */
+        const val P2PQKH_ADDRESS_ENTRY_SIZE: Int = 4 + 4 + 4 + 1 + 1 + 1 + 4 + 8 + 8 + 32
+
+        /**
          * Packed row widths of [onPersistPrivateContactScanState] and
          * [onLoadPrivateContactScanState]: a read position is the identity
          * id (32), the position (u64, little-endian), the key fingerprint
@@ -1187,6 +1209,25 @@ abstract class NativePersistenceBridge {
      * be read.
      */
     open fun onLoadPrivateContactScanStateWallets(): ByteArray = ByteArray(0)
+
+    /**
+     * `on_persist_p2pqkh_addresses_fn`: a round's post-quantum (P2PQKH)
+     * Platform addresses of [walletId], [P2PQKH_ADDRESS_ENTRY_SIZE]-byte rows
+     * back to back. One stored row per (account, key class, key type, index):
+     * a new row takes the hash, an entry naming another hash for a stored
+     * slot (or a stored hash at another slot) fails the round, the proven
+     * state is replaced only by an entry that carries one, and the used
+     * marker is only ever set. Fired inside the round. Descriptor `([B[B)I`.
+     */
+    open fun onPersistP2pqkhAddresses(walletId: ByteArray, entries: ByteArray): Int = 0
+
+    /**
+     * `on_load_wallet_p2pqkh_addresses_fn`: every P2PQKH Platform address
+     * stored for [walletId], packed as [onPersistP2pqkhAddresses] takes
+     * them, as stored. Descriptor `([B)[B`. Throw on a store that cannot be
+     * read: an empty answer would restore a wallet that does not watch them.
+     */
+    open fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray = ByteArray(0)
 
     /**
      * `on_get_core_tx_record_fn`. Returns the record for `txid` or `null`

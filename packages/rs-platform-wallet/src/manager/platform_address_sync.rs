@@ -1,6 +1,7 @@
 //! Periodic platform-address balance sync coordinator.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,6 +49,14 @@ pub struct PlatformAddressSyncSummary {
     /// Unix seconds at which the pass completed. `0` means "no pass ran"
     /// (e.g. a concurrent pass was already in flight and we skipped).
     pub sync_unix_seconds: u64,
+    /// The id of the pass: the manager numbers its passes from 1, in the
+    /// order they are admitted, the loop's and `sync_now`'s alike, and never
+    /// reuses a number, a reset of the sync state included. The completion
+    /// event carries the same id, so a host that knows the id of a pass it
+    /// started can tell that pass's events from those of a pass that began
+    /// earlier and ends later. `0` means no pass ran, as for
+    /// `sync_unix_seconds`.
+    pub pass_id: u64,
 }
 
 impl PlatformAddressSyncSummary {
@@ -83,6 +92,9 @@ pub struct PlatformAddressSyncManager {
     event_manager: Arc<PlatformEventManager>,
     sync: SyncLoop,
     config: ArcSwapOption<AddressSyncConfig>,
+    /// The id of the last pass admitted; `0` before the first. See
+    /// [`PlatformAddressSyncSummary::pass_id`].
+    last_pass_id: AtomicU64,
 }
 
 impl PlatformAddressSyncManager {
@@ -100,6 +112,7 @@ impl PlatformAddressSyncManager {
                 DEFAULT_SYNC_INTERVAL_SECS,
             ),
             config: ArcSwapOption::empty(),
+            last_pass_id: AtomicU64::new(0),
         }
     }
 
@@ -144,15 +157,26 @@ impl PlatformAddressSyncManager {
     }
 
     /// Run one sync pass across every registered wallet.
+    ///
+    /// The summary carries the pass's id ([`PlatformAddressSyncSummary::pass_id`]),
+    /// the one its completion event carries; a pass that did not run (another
+    /// was in flight, or the coordinator is quiescing) has id `0`.
     pub async fn sync_now(&self) -> PlatformAddressSyncSummary {
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return PlatformAddressSyncSummary::default();
         };
+        // Numbered once admitted, so a pass that never ran takes no number.
+        // The admission permit keeps passes from overlapping; the counter
+        // only has to be unique and increasing.
+        let pass_id = self.last_pass_id.fetch_add(1, Ordering::AcqRel) + 1;
 
         let snapshot = self.wallets.load_full();
         let config = self.current_config();
 
-        let mut summary = PlatformAddressSyncSummary::default();
+        let mut summary = PlatformAddressSyncSummary {
+            pass_id,
+            ..PlatformAddressSyncSummary::default()
+        };
         for (&wallet_id, wallet) in snapshot.iter() {
             let outcome = match wallet.platform().sync_balances(config.clone()).await {
                 Ok(result) => WalletSyncOutcome::Ok(result),
@@ -165,6 +189,9 @@ impl PlatformAddressSyncManager {
                     WalletSyncOutcome::Err(e.to_string())
                 }
             };
+            // After the pass, inside the sweep: a shutdown that waits for
+            // the sweep waits for this too.
+            wallet.settle_pending_operations().await;
             summary.wallet_results.insert(wallet_id, outcome);
         }
 
@@ -208,7 +235,10 @@ impl PlatformAddressSyncManager {
             wallet.ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?;
 
         let config = self.current_config();
-        wallet.platform().sync_balances(config).await
+        let synced = wallet.platform().sync_balances(config).await;
+        // As after a pass of the loop, which may not be running.
+        wallet.settle_pending_operations().await;
+        synced
     }
 }
 

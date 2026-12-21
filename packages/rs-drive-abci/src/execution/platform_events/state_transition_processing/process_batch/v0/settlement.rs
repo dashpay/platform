@@ -476,16 +476,16 @@ impl Settlement {
         let all_sponsored = !self.payers.contains_key(&self.signer);
         let measured_bid = self.bid(sum(self.measured, self.overhead.processing_fee)?);
         let mut signer = self.payers.remove(&self.signer).unwrap_or_default();
-        // The signer always reserves the envelope. Only a sole sponsor can
-        // absorb the shared processing, never the archive fee or the bid.
-        let signer_processing = match self.sponsor_order.as_slice() {
-            [only]
-                if all_sponsored
-                    && self
-                        .sponsors
-                        .get(only)
-                        .is_some_and(|left| *left >= self.overhead.processing_fee) =>
-            {
+        // The signer reserves the entire envelope for a possible paid refusal.
+        // On success a sole sponsor takes processing and archive together or neither.
+        // The signer's bid is independent of this transfer.
+        let mut charged_overhead = self.overhead;
+        if let [only] = self.sponsor_order.as_slice() {
+            let shared = sum(
+                charged_overhead.processing_fee,
+                charged_overhead.archive_fee,
+            )?;
+            if all_sponsored && self.sponsors.get(only).is_some_and(|left| *left >= shared) {
                 let payer =
                     self.payers
                         .get_mut(only)
@@ -493,15 +493,13 @@ impl Settlement {
                             "missing batch sponsor",
                         ))?;
                 payer.gross.processing_fee =
-                    sum(payer.gross.processing_fee, self.overhead.processing_fee)?;
-                0
+                    sum(payer.gross.processing_fee, charged_overhead.processing_fee)?;
+                payer.gross.archive_fee =
+                    sum(payer.gross.archive_fee, charged_overhead.archive_fee)?;
+                charged_overhead.processing_fee = 0;
+                charged_overhead.archive_fee = 0;
             }
-            _ => self.overhead.processing_fee,
-        };
-        let charged_overhead = FeeResult {
-            processing_fee: signer_processing,
-            ..self.overhead
-        };
+        }
         let mut sponsors = Vec::with_capacity(self.sponsor_order.len());
         for id in self.sponsor_order {
             let payer = self

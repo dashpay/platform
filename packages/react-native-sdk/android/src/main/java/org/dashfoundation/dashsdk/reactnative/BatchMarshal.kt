@@ -1,0 +1,430 @@
+package org.dashfoundation.dashsdk.reactnative
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.dashfoundation.dashsdk.batch.BatchIntent
+import org.dashfoundation.dashsdk.batch.BatchItem
+import org.dashfoundation.dashsdk.batch.BatchItemKind
+import org.dashfoundation.dashsdk.batch.BatchResult
+import org.dashfoundation.dashsdk.batch.EmergencyAction
+import org.dashfoundation.dashsdk.batch.EntryState
+import org.dashfoundation.dashsdk.batch.GasFeesPaidBy
+import org.dashfoundation.dashsdk.batch.GroupActionInfo
+import org.dashfoundation.dashsdk.batch.GroupActionStatus
+import org.dashfoundation.dashsdk.batch.ProofGuarantee
+import org.dashfoundation.dashsdk.batch.StateEntry
+import org.dashfoundation.dashsdk.batch.StateKey
+import org.dashfoundation.dashsdk.batch.StateValue
+import org.dashfoundation.dashsdk.batch.TokenDistribution
+import org.dashfoundation.dashsdk.batch.TokenPaymentInfo
+import org.dashfoundation.dashsdk.batch.TokenPriceTier
+import org.dashfoundation.dashsdk.batch.TokenPricing
+import org.dashfoundation.dashsdk.batch.VerifiedTransactionReceipt
+
+/**
+ * Conversions of the batch calls of the tokens module (`executeBatch`,
+ * `listPendingBatches`, `resolvePendingBatch` in `src/tokens.ts`) between
+ * the plain shapes of `src/tokens.ts` and `src/types.ts` and the Kotlin
+ * SDK's `org.dashfoundation.dashsdk.batch` types.
+ *
+ * Ids are hex in the plain shapes; the Kotlin SDK holds them as base58 text
+ * ([TokensBase58]) and the batch's own byte strings (intent and attempt ids,
+ * index paths, nullifiers) as hex, passed as they are. 64-bit quantities are
+ * decimal strings, and a document's properties are JSON object text, parsed
+ * into the SDK's [JsonObject]. Each tagged value crosses as an object with a
+ * `type`; a value the SDK does not model crosses as `{type: "other", tag,
+ * json}`, `json` being the whole value as it came. Nothing is checked beyond
+ * what converting needs: Rust and Platform judge every item.
+ */
+internal object BatchMarshal {
+
+    // ── Input ──────────────────────────────────────────────────────────
+
+    /** The `items` of `ExecuteBatchArgs`, in the order given. */
+    fun items(args: TokensArgs): List<BatchItem> = args.objList("items").map(::item)
+
+    /** One [BatchItem], by its `kind`. */
+    fun item(a: TokensArgs): BatchItem = when (a.string("kind")) {
+        "documentCreate" -> BatchItem.DocumentCreate(
+            contractId = id(a, "contractId"),
+            documentType = a.string("documentType"),
+            properties = properties(a),
+            entropy = a.optString("entropy")?.let { Marshal.hex(Marshal.bytes(it, "${a.path}.entropy")) },
+            contestFund = a.optULong("contestFund"),
+            payment = payment(a),
+        )
+        "documentReplace" -> BatchItem.DocumentReplace(
+            id(a, "contractId"), a.string("documentType"), id(a, "documentId"), properties(a), payment(a),
+        )
+        "documentDelete" -> BatchItem.DocumentDelete(
+            id(a, "contractId"), a.string("documentType"), id(a, "documentId"), payment(a),
+        )
+        "documentTransfer" -> BatchItem.DocumentTransfer(
+            id(a, "contractId"), a.string("documentType"), id(a, "documentId"), id(a, "recipientId"), payment(a),
+        )
+        "documentUpdatePrice" -> BatchItem.DocumentUpdatePrice(
+            id(a, "contractId"), a.string("documentType"), id(a, "documentId"), a.ulong("price"), payment(a),
+        )
+        "documentPurchase" -> BatchItem.DocumentPurchase(
+            id(a, "contractId"), a.string("documentType"), id(a, "documentId"), a.ulong("price"), payment(a),
+        )
+        "tokenMint" -> BatchItem.TokenMint(
+            contractId = id(a, "contractId"),
+            tokenPosition = position(a),
+            amount = a.ulong("amount"),
+            recipientId = a.optId("recipientId")?.let(TokensMarshal::base58),
+            publicNote = a.optString("publicNote"),
+            group = group(a),
+        )
+        "tokenBurn" -> BatchItem.TokenBurn(
+            id(a, "contractId"), position(a), a.ulong("amount"), a.optString("publicNote"), group(a),
+        )
+        "tokenTransfer" -> BatchItem.TokenTransfer(
+            id(a, "contractId"), position(a), a.ulong("amount"), id(a, "recipientId"), a.optString("publicNote"),
+        )
+        "tokenFreeze" -> BatchItem.TokenFreeze(
+            id(a, "contractId"), position(a), id(a, "frozenIdentityId"), a.optString("publicNote"), group(a),
+        )
+        "tokenUnfreeze" -> BatchItem.TokenUnfreeze(
+            id(a, "contractId"), position(a), id(a, "frozenIdentityId"), a.optString("publicNote"), group(a),
+        )
+        "tokenDestroyFrozenFunds" -> BatchItem.TokenDestroyFrozenFunds(
+            id(a, "contractId"), position(a), id(a, "frozenIdentityId"), a.optString("publicNote"), group(a),
+        )
+        "tokenClaim" -> BatchItem.TokenClaim(
+            id(a, "contractId"), position(a), distribution(a.string("distribution"), "${a.path}.distribution"),
+            a.optString("publicNote"),
+        )
+        "tokenEmergencyAction" -> BatchItem.TokenEmergencyAction(
+            id(a, "contractId"), position(a), emergencyAction(a.string("action"), "${a.path}.action"),
+            a.optString("publicNote"), group(a),
+        )
+        "tokenSetPrice" -> BatchItem.TokenSetPrice(
+            id(a, "contractId"), position(a), a.nullableObj("pricing")?.let(::pricing), a.optString("publicNote"),
+            group(a),
+        )
+        "tokenDirectPurchase" -> BatchItem.TokenDirectPurchase(
+            id(a, "contractId"), position(a), a.ulong("amount"), a.ulong("totalAgreedPrice"),
+        )
+        else -> throw BridgeException("${a.path}.kind must be one of ${ITEM_KINDS.joinToString(", ") { "\"$it\"" }}")
+    }
+
+    /** The `kind`s an item can have, in the order of [BatchItem]. */
+    val ITEM_KINDS = listOf(
+        "documentCreate", "documentReplace", "documentDelete", "documentTransfer", "documentUpdatePrice",
+        "documentPurchase", "tokenMint", "tokenBurn", "tokenTransfer", "tokenFreeze", "tokenUnfreeze",
+        "tokenDestroyFrozenFunds", "tokenClaim", "tokenEmergencyAction", "tokenSetPrice", "tokenDirectPurchase",
+    )
+
+    /** A 32-byte id, as hex, in the base58 text the Kotlin SDK's batch items take. */
+    private fun id(a: TokensArgs, key: String): String = TokensMarshal.base58(a.id(key))
+
+    private fun position(a: TokensArgs): UShort = a.uint16("tokenPosition").toUShort()
+
+    /** `properties`: JSON object text, parsed into the SDK's [JsonObject]. */
+    private fun properties(a: TokensArgs): JsonObject {
+        val text = a.string("properties")
+        val parsed = try {
+            Json.parseToJsonElement(text)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        return parsed as? JsonObject
+            ?: throw BridgeException("${a.path}.properties must be the text of one JSON object")
+    }
+
+    /** `BatchTokenPayment`, or `null`. An omitted `gasFeesPaidBy` leaves the SDK's own default. */
+    private fun payment(a: TokensArgs): TokenPaymentInfo? {
+        val p = a.optObj("payment") ?: return null
+        val position = p.uint16("tokenContractPosition").toUShort()
+        val contract = p.optId("paymentTokenContractId")?.let(TokensMarshal::base58)
+        val minimum = p.optULong("minimumTokenCost")
+        val maximum = p.optULong("maximumTokenCost")
+        val payer = p.optString("gasFeesPaidBy")
+            ?: return TokenPaymentInfo(position, contract, minimum, maximum)
+        return TokenPaymentInfo(position, contract, minimum, maximum, gasFeesPaidBy(payer, "${p.path}.gasFeesPaidBy"))
+    }
+
+    private fun gasFeesPaidBy(text: String, field: String): GasFeesPaidBy = when (text) {
+        "documentOwner" -> GasFeesPaidBy.DocumentOwner
+        "contractOwner" -> GasFeesPaidBy.ContractOwner
+        "preferContractOwner" -> GasFeesPaidBy.PreferContractOwner
+        else -> throw BridgeException("$field must be \"documentOwner\", \"contractOwner\" or \"preferContractOwner\"")
+    }
+
+    /** `BatchGroupAction` as the SDK's [GroupActionInfo], or `null`. */
+    private fun group(a: TokensArgs): GroupActionInfo? {
+        val g = a.optObj("group") ?: return null
+        return when (g.string("kind")) {
+            "propose" -> GroupActionInfo(g.uint16("position").toUShort(), proposer = true)
+            "confirm" -> GroupActionInfo(
+                g.uint16("position").toUShort(),
+                proposer = false,
+                actionId = TokensMarshal.base58(g.id("actionId")),
+            )
+            else -> throw BridgeException("${g.path}.kind must be \"propose\" or \"confirm\"")
+        }
+    }
+
+    private fun distribution(text: String, field: String): TokenDistribution = when (text) {
+        "preProgrammed" -> TokenDistribution.PreProgrammed
+        "perpetual" -> TokenDistribution.Perpetual
+        "oncePerIdentity" -> TokenDistribution.OncePerIdentity
+        else -> throw BridgeException("$field must be \"preProgrammed\", \"perpetual\" or \"oncePerIdentity\"")
+    }
+
+    private fun emergencyAction(text: String, field: String): EmergencyAction = when (text) {
+        "pause" -> EmergencyAction.Pause
+        "resume" -> EmergencyAction.Resume
+        else -> throw BridgeException("$field must be \"pause\" or \"resume\"")
+    }
+
+    /** `BatchTokenPricing`. */
+    private fun pricing(p: TokensArgs): TokenPricing = when (p.string("kind")) {
+        "singlePrice" -> TokenPricing.SinglePrice(p.ulong("price"))
+        "setPrices" -> TokenPricing.SetPrices(
+            p.objList("tiers").map { TokenPriceTier(it.ulong("minimumAmount"), it.ulong("pricePerToken")) },
+        )
+        else -> throw BridgeException("${p.path}.kind must be \"singlePrice\" or \"setPrices\"")
+    }
+
+    // ── Output ─────────────────────────────────────────────────────────
+
+    /** An identifier the SDK holds as base58 text, as hex. */
+    private fun hex(base58: String, field: String): String = TokensMarshal.hexOfBase58(base58, field)
+
+    /** `BatchOtherValue`: the whole value as it came ([payload] holds its `type` and `tag` too). */
+    fun other(tag: Int, payload: JsonObject): Map<String, Any?> =
+        mapOf("type" to "other", "tag" to tag, "json" to payload.toString())
+
+    /** `BatchReceipt`. */
+    fun receipt(receipt: VerifiedTransactionReceipt): Map<String, Any?> = mapOf(
+        "blockHeight" to receipt.blockHeight.toString(),
+        "code" to receipt.code.toDouble(),
+        "gasUsed" to receipt.gasUsed.toString(),
+    )
+
+    /**
+     * `BatchIntent` of `src/types.ts`. `neverSent` is `null`: the Kotlin SDK's
+     * record has no such field. `wallet` is the wallet's record when the SDK
+     * read all of its fields, `null` otherwise.
+     */
+    fun intent(intent: BatchIntent): Map<String, Any?> = mapOf(
+        "intentId" to intent.intentId,
+        "attempts" to intent.attempts.map { mapOf("id" to it.id, "form" to it.form) },
+        "state" to state(intent.state),
+        "mayStillExecute" to intent.mayStillExecute,
+        "neverSent" to null,
+        "wallet" to walletRecord(intent),
+    )
+
+    private fun state(state: BatchIntent.State): Map<String, Any?> = when (state) {
+        BatchIntent.State.Unresolved -> mapOf("type" to "unresolved")
+        is BatchIntent.State.Included -> mapOf(
+            "type" to "included",
+            "attemptId" to state.attemptId,
+            "receipt" to receipt(state.receipt),
+        )
+        BatchIntent.State.FirstNonceConsumed -> mapOf("type" to "firstNonceConsumed")
+        is BatchIntent.State.Other -> other(state.tag, state.payload)
+    }
+
+    private fun walletRecord(intent: BatchIntent): Map<String, Any?>? {
+        val identityId = intent.identityId ?: return null
+        val firstContract = intent.firstContract ?: return null
+        val nonces = intent.nonces ?: return null
+        val held = intent.heldNonces ?: return null
+        val consumed = intent.consumedNonces ?: return null
+        val notes = intent.notesSpentElsewhere ?: return null
+        fun ranges(ranges: List<BatchIntent.NonceRange>) = ranges.map {
+            mapOf(
+                "contractId" to hex(it.contractId, "a nonce range's contract id"),
+                "first" to it.first.toString(),
+                "last" to it.last.toString(),
+            )
+        }
+        return mapOf(
+            "identityId" to hex(identityId, "the batch's identity id"),
+            "firstContract" to hex(firstContract, "the batch's first contract"),
+            "nonces" to ranges(nonces),
+            "heldNonces" to ranges(held),
+            "consumedNonces" to consumed.map {
+                mapOf("contractId" to hex(it.contractId, "a consumed nonce's contract id"), "nonce" to it.nonce.toString())
+            },
+            "notesSpentElsewhere" to notes,
+        )
+    }
+
+    /** `BatchResult` of `src/tokens.ts`. */
+    fun result(result: BatchResult): Map<String, Any?> = mapOf(
+        "items" to result.items.map {
+            mapOf(
+                "itemIndex" to it.itemIndex.toDouble(),
+                "kind" to itemKind(it.kind),
+                "entries" to it.entries.map(::entry),
+            )
+        },
+        "batchEntries" to result.batchEntries.map(::entry),
+        "guarantee" to when (val guarantee = result.guarantee) {
+            ProofGuarantee.ExecutionProved -> mapOf("type" to "executionProved")
+            ProofGuarantee.AffectedState -> mapOf("type" to "affectedState")
+            is ProofGuarantee.Other -> other(guarantee.tag, guarantee.payload)
+        },
+        "ownerBalance" to result.ownerBalance?.toString(),
+        "metadata" to mapOf(
+            "height" to result.metadata.height.toString(),
+            "coreChainLockedHeight" to result.metadata.coreChainLockedHeight.toDouble(),
+            "epoch" to result.metadata.epoch.toDouble(),
+            "timeMs" to result.metadata.timeMs.toString(),
+            "protocolVersion" to result.metadata.protocolVersion.toDouble(),
+            "chainId" to result.metadata.chainId,
+        ),
+        "receipt" to result.receipt?.let(::receipt),
+        "intent" to result.intent?.let(::intent),
+    )
+
+    /** `BatchItemKind`: a typed kind by its name. */
+    private fun itemKind(kind: BatchItemKind): Map<String, Any?> {
+        val name = when (kind) {
+            BatchItemKind.DocumentCreate -> "documentCreate"
+            BatchItemKind.DocumentReplace -> "documentReplace"
+            BatchItemKind.DocumentDelete -> "documentDelete"
+            BatchItemKind.DocumentTransfer -> "documentTransfer"
+            BatchItemKind.DocumentUpdatePrice -> "documentUpdatePrice"
+            BatchItemKind.DocumentPurchase -> "documentPurchase"
+            BatchItemKind.DocumentIndexOnlyDelete -> "documentIndexOnlyDelete"
+            BatchItemKind.DocumentErase -> "documentErase"
+            BatchItemKind.TokenBurn -> "tokenBurn"
+            BatchItemKind.TokenMint -> "tokenMint"
+            BatchItemKind.TokenTransfer -> "tokenTransfer"
+            BatchItemKind.TokenFreeze -> "tokenFreeze"
+            BatchItemKind.TokenUnfreeze -> "tokenUnfreeze"
+            BatchItemKind.TokenDestroyFrozenFunds -> "tokenDestroyFrozenFunds"
+            BatchItemKind.TokenClaim -> "tokenClaim"
+            BatchItemKind.TokenEmergencyAction -> "tokenEmergencyAction"
+            BatchItemKind.TokenConfigUpdate -> "tokenConfigUpdate"
+            BatchItemKind.TokenDirectPurchase -> "tokenDirectPurchase"
+            BatchItemKind.TokenSetPriceForDirectPurchase -> "tokenSetPriceForDirectPurchase"
+            BatchItemKind.TokenShield -> "tokenShield"
+            BatchItemKind.TokenUnshield -> "tokenUnshield"
+            BatchItemKind.TokenShieldedTransfer -> "tokenShieldedTransfer"
+            BatchItemKind.TokenMintToPool -> "tokenMintToPool"
+            BatchItemKind.TokenBurnFromPool -> "tokenBurnFromPool"
+            BatchItemKind.TokenClaimToPool -> "tokenClaimToPool"
+            BatchItemKind.TokenDirectPurchaseToPool -> "tokenDirectPurchaseToPool"
+            is BatchItemKind.Other -> return other(kind.tag, kind.payload)
+        }
+        return mapOf("type" to name)
+    }
+
+    private fun entry(entry: StateEntry): Map<String, Any?> = mapOf("key" to key(entry.key), "state" to state(entry.state))
+
+    private fun key(key: StateKey): Map<String, Any?> = when (key) {
+        is StateKey.Document -> mapOf(
+            "type" to "document",
+            "contractId" to hex(key.contractId, "a document key's contract id"),
+            "documentType" to key.documentType,
+            "documentId" to hex(key.documentId, "a document key's document id"),
+            "contested" to key.contested,
+        )
+        is StateKey.IndexOnly -> mapOf(
+            "type" to "indexOnly",
+            "contractId" to hex(key.contractId, "an index key's contract id"),
+            "documentType" to key.documentType,
+            "path" to key.path,
+            "key" to key.key,
+        )
+        is StateKey.TokenBalance -> mapOf(
+            "type" to "tokenBalance",
+            "tokenId" to hex(key.tokenId, "a token key's token id"),
+            "identityId" to hex(key.identityId, "a token key's identity id"),
+        )
+        is StateKey.TokenInfo -> mapOf(
+            "type" to "tokenInfo",
+            "tokenId" to hex(key.tokenId, "a token key's token id"),
+            "identityId" to hex(key.identityId, "a token key's identity id"),
+        )
+        is StateKey.TokenHistoryDocument -> mapOf(
+            "type" to "tokenHistoryDocument",
+            "tokenId" to hex(key.tokenId, "a token key's token id"),
+            "documentType" to key.documentType,
+            "documentId" to hex(key.documentId, "a token history key's document id"),
+        )
+        is StateKey.TokenDirectPurchasePrice -> mapOf(
+            "type" to "tokenDirectPurchasePrice",
+            "tokenId" to hex(key.tokenId, "a token key's token id"),
+        )
+        is StateKey.TokenPoolNullifier -> mapOf(
+            "type" to "tokenPoolNullifier",
+            "tokenId" to hex(key.tokenId, "a token key's token id"),
+            "nullifier" to key.nullifier,
+        )
+        is StateKey.TokenPoolState -> mapOf(
+            "type" to "tokenPoolState",
+            "tokenId" to hex(key.tokenId, "a token key's token id"),
+        )
+        is StateKey.GroupActionSigner -> mapOf(
+            "type" to "groupActionSigner",
+            "contractId" to hex(key.contractId, "a group key's contract id"),
+            "groupPosition" to key.groupPosition.toInt(),
+            "actionId" to hex(key.actionId, "a group key's action id"),
+            "status" to groupStatus(key.status),
+            "signerId" to hex(key.signerId, "a group key's signer id"),
+        )
+        is StateKey.GroupActionStatusKey -> mapOf(
+            "type" to "groupActionStatus",
+            "contractId" to hex(key.contractId, "a group key's contract id"),
+            "groupPosition" to key.groupPosition.toInt(),
+            "actionId" to hex(key.actionId, "a group key's action id"),
+        )
+        is StateKey.IdentityCreditBalance -> mapOf(
+            "type" to "identityCreditBalance",
+            "identityId" to hex(key.identityId, "a balance key's identity id"),
+        )
+        is StateKey.Other -> other(key.tag, key.payload)
+    }
+
+    /** `BatchGroupActionStatus`. The Kotlin SDK reads a status it does not know as an `other` key or value. */
+    private fun groupStatus(status: GroupActionStatus): Map<String, Any?> = when (status) {
+        GroupActionStatus.Active -> mapOf("type" to "active")
+        GroupActionStatus.Closed -> mapOf("type" to "closed")
+    }
+
+    private fun state(state: EntryState): Map<String, Any?> = when (state) {
+        is EntryState.Value -> mapOf("type" to "value", "value" to value(state.value))
+        EntryState.Absent -> mapOf("type" to "absent")
+        is EntryState.Commitment -> mapOf(
+            "type" to "commitment",
+            "stored" to state.stored,
+            "matchesItem" to state.matchesItem,
+        )
+        is EntryState.Other -> other(state.tag, state.payload)
+    }
+
+    private fun value(value: StateValue): Map<String, Any?> = when (value) {
+        is StateValue.Document -> mapOf("type" to "document", "json" to value.document.toString())
+        is StateValue.Credits -> mapOf("type" to "credits", "credits" to value.credits.toString())
+        is StateValue.TokenAmount -> mapOf("type" to "tokenAmount", "amount" to value.amount.toString())
+        is StateValue.TokenInfo -> mapOf("type" to "tokenInfo", "frozen" to value.frozen)
+        is StateValue.TokenPricingSchedule -> mapOf(
+            "type" to "tokenPricingSchedule",
+            "pricing" to when (val pricing = value.pricing) {
+                is TokenPricing.SinglePrice -> mapOf("type" to "singlePrice", "price" to pricing.price.toString())
+                is TokenPricing.SetPrices -> mapOf(
+                    "type" to "setPrices",
+                    "tiers" to pricing.prices.map {
+                        mapOf("minimumAmount" to it.amount.toString(), "pricePerToken" to it.price.toString())
+                    },
+                )
+            },
+        )
+        is StateValue.GroupSignerPower -> mapOf(
+            "type" to "groupSignerPower",
+            "memberPower" to value.memberPower.toDouble(),
+            "totalPower" to value.totalPower?.toDouble(),
+        )
+        is StateValue.GroupStatus -> mapOf("type" to "groupActionStatus", "status" to groupStatus(value.status))
+        is StateValue.RawBytes -> mapOf("type" to "rawBytes", "bytes" to value.bytes)
+        is StateValue.Other -> other(value.tag, value.payload)
+    }
+}

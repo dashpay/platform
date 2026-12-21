@@ -31,5 +31,4 @@ pub const FEE_VERSION1: FeeVersion = FeeVersion {
     private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
     archive: FEE_ARCHIVE_VERSION1,
     batch_rewind_fee: 0,
-    batch_witness_byte_fee: 0,
 };

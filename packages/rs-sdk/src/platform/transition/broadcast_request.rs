@@ -64,6 +64,7 @@ impl BroadcastRequestForStateTransition for StateTransition {
         &self,
     ) -> Result<BroadcastStateTransitionRequest, Error> {
         Ok(BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: self.serialize_to_bytes()?,
         })
     }

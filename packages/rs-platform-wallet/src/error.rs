@@ -1159,6 +1159,44 @@ pub enum PlatformWalletError {
         minimum_duffs: u64,
     },
 
+    /// An identity registration resumed from the tracked registration lock at `out_point` named
+    /// the identity slot `requested_identity_index`, but the lock was built for the registration
+    /// of slot `recorded_identity_index` (its registration index). A lock pays the registration
+    /// of the slot it was built for, so its identity, keys and local record go with that slot.
+    /// Refused before the lock was relayed or anything was signed, as the role check of an
+    /// existing lock refuses it: nothing was sent by this call and the lock stays tracked. The
+    /// host resumes it with the recorded slot and the keys the wallet derives there. A retry of
+    /// the same slot meets the same refusal.
+    #[error(
+        "Asset lock {out_point} funds the registration of identity slot \
+         {recorded_identity_index}, not {requested_identity_index}: resume it with the slot it \
+         was built for"
+    )]
+    AssetLockRegistrationSlotMismatch {
+        out_point: dashcore::OutPoint,
+        recorded_identity_index: u32,
+        requested_identity_index: u32,
+    },
+
+    /// The keys of an identity registration resumed from the tracked lock at `out_point` are not
+    /// all keys this wallet derives at slot `identity_index`: `key_ids` are those that are not
+    /// (derived at another slot or key id, of a type the wallet does not derive, or not from
+    /// this wallet's seed). Checked against the wallet's seed before the lock was relayed or
+    /// anything was signed, so a funded lock never registers the keys of another slot. The lock
+    /// stays tracked and is named as held while a resume can take it on: the host derives the
+    /// keys at the lock's slot again and resumes with them. A retry of the same keys meets the
+    /// same refusal.
+    #[error(
+        "The keys {key_ids:?} are not the keys this wallet derives at identity slot \
+         {identity_index}, the slot asset lock {out_point} registers; nothing was sent: resume \
+         it with the keys derived at that slot"
+    )]
+    IdentityKeysNotDerivedAtSlot {
+        out_point: dashcore::OutPoint,
+        identity_index: u32,
+        key_ids: Vec<KeyID>,
+    },
+
     /// The keys of a new identity were being stored by the host when their wallet was removed,
     /// or re-created under its id, after the handle they came through was taken.
     #[error(
@@ -1183,6 +1221,33 @@ pub enum PlatformWalletError {
     /// removed, and an operation that could not be recorded is not sent.
     #[error("pending operation store: {0}")]
     PendingOperationStore(String),
+
+    /// An earlier operation of this wallet was sent and its outcome is not known yet, and this
+    /// request is the same operation or spends from a resource the earlier one holds (a Platform
+    /// address whose nonce it signed). Nothing was signed or sent for this request. The wallet
+    /// looked for the earlier operation's outcome, and sent its bytes again if it may still
+    /// execute, before refusing: the request goes through once the earlier one has settled.
+    #[error(
+        "an earlier operation ({operation}) is still in progress and its outcome is not known \
+         yet; nothing was sent for this request. Try again once it has settled"
+    )]
+    PendingOperationInProgress {
+        /// The id of the earlier operation.
+        operation: String,
+    },
+
+    /// An earlier request for this same operation, whose outcome was not known, was found to
+    /// have executed. Nothing new was signed or sent: the caller asked again without knowing
+    /// the first request went through, and sending again would pay twice. The wallet's state
+    /// now shows the earlier result; the same request made again is a new operation.
+    #[error(
+        "the earlier request ({operation}) for this operation was found to have executed; \
+         nothing new was sent. Check the result before asking again"
+    )]
+    EarlierOperationExecuted {
+        /// The id of the earlier operation.
+        operation: String,
+    },
 
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
@@ -1425,6 +1490,10 @@ pub enum PlatformWalletError {
          restart: bind the wallet's shielded store or attach one"
     )]
     PendingBatchStoreUnavailable,
+
+    /// A failed proof check or settlement leaves the earlier signed batch in doubt.
+    #[error("{0}")]
+    PendingBatchResolution(#[source] Box<PlatformWalletError>),
 
     /// A shielded spend would need more notes than one transition can spend while it still fits the
     /// protocol's size and action limits. Refused before anything was reserved or proved. Covering
@@ -1959,6 +2028,7 @@ impl PlatformWalletError {
         use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
 
         match self {
+            Self::PendingBatchResolution(_) => pending_batch_recovery_failure_payment_class().0,
             Self::DocumentEraseBusy
             | Self::WalletCreation(_)
             | Self::AccountNotFound(_)
@@ -2017,6 +2087,8 @@ impl PlatformWalletError {
             | Self::InputSumOverflow
             | Self::AssetLockNotTracked(_)
             | Self::AssetLockFundingMismatch { .. }
+            | Self::AssetLockRegistrationSlotMismatch { .. }
+            | Self::IdentityKeysNotDerivedAtSlot { .. }
             // An unbound top-up lock that records no recipient: no resume
             // pays it until one is assigned, and nothing was submitted.
             | Self::AssetLockRecipientUnknown(_)
@@ -2042,6 +2114,8 @@ impl PlatformWalletError {
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::P2pqkhAddressStorageUnsupported
             | Self::PendingOperationStore(_)
+            | Self::PendingOperationInProgress { .. }
+            | Self::EarlierOperationExecuted { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2244,6 +2318,9 @@ impl PlatformWalletError {
     /// a request another payment blocks (`NotSent`, but running it again meets the same refusal):
     /// the host waits for the earlier payment to settle.
     pub fn is_retryable(&self) -> bool {
+        if matches!(self, Self::PendingBatchResolution(_)) {
+            return pending_batch_recovery_failure_payment_class().1;
+        }
         match self.payment_delivery() {
             PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => false,
             PaymentDelivery::NotSent => match self {
@@ -2343,6 +2420,9 @@ impl PlatformWalletError {
                 | Self::InputSumOverflow
                 | Self::AssetLockNotTracked(_)
                 | Self::AssetLockFundingMismatch { .. }
+                // The same slot or keys meet the same refusal.
+                | Self::AssetLockRegistrationSlotMismatch { .. }
+                | Self::IdentityKeysNotDerivedAtSlot { .. }
                 | Self::AssetLockRecipientUnknown(_)
                 // The same assignment meets the same refusal; the one made
                 // with the acknowledgement is another request.
@@ -2366,10 +2446,15 @@ impl PlatformWalletError {
                 // A storage backend to change.
                 | Self::P2pqkhAddressStorageUnsupported
                 | Self::PendingOperationStore(_)
+                // Another payment blocks it: running it again now meets the
+                // same refusal, or would pay twice.
+                | Self::PendingOperationInProgress { .. }
+                | Self::EarlierOperationExecuted { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
                 | Self::PendingBatchStoreUnavailable
+                | Self::PendingBatchResolution(_)
                 // An addition to plan again from the identity as it is now
                 | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)
@@ -2468,6 +2553,13 @@ pub fn panicked_payment_class() -> (PaymentDelivery, bool) {
 /// [`PaymentDelivery::MaybeSent`] and never retryable, since a retry would pay twice. A boundary
 /// that fails to hand a payment's result back reports this class; it does not choose its own.
 pub fn handback_failure_payment_class() -> (PaymentDelivery, bool) {
+    (PaymentDelivery::MaybeSent, false)
+}
+
+/// Recovery concerns an already signed batch. Even a boundary failure before the
+/// wallet is called cannot rule out execution. Callers must reconcile the original
+/// submission before signing again.
+pub fn pending_batch_recovery_failure_payment_class() -> (PaymentDelivery, bool) {
     (PaymentDelivery::MaybeSent, false)
 }
 

@@ -208,6 +208,7 @@ fn case(drive: &Drive, transition: &StateTransition) -> serde_json::Value {
         .serialize_to_bytes()
         .expect("signed transition bytes");
     let broadcast = BroadcastStateTransitionRequest {
+        witness: Vec::new(),
         state_transition: bytes.clone(),
     };
     let wait = WaitForStateTransitionResultRequest {
