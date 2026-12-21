@@ -8601,7 +8601,8 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
  * block before the one that executed it (`state_before_block` in the
  * response). The node can only make it when it is asked before that block
  * is finalized, from protocol version 16 on, for every kind of state
- * transition but a batch of several items. When the node has it, the
+ * transition. A batch of several items has it on a version 1 wait, the
+ * only one that answers such a batch. When the node has it, the
  * response's `proof` and `metadata` are of the block that executed the
  * transition, which can be behind the node's latest block; without this
  * flag they stay of the node's latest block. While the node keeps the pair,
@@ -8639,8 +8640,9 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
 @property(nonatomic, readwrite) BOOL requestUserBalance;
 
 /**
- * Same semantics as V0 for single-item transitions; ignored for multi-item
- * batches, which never carry `state_before_block`.
+ * Same semantics as V0, for a multi-item batch too: its
+ * `state_before_block` is a merged proof of the keys its items name, as
+ * its `proof` is, of the block before.
  **/
 @property(nonatomic, readwrite) BOOL proveStateBeforeBlock;
 
@@ -8795,8 +8797,10 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 @property(nonatomic, readwrite) BOOL hasMetadata;
 
 /**
- * Same semantics as V0 for single-item transitions. Always absent for
- * multi-item batches.
+ * Same semantics as V0. For a multi-item batch it is a merged proof of
+ * the same keys as `proof`, each present or absent at the block before the
+ * one that executed the batch: a key several items name is there once, with
+ * the state it held before any of them.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
 /** Test to see if @c stateBeforeBlock has been set. */

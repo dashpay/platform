@@ -2080,8 +2080,8 @@ mod tests {
             }
         }
 
-        /// A registered batch of two items, whose kind is decoded and not proved: a wait
-        /// answers a batch of several items with no state before its block.
+        /// A registered batch of two items, which is decoded and not proved: the network's
+        /// version takes one item per batch, so no proof is made of a batch of several.
         fn registered_batch_of_two_items(
             platform: &TempPlatform<MockCoreRPCLike>,
             n: u8,
@@ -2136,8 +2136,8 @@ mod tests {
                 .register(hash_single(&transfer), LEASE)
                 .expect("expected to register");
 
-            // Three registered batches of two items, each decoded to learn that its kind is
-            // not proved, come before the transfer
+            // Three registered batches of two items, each decoded to learn that it is not
+            // proved, come before the transfer
             let mut block = (1..=3)
                 .map(|n| registered_batch_of_two_items(&platform, n))
                 .collect::<Vec<_>>();
@@ -2435,16 +2435,29 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn should_not_prove_the_state_before_a_registered_batch_of_several_items() {
+        async fn should_not_prove_a_registered_batch_of_several_items_while_a_batch_takes_one() {
             let platform = platform();
             let app = FullAbciApplication::new(&platform.platform);
+            let platform_version = PlatformVersion::latest();
 
             finalize_real_block(&platform, &app, 1, FIRST_BLOCK_TIME_MS, None)
                 .expect("the first block must finalize");
 
-            // A wait answers a batch of several items with no state before its block, so
-            // proving one would be for nobody
-            let (_, raw) = registered_preorder_creates(&platform, 2);
+            // The network's version takes one item per batch: a batch of several does not
+            // execute, and the prover makes no proof of one. The pair of such a batch is
+            // proved at a version that takes it, which
+            // `tests/atomic_batch_replay.rs` runs a block at
+            assert_eq!(
+                platform_version
+                    .system_limits
+                    .max_transitions_in_documents_batch,
+                1
+            );
+            let (batch, raw) = registered_preorder_creates(&platform, 2);
+            assert!(
+                !Drive::state_transition_proof_has_fixed_keys(&batch, platform_version)
+                    .expect("expected the prover to answer")
+            );
 
             assert!(platform
                 .prove_registered_state_transitions_before_block(&[raw])
