@@ -917,6 +917,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .to_string(),
             ));
         };
+        // A pass of the resume loop writes proved address balances as it
+        // closes a top-up: one in flight would write them back after the
+        // reset.
+        let Some(_resume_quiesced) = self.pending_operations_manager.quiesce_held().await else {
+            return Err(PlatformWalletError::ShutdownIncomplete(
+                "a pass over pending operations did not drain within the quiesce budget; \
+                 reset aborted — retry once it is idle"
+                    .to_string(),
+            ));
+        };
 
         let mut unreachable = Vec::new();
         for wallet in self.wallets.load_full().values() {
@@ -1164,6 +1174,7 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         self.identity_sync_manager.stop();
         self.dashpay_sync_manager.stop();
         self.dpns_sync_manager.stop();
+        self.pending_operations_manager.stop();
         #[cfg(feature = "shielded")]
         self.shielded_sync_manager.stop();
         #[cfg(feature = "spv-context")]

@@ -33,6 +33,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dpp::util::hash::hash_single;
 
 use super::kind::OperationKind;
+use super::now;
 use super::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, NotAllowed, OperationId, OperationState,
     OperationSummary, PendingOperation, StoredState, STATE_RECORDED,
@@ -85,8 +86,9 @@ pub enum RowInsert {
 /// documentation for what an implementation must guarantee.
 ///
 /// An error is the host storage's own failure, in words for a log; the
-/// wallet refuses the operation it was serving, before anything is signed
-/// or sent.
+/// wallet refuses the operation it was serving and sends nothing of it. A
+/// failure while the signed bytes are being stored comes after the signer
+/// was asked.
 pub trait OperationRowStore: Send + Sync + 'static {
     /// Store `row`, unless an open row of its wallet has its intent key or
     /// one of its gate keys. The lookup and the insert are one step.
@@ -355,7 +357,8 @@ impl RawRecord {
     }
 
     /// The record as this build reads it, or `None` when it holds a kind, a
-    /// state, a gate or a delivery this build does not know.
+    /// state, a gate or a delivery this build does not know, or an attempt
+    /// whose bytes do not hash to the hash stored with them.
     fn read(&self) -> Option<PendingOperation> {
         Some(PendingOperation {
             id: self.id,
@@ -371,6 +374,9 @@ impl RawRecord {
                 .attempts
                 .iter()
                 .map(|attempt| {
+                    if hash_single(&attempt.bytes) != attempt.hash {
+                        return None;
+                    }
                     Some(Attempt {
                         bytes: attempt.bytes.clone(),
                         witness: attempt.witness.clone(),
@@ -459,7 +465,7 @@ pub(crate) struct HostOutboxStore {
 ///
 /// The host stores and returns rows and decides nothing about them
 /// ([`OperationRowStore`] states what it must guarantee). A call the host
-/// fails refuses the operation that needed it, before anything is signed;
+/// fails refuses the operation that needed it, with nothing of it sent;
 /// nothing is kept in memory in the host's place.
 pub fn host_outbox_store(rows: Arc<dyn OperationRowStore>) -> Arc<dyn OutboxStore> {
     Arc::new(HostOutboxStore::new(rows))
@@ -477,18 +483,25 @@ impl HostOutboxStore {
         }
     }
 
-    /// The store's lock, taken after the rows an earlier process recorded
-    /// and never dispatched are dropped: their bytes never left the wallet,
-    /// and nothing of this process is recorded before its first call here.
-    /// A sweep the host fails is tried again by the next call.
+    /// The store's lock, taken after the store is cleaned up as one that
+    /// outlives the process is when it is opened. The rows an earlier
+    /// process recorded and never dispatched are dropped: their bytes never
+    /// left the wallet, and nothing of this process is recorded before its
+    /// first call here. So are the closed rows older than
+    /// [`CLOSED_RETENTION`]. Both go by a row's plain values, so a row this
+    /// build cannot read is taken too. A sweep the host fails is tried again
+    /// by the next call.
     fn lock(&self) -> Result<MutexGuard<'_, Adapter>, OutboxStoreError> {
         let mut adapter = self.adapter.lock().unwrap_or_else(PoisonError::into_inner);
         if !adapter.swept {
-            for body in self.rows.list(None, true).map_err(host)? {
+            let horizon = now().saturating_sub(CLOSED_RETENTION.as_secs());
+            for body in self.rows.list(None, false).map_err(host)? {
                 let Some(record) = RawRecord::decode(&body) else {
                     continue;
                 };
-                if record.state.tag == STATE_RECORDED {
+                let never_sent = record.state.tag == STATE_RECORDED;
+                let expired = record.closed_at.is_some_and(|closed| closed < horizon);
+                if never_sent || expired {
                     self.rows.delete(record.id.0).map_err(host)?;
                 }
             }
@@ -532,19 +545,37 @@ impl HostOutboxStore {
         self.put(&RawRecord::of(&operation))
     }
 
-    /// The wallet's rows this build can frame, oldest first.
+    /// The wallet's rows, oldest first.
+    ///
+    /// A closed row whose body this build cannot frame is left out: it holds
+    /// nothing. An open one is in the way and cannot be told from its body,
+    /// neither its id nor what it holds, so the listing fails instead of
+    /// showing the wallet's resources as free
+    /// ([`OutboxStore`]: a record this build cannot read stays in the way).
+    /// Removing the wallet removes the row.
     fn records(
         &self,
         wallet_id: WalletId,
         open_only: bool,
     ) -> Result<Vec<RawRecord>, OutboxStoreError> {
-        let mut records: Vec<RawRecord> = self
-            .rows
-            .list(Some(wallet_id), open_only)
-            .map_err(host)?
+        let bodies = self.rows.list(Some(wallet_id), open_only).map_err(host)?;
+        let mut records: Vec<RawRecord> = bodies
             .iter()
             .filter_map(|body| RawRecord::decode(body))
             .collect();
+        if records.len() != bodies.len() {
+            let open = if open_only {
+                bodies
+            } else {
+                self.rows.list(Some(wallet_id), true).map_err(host)?
+            };
+            if open.iter().any(|body| RawRecord::decode(body).is_none()) {
+                return Err(OutboxStoreError::Storage(
+                    "an open pending operation is stored in a form this build cannot read"
+                        .to_string(),
+                ));
+            }
+        }
         records.sort_by_key(|record| (record.created_at, record.id));
         Ok(records)
     }
@@ -787,6 +818,29 @@ impl MemoryRows {
         let mut record = RawRecord::decode(&row.body).expect("a body");
         record.kind_tag = u16::MAX;
         row.body = record.encode();
+    }
+
+    /// Change a byte of the first attempt's bytes in the stored row `id`,
+    /// leaving the hash stored with them: as a damaged row reads.
+    pub(crate) fn damage_attempt(&self, id: [u8; 16]) {
+        let mut rows = self.rows();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("the row is stored");
+        let mut record = RawRecord::decode(&row.body).expect("a body");
+        record.attempts[0].bytes[0] ^= 1;
+        row.body = record.encode();
+    }
+
+    /// Cut the body of the stored row `id` short, so it cannot be framed.
+    pub(crate) fn truncate_body(&self, id: [u8; 16]) {
+        let mut rows = self.rows();
+        let row = rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .expect("the row is stored");
+        row.body.truncate(3);
     }
 }
 

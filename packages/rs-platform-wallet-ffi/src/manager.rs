@@ -248,9 +248,10 @@ pub struct PlatformWalletManagerOptionsFFI {
     /// them in memory, by the host's choice: a restart then forgets them.
     ///
     /// Rust copies the table during the call; its `context` must stay valid
-    /// until the manager is destroyed, and one live manager uses a host's
+    /// until Rust calls the table's `release_fn`, which can be after the
+    /// manager is destroyed, and one live manager uses a host's
     /// rows at a time. A callback that fails refuses what needed it with
-    /// `ErrorPendingOperationStore` before anything is signed; the manager
+    /// `ErrorPendingOperationStore` and nothing of it is sent; the manager
     /// never falls back to memory.
     pub pending_operation_store: *const PendingOperationStoreCallbacksFFI,
 }
@@ -275,8 +276,11 @@ impl Default for PlatformWalletManagerOptionsFFI {
 /// table this build cannot use in full is refused with
 /// `ErrorInvalidParameter`, because a manager that ignored the host's store
 /// would keep pending operations in memory without the host knowing. On a
-/// non-`Success` return Rust has NOT taken ownership of any callback
-/// context.
+/// non-`Success` return Rust has NOT taken ownership of the persistence or
+/// event callback contexts. The store's context is different: Rust owns it
+/// from the moment it reads a complete store table, and releases it through
+/// `release_fn` exactly once, also when this call then fails, so the host
+/// must not release it again ([`PendingOperationStoreCallbacksFFI`]).
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_manager_create_with_sdk_and_options(

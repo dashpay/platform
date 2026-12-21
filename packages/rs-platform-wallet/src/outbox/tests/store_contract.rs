@@ -4,10 +4,14 @@
 use std::sync::Arc;
 
 use crate::outbox::conformance::check_operation_row_store;
+use crate::outbox::kind::Attribution;
+use crate::outbox::now;
 use crate::outbox::record::Attempt;
+use crate::outbox::record::{LandedBy, OperationState};
 use crate::outbox::row::{HostOutboxStore, MemoryRows, OperationRowStore};
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore};
-use crate::outbox::store_contract::{attempt, gate, operation, stored, WALLET};
+use crate::outbox::store::{OutboxStoreError, CLOSED_RETENTION};
+use crate::outbox::store_contract::{attempt, dispatched, gate, operation, probe, stored, WALLET};
 
 mod in_memory {
     use super::*;
@@ -78,4 +82,103 @@ fn should_keep_the_witness_of_an_attempt_in_the_rows() {
 
         assert_eq!(stored(&store, id).attempts, vec![sent]);
     }
+}
+
+/// The rows outlive the process, so a store opened over them cleans up as
+/// the contract says: a closed row past its keep time goes, a recent one
+/// stays.
+#[test]
+fn should_drop_closed_rows_past_their_keep_time_when_the_rows_are_opened() {
+    let rows = Arc::new(MemoryRows::default());
+    let closed_at = |at: u64| {
+        let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+        let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+        store
+            .set_outcome(
+                id,
+                OperationState::Landed {
+                    height: 7,
+                    by: LandedBy::Hash,
+                },
+            )
+            .expect("outcome");
+        store.mark_applied(id, at).expect("closed");
+        id
+    };
+    let long_ago = closed_at(now() - CLOSED_RETENTION.as_secs() - 1);
+    let recent = closed_at(now() - 60);
+
+    let reopened = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let kept: Vec<_> = reopened
+        .summaries(WALLET)
+        .expect("listed")
+        .iter()
+        .map(|summary| summary.id)
+        .collect();
+
+    assert_eq!(kept, vec![recent]);
+    assert!(matches!(reopened.get(long_ago), Ok(None)));
+}
+
+/// An attempt whose bytes no longer hash to the hash stored with them makes
+/// the row one this build cannot read: it is not handed out as a record,
+/// and while open it still holds its intent key.
+#[test]
+fn should_answer_unreadable_for_a_row_whose_attempt_does_not_hash_to_its_bytes() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+
+    rows.damage_attempt(id.0);
+
+    assert!(matches!(store.get(id), Err(OutboxStoreError::Unreadable(damaged)) if damaged == id));
+    assert!(store.open_operations(WALLET).expect("listed").is_empty());
+    let summaries = store.summaries(WALLET).expect("listed");
+    assert_eq!(summaries.len(), 1);
+    assert!(!summaries[0].readable && summaries[0].open);
+    assert!(matches!(
+        store.insert(operation(WALLET, "intent", &[gate(2)])),
+        Ok(InsertOutcome::IntentHeld { by }) if by == id
+    ));
+}
+
+/// An open row whose body cannot be framed says neither its id nor what it
+/// holds. The wallet's listings fail instead of showing its resources as
+/// free; a closed one holds nothing and is left out; removing the wallet
+/// removes the row.
+#[test]
+fn should_fail_the_listings_of_a_wallet_with_an_open_row_it_cannot_frame() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+
+    rows.truncate_body(id.0);
+
+    assert!(matches!(
+        store.gate_holder(WALLET, &[gate(1)]),
+        Err(OutboxStoreError::Storage(_))
+    ));
+    assert!(matches!(
+        store.summaries(WALLET),
+        Err(OutboxStoreError::Storage(_))
+    ));
+    assert!(matches!(
+        store.open_operations(WALLET),
+        Err(OutboxStoreError::Storage(_))
+    ));
+    assert_eq!(store.purge_wallet(WALLET).expect("purged"), 1);
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+}
+
+#[test]
+fn should_leave_out_a_closed_row_it_cannot_frame() {
+    let rows = Arc::new(MemoryRows::default());
+    let store = HostOutboxStore::new(Arc::clone(&rows) as Arc<dyn OperationRowStore>);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+    store.abandon(WALLET, id, now()).expect("abandoned");
+
+    rows.truncate_body(id.0);
+
+    assert!(store.summaries(WALLET).expect("listed").is_empty());
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
 }

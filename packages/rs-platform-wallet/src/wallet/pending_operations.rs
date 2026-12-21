@@ -19,9 +19,7 @@ use crate::error::PlatformWalletError;
 use crate::outbox::kind::{AddressTopUp, ApplyError, Attribution, DurablyApplied, Evidence};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
-use crate::outbox::record::{
-    Gate, IntentKey, LandedBy, OperationId, OperationState, PendingOperation,
-};
+use crate::outbox::record::{Gate, IntentKey, LandedBy, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError};
 use crate::outbox::store::OutboxStoreError;
 
@@ -80,12 +78,10 @@ impl PlatformWallet {
             if !same_request && !record.gates.iter().any(|gate| gates.contains(gate)) {
                 continue;
             }
-            let resend = ResumePolicy::DEFAULT.rebroadcast_due(
-                record.rebroadcasts,
-                record.last_attempt_at,
-                now(),
-            );
-            match self.settle(source, record.id, resend).await? {
+            match self
+                .settle(source, record.id, &ResumePolicy::DEFAULT, now())
+                .await?
+            {
                 Settled::Closed(OperationState::Landed { .. }) if same_request => {
                     return Err(PlatformWalletError::EarlierOperationExecuted {
                         operation: record.id.to_string(),
@@ -146,8 +142,7 @@ impl PlatformWallet {
                 still_open.push(record.id);
                 continue;
             }
-            let resend = self.is_due_a_resend(policy, &record, now);
-            match self.settle(source, record.id, resend).await {
+            match self.settle(source, record.id, policy, now).await {
                 Ok(Settled::Closed(_) | Settled::Gone) => schedule.forget(record.id),
                 Ok(Settled::Open) => {
                     schedule.looked(policy, record.id, now);
@@ -179,30 +174,26 @@ impl PlatformWallet {
         .await;
     }
 
-    /// Whether the bytes of `record` are due to be sent again at `now`.
-    fn is_due_a_resend(&self, policy: &ResumePolicy, record: &PendingOperation, now: u64) -> bool {
-        record.state == OperationState::Dispatched
-            && policy.rebroadcast_due(record.rebroadcasts, record.last_attempt_at, now)
-    }
-
     /// Resolve the operation `id` from proved reads, write its outcome to
-    /// the wallet's state, and, while it may still execute and `resend` says
-    /// its bytes are due, send them once more: the same bytes execute at
-    /// most once, and whatever the node answers decides nothing.
+    /// the wallet's state, and, while it may still execute and `policy` says
+    /// its bytes are due at `now`, send them once more: the same bytes
+    /// execute at most once, and whatever the node answers decides nothing.
     async fn settle(
         &self,
         source: &impl OutcomeSource,
         id: OperationId,
-        resend: bool,
+        policy: &ResumePolicy,
+        now: u64,
     ) -> Result<Settled, PlatformWalletError> {
         let resolved = self.outbox().resolve(source, self, id, None).await;
         match resolved {
             Ok(Resolution::Closed(outcome)) => Ok(Settled::Closed(outcome)),
             Ok(Resolution::StillPossible) => {
-                if !resend {
-                    return Ok(Settled::Open);
-                }
-                match self.outbox().rebroadcast_once(self.sdk(), self, id).await {
+                let sent = self
+                    .outbox()
+                    .rebroadcast_if_due(self.sdk(), self, id, policy, now)
+                    .await;
+                match sent {
                     // Whatever the node answered decides nothing.
                     Ok(_) => Ok(Settled::Open),
                     // Removed, or purged with its wallet, since it was resolved.

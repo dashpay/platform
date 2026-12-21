@@ -94,6 +94,12 @@ pub type PendingOperationSinkFn =
 /// A table Rust could not read (`struct_size` too short, or options it
 /// refused before the table) is never released. The host cannot tell the
 /// two refusals apart, so it never releases a context it passed here.
+///
+/// `context` must stay valid until `release_fn` is called, which can be
+/// after the manager is destroyed: a worker that missed its join budget, or
+/// a wallet handle the host still holds, keeps the store. A table without a
+/// `release_fn` therefore needs a context that is valid for the rest of the
+/// process.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PendingOperationStoreCallbacksFFI {
@@ -162,7 +168,7 @@ pub struct PendingOperationStoreCallbacksFFI {
         ) -> i32,
     >,
     /// Give up the reference to `context` that came with the table. Null
-    /// when the host keeps `context` valid by other means.
+    /// only when `context` is valid for the rest of the process.
     pub release_fn: Option<unsafe extern "C" fn(context: *mut c_void)>,
 }
 

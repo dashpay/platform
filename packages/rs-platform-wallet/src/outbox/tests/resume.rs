@@ -33,7 +33,7 @@ use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState};
 use crate::outbox::resolve::{OutcomeSource, ResolveError};
 use crate::outbox::row::{HostOutboxStore, MemoryRows};
 use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
-use crate::outbox::store_contract::CREATED_AT;
+use crate::outbox::store_contract::{CREATED_AT, WALLET};
 use crate::outbox::Outbox;
 use crate::test_support::persisters::RecordingPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -355,6 +355,63 @@ async fn should_stop_sending_at_the_limit_and_keep_looking_and_holding() {
     assert!(fixture.gate_is_free());
 }
 
+/// An engine over a store the test can fail, and what it told its observer.
+fn observed_engine() -> (Outbox, Arc<ScriptedStore>, Arc<ClosedEvents>) {
+    let store = ScriptedStore::over(Arc::new(InMemoryOutboxStore::new()));
+    let events = Arc::new(ClosedEvents::default());
+    let told = Arc::clone(&events);
+    let outbox = Outbox::new(store.clone()).observed_by(Arc::new(move |operation| {
+        told.on_pending_operation_resolved(operation)
+    }));
+    (outbox, store, events)
+}
+
+/// The observer is told from the record that was closed, so a store that
+/// cannot be listed right after the change loses no announcement, and
+/// closing what is closed tells nobody again.
+#[test]
+fn should_announce_a_closed_operation_once_without_reading_the_store_again() {
+    let (outbox, store, events) = observed_engine();
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    store
+        .set_outcome(
+            id,
+            OperationState::Landed {
+                height: 77,
+                by: LandedBy::Hash,
+            },
+        )
+        .expect("outcome");
+    store.fail("summaries");
+
+    outbox.close(id).expect("closed");
+    outbox.close(id).expect("closed already");
+
+    let seen = events.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].id, id.0);
+    assert_eq!(
+        seen[0].status,
+        PendingOperationStatus::Landed { height: 77 }
+    );
+    assert!(!seen[0].is_open && seen[0].outcome_applied);
+}
+
+#[test]
+fn should_announce_an_abandoned_operation_without_reading_the_store_again() {
+    let (outbox, store, events) = observed_engine();
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    store.fail("summaries");
+
+    outbox.abandon(WALLET, id).expect("abandoned");
+
+    let seen = events.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].id, id.0);
+    assert_eq!(seen[0].status, PendingOperationStatus::Abandoned);
+    assert!(!seen[0].is_open);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_send_nothing_for_a_wallet_removed_since_the_operation_was_found_due() {
     let fixture = Fixture::in_memory().await;
@@ -381,6 +438,53 @@ async fn should_send_nothing_for_a_wallet_removed_since_the_operation_was_found_
     assert_eq!(record.rebroadcasts, 0);
     assert_eq!(record.last_attempt_at, Some(SENT_AT));
     assert!(!store.calls().contains(&"note_rebroadcast"));
+}
+
+/// What a reset of the platform address state holds while it clears: no
+/// pass of the resume loop is admitted, so none writes balances back.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_admit_no_pass_while_the_resume_loop_is_held_quiet() {
+    let fixture = Fixture::in_memory().await;
+    fixture.dispatched();
+    let reads = Reads::still_possible();
+    let resume = fixture.manager.pending_operations_resume();
+
+    let held = resume.quiesce_held().await.expect("drained");
+    assert!(!resume.settle_at_from(&reads, SENT_AT + 60).await);
+    assert_eq!(reads.count(), 0);
+    drop(held);
+
+    assert!(resume.settle_at_from(&reads, SENT_AT + 60).await);
+    assert_eq!(reads.count(), 1);
+}
+
+/// Two callers that both found the operation due at the same moment: the
+/// engine reads whether it is due in the step that counts the send, so one
+/// of them sends and the send limit holds.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_send_the_bytes_once_for_two_callers_that_found_them_due_together() {
+    let fixture = Fixture::in_memory().await;
+    let store = ScriptedStore::over(Arc::new(InMemoryOutboxStore::new()));
+    let outbox = Outbox::new(store.clone());
+    let id = dispatched(&*store, fixture.wallet_id, probe(Attribution::Unknown));
+    for _ in 1..POLICY.max_rebroadcasts {
+        store.note_rebroadcast(id, SENT_AT).expect("noted");
+    }
+    let (sdk, _port) = sdk_refusing_connections();
+    let due = u64::MAX;
+
+    let first = outbox
+        .rebroadcast_if_due(&sdk, &fixture.wallet, id, &POLICY, due)
+        .await
+        .expect("first");
+    let second = outbox
+        .rebroadcast_if_due(&sdk, &fixture.wallet, id, &POLICY, due)
+        .await
+        .expect("second");
+
+    assert!(first.is_some(), "{first:?}");
+    assert!(second.is_none(), "{second:?}");
+    assert_eq!(stored(&*store, id).rebroadcasts, POLICY.max_rebroadcasts);
 }
 
 #[tokio::test(flavor = "multi_thread")]
