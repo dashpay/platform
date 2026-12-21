@@ -196,7 +196,7 @@ impl Sdk {
 #[cfg(all(test, feature = "mocks"))]
 mod tests {
     use crate::error::StaleNodeError;
-    use crate::platform::transition::broadcast::{require_execution_proved, WaitForOutcome};
+    use crate::platform::transition::broadcast::BroadcastStateTransition;
     use crate::platform::transition::broadcast_request::{
         BroadcastRequestForStateTransition, TransitionSubmission,
     };
@@ -224,7 +224,9 @@ mod tests {
     use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
     use dpp::state_transition::identity_credit_withdrawal_transition::v0::IdentityCreditWithdrawalTransitionV0;
     use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
-    use dpp::state_transition::proof_result::StateTransitionProofResult;
+    use dpp::state_transition::proof_result::{
+        StateTransitionProofGuarantee, StateTransitionProofResult,
+    };
     use dpp::state_transition::StateTransition;
     use dpp::version::PlatformVersion;
     use rs_dapi_client::mock::MockDapiClient;
@@ -590,7 +592,11 @@ mod tests {
         };
 
         let result = transition
-            .wait_for_outcome_with_metadata(&sdk, Some(settings))
+            .wait_for_outcome(
+                &sdk,
+                StateTransitionProofGuarantee::AffectedState,
+                Some(settings),
+            )
             .await;
 
         if unavailable && !failover {
@@ -631,18 +637,18 @@ mod tests {
             assert!(matches!(result, Err(Error::StaleNode(_))), "got {result:?}");
             assert_eq!(provider.lookups.load(Ordering::SeqCst), 2);
         } else {
-            let (outcome, verified_metadata) =
-                result.expect("the buffered wait proof verifies after key acquisition");
-            assert_eq!(verified_metadata, metadata);
-            assert!(!outcome.is_execution_proved());
-            let StateTransitionProofResult::VerifiedPartialIdentity(identity) = outcome.result()
+            let wait = result.expect("the buffered wait proof verifies after key acquisition");
+            assert_eq!(wait.metadata, metadata);
+            assert!(!wait.is_execution_proved());
+            let StateTransitionProofResult::VerifiedPartialIdentity(identity) =
+                wait.outcome.result()
             else {
                 panic!("withdrawal balance snapshot");
             };
             assert_eq!(identity.id, expected_identity);
             assert_eq!(identity.balance, Some(expected_balance));
             assert!(matches!(
-                require_execution_proved(outcome),
+                wait.require_execution_proved(),
                 Err(Error::ExecutionNotProved(_))
             ));
             assert_eq!(provider.lookups.load(Ordering::SeqCst), 2);
@@ -759,13 +765,18 @@ mod tests {
         };
 
         let submission = TransitionSubmission::from_request(&held, request);
-        let (outcome, verified_metadata) = submission
-            .wait_for_outcome(&sdk, Some(settings))
+        let wait = submission
+            .wait_for_outcome(
+                &sdk,
+                StateTransitionProofGuarantee::AffectedState,
+                Some(settings),
+            )
             .await
             .expect("the proof verifies against the sent request");
 
-        assert_eq!(verified_metadata, metadata);
-        let StateTransitionProofResult::VerifiedPartialIdentity(identity) = outcome.result() else {
+        assert_eq!(wait.metadata, metadata);
+        let StateTransitionProofResult::VerifiedPartialIdentity(identity) = wait.outcome.result()
+        else {
             panic!("withdrawal balance snapshot");
         };
         assert_eq!(identity.id, sent_identity);

@@ -96,10 +96,21 @@ class PlatformAddressSyncNowBindingTest {
                     .first()
             }
 
-            manager.syncPlatformAddressNow()
+            val passId = manager.syncPlatformAddressNow()
 
             val event = withTimeout(eventWaitMs) { completed.await() }
             assertEquals("the pass walked no wallets", 0, event.walletCount)
+            assertTrue("a pass that ran has an id", passId > 0L)
+            assertEquals("the event carries the id sync-now returned", passId, event.passId)
+            assertEquals(
+                "the manager keeps the pass with its id",
+                passId,
+                manager.lastPlatformAddressSyncEvent.value?.passId,
+            )
+            assertTrue(
+                "a later pass gets a later id",
+                manager.syncPlatformAddressNow() > passId,
+            )
             assertEquals(
                 "the event carries the stamped last-sync time",
                 manager.lastPlatformAddressSyncUnixSeconds(),

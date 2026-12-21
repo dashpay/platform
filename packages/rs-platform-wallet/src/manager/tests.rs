@@ -434,7 +434,7 @@ async fn timed_out_drain_latches_gate_closed_until_a_successful_drain() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
+async fn clear_latch_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let gate = QuiesceGate::default();
@@ -447,14 +447,14 @@ async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after(
     );
     assert!(gate.is_closed());
 
-    assert!(!gate.reopen_if_drained(&is_syncing));
+    assert!(!gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
 
     is_syncing.store(false, Ordering::Release);
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(!gate.is_closed());
 
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(!gate.is_closed());
 
     is_syncing.store(true, Ordering::Release);
@@ -465,13 +465,13 @@ async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after(
     );
     is_syncing.store(false, Ordering::Release);
     let hold = gate.hold();
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
     drop(hold);
     assert!(!gate.is_closed());
 
     gate.seal();
-    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.clear_latch_if_drained(&is_syncing));
     assert!(gate.is_closed());
 }
 
@@ -599,6 +599,24 @@ async fn should_deliver_a_balance_event_through_the_manager_fanout_to_a_live_wal
         });
 
     assert_eq!(wallet.balance().confirmed(), snapshot.confirmed());
+}
+
+#[tokio::test]
+async fn should_rejoin_the_adapter_after_a_cancelled_shutdown() {
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    let mut slot = Some(tokio::spawn(async move { blocked.await.unwrap() }));
+    let worker = WalletWorker::EventAdapter;
+    {
+        let mut drain = Box::pin(join_worker(&mut slot, EVENT_ADAPTER_JOIN_BUDGET, worker));
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+    }
+    assert!(slot.is_some());
+    release.send(()).unwrap();
+    assert_matches!(
+        join_worker(&mut slot, EVENT_ADAPTER_JOIN_BUDGET, worker).await,
+        WorkerStatus::Ok
+    );
+    assert!(slot.is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

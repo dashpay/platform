@@ -44,17 +44,18 @@ class WalletEventFanOutTest {
             newSyncTimestamp: Long,
             lastKnownRecentBlock: Long,
             errorMessage: String?,
+            passId: Long,
         ) {
             sink.tryEmit(
                 WalletSyncEvent.PlatformAddressResult(
                     walletId, success, foundCount, absentCount, checkpointHeight,
-                    newSyncHeight, newSyncTimestamp, lastKnownRecentBlock, errorMessage,
+                    newSyncHeight, newSyncTimestamp, lastKnownRecentBlock, errorMessage, passId,
                 ),
             )
         }
 
-        override fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int) {
-            sink.tryEmit(WalletSyncEvent.PlatformAddressPassCompleted(syncUnixSeconds, walletCount))
+        override fun onPlatformAddressSyncPassCompleted(syncUnixSeconds: Long, walletCount: Int, passId: Long) {
+            sink.tryEmit(WalletSyncEvent.PlatformAddressPassCompleted(syncUnixSeconds, walletCount, passId))
         }
 
         override fun onDpnsMarketplaceSyncCompleted(
@@ -130,8 +131,8 @@ class WalletEventFanOutTest {
         // Drive one of every callback.
         bridge.onWalletEvent("evt")
         bridge.onError("err")
-        bridge.onPlatformAddressSyncCompleted(walletId, true, 1, 2, 3, 4, 5, 6, null)
-        bridge.onPlatformAddressSyncPassCompleted(1_000, 1)
+        bridge.onPlatformAddressSyncCompleted(walletId, true, 1, 2, 3, 4, 5, 6, null, 7)
+        bridge.onPlatformAddressSyncPassCompleted(1_000, 1, 7)
         bridge.onDpnsMarketplaceSyncCompleted(walletId, true, 7, 8, 9, 10, null)
         bridge.onDpnsMarketplaceSyncPassCompleted(1_500, 1)
         bridge.onShieldedSyncCompleted(walletId, true, false, false, 7, 8, 9, 10, null, 0)
@@ -153,8 +154,10 @@ class WalletEventFanOutTest {
         assertTrue(par.walletId.contentEquals(walletId))
         assertEquals(4L, par.newSyncHeight)
         assertEquals(5L, par.newSyncTimestamp)
+        assertEquals("the wallet result carries its pass's id", 7L, par.passId)
 
-        assertTrue(received[3] is WalletSyncEvent.PlatformAddressPassCompleted)
+        val pass = received[3] as WalletSyncEvent.PlatformAddressPassCompleted
+        assertEquals("the boundary carries the pass's id", 7L, pass.passId)
 
         val dpns = received[4] as WalletSyncEvent.DpnsMarketplaceResult
         assertEquals(7, dpns.namesTracked)

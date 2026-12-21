@@ -33,13 +33,7 @@ pub(crate) trait BlockHeaderSource: Send + Sync {
 pub(crate) enum Located {
     /// The SPV header chain holds a block at `height`, and that block's
     /// transactions — checked against its merkle root — include this one.
-    Mined {
-        /// Height of the block.
-        height: u32,
-        /// Hash of the SPV header the inclusion was verified against;
-        /// re-checked before every use.
-        block_hash: BlockHash,
-    },
+    Mined { height: u32, block_hash: BlockHash },
     /// DAPI knows the transaction but reports no block for it.
     NotMined,
     /// DAPI does not know the transaction.

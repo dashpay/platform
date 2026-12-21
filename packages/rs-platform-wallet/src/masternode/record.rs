@@ -451,9 +451,8 @@ pub(crate) mod core_v24_vectors {
     );
 
     pub(crate) fn decode((hex, txid): (&str, &str)) -> dashcore::Transaction {
-        let bytes = hex::decode(hex.trim()).expect("vector is hex");
-        let tx: dashcore::Transaction =
-            dashcore::consensus::encode::deserialize(&bytes).expect("Core v24 transaction decodes");
+        let bytes = hex::decode(hex.trim()).unwrap();
+        let tx: dashcore::Transaction = dashcore::consensus::encode::deserialize(&bytes).unwrap();
         assert_eq!(tx.txid(), dashcore::Txid::from_str(txid).expect("txid"));
         tx
     }
@@ -482,7 +481,7 @@ pub(crate) mod core_v24_vectors {
             &dashcore::ScriptBuf::from_bytes(script.to_vec()),
             dashcore::Network::Devnet,
         )
-        .expect("standard script")
+        .unwrap()
         .to_string()
     }
 }

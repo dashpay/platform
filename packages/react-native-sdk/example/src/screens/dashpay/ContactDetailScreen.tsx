@@ -1,0 +1,177 @@
+/**
+ * DashPay > Contact (pushed from Contacts and requests): the owner's private
+ * alias, note and hidden flag for one established contact (hide and unhide
+ * here), the payment history with the contact, and sending Dash to them, as
+ * the reference apps' contact detail does.
+ *
+ * The session identity is ours. The contact's profile and its private
+ * details are on DashPay > Profiles and DashPay sync (`getContactProfile`)
+ * and DashPay > Contacts (`privateContact`); a shielded tip is on
+ * Wallets > Shielded.
+ */
+import React, { useMemo, useState } from 'react';
+import {
+  contactPaymentSpendableBalance,
+  dashPayPayments,
+  refreshDashPayPayments,
+  sendDashPayPayment,
+  setContactInfo,
+} from '@dashevo/react-native-sdk';
+import type {
+  SendDashPayPaymentArgs,
+  SetContactInfoArgs,
+  StoredDashPayPayment,
+} from '@dashevo/react-native-sdk';
+import { Action } from '../../components/Action';
+import { ChoiceField, Section, TextField } from '../../components/fields';
+import { optionalText, withoutOmitted } from '../../inputs';
+import type { ScreenProps } from '../../navigation/types';
+import { useSession } from '../../session';
+import { Rows } from './Rows';
+
+const DIRECTIONS = ['sent', 'received'];
+const STATUSES = ['pending', 'confirmed', 'failed'];
+
+export function ContactDetailScreen({ params }: ScreenProps) {
+  const { managerId, walletId, identityId } = useSession();
+  const [contactId, setContactId] = useState(params.contactId ?? '');
+
+  const [alias, setAlias] = useState(params.alias ?? '');
+  const [note, setNote] = useState(params.note ?? '');
+  const [hidden, setHidden] = useState<'false' | 'true'>(
+    params.hidden === 'true' ? 'true' : 'false',
+  );
+
+  const [payments, setPayments] = useState<StoredDashPayPayment[]>([]);
+  const withContact = useMemo(
+    () =>
+      payments.filter(
+        payment => payment.counterpartyIdentityId === contactId.toLowerCase(),
+      ),
+    [payments, contactId],
+  );
+
+  const [amountDuffs, setAmountDuffs] = useState('');
+  const [memo, setMemo] = useState('');
+
+  return (
+    <>
+      <Section
+        title="Contact"
+        note="The contact this screen is about. The session's identityId is ours."
+      >
+        <TextField
+          testID="contact-contactId-input"
+          label="contactId"
+          value={contactId}
+          onChangeText={setContactId}
+        />
+      </Section>
+
+      <Action
+        call="setContactInfo"
+        note="Uses managerId, walletId and identityId. Stored at once; published encrypted once the identity has two established contacts (DIP-15). Unhide: hidden false."
+        run={() =>
+          setContactInfo(
+            managerId,
+            walletId,
+            withoutOmitted<SetContactInfoArgs>({
+              identityId,
+              contactId,
+              alias: optionalText(alias),
+              note: optionalText(note),
+              hidden: hidden === 'true',
+            }),
+          )
+        }
+      >
+        <TextField
+          testID="setContactInfo-alias-input"
+          label="alias (empty: none)"
+          value={alias}
+          onChangeText={setAlias}
+        />
+        <TextField
+          testID="setContactInfo-note-input"
+          label="note (empty: none)"
+          value={note}
+          onChangeText={setNote}
+        />
+        <ChoiceField
+          testID="setContactInfo-hidden"
+          label="hidden"
+          options={['false', 'true'] as const}
+          value={hidden}
+          onChange={setHidden}
+        />
+      </Action>
+
+      <Section
+        title="Payments"
+        note="The DashPay sync does not store payments: refresh after a send and before reading the history."
+      />
+
+      <Action
+        call="refreshDashPayPayments"
+        note="Uses managerId, walletId and identityId. Stores the identity's payment history and returns it."
+        run={() => refreshDashPayPayments(managerId, walletId, identityId)}
+      />
+
+      <Action
+        call="dashPayPayments"
+        note="Uses managerId and identityId (ownerIdentityId). The stored rows; those with this contact are listed."
+        run={() => dashPayPayments(managerId, identityId)}
+        onSuccess={value => setPayments(Array.isArray(value) ? value : [])}
+      >
+        <Rows
+          testID="payments"
+          title="Payments with this contact"
+          rows={withContact.map(payment => ({
+            key: payment.txid,
+            title: `${DIRECTIONS[payment.direction] ?? payment.direction} ${
+              payment.amountDuffs
+            } duffs, ${STATUSES[payment.status] ?? payment.status}`,
+            detail: [payment.txid, payment.memo].filter(Boolean).join('\n'),
+          }))}
+          empty="No payments with this contact."
+        />
+      </Action>
+
+      <Action
+        call="contactPaymentSpendableBalance"
+        note="Uses managerId and walletId. What a payment can be funded from, in duffs, before the fee."
+        run={() => contactPaymentSpendableBalance(managerId, walletId)}
+      />
+
+      <Action
+        call="sendDashPayPayment"
+        note="Uses managerId, walletId and identityId (fromIdentityId). On Core, from the wallet's funds. A rejection with delivery maybeSent, or a null result (Android), may have been sent: do not send again; refresh the payments above."
+        run={() =>
+          sendDashPayPayment(
+            managerId,
+            walletId,
+            withoutOmitted<SendDashPayPaymentArgs>({
+              fromIdentityId: identityId,
+              toContactIdentityId: contactId,
+              amountDuffs,
+              memo: optionalText(memo),
+            }),
+          )
+        }
+      >
+        <TextField
+          testID="sendDashPayPayment-amountDuffs-input"
+          label="amountDuffs (10^8 per DASH)"
+          value={amountDuffs}
+          onChangeText={setAmountDuffs}
+        />
+        <TextField
+          testID="sendDashPayPayment-memo-input"
+          label="memo (empty: left out)"
+          value={memo}
+          onChangeText={setMemo}
+        />
+      </Action>
+    </>
+  );
+}

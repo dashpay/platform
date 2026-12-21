@@ -120,6 +120,21 @@ int main() {
 - `identity_manager_get_primary_identity_id()` - Get primary identity ID
 - `identity_manager_destroy()` - Free manager resources
 
+### Pending batches
+
+After reloading a wallet with its durable store, call
+`platform_wallet_batch_list_pending` with the wallet handle and 32-byte identity ID.
+Each array entry is the wallet intent record returned by `platform_wallet_batch_execute`.
+Once submission has returned, pass the same handle and identity ID plus the
+32 bytes decoded from the record's hex `intent_id` to `platform_wallet_batch_resolve_pending`.
+
+Resolution checks proofs without sending a transaction. On success read the returned
+record's `state.type`. Only `included` carries a receipt. `first_nonce_consumed`
+rules out later inclusion, and `unresolved` leaves the nonces held. On failure,
+check the result code and the optional error envelope. A missing record does not
+rule out execution. Settled batches have already left the pending store. Do not
+sign again based on absence alone. Free every non-null output with `platform_wallet_string_free`.
+
 ### Managed Identity
 
 - `managed_identity_create_from_identity_bytes()` - Create from DPP identity
