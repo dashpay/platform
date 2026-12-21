@@ -555,15 +555,14 @@ pub(super) fn private_request_record(
     record
 }
 
-/// The id of the key of `recipient` that an entry sealed to the point `sealed_to` is for: a
-/// secp256k1 key whose purpose a recipient key may have.
+/// The id of the key of `recipient` that an entry sealed to the point `sealed_to` is for: one of
+/// the keys a recipient's entries are scanned with ([`scanning_key`]).
 fn key_id_sealed_to(recipient: &Identity, sealed_to: &PublicKey) -> Option<KeyID> {
     recipient
         .public_keys()
         .iter()
         .find(|(_, key)| {
-            key.key_type() == KeyType::ECDSA_SECP256K1
-                && recipient_key_purpose_is_valid(key.purpose())
+            scanning_key(key)
                 && PublicKey::from_slice(key.data().as_slice())
                     .is_ok_and(|point| point == *sealed_to)
         })
@@ -1796,10 +1795,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 let held: BTreeSet<Identifier> = read
                     .sent
                     .iter()
-                    .filter(|sent| {
-                        sealed_to_key(sent).is_none()
-                            && unreadable_recipients.contains(&sent.recipient_id)
-                    })
+                    .filter(|sent| unreadable_recipients.contains(&sent.recipient_id))
                     .map(|sent| sent.sender_id)
                     .collect();
 
