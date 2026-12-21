@@ -3670,7 +3670,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_p
     guard(&mut env, 0, |env| {
         let mut pass_id: u64 = 0;
         let result = unsafe {
-            platform_wallet_ffi::platform_wallet_manager_platform_address_sync_sync_now(
+            platform_wallet_ffi::platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(
                 manager_handle as Handle,
                 &mut pass_id,
             )

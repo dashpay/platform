@@ -186,6 +186,22 @@ pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_set_confi
 
 /// Run one platform-address sync pass across all registered wallets.
 ///
+/// Kept with its original signature for hosts built against it; it runs the
+/// pass as `platform_wallet_manager_platform_address_sync_sync_now_with_pass_id`
+/// does, without reporting the pass's id.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_sync_now(
+    handle: Handle,
+) -> PlatformWalletFFIResult {
+    platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(
+        handle,
+        std::ptr::null_mut(),
+    )
+}
+
+/// Run one platform-address sync pass across all registered wallets and
+/// report the pass's id.
+///
 /// `out_pass_id` may be null when the caller does not want the pass's id.
 /// Otherwise it receives `0` on entry, then the id of the pass this call ran,
 /// the one that pass's completion event carries
@@ -197,7 +213,7 @@ pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_set_confi
 /// here. `0` means no pass ran, because another one was in flight or the
 /// coordinator is quiescing (a reset or a teardown is under way).
 #[no_mangle]
-pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_sync_now(
+pub unsafe extern "C" fn platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(
     handle: Handle,
     out_pass_id: *mut u64,
 ) -> PlatformWalletFFIResult {
@@ -285,7 +301,10 @@ mod tests {
         let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
         let sync_now = |out_pass_id: *mut u64| {
             let result = unsafe {
-                platform_wallet_manager_platform_address_sync_sync_now(handle, out_pass_id)
+                platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(
+                    handle,
+                    out_pass_id,
+                )
             };
             result.code
         };
@@ -317,5 +336,24 @@ mod tests {
             after_removal, 0,
             "written on entry, before the handle is looked up"
         );
+    }
+
+    /// The one-argument export, kept for hosts built against it, still runs
+    /// a pass: the pass takes the next number.
+    #[test]
+    fn should_run_a_pass_from_the_export_without_an_out_pointer() {
+        let handle = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
+
+        let result = unsafe { platform_wallet_manager_platform_address_sync_sync_now(handle) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+
+        let mut next = u64::MAX;
+        let result = unsafe {
+            platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(handle, &mut next)
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        assert_eq!(next, 2, "the one-argument export ran pass 1");
+
+        PLATFORM_WALLET_MANAGER_STORAGE.remove(handle);
     }
 }

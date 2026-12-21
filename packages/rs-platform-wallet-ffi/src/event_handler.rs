@@ -121,7 +121,8 @@ pub struct EventHandlerCallbacksExtension {
     /// `pass_id` is the pass's id: the manager numbers its passes from 1, in
     /// the order they are admitted (the background loop's and
     /// `platform_wallet_manager_platform_address_sync_sync_now`'s alike), and
-    /// never reuses a number, a reset of the sync state included. `..._sync_now`
+    /// never reuses a number, a reset of the sync state included.
+    /// `platform_wallet_manager_platform_address_sync_sync_now_with_pass_id`
     /// returns the id of the pass it ran, so a host that resets the sync state
     /// and then runs a pass can drop every event whose `pass_id` is below that
     /// id: such an event comes from a pass that began before the reset and

@@ -332,7 +332,7 @@ extension PlatformWalletManager {
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) {
             var passId: UInt64 = 0
-            try platform_wallet_manager_platform_address_sync_sync_now(handle, &passId).check()
+            try platform_wallet_manager_platform_address_sync_sync_now_with_pass_id(handle, &passId).check()
             return passId
         }.value
     }
