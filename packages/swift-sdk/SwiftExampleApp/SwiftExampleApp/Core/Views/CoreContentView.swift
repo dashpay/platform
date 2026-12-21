@@ -464,6 +464,11 @@ var body: some View {
                 Text("Platform Sync Status")
             }
 
+            // Section 2b: whether the state transition watch streams the
+            // wallets' platform addresses (the app's preference), and what
+            // the watch reports.
+            PlatformAddressStreamingSection()
+
             // Section 3: DashPay Sync Status — the recurring
             // contact-request/profile/payment-reconcile loop
             // (`DashPaySyncManager`). State mirrors the sibling

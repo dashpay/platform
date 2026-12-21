@@ -1,6 +1,7 @@
 //! The main PlatformWallet struct combining core, identity (+DashPay), and platform sub-wallets.
 
 use crate::WalletResult;
+mod account_address_top_up;
 #[cfg(feature = "shielded")]
 mod binding;
 #[cfg(feature = "shielded")]
@@ -55,6 +56,7 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
+use crate::outbox::crash_point::Stage;
 use crate::outbox::record::Gate;
 use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
@@ -854,7 +856,7 @@ impl PlatformWallet {
         self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &[])
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        self.settle_pending_operations().await;
+        self.settle_open_operations().await;
         let topped_up = self
             .top_up_identity_with(
                 identity_id,
@@ -1030,6 +1032,7 @@ impl PlatformWallet {
             metadata,
             operation,
         } = send(signed).await?;
+        self.outbox().reached(Stage::OutcomeKnown);
         let lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             // Removed while the result was awaited: its state and the top-up's record went with

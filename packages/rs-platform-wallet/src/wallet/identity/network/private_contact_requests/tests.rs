@@ -5,6 +5,7 @@ use super::super::{
 use super::*;
 use crate::changeset::{ClientWalletStartState, IdentityManagerStartState};
 use crate::test_support::prelude::*;
+use crate::test_support::RecordingPersister;
 use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
 use std::future::Future;
 
@@ -4441,9 +4442,11 @@ struct ReadBack {
     /// Whether its store holds the paid entry, appended at [`PAID_AT`].
     holds_entry: bool,
     sender: SenderFetch,
-    /// Whether the recipient's identity fetches. When it does not, the read holds the sender's
-    /// cursor and does not finish.
+    /// Whether the recipient's identity fetches, for a read that fetches it.
     recipient_fetches: bool,
+    /// Whether storing what the read found for the sender fails, so that the read does not
+    /// finish and records nothing for the sender.
+    sender_store_fails: bool,
 }
 
 impl ReadBack {
@@ -4454,6 +4457,7 @@ impl ReadBack {
             holds_entry,
             sender: SenderFetch::Proved,
             recipient_fetches: true,
+            sender_store_fails: false,
         }
     }
 
@@ -4524,7 +4528,19 @@ async fn send_paid_at_block(
     store: StoreAfterPayment,
 ) -> (WalletResult<ContactRequest>, bool, usize) {
     let (alice, bob, _, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let persister = Arc::new(
+        RecordingPersister::new()
+            .committing_inline()
+            .attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART),
+    );
+    let (_manager, alice_wallet) = wallet_on(
+        Arc::clone(&persister),
+        ALICE_PHRASE,
+        &alice,
+        &[&alice, &bob],
+        vec![],
+    )
+    .await;
     (*alice_wallet.identity().core.sdk)
         .clone()
         .mock()
@@ -4536,21 +4552,29 @@ async fn send_paid_at_block(
     // against: at the scan, this answers the identities of this read and serves the store of
     // the next.
     crypto.before_scan = Some({
-        let (wallet, paid, reads) = (
+        let (wallet, paid, reads, persister) = (
             Arc::clone(&alice_wallet),
             Arc::clone(&paid),
             Arc::clone(&reads),
+            Arc::clone(&persister),
         );
         let (alice, bob) = (alice.clone(), bob.clone());
         Arc::new(move || {
-            let (wallet, paid, reads) =
-                (Arc::clone(&wallet), Arc::clone(&paid), Arc::clone(&reads));
+            let (wallet, paid, reads, persister) = (
+                Arc::clone(&wallet),
+                Arc::clone(&paid),
+                Arc::clone(&reads),
+                Arc::clone(&persister),
+            );
             let (alice, bob) = (alice.clone(), bob.clone());
             Box::pin(async move {
                 let Some(entry) = paid.lock().unwrap().clone() else {
                     return;
                 };
                 let read = reads.fetch_add(1, Ordering::SeqCst);
+                if store(read).sender_store_fails {
+                    persister.fail_next_store(PersistenceErrorKind::Transient);
+                }
                 answer_identities(&wallet, &alice, &bob, store(read)).await;
                 serve_store_after_payment(&wallet, entry, store(read + 1)).await;
             })
@@ -4615,13 +4639,115 @@ async fn should_return_a_paid_private_request_once_a_node_with_its_payment_s_blo
 async fn should_return_a_paid_private_request_read_back_after_a_read_that_did_not_finish() {
     let (sent, held, reads) = send_paid_at_block(|read| match read {
         0 => ReadBack {
-            recipient_fetches: false,
+            sender_store_fails: true,
             ..ReadBack::LANDED
         },
         _ => ReadBack::LANDED,
     })
     .await;
     assert_read_back(sent, held, reads, 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_read_a_paid_private_request_back_without_fetching_its_recipient_again() {
+    let (sent, held, reads) = send_paid_at_block(|_| ReadBack {
+        recipient_fetches: false,
+        ..ReadBack::LANDED
+    })
+    .await;
+    assert_read_back(sent, held, reads, 1);
+}
+
+/// Alice's private request to Bob, paid for and in the store, not yet read back, with Bob's
+/// identity not answered.
+async fn paid_request_with_its_recipient_unanswered() -> (
+    PlatformWalletManager<NoPersistence>,
+    Arc<PlatformWallet>,
+    Identity,
+    Identity,
+    SeedCryptoProvider,
+) {
+    let (alice, bob, alice_crypto, alice_signer) = signing_pair();
+    let (manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let sent = alice_wallet
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
+            &alice_signer,
+            &alice_crypto,
+            keep_entry(&kept),
+        )
+        .await;
+    assert_matches!(
+        source_of(&sent),
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
+    );
+    let entry = kept.lock().unwrap().remove(0);
+    publish(&alice_wallet, 0, vec![entry.to_vec()]).await;
+    set_identity_known(&alice_wallet, &bob, false).await;
+    (manager, alice_wallet, alice, bob, alice_crypto)
+}
+
+#[tokio::test]
+async fn should_take_the_recipient_key_of_an_entry_from_the_copy_it_was_sealed_to() {
+    let (_manager, alice_wallet, alice, bob, alice_crypto) =
+        paid_request_with_its_recipient_unanswered().await;
+    let pass = Box::pin(alice_wallet.test_dashpay().scan_private_contacts(
+        &alice_crypto,
+        4,
+        Some(&bob),
+    ))
+    .await
+    .unwrap();
+    assert!(pass.report.unpersisted_identities.is_empty());
+    assert_eq!(pass.report.requests.len(), 1, "{:?}", pass.report.requests);
+    assert_eq!(
+        pass.report.requests[0].recipient_key_index,
+        DECRYPTION_KEY_ID
+    );
+    managed(&alice_wallet, ALICE, |managed| {
+        assert_eq!(
+            managed.dashpay().outgoing_request(&bob.id()),
+            Some(&pass.report.requests[0])
+        );
+        assert!(!managed.dashpay().private_reply_pending(&bob.id()));
+    })
+    .await;
+    assert!(pass.report.read_to_end.contains(&alice.id()));
+}
+
+/// A copy of the recipient lacking the key an entry was sealed to, as one from before the key
+/// was added, is not taken as Bob not holding it: Bob is fetched as for any sent entry, and while
+/// that fails Alice's read is held, not moved past the entry.
+#[tokio::test]
+async fn should_fetch_the_recipient_of_an_entry_sealed_to_a_key_its_copy_lacks() {
+    let (_manager, alice_wallet, alice, bob, alice_crypto) =
+        paid_request_with_its_recipient_unanswered().await;
+    let view = alice_wallet.test_dashpay();
+    let older_copy = without_key(&bob, DECRYPTION_KEY_ID);
+    let pass = Box::pin(view.scan_private_contacts(&alice_crypto, 4, Some(&older_copy)))
+        .await
+        .unwrap();
+    assert!(pass.report.requests.is_empty());
+    assert_eq!(pass.report.unpersisted_identities, vec![alice.id()]);
+    managed(&alice_wallet, ALICE, |managed| {
+        assert!(managed.dashpay().outgoing_request(&bob.id()).is_none());
+        assert!(managed.dashpay().private_reply_pending(&bob.id()));
+        assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
+    })
+    .await;
+
+    set_identity_known(&alice_wallet, &bob, true).await;
+    let pass = Box::pin(view.scan_private_contacts(&alice_crypto, 4, Some(&older_copy)))
+        .await
+        .unwrap();
+    assert_eq!(pass.report.requests.len(), 1, "{:?}", pass.report.requests);
+    assert_eq!(
+        pass.report.requests[0].recipient_key_index,
+        DECRYPTION_KEY_ID
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -4,6 +4,13 @@ DashPay contact requests are `contactRequest` documents in the DashPay data
 contract. The document links the sender identity to `toUserId` and carries the
 sender's DIP-15 contact payment public key encrypted for the recipient.
 
+From protocol version 16 the network takes no new `contactRequest`: DashPay
+version 4 closes the type to new documents, and a create is refused with
+consensus error 10416. The documents already stored stay readable, so this
+page still describes how to read them, and how to send one on a network that
+is at protocol version 15. On a protocol version 16 network a contact request
+is a `privateContactRequestV2`, described below.
+
 The Evo SDK derives the DIP-15 contact xpub with
 `wallet.deriveKeyFromSeedWithExtendedPath`. Applications still need to encrypt
 the derived contact xpub before submitting the document.
@@ -276,7 +283,9 @@ those networks. A valid optional `shieldedAddress` is a separate destination,
 paid on Platform from the shielded pool, independent of Core activation.
 
 `privateContactRequest`, the 589-byte private request of protocol version 15
-encrypted to the recipient's secp256k1 DashPay key, is unchanged.
+encrypted to the recipient's secp256k1 DashPay key, keeps its entries and
+takes no new one from protocol version 16: an append is refused with consensus
+error 10416.
 
 ## Current SDK boundary
 

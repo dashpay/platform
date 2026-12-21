@@ -300,6 +300,9 @@ final class WalletManagerStore: ObservableObject {
         // only when asked: `PostQuantumAddressesView` shows them.
         try manager.configure(
             sdk: sdk, modelContainer: modelContainer, storesP2pqkhAddresses: true)
+        // Rust starts every manager with platform address streaming off; the app's choice
+        // applies before any sync coordinator starts the watch.
+        PlatformAddressStreamingPreference.apply(to: manager)
         // A replaced active manager is shut down below, so its replacement
         // must become active even if the caller did not ask for that.
         let becomesActive = makeActive || managers[network] === activeManager
@@ -414,6 +417,14 @@ final class WalletManagerStore: ObservableObject {
         guard let network = managers.first(where: { $0.value === manager })?.key else { return nil }
         configureShieldedStore(manager, network: network)
         return shieldedStoreFailures[network]
+    }
+
+    /// Set the stream-platform-addresses preference on every manager this store holds, after
+    /// the Sync tab's toggle changed it. A manager created later reads it in `activate`.
+    func applyStreamPlatformAddressesPreference() {
+        for manager in managers.values {
+            PlatformAddressStreamingPreference.apply(to: manager)
+        }
     }
 
     /// Manager for `network` if one has been activated this session;
