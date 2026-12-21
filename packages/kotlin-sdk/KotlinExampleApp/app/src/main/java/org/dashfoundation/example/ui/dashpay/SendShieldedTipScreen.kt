@@ -192,7 +192,8 @@ fun SendShieldedTipScreen(
         scope.launch {
             try {
                 val credits = m.parseShieldedTipAmount(draft.amountText)
-                val tip = ReviewedShieldedTip(draft.username, credits, m.reviewShieldedTip(wid, draft.username, contactIdentityId))
+                val review = m.reviewShieldedTip(wid, sourceChoice.source(idBytes), draft.username, contactIdentityId)
+                val tip = ReviewedShieldedTip(draft.username, credits, review)
                 when (val step = shieldedTipReviewStep(draft, ShieldedTipDraft(username, amountText), recheck, tip)) {
                     ShieldedTipReviewStep.Discard -> Unit
                     ShieldedTipReviewStep.HoldEnded -> {
@@ -386,7 +387,11 @@ fun SendShieldedTipScreen(
                     ShieldedTipSourceChoice.entries.forEachIndexed { index, choice ->
                         SegmentedButton(
                             selected = sourceChoice == choice,
-                            onClick = { sourceChoice = choice },
+                            // A review is read for its payer: another payer is reviewed again.
+                            onClick = {
+                                if (choice != sourceChoice) reviewed = null
+                                sourceChoice = choice
+                            },
                             enabled = !sending,
                             shape = SegmentedButtonDefaults.itemShape(index, ShieldedTipSourceChoice.entries.size),
                             modifier = Modifier.testTag(choice.tag),
@@ -540,7 +545,7 @@ private fun TipReviewSection(
             Text(
                 ShieldedTipMessages.changeText(tip.review.change),
                 style = MaterialTheme.typography.bodySmall,
-                color = if (tip.review.change is ShieldedTipRecipientChange.Changed) {
+                color = if (ShieldedTipMessages.changeIsWarning(tip.review.change)) {
                     MaterialTheme.colorScheme.tertiary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
