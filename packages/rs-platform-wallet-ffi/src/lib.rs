@@ -112,6 +112,7 @@ pub mod shielded_wallet_drain;
 pub mod sign_with_identity_key_at_path;
 pub mod sign_with_mnemonic_resolver;
 pub mod spv;
+pub mod state_transition_watch;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 pub mod token_persistence;
@@ -218,6 +219,7 @@ pub use shielded_wallet_drain::*;
 pub use sign_with_identity_key_at_path::*;
 pub use sign_with_mnemonic_resolver::*;
 pub use spv::*;
+pub use state_transition_watch::*;
 pub use token_persistence::*;
 pub use tokens::*;
 pub use tx_decode::*;
