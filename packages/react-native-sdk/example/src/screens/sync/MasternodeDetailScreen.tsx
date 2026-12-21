@@ -15,6 +15,10 @@
  * keys lookup still in flight for the earlier values is dropped when it
  * ends: a claim never carries what was loaded or typed for another
  * masternode.
+ *
+ * The voters shown are those of the latest voting-key lookup for the current
+ * `managerId` and voting key: a new lookup, or a change of either, drops them,
+ * and an earlier lookup that ends later never shows its voters.
  */
 import React, { useRef, useState } from 'react';
 import {
@@ -97,6 +101,25 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
     setKeys(null);
     setSigningKey('omitted');
     setDestination('');
+  }
+
+  // What the voters were looked up for; `lookupGeneration` counts the changes
+  // and clears the voting-key lookup.
+  const lookupFor = [managerId, votingKeyId].join('\n');
+  const [votersFor, setVotersFor] = useState(lookupFor);
+  const [lookupGeneration, setLookupGeneration] = useState(0);
+  // The manager and key as of the last render, read when a lookup ends.
+  const currentLookupFor = useRef(lookupFor);
+  currentLookupFor.current = lookupFor;
+  // Counts lookups and selection changes: only a lookup started after the
+  // latest of both shows its voters, so restoring an earlier key brings none
+  // back.
+  const lookups = useRef(0);
+  if (votersFor !== lookupFor) {
+    lookups.current += 1;
+    setVotersFor(lookupFor);
+    setLookupGeneration(count => count + 1);
+    setVoters(null);
   }
 
   const showKeys = (found: MasternodeWithdrawalKeys) => {
@@ -264,9 +287,22 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
 
       <Action
         call="masternodeProTxHashes"
-        note="Uses managerId. The masternodes on the current list that vote with this voting key; empty also while the list is not synced."
-        run={() => masternodeProTxHashes(managerId, votingKeyId)}
-        onSuccess={setVoters}
+        note="Uses managerId. Lists masternodes that vote with this key. The lookup fails if SPV cannot provide a current list."
+        run={() => {
+          lookups.current += 1;
+          const lookup = lookups.current;
+          setVoters(null);
+          return masternodeProTxHashes(managerId, votingKeyId).then(found => {
+            if (
+              lookup === lookups.current &&
+              lookupFor === currentLookupFor.current
+            ) {
+              setVoters(found);
+            }
+            return found;
+          });
+        }}
+        clearKey={lookupGeneration}
       >
         <TextField
           testID="masternodeProTxHashes-votingKeyId-input"

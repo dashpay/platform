@@ -147,8 +147,7 @@ struct MasternodeDetailView: View {
                         }
                         .accessibilityIdentifier("masternodeDetail.votingKeyMasternodes.result")
                         if found.isEmpty {
-                            // The SDK call returns an empty list for both.
-                            Text("No matches in the local masternode list, or the list is not available yet.")
+                            Text("No masternodes on the local list use this voting key.")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                                 .accessibilityIdentifier("masternodeDetail.votingKeyMasternodes.empty")
@@ -314,7 +313,7 @@ struct MasternodeDetailView: View {
         }
     }
 
-    /// Ask the SDK which masternodes on the current list vote with
+    /// Ask the SDK which masternodes on the accepted local list vote with
     /// `votingKeyId`, and show their proTxHashes in display order.
     private func loadVotingKeyMasternodes(_ votingKeyId: Data) async {
         loadingVotingKeyMasternodes = true
