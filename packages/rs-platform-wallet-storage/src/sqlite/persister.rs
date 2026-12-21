@@ -28,7 +28,7 @@ use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
 use crate::sqlite::outbox::{self, SqliteOutboxStore};
 use crate::sqlite::rehydrate::{
     apply_persisted_core_state_with_stale_contacts, build_wallet,
-    extend_funding_pools_past_locks_on_chain, restore_provider_platform_node_pool,
+    extend_funding_pools_past_locks_on_chain,
 };
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
@@ -2171,17 +2171,7 @@ fn load_wallet_snapshot(
     );
     // Pools come back first, so the used-address projection below marks the
     // restored entries too: a stored row can still say "available" for an
-    // address that has since been funded. The platform-node reader stays
-    // ahead of `restore_pools` because it rewrites its entries' state from
-    // `used` alone, and `restore_pools` overlays their reservations.
-    if account_manifest
-        .provider
-        .iter()
-        .any(|entry| entry.account_type == key_wallet::account::AccountType::ProviderPlatformKeys)
-    {
-        restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
-    }
+    // address that has since been funded.
     let excluded =
         schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
     let used_core_addresses = merge_used(&excluded)?;
