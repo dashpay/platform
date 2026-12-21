@@ -1822,7 +1822,9 @@ fn read_opt_bytes(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Result<Opt
 /// `accountLabel` and `autoAcceptProof` may be null. The wallet derives the
 /// Orchard address the request carries, one for this contact alone. Blocks
 /// for the Halo 2 proof; returns the created `ContactRequest` handle (destroy
-/// via `TokensNative.contactRequestDestroy`).
+/// via `TokensNative.contactRequestDestroy`). When a public request to the
+/// recipient was awaiting its outcome and Platform now proves it, the handle
+/// is that request's, with nothing signed or paid.
 #[cfg(feature = "shielded")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]

@@ -382,7 +382,9 @@ internal object DashpayNative {
      * the Orchard address the request carries, one for this contact alone.
      * Needs the `shielded` native feature. Returns the created
      * `ContactRequest` handle (destroy via
-     * [TokensNative.contactRequestDestroy]).
+     * [TokensNative.contactRequestDestroy]); when a public request to the
+     * recipient was awaiting its outcome and Platform now proves it, the
+     * handle is that request's, with nothing signed or paid.
      * ← Swift `PlatformWalletManager.sendPrivateContactRequest`.
      */
     @Suppress("LongParameterList")

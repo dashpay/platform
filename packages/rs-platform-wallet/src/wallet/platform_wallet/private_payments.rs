@@ -5,6 +5,9 @@ impl PlatformWallet {
     /// Send a DashPay private contact request (protocol version 15) from
     /// `sender_identity_id` to `recipient_identity_id`, paying for it from
     /// `account`'s shielded notes: nothing on chain names either identity.
+    /// When a public request to the recipient was awaiting its outcome and
+    /// Platform now proves it, that request is returned instead, with nothing
+    /// signed or paid (`DashPayView::send_private_contact_request`).
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request<S, C, P>(
         &self,
