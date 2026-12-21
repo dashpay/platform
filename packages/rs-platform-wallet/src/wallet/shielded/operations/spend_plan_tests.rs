@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
 };
+use dpp::consensus::{basic::BasicError, ConsensusError};
 use dpp::shielded::compute_minimum_shielded_fee;
 use grovedb_commitment_tree::ProvingKey;
 use std::task::{Context, Poll, Waker};
@@ -136,12 +137,66 @@ async fn should_refuse_an_unplanned_unshield_to_an_address_deprecated_by_the_ver
 }
 
 #[tokio::test]
+async fn should_only_refuse_a_post_quantum_unshield_while_the_network_is_proven_below_activation() {
+    let latest = PlatformVersion::latest();
+    let unconfirmed = sdk();
+    let store = store_with(&[]).await;
+    for address in [
+        PlatformAddress::P2pqkh([9; 32]),
+        PlatformAddress::P2pqsh([9; 32]),
+    ] {
+        let since = address.initial_protocol_version();
+        // A mock cannot answer a fresh probe. Supply the older observation separately
+        // because mock_verified_protocol_version also installs a hold for the whole test.
+        payout::check_unshield_destination(&unconfirmed, &address, Some(since - 1), latest)
+            .await
+            .expect("an old observation alone cannot rule out activation");
+
+        let activated = sdk();
+        activated.mock_verified_protocol_version(since).unwrap();
+        payout::check_unshield_destination(&activated, &address, Some(since - 1), latest)
+            .await
+            .expect("a newer proof of activation supersedes the older observation");
+
+        let refused = unshield_at(latest.protocol_version, Some(since - 1), &store, &address).await;
+        let PlatformWalletError::Sdk(source) = refused.dispatched_source() else {
+            panic!("expected an inactive address refusal, got {refused:?}");
+        };
+        assert_matches!(source.consensus_error(),
+            Some(ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error)))
+                if error.required_protocol_version() == since
+                    && error.current_protocol_version() == since - 1);
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_report_an_unsupported_version_learned_after_the_unshield_observation() {
+    let latest = PlatformVersion::latest();
+    let sdk = sdk();
+    let address = PlatformAddress::P2pqkh([9; 32]);
+    let observed = address.initial_protocol_version() - 1;
+    let unsupported = latest.protocol_version + 1;
+    sdk.mock_verified_protocol_version(unsupported).unwrap();
+
+    let refused = payout::check_unshield_destination(&sdk, &address, Some(observed), latest)
+        .await
+        .unwrap_err();
+
+    assert_matches!(&refused, PlatformWalletError::NetworkProtocolVersionUnsupported {
+        network, ..
+    } if *network == unsupported);
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+}
+
+#[tokio::test]
 async fn should_let_an_unshield_past_the_address_check_to_a_type_its_version_credits() {
     let latest = PlatformVersion::latest().protocol_version;
     for (version, address) in [
         (15, PlatformAddress::P2pkh([9; 20])),
         (15, PlatformAddress::P2sh([9; 20])),
         (latest, PlatformAddress::P2pqkh([9; 32])),
+        (latest, PlatformAddress::P2pqsh([9; 32])),
     ] {
         let store = store_with(&[]).await;
 

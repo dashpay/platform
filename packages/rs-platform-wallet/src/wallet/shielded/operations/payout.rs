@@ -158,6 +158,42 @@ impl Payout<'_> {
     }
 }
 
+pub(super) async fn check_unshield_destination(
+    sdk: &dash_sdk::Sdk,
+    address: &PlatformAddress,
+    observed: Option<u32>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    check_unshield_output_address(address, platform_version)
+        .map_err(PlatformWalletError::shielded_build)
+        .map_err(PlatformWalletError::before_dispatch)?;
+    // A verified version is a lower bound. Only a current proof can show that the
+    // network is still below activation. The probe itself may advance the observation.
+    let since = address.initial_protocol_version();
+    let network_version = match observed {
+        Some(version) if version < since => {
+            let below = sdk
+                .network_proven_below(since)
+                .await
+                .map_err(PlatformWalletError::Sdk)
+                .map_err(PlatformWalletError::before_dispatch)?;
+            sdk.protocol_version_info()
+                .verified_version
+                .filter(|current| below || *current >= since)
+                .unwrap_or(platform_version.protocol_version)
+        }
+        Some(version) => version,
+        None => platform_version.protocol_version,
+    };
+    refuse_uncreditable_address(
+        address,
+        StateTransitionType::Unshield,
+        platform_version,
+        network_version,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_payout<S: ShieldedStore, P: OrchardProver, Fut>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -184,27 +220,14 @@ where
     let (change, notes, total_input, exact_fee, mut reservation) = async {
         let change = default_orchard_address(&views)?;
         if let Payout::Unshield(address) = &payout {
-            // No notes have been reserved and nothing has been sent yet.
-            check_unshield_output_address(address, platform_version)
-                .map_err(PlatformWalletError::shielded_build)
-                .map_err(PlatformWalletError::before_dispatch)?;
             // With a plan, leave a version mismatch to the reservation's ShieldedPlanChanged
-            // check. Otherwise use any verified observation even when the SDK is pinned.
-            // A version learned from the anchor is still checked before proving.
-            let network_version = if expected_plan.is_some() {
-                platform_version.protocol_version
+            // check. A version learned from the anchor is still checked before proving.
+            let observed = if expected_plan.is_none() {
+                sdk.protocol_version_info().verified_version
             } else {
-                sdk.protocol_version_info()
-                    .verified_version
-                    .unwrap_or(platform_version.protocol_version)
+                None
             };
-            refuse_uncreditable_address(
-                address,
-                StateTransitionType::Unshield,
-                platform_version,
-                network_version,
-            )
-            .await?;
+            check_unshield_destination(sdk, address, observed, platform_version).await?;
         }
         let (notes, total_input, exact_fee, reservation) = reserve_priced_spend(
             sdk,
