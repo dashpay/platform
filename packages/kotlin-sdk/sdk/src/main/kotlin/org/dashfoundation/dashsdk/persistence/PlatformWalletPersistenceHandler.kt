@@ -1488,6 +1488,63 @@ class PlatformWalletPersistenceHandler(
         0
     }
 
+    /**
+     * Port of `PlatformWalletPersistenceHandler.swift`'s
+     * `persistWalletChangesetAccountBalances`: store one account's balance
+     * as Rust sent it on that account's rows. When either value differs
+     * from what a row holds, `balanceConfirmed` and `balanceUnconfirmed`
+     * take the values given and `lastUpdated` moves; otherwise the row is
+     * left as it is. `immature` and `locked` have no column. An account
+     * this store holds no row for is skipped: account rows come from
+     * registration and the changeset callback, which runs earlier in the
+     * same round.
+     *
+     * Rows are matched as [findReconcileAccount] matches them: an empty
+     * identity column and 32 zero bytes both mean "no identity", so a row
+     * stored with either form gets its balance. Every matching row is
+     * written. A read that fails fails the round, as every other callback
+     * of the round does.
+     */
+    @Suppress("LongParameterList")
+    override fun onWalletChangesetAccountBalance(
+        walletId: ByteArray,
+        accountIndex: Int,
+        typeTag: Byte,
+        standardTag: Byte,
+        registrationIndex: Int,
+        keyClass: Int,
+        userIdentityId: ByteArray,
+        friendIdentityId: ByteArray,
+        confirmed: Long,
+        unconfirmed: Long,
+        immature: Long,
+        locked: Long,
+    ): Int = guarded {
+        stage(walletId) { db ->
+            val rows = matchingAccounts(
+                db, walletId, typeTag.toInt() and 0xFF, accountIndex,
+                standardTag.toInt() and 0xFF, registrationIndex, keyClass,
+                userIdentityId, friendIdentityId,
+                normaliseIdentity = { if (it.isEmpty()) ByteArray(32) else it },
+            )
+            for (account in rows) {
+                if (account.balanceConfirmed == confirmed &&
+                    account.balanceUnconfirmed == unconfirmed
+                ) {
+                    continue
+                }
+                db.accountDao().update(
+                    account.copy(
+                        balanceConfirmed = confirmed,
+                        balanceUnconfirmed = unconfirmed,
+                        lastUpdated = now(),
+                    ),
+                )
+            }
+        }
+        0
+    }
+
     override fun onWalletChangesetUtxoAdded(
         walletId: ByteArray,
         txid: ByteArray,
@@ -5734,10 +5791,27 @@ class PlatformWalletPersistenceHandler(
         // Maps an identity column to its canonical form before comparing,
         // on both sides. The persister's own lookups compare as stored.
         normaliseIdentity: (ByteArray) -> ByteArray = { it },
-    ): AccountEntity? {
+    ): AccountEntity? = matchingAccounts(
+        db, walletId, accountType, accountIndex, standardTag, registrationIndex, keyClass,
+        userIdentityId, friendIdentityId, normaliseIdentity,
+    ).firstOrNull()
+
+    /** Every account row [fetchAccount] would match, in the order Room returns them. */
+    private suspend fun matchingAccounts(
+        db: DashDatabase,
+        walletId: ByteArray,
+        accountType: Int,
+        accountIndex: Int,
+        standardTag: Int,
+        registrationIndex: Int,
+        keyClass: Int,
+        userIdentityId: ByteArray,
+        friendIdentityId: ByteArray,
+        normaliseIdentity: (ByteArray) -> ByteArray = { it },
+    ): List<AccountEntity> {
         val user = normaliseIdentity(userIdentityId)
         val friend = normaliseIdentity(friendIdentityId)
-        return db.accountDao().getByKey(walletId, accountType, accountIndex).firstOrNull { c ->
+        return db.accountDao().getByKey(walletId, accountType, accountIndex).filter { c ->
             c.standardTag == standardTag &&
                 c.registrationIndex == registrationIndex &&
                 c.keyClass == keyClass &&

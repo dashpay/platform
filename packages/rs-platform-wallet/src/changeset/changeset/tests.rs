@@ -1157,3 +1157,32 @@ fn merge_highest_used_is_monotonic_max_per_slot() {
     assert_eq!(merged.external, Some(5));
     assert_eq!(merged.internal, Some(1));
 }
+
+#[test]
+fn should_keep_the_later_balance_of_each_account_on_merge() {
+    use key_wallet::WalletCoreBalance;
+
+    let bip44 = bip44_account_0();
+    let contact = contact_account(2);
+    let mut cs = CoreChangeSet {
+        account_balances: BTreeMap::from([
+            (bip44, WalletCoreBalance::new(5, 1, 0, 0)),
+            (contact, WalletCoreBalance::new(7, 0, 0, 0)),
+        ]),
+        ..CoreChangeSet::default()
+    };
+    assert!(!cs.is_empty());
+
+    cs.merge(CoreChangeSet {
+        account_balances: BTreeMap::from([(bip44, WalletCoreBalance::new(3, 0, 0, 2))]),
+        ..CoreChangeSet::default()
+    });
+
+    assert_eq!(
+        cs.account_balances,
+        BTreeMap::from([
+            (bip44, WalletCoreBalance::new(3, 0, 0, 2)),
+            (contact, WalletCoreBalance::new(7, 0, 0, 0)),
+        ])
+    );
+}

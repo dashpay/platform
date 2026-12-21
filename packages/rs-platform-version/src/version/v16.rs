@@ -1034,12 +1034,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`, `None` in every earlier table) reads the
 ///     state a state transition's keys held at the block before the one that executed it, for
 ///     every kind whose proof names keys that can be listed: the balances a credit transfer, a
-///     top-up and a credit withdrawal move; for a batch of one document or token item each key
-///     the item names; and as entries, each key a value or absent, for every other kind. The
+///     top-up and a credit withdrawal move; for a batch of document and token items each key
+///     each item names; and as entries, each key a value or absent, for every other kind. The
 ///     credit balance of the transition's owner is reported beside them when the proof carries
-///     it. Not read: a batch of several items. A node proves the state before a block for the
-///     kinds the generation of the block's protocol version reads, so a node at protocol
-///     version 15 or earlier proves none, and a client reads none from it.
+///     it. A node proves the state before a block for the kinds the generation of the block's
+///     protocol version reads, so a node at protocol version 15 or earlier proves none, and a
+///     client reads none from it.
+///     - A batch of several items is read in the shape its proof after the block is read in,
+///       one result per item (`VerifiedBatchFinalState`), from the proof the merged prover
+///       (`prove_batch_state_transition`, note 34) makes of the same query a block earlier.
+///       A key several items name is read once, as the block before left it. While
+///       `max_transitions_in_documents_batch` is 1 no such batch executes and no node proves
+///       one, so this part stays inactive with the rest of multi-item execution.
 ///
 /// 37. **An identity's proof names its keys**. Not consensus: it selects what a node proves
 ///     for a client. `prove_state_transition` 2 (`DRIVE_VERSION_V11`) proves a state transition

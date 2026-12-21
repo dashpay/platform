@@ -54,17 +54,17 @@ use jni::JNIEnv;
 use platform_wallet_ffi::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use platform_wallet_ffi::{platform_address_buffer, platform_address_bytes};
 use platform_wallet_ffi::{
-    AccountAddressPoolFFI, AccountChangeSetFFI, AccountSpecFFI, AddressBalanceEntryFFI,
-    AssetLockEntryFFI, ContactIgnoredSenderFFI, ContactProfileRestoreEntryFFI, ContactRequestFFI,
-    ContactRequestRemovalFFI, CoreAddressEntryFFI, DashPayBackfillCoveredContactFFI,
-    DpnsNameStateFFI, IdentityEntryFFI, IdentityKeyEntryFFI, IdentityKeyRemovalFFI,
-    IdentityKeyRestoreFFI, IdentityRestoreEntryFFI, InvitationEntryFFI, OutPointFFI,
-    PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
-    PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
-    ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
-    TokenBalanceUpsertFFI, TransactionRecordFFI, UnresolvedAssetLockTxRecordFFI,
-    UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI, WalletChangeSetFFI,
-    WalletRestoreEntryFFI,
+    AccountAddressPoolFFI, AccountBalanceChangeFFI, AccountChangeSetFFI, AccountSpecFFI,
+    AddressBalanceEntryFFI, AssetLockEntryFFI, ContactIgnoredSenderFFI,
+    ContactProfileRestoreEntryFFI, ContactRequestFFI, ContactRequestRemovalFFI,
+    CoreAddressEntryFFI, DashPayBackfillCoveredContactFFI, DpnsNameStateFFI, IdentityEntryFFI,
+    IdentityKeyEntryFFI, IdentityKeyRemovalFFI, IdentityKeyRestoreFFI, IdentityRestoreEntryFFI,
+    InvitationEntryFFI, OutPointFFI, PaymentRestoreEntryFFI, PersistenceCallbacks,
+    PersistenceCallbacksExtension, PlatformAddressFFI, PrivateContactRequestsPositionFFI,
+    PrivateShieldedAddressFFI, ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI,
+    TokenBalanceRemovalFFI, TokenBalanceUpsertFFI, TransactionRecordFFI,
+    UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI,
+    WalletChangeSetFFI, WalletRestoreEntryFFI,
 };
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
@@ -517,6 +517,12 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         // capability to strip the way the sweep slot has.
         on_persist_wallet_changeset_utxo_verdicts_fn: Some(
             tramp_persist_wallet_changeset_utxo_verdicts,
+        ),
+        // Wired for every bridge for the same reason: the base class's
+        // no-op body keeps the stored account balances at 0, exactly a host
+        // without the slot, and no capability rests on it.
+        on_persist_wallet_changeset_account_balances_fn: Some(
+            tramp_persist_wallet_changeset_account_balances,
         ),
         ..Default::default()
     }
@@ -1638,6 +1644,62 @@ unsafe extern "C" fn tramp_persist_wallet_changeset_utxo_verdicts(
             ],
         )?
         .i()
+    })
+}
+
+/// Descriptor of `NativePersistenceBridge.onWalletChangesetAccountBalance`:
+/// `(walletId, accountIndex, typeTag, standardTag, registrationIndex,
+/// keyClass, userIdentityId, friendIdentityId, confirmed, unconfirmed,
+/// immature, locked)`. The account tuple is the one
+/// `onWalletChangesetAccountBegin` takes, in the same order, so the handler
+/// finds the row the changeset callback upserts.
+const WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR: &str = "([BIBBII[B[BJJJJ)I";
+
+/// Deliver the round's account balances (see
+/// `PersistWalletChangesetAccountBalancesFn`): one bridge call per account,
+/// in the slot's order, stopping at the first non-zero return. Fired by
+/// `store()` inside the begin/end bracket right after the changeset
+/// callback, only on rounds that carry balances. A wallet has a handful of
+/// such accounts, so a call each costs less than a packed array the
+/// handler would have to unpack.
+unsafe extern "C" fn tramp_persist_wallet_changeset_account_balances(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    balances: *const AccountBalanceChangeFFI,
+    balances_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wid = id32(env, wallet_id)?;
+        for row in slice_or_fail(balances, balances_count)? {
+            let code = env.with_local_frame(8, |env| {
+                let user = env.byte_array_from_slice(&row.user_identity_id)?;
+                let friend = env.byte_array_from_slice(&row.friend_identity_id)?;
+                env.call_method(
+                    bridge,
+                    "onWalletChangesetAccountBalance",
+                    WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR,
+                    &[
+                        (&wid).into(),
+                        JValue::Int(row.index as i32),
+                        JValue::Byte(row.type_tag as u8 as i8),
+                        JValue::Byte(row.standard_tag as u8 as i8),
+                        JValue::Int(row.registration_index as i32),
+                        JValue::Int(row.key_class as i32),
+                        (&user).into(),
+                        (&friend).into(),
+                        JValue::Long(row.confirmed as i64),
+                        JValue::Long(row.unconfirmed as i64),
+                        JValue::Long(row.immature as i64),
+                        JValue::Long(row.locked as i64),
+                    ],
+                )?
+                .i()
+            })?;
+            if code != 0 {
+                return Ok(code);
+            }
+        }
+        Ok(0)
     })
 }
 
@@ -5982,6 +6044,13 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         "onWalletChangesetUtxoVerdicts",
         WALLET_CHANGESET_UTXO_VERDICTS_DESCRIPTOR,
     ),
+    // Fires only on rounds that carry account balances. The same constant
+    // is bound at the `call_method` site in
+    // `tramp_persist_wallet_changeset_account_balances`.
+    (
+        "onWalletChangesetAccountBalance",
+        WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR,
+    ),
     (
         "onWalletChangesetDashPayBackfill",
         WALLET_CHANGESET_DASHPAY_BACKFILL_DESCRIPTOR,
@@ -6823,6 +6892,17 @@ mod tests {
         // + count, (hasWinnerMinedHeight, winnerMinedHeight) — must match
         // `NativePersistenceBridge.onWalletChangesetTransactionsSwept`.
         assert_eq!(WALLET_CHANGESET_SWEEPS_DESCRIPTOR, "([B[BI[B[BIZI)I");
+    }
+
+    #[test]
+    fn account_balance_callback_descriptor_names_the_account_like_account_begin() {
+        // walletId, then the account tuple in `onWalletChangesetAccountBegin`'s
+        // order, then confirmed, unconfirmed, immature, locked. Must match
+        // `NativePersistenceBridge.onWalletChangesetAccountBalance`.
+        assert_eq!(
+            WALLET_CHANGESET_ACCOUNT_BALANCE_DESCRIPTOR,
+            "([BIBBII[B[BJJJJ)I"
+        );
     }
 
     #[test]
