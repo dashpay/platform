@@ -1,20 +1,13 @@
 //! Signer-aware identity key selection shared by wallet operations.
 
-use super::key_selection::{
-    check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
-    WALLET_SIGNING_KEY_TYPES,
-};
+use super::signing_requirement::SigningRequirement;
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
-use dash_sdk::platform::transition::update_identity::{
-    update_signing_key as sdk_update_signing_key, UpdateSigningKey,
-};
 use dpp::address_funds::AddressWitness;
-use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::platform_value::BinaryData;
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
@@ -255,132 +248,30 @@ pub(super) fn first_available<'a>(
     unavailable.map_or(Ok(None), |key| Err(signing_key_unavailable(key)))
 }
 
-pub(super) const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
-    [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
-
-pub(super) const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
-pub(super) const MASTER_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::MASTER];
-
-pub(super) fn contract_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    security_levels: &[SecurityLevel],
-    stopped: &StoppedKeyTypes,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    usable_signing_key(
-        identity,
-        signer,
-        Purpose::AUTHENTICATION,
-        security_levels,
-        &WALLET_SIGNING_KEY_TYPES,
-        SigningScope::NonBatch,
-        stopped,
-    )
-}
-
-pub(super) fn master_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    stopped: &StoppedKeyTypes,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    match sdk_update_signing_key(identity, signer, stopped) {
-        UpdateSigningKey::Signable(key) => Ok(Some(key)),
-        UpdateSigningKey::NotSignable(key) => Err(signing_key_unavailable(key)),
-        UpdateSigningKey::NoEligibleKey => Ok(None),
-    }
-}
-
-pub(super) const CREDIT_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
-/// The key that signs a credit transfer or withdrawal: a CRITICAL TRANSFER key, or a CRITICAL OWNER
-/// key when `allow_owner`. Automatic selection only sets it for a withdrawal to the identity's
-/// payout address. An explicit key is never substituted; it is checked by the rules automatic
-/// selection applies, and refused with Platform's typed error. Automatic withdrawals exhaust
-/// TRANSFER keys before OWNER. Among keys of one purpose the automatic choice takes the order of
-/// [`usable_signing_key`] over [`PLATFORM_SIGNING_KEY_TYPES`], so an identity holding only HASH160
-/// keys still signs with one. A key of a type in `stopped` is the automatic choice only when no key
-/// of another type can sign, of either purpose: an OWNER key of a type no switch stops signs before
-/// a TRANSFER key of a stopped one.
+/// The key that signs a credit transfer or withdrawal by `requirement`
+/// ([`SigningRequirement::credit_transfer`] or [`SigningRequirement::withdrawal`]): `explicit`,
+/// checked by [`SigningRequirement::check`] and never substituted, or else the automatic choice
+/// ([`SigningRequirement::select`] with the key types in `stopped` last), refused with
+/// [`ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing`] when no key is eligible.
 pub(crate) fn credit_signing_key<'a>(
     identity: &'a Identity,
     explicit: Option<&'a IdentityPublicKey>,
     signer: &impl Signer<IdentityPublicKey>,
-    allow_owner: bool,
+    requirement: &SigningRequirement<'_>,
     stopped: &StoppedKeyTypes,
 ) -> Result<&'a IdentityPublicKey, dash_sdk::Error> {
-    let purposes: Vec<Purpose> = [Purpose::TRANSFER]
-        .into_iter()
-        .chain(allow_owner.then_some(Purpose::OWNER))
-        .collect();
     if let Some(key) = explicit {
-        check_signing_key(
-            key,
-            signer,
-            &purposes,
-            &CREDIT_SIGNING_LEVELS,
-            &PLATFORM_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
-        )?;
+        requirement.check(key, signer)?;
         return Ok(key);
     }
-    automatic_credit_signing_key(identity, signer, &purposes, stopped)?.ok_or_else(|| {
-        ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-            "No requested credit signing key available to signer".to_string(),
-        )
-        .into()
-    })
-}
-
-fn automatic_credit_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    purposes: &[Purpose],
-    stopped: &StoppedKeyTypes,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    let mut unavailable = None;
-    let mut of_a_stopped_type = None;
-    for &purpose in purposes {
-        match usable_signing_key(
-            identity,
-            signer,
-            purpose,
-            &CREDIT_SIGNING_LEVELS,
-            &PLATFORM_SIGNING_KEY_TYPES,
-            SigningScope::NonBatch,
-            stopped,
-        ) {
-            Ok(Some(key)) if stopped.contains(key.key_type()) => {
-                of_a_stopped_type.get_or_insert(key);
-            }
-            Ok(Some(key)) => return Ok(Some(key)),
-            Ok(None) => {}
-            Err(error) => {
-                unavailable.get_or_insert(error);
-            }
-        }
-    }
-    match of_a_stopped_type {
-        Some(key) => Ok(Some(key)),
-        None => unavailable.map_or(Ok(None), Err),
-    }
-}
-
-pub(super) fn wallet_credit_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
-    transition: &str,
-    stopped: &StoppedKeyTypes,
-) -> Result<&'a IdentityPublicKey, PlatformWalletError> {
-    automatic_credit_signing_key(identity, signer, &[Purpose::TRANSFER], stopped)?.ok_or_else(
-        || PlatformWalletError::NoUsableSigningKey {
-            identity_id: identity.id(),
-            purposes: vec![Purpose::TRANSFER],
-            security_levels: CREDIT_SIGNING_LEVELS.to_vec(),
-            key_types: PLATFORM_SIGNING_KEY_TYPES.to_vec(),
-            transition: transition.to_string(),
-        },
-    )
+    requirement
+        .select(identity, signer, stopped)?
+        .ok_or_else(|| {
+            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
+                "No requested credit signing key available to signer".to_string(),
+            )
+            .into()
+        })
 }
 
 #[cfg(test)]

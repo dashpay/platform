@@ -1,20 +1,15 @@
 //! Shared lookups for token state-transition methods on
 //! [`IdentityWallet`]. All token actions need to (a) fetch the data
 //! contract by id and (b) resolve the CRITICAL signing key on the actor
-//! identity, so those steps live here rather than being copy-pasted
-//! across each action file.
+//! identity ([`SigningRequirement::token`]), so those steps live here
+//! rather than being copy-pasted across each action file.
 
-use super::super::key_selection::{
-    check_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES, WALLET_SIGNING_KEY_TYPES,
-};
-use super::super::signing_key::SelectionFailure;
-use super::super::{
-    has_group_bound_authentication_key, token_key_after_group_fallback,
-    token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
-};
+use super::super::{Selection, SigningRequirement};
 use crate::WalletResult;
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::Fetch;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -22,22 +17,15 @@ use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
-use dpp::state_transition::batch_transition::BatchTransitionV1;
 use dpp::ProtocolError;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
-
-const TOKEN_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
-
-fn token_signing_purposes(action: TokenTransitionActionType) -> &'static [Purpose] {
-    BatchTransitionV1::signing_key_purposes(Some(action))
-}
 
 pub(super) fn check_token_signing_key(
     key: &IdentityPublicKey,
@@ -46,17 +34,7 @@ pub(super) fn check_token_signing_key(
     position: TokenContractPosition,
     action: TokenTransitionActionType,
 ) -> Result<(), dash_sdk::Error> {
-    check_signing_key(
-        key,
-        signer,
-        token_signing_purposes(action),
-        &TOKEN_SIGNING_LEVELS,
-        &PLATFORM_SIGNING_KEY_TYPES,
-        SigningScope::Token {
-            contract_id: data_contract.id(),
-            position,
-        },
-    )
+    SigningRequirement::token(data_contract.id(), position, action).check(key, signer)
 }
 
 /// The host's signer for a managed token operation, noting when it confirms it can sign the
@@ -122,6 +100,35 @@ impl<S: Signer<IdentityPublicKey>> Signer<IdentityPublicKey> for KeyCheckWitness
     }
 }
 
+/// The automatic choice of `requirement`, reading the token contract's groups with
+/// `read_groups` each time the choice stops for them. A failed read is refused as made before
+/// anything was dispatched.
+async fn choose_token_key<'k, Fut>(
+    requirement: &SigningRequirement<'_>,
+    identity: &'k Identity,
+    signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
+    mut read_groups: impl FnMut() -> Fut,
+) -> Result<Option<&'k IdentityPublicKey>, PlatformWalletError>
+where
+    Fut: Future<Output = Result<Option<ContractGroupMembershipsForContract>, dash_sdk::Error>>,
+{
+    let mut selection = requirement.begin_selection(identity, signer, stopped);
+    loop {
+        match selection {
+            Selection::Done(chosen) => return Ok(chosen?),
+            Selection::NeedsContractGroups(step) => {
+                let memberships = read_groups()
+                    .await
+                    .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
+                    .unwrap_or_default();
+                selection =
+                    requirement.finish_selection(identity, signer, step, &memberships, stopped);
+            }
+        }
+    }
+}
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) async fn token_resolve_signing_key(
         &self,
@@ -144,97 +151,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         drop(wm);
 
         let stopped = self.core.sdk.stopped_key_types();
-        let working_key_types: Vec<KeyType> = WALLET_SIGNING_KEY_TYPES
-            .into_iter()
-            .filter(|key_type| !stopped.contains(*key_type))
-            .collect();
-        let mut chosen = Box::pin(self.token_signing_key_of_types(
-            &identity,
-            token_contract_id,
-            token_contract_position,
-            signer,
-            action,
-            &working_key_types,
-        ))
-        .await;
-        let none_of_a_working_type = match &chosen {
-            Ok(key) => key.is_none(),
-            Err(failure) => !failure.could_not_find_out(),
-        };
-        let left_a_type_out = working_key_types.len() != WALLET_SIGNING_KEY_TYPES.len();
-        if none_of_a_working_type && left_a_type_out {
-            chosen = Box::pin(self.token_signing_key_of_types(
-                &identity,
-                token_contract_id,
-                token_contract_position,
-                signer,
-                action,
-                &WALLET_SIGNING_KEY_TYPES,
-            ))
-            .await;
-        }
-        chosen?.ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-            identity_id: *identity_id,
-            purposes: token_signing_purposes(action).to_vec(),
-            security_levels: TOKEN_SIGNING_LEVELS.to_vec(),
-            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-            transition: format!("a token transition of contract {token_contract_id}"),
-        })
-    }
-
-    async fn token_signing_key_of_types(
-        &self,
-        identity: &Identity,
-        token_contract_id: Identifier,
-        token_contract_position: TokenContractPosition,
-        signer: &impl Signer<IdentityPublicKey>,
-        action: TokenTransitionActionType,
-        key_types: &[KeyType],
-    ) -> WalletResult<Option<IdentityPublicKey>> {
-        let outright = token_key_authorized_outright(
-            identity,
-            signer,
-            token_contract_id,
-            token_contract_position,
-            &TOKEN_SIGNING_LEVELS,
-            key_types,
-        );
-        let chosen = match outright {
-            Ok(Some(key)) => Ok(Some(key)),
-            outright
-                if has_group_bound_authentication_key(
-                    identity,
-                    &TOKEN_SIGNING_LEVELS,
-                    key_types,
-                ) =>
-            {
-                let memberships =
-                    ContractGroupMembershipsForContract::fetch(&self.core.sdk, token_contract_id)
-                        .await
-                        .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
-                        .unwrap_or_default();
-                token_key_after_group_fallback(
-                    outright,
-                    token_key_bound_to_a_covering_group(
-                        identity,
-                        signer,
-                        token_contract_id,
-                        token_contract_position,
-                        &memberships,
-                        &TOKEN_SIGNING_LEVELS,
-                        key_types,
-                    ),
+        let requirement =
+            SigningRequirement::token(token_contract_id, token_contract_position, action);
+        let read_groups =
+            || ContractGroupMembershipsForContract::fetch(&self.core.sdk, token_contract_id);
+        let signing_key = choose_token_key(&requirement, &identity, signer, &stopped, read_groups)
+            .await?
+            .ok_or_else(|| {
+                requirement.no_usable_key(
+                    *identity_id,
+                    &format!("a token transition of contract {token_contract_id}"),
                 )
-            }
-            outright => outright,
-        };
-        let chosen = match chosen {
-            Ok(None) if token_signing_purposes(action).contains(&Purpose::TRANSFER) => {
-                token_transfer_key(identity, signer, &TOKEN_SIGNING_LEVELS, key_types)
-            }
-            chosen => chosen,
-        };
-        Ok(chosen?.cloned())
+            })?
+            .clone();
+
+        Ok(signing_key)
     }
 
     pub(super) async fn token_fetch_data_contract(

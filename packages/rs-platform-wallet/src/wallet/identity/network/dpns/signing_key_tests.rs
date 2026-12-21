@@ -4,6 +4,7 @@ use super::super::{
 };
 use super::*;
 use crate::test_support::prelude::*;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::{
     consensus::signature::SignatureError,
     data_contract::{
@@ -31,7 +32,7 @@ fn should_ask_a_group_bound_key_only_for_the_memberships_platform_checks() {
         Some(ContractBounds::ContractGroup { id: group_id }),
     );
     assert_eq!(
-        dpns_registration_scope(dpns).bounds_check(&group_bound),
+        SigningScope::from(dpns_registration_scope(dpns)).bounds_check(&group_bound),
         SigningBoundsCheck::RequiresContractGroupMemberships {
             contract_group_id: group_id,
             contract_id: dpns,
@@ -62,14 +63,9 @@ fn should_register_with_a_key_that_covers_both_dpns_document_types() {
             Some(ContractBounds::SingleContract { id: dpns }),
         ),
     ]);
-    let chosen = dpns_registration_signing_key(
-        &identity,
-        &KeyFilter(|_| true),
-        SecurityLevel::HIGH,
-        dpns,
-        &StoppedKeyTypes::none(),
-    )
-    .unwrap();
+    let chosen = dpns_registration_signing_requirement(SecurityLevel::HIGH, dpns)
+        .select(&identity, &KeyFilter(|_| true), &StoppedKeyTypes::none())
+        .unwrap();
     assert_eq!(chosen.map(|key| key.id()), Some(2));
 }
 

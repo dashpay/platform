@@ -1,18 +1,16 @@
 //! DPNS name registration, resolution, search, and contest queries.
 
-use super::document::{check_document_signing_key, document_signing_key};
-use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
+use super::signing_requirement::{DocumentSigningScope, SigningRequirement};
 use crate::WalletResult;
 
-use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::fee::Credits;
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
-use dpp::identity::{Purpose, SecurityLevel};
+use dpp::identity::SecurityLevel;
 use dpp::prelude::Identifier;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,39 +23,16 @@ use super::{DPNS_USERNAMES_MAX_PAGES, DPNS_USERNAMES_PAGE_LIMIT};
 
 use super::*;
 
-fn dpns_registration_signing_key<'a>(
-    identity: &'a Identity,
-    signer: &impl Signer<IdentityPublicKey>,
+fn dpns_registration_signing_requirement(
     requirement: SecurityLevel,
     dpns_contract_id: Identifier,
-    stopped: &StoppedKeyTypes,
-) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
-    document_signing_key(
-        identity,
-        signer,
-        requirement,
-        dpns_registration_scope(dpns_contract_id),
-        stopped,
-    )
-}
-
-fn check_dpns_registration_signing_key(
-    key: &IdentityPublicKey,
-    signer: &impl Signer<IdentityPublicKey>,
-    requirement: SecurityLevel,
-    dpns_contract_id: Identifier,
-) -> Result<(), dash_sdk::Error> {
-    check_document_signing_key(
-        key,
-        signer,
-        requirement,
-        dpns_registration_scope(dpns_contract_id),
-    )
+) -> SigningRequirement<'static> {
+    SigningRequirement::document(requirement, dpns_registration_scope(dpns_contract_id))
 }
 
 /// Registration writes `preorder` and then `domain`, so its key must cover both types.
-fn dpns_registration_scope(dpns_contract_id: Identifier) -> SigningScope<'static> {
-    SigningScope::DocumentTypes {
+fn dpns_registration_scope(dpns_contract_id: Identifier) -> DocumentSigningScope<'static> {
+    DocumentSigningScope::Types {
         contract_id: dpns_contract_id,
         document_type_names: &["preorder", "domain"],
     }
@@ -141,12 +116,11 @@ impl IdentityWallet {
             .sdk
             .prepare_dpns_name_registration(name, identity.id())
             .await?;
-        check_dpns_registration_signing_key(
-            &identity_public_key,
-            &signer,
+        dpns_registration_signing_requirement(
             registration.signing_security_level_requirement(),
             registration.dpns_contract_id(),
-        )?;
+        )
+        .check(&identity_public_key, &signer)?;
         let (result, _owner_balance, _metadata) = self
             .core
             .sdk
@@ -211,7 +185,10 @@ impl IdentityWallet {
             .prepare_dpns_name_registration(name, *identity_id)
             .await
             .map_err(|e| dpns_registration_failure(e, name, false).before_dispatch())?;
-        let requirement = registration.signing_security_level_requirement();
+        let requirement = dpns_registration_signing_requirement(
+            registration.signing_security_level_requirement(),
+            registration.dpns_contract_id(),
+        );
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             let identity = {
@@ -222,21 +199,14 @@ impl IdentityWallet {
                     .map(|managed| managed.identity.clone())
                     .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
             };
-            dpns_registration_signing_key(
-                &identity,
-                &attempts,
-                requirement,
-                registration.dpns_contract_id(),
-                &self.core.sdk.stopped_key_types(),
-            )?
-            .cloned()
-            .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
-                identity_id: *identity_id,
-                purposes: vec![Purpose::AUTHENTICATION],
-                security_levels: requirement.document_signing_levels(),
-                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                transition: "a DPNS name registration".to_string(),
-            })
+            requirement
+                .select_or_refuse(
+                    &identity,
+                    &attempts,
+                    "a DPNS name registration",
+                    &self.core.sdk.stopped_key_types(),
+                )
+                .cloned()
         };
         let auth_key = select_signing_key().await?;
         let preorder_placed = Arc::new(AtomicBool::new(false));

@@ -23,7 +23,6 @@ use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
-use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::Fetch;
@@ -40,8 +39,7 @@ use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
 use crate::wallet::core::is_signable_funding_account;
 use crate::wallet::identity::network::{
-    check_withdrawal_destination, credit_signing_key, select_owner_withdrawal_key,
-    select_transfer_withdrawal_key,
+    select_owner_withdrawal_key, select_transfer_withdrawal_key, SigningRequirement,
 };
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
@@ -455,8 +453,6 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         ))
     })?;
 
-    check_withdrawal_destination(destination.as_ref(), Some(&identity_key))?;
-
     if signing_key == MasternodeWithdrawalKey::Owner {
         // The owner cannot commit to a destination in the transition. Compare the
         // whole script because the same hash can represent a pubkey or a script.
@@ -486,13 +482,12 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         path,
         expected_key_hash160: expected_hash160,
     };
-    credit_signing_key(
-        &identity,
-        Some(&identity_key),
-        &identity_signer,
-        destination.is_none(),
-        &StoppedKeyTypes::none(),
-    )?;
+    SigningRequirement::withdrawal(
+        destination
+            .as_ref()
+            .map(|address| CoreScript::new(address.script_pubkey())),
+    )
+    .check(&identity_key, &identity_signer)?;
 
     let definitive = |e: dash_sdk::Error| {
         crate::error::preserve_signer_key_unavailable_or(

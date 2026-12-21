@@ -12,6 +12,7 @@ use crate::{
         },
     },
 };
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
 use dpp::{
     consensus::{signature::SignatureError, ConsensusError},
@@ -330,6 +331,54 @@ async fn should_report_a_failed_contract_groups_read_as_not_sent() {
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
+/// Each pass of a token choice reads the contract groups it stops for itself: a failed read
+/// for the pass of every type ends the choice as not sent, though the first pass's read
+/// answered, and nothing is signed. Groups a caller supplies serve both passes.
+#[tokio::test]
+async fn should_read_the_contract_groups_again_for_the_pass_of_every_type() {
+    let working_group = identifier(0x71);
+    let stopped_group = identifier(0x72);
+    let mut working = bound_key(
+        1,
+        SecurityLevel::CRITICAL,
+        Some(ContractBounds::ContractGroup { id: working_group }),
+    );
+    working.set_key_type(KeyType::ML_DSA_44);
+    let of_a_stopped_type = bound_key(
+        2,
+        SecurityLevel::CRITICAL,
+        Some(ContractBounds::ContractGroup { id: stopped_group }),
+    );
+    let holder = identity(vec![working, of_a_stopped_type]);
+    let stopped = StoppedKeyTypes::new([KeyType::ECDSA_SECP256K1]);
+    let burn = SigningRequirement::token(identifier(0x70), 0, TokenTransitionActionType::Burn);
+    let holding = ContractGroupMembershipsForContract {
+        tokens: [(0, [stopped_group].into())].into(),
+        ..Default::default()
+    };
+    let signer = SignatureCounter::default();
+    let reads = AtomicUsize::new(0);
+    let read_groups = || {
+        let answer = match reads.fetch_add(1, Ordering::Relaxed) {
+            0 => Ok(Some(holding.clone())),
+            _ => Err(dash_sdk::Error::Generic(
+                "the groups read failed".to_string(),
+            )),
+        };
+        async move { answer }
+    };
+
+    let refused = choose_token_key(&burn, &holder, &signer, &stopped, read_groups)
+        .await
+        .map(|chosen| chosen.map(|key| key.id()));
+
+    assert_matches!(&refused, Err(error) if error.payment_delivery() == PaymentDelivery::NotSent, "{refused:?}");
+    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    assert_eq!(signer.0.load(Ordering::Relaxed), 0);
+    let supplied = burn.select_with_contract_groups(&holder, &signer, &holding, &stopped);
+    assert_eq!(supplied.ok().flatten().map(|key| key.id()), Some(2));
+}
+
 #[tokio::test]
 async fn should_check_token_key_availability_outside_wallet_lock() {
     let wallet = wallet_with_signing_keys().await;
@@ -366,15 +415,9 @@ fn should_sign_a_token_operation_with_a_key_that_covers_the_whole_contract() {
         key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
         key(3, SecurityLevel::CRITICAL),
     ]);
-    let chosen = token_key_authorized_outright(
-        &identity,
-        &KeyFilter(|_| true),
-        token_contract,
-        0,
-        &TOKEN_SIGNING_LEVELS,
-        &WALLET_SIGNING_KEY_TYPES,
-    )
-    .unwrap();
+    let chosen = SigningRequirement::token(token_contract, 0, TokenTransitionActionType::Burn)
+        .select(&identity, &KeyFilter(|_| true), &StoppedKeyTypes::none())
+        .unwrap();
     assert_eq!(chosen.map(|key| key.id()), Some(3));
 }
 #[tokio::test]
