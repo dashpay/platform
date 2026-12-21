@@ -5,6 +5,7 @@ use crate::{
 };
 use dpp::shielded::compute_minimum_shielded_fee;
 use grovedb_commitment_tree::ProvingKey;
+use std::task::{Context, Poll, Waker};
 
 const NOTE: u64 = 100_000_000_000;
 const WALLET_ID: WalletId = [0x71; 32];
@@ -65,6 +66,7 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
 
 async fn unshield_at(
     version: u32,
+    verified: Option<u32>,
     store: &Arc<RwLock<InMemoryShieldedStore>>,
     to_address: &PlatformAddress,
 ) -> PlatformWalletError {
@@ -74,6 +76,9 @@ async fn unshield_at(
             .build()
             .unwrap(),
     );
+    if let Some(network) = verified {
+        sdk.mock_verified_protocol_version(network).unwrap();
+    }
     unshield_with_plan(
         &sdk,
         store,
@@ -101,10 +106,32 @@ async fn should_refuse_an_unshield_to_a_deprecated_address_before_reserving_note
         // No note to select: a refusal made after the selection would name the missing funds.
         let store = store_with(&[]).await;
 
-        let refused = unshield_at(latest, &store, &address).await;
+        let refused = unshield_at(latest, None, &store, &address).await;
 
         assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_an_unplanned_unshield_to_an_address_deprecated_by_the_verified_network() {
+    let network = PlatformVersion::latest().protocol_version;
+    for address in [
+        PlatformAddress::P2pkh([9; 20]),
+        PlatformAddress::P2sh([9; 20]),
+    ] {
+        let store = store_with(&[note(0, 10 * NOTE)]).await;
+        // Holding the read lock exposes even a reservation that would later be released.
+        let held = store.read().await;
+        let mut spend = Box::pin(unshield_at(15, Some(network), &store, &address));
+        let Poll::Ready(refused) = spend.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("unshield to {address} waited for the store to reserve notes");
+        };
+
+        assert_eq!(deprecated_address(&refused), Some(&address), "{refused:?}");
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+        assert_eq!(held.get_unspent_notes(ID).unwrap().len(), 1);
     }
 }
 
@@ -118,7 +145,7 @@ async fn should_let_an_unshield_past_the_address_check_to_a_type_its_version_cre
     ] {
         let store = store_with(&[]).await;
 
-        let error = unshield_at(version, &store, &address).await;
+        let error = unshield_at(version, None, &store, &address).await;
 
         assert_matches!(
             &error,
