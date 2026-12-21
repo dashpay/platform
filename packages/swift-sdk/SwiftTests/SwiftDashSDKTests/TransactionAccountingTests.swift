@@ -394,6 +394,28 @@ final class TransactionAccountingTests: XCTestCase {
         XCTAssertEqual(rows.first?.netAmount, 90)
     }
 
+    /// A wipe retried after the wallet row is gone still purges the wallet's
+    /// accounting rows.
+    func testShouldPurgeTheAccountingRowsWhenTheWalletRowIsAlreadyGone() throws {
+        let (container, handler) = try makeStore()
+        let departed = Data(repeating: 9, count: 32)
+        persist(handler, walletId: walletB, txid: txid, bytes: Data([1]), net: 90)
+        account(handler, walletId: walletB, [row(txid, net: 90, direction: CoreDirectionCode.incoming)])
+        let context = ModelContext(container)
+        let stored = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentTransaction>()).first { $0.txid == txid })
+        let orphan = PersistentTransactionAccounting(
+            walletId: departed, txid: txid, netAmount: -90,
+            direction: CoreDirectionCode.outgoing, fee: nil, transaction: nil
+        )
+        context.insert(orphan)
+        stored.walletAccounting.append(orphan)
+        try context.save()
+
+        try handler.deleteWalletData(walletId: departed)
+
+        XCTAssertEqual(try accountingRows(container).map(\.walletId), [walletB])
+    }
+
     func testShouldFormatSignedDuffsWithoutTrappingOnInt64Min() {
         XCTAssertEqual(PersistentTransaction.format(duffs: 150_000_000), "+1.50000000 DASH")
         XCTAssertEqual(PersistentTransaction.format(duffs: -100), "-0.00000100 DASH")

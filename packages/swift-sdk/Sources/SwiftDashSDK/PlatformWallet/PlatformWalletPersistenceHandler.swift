@@ -7861,13 +7861,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     .filter { !claimedNetworks.contains($0.networkRaw) }
 
                 if let walletRow = walletRow {
-                    // The departing wallet's accounting rows go with it; a
-                    // shared transaction keeps the other wallets' rows.
-                    let accountingRows = FetchDescriptor<PersistentTransactionAccounting>(
-                        predicate: #Predicate { $0.walletId == walletId })
-                    for row in try backgroundContext.fetch(accountingRows) {
-                        backgroundContext.delete(row)
-                    }
                     // Wallet → identities is `.nullify`; this delete
                     // path cascades them explicitly.
                     let identitiesToDelete = Array(walletRow.identities)
@@ -7975,6 +7968,16 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     predicate: #Predicate<PersistentPendingInput> { $0.walletId == walletId }
                 )
                 for row in try backgroundContext.fetch(pendingDescriptor) {
+                    backgroundContext.delete(row)
+                }
+
+                // The departing wallet's accounting rows, in the same save as
+                // the wallet row and its backfill marker; a shared transaction
+                // keeps the other wallets' rows.
+                let accountingDescriptor = FetchDescriptor<PersistentTransactionAccounting>(
+                    predicate: #Predicate { $0.walletId == walletId }
+                )
+                for row in try backgroundContext.fetch(accountingDescriptor) {
                     backgroundContext.delete(row)
                 }
 

@@ -1,8 +1,16 @@
 import SwiftUI
 import SwiftDashSDK
 
-/// Direction icon and colour shared by the transaction list and detail views.
+/// Direction icon, colour and amount slot shared by the transaction list and
+/// detail views.
 enum TransactionDirectionStyle {
+    /// A provider special transaction that moves none of the wallet's balance
+    /// shows its kind instead of an amount. A payload-only one has no
+    /// accounting row for the wallet (`netAmount` `nil`), never a zero row.
+    static func showsProviderKind(_ transaction: PersistentTransaction, netAmount: Int64?) -> Bool {
+        transaction.isProviderSpecial && (netAmount ?? 0) == 0
+    }
+
     /// `nil` (no accounting from Rust for this wallet) reads as unknown.
     static func icon(for direction: UInt32?) -> String {
         guard let direction else { return "questionmark.circle" }

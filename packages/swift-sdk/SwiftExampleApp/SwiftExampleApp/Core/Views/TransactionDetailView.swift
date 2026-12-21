@@ -22,7 +22,7 @@ struct TransactionDetailView: View {
             }
             return "Asset Lock (amount unavailable)"
         }
-        if transaction.isProviderSpecial && netAmount == 0 {
+        if TransactionDirectionStyle.showsProviderKind(transaction, netAmount: netAmount) {
             return nil
         }
         return transaction.displayFormattedAmount(for: walletId)

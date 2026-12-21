@@ -82,17 +82,16 @@ pub unsafe extern "C" fn platform_wallet_compute_history_accounting(
     let (unaccounted, unaccounted_decoded) = decode_all(unaccounted, unaccounted_count);
     let (funding, funding_decoded) = decode_all(funding, funding_count);
 
-    let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
+    // Out of the handle table first: the wait for the wallet manager and the
+    // scan must not hold the table's lock.
+    let wallet = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, Clone::clone);
+    let wallet = unwrap_option_or_return!(wallet);
+    let accounted = {
         let wm = wallet.wallet_manager().blocking_read();
-        let info = wm.get_wallet_info(&wallet.wallet_id())?;
-        Some(history_accounting(
-            &info.core_wallet,
-            &unaccounted,
-            &funding,
-        ))
-    });
-    let inner = unwrap_option_or_return!(option);
-    let accounted = unwrap_option_or_return!(inner);
+        wm.get_wallet_info(&wallet.wallet_id())
+            .map(|info| history_accounting(&info.core_wallet, &unaccounted, &funding))
+    };
+    let accounted = unwrap_option_or_return!(accounted);
 
     let complete = accounted.is_complete() && unaccounted_decoded && funding_decoded;
     let rows: Vec<TransactionAccountingFFI> = accounted

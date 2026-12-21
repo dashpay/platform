@@ -420,7 +420,7 @@ struct TransactionRowView: View {
         // put the tx kind in the amount slot instead. A provider tx
         // that DOES move value (e.g. this wallet funded the collateral)
         // falls through and shows the real signed amount.
-        if transaction.isProviderSpecial && netAmount == 0 {
+        if TransactionDirectionStyle.showsProviderKind(transaction, netAmount: netAmount) {
             return transaction.providerSpecialName ?? transaction.transactionType
         }
         return transaction.displayFormattedAmount(for: walletId)
