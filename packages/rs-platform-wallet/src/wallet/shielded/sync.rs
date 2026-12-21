@@ -1510,7 +1510,7 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
     changeset: &mut ShieldedChangeSet,
 ) {
     for ((id, activity_id), spend) in spent_elsewhere {
-        if let Err(e) = store.clear_redrive(*id, activity_id) {
+        if let Err(e) = store.clear_unexecuted_redrive(*id, activity_id) {
             warn!(
                 activity_id = %hex::encode(activity_id),
                 error = %e,

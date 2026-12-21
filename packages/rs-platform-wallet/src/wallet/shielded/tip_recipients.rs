@@ -1,47 +1,101 @@
-//! The recipient a wallet last confirmed for each DPNS name it tipped: the
-//! identity the name resolved to and the shielded address its profile
-//! published. A tip review compares a fresh resolution against it, so a name
-//! that now resolves to another identity or address is shown as changed
-//! before the user pays it.
+//! The recipient a wallet last confirmed for each DPNS name it tipped, per
+//! paying identity or account: the identity the name resolved to and the
+//! shielded address its profile published. A tip review compares a fresh
+//! resolution against it, so a name that now resolves to another identity or
+//! address is shown as changed before the user pays it.
 //!
-//! A recipient becomes confirmed only once a send to it may have left the
-//! wallet. Until the send reports its outcome, its recipient is staged: a
-//! staged row ties the name to the address the send pays, so an unresolved
-//! payment to it holds back another tip to the name across a restart, but a
-//! review never compares against it. A send that sent nothing drops its
-//! staged row and leaves the confirmed one as it was.
+//! A recipient becomes confirmed only once the transfer that pays it executed.
+//! Until then it is staged: a staged row is written with the saved record of
+//! the transfer that pays it, in the same transaction, and keyed by that
+//! record's spend (its account and activity id). Whatever decides the record
+//! decides the staged row in the same transaction too: the spend executed
+//! (its notes are seen spent, or it is seen on chain) confirms the recipient
+//! and drops the name's staged rows; the spend proven unable to execute (never
+//! delivered, its anchor pruned, its notes spent by another transition) drops
+//! its staged row and leaves the confirmed one as it was. A staged row whose
+//! record is gone without being decided (a shielded Clear, a bind that dropped
+//! its account) is a payment that may have been made: a review reports it.
 //!
-//! One row of each kind per wallet and normalized DPNS label, in the
-//! shielded store's recovery connection. A shielded Clear keeps the rows
-//! (they describe what the user confirmed, not scanned state); removing the
-//! wallet drops them.
+//! The confirmed rows are keyed by wallet, payer and normalized DPNS label; the
+//! staged rows by wallet and spend, read by wallet, payer and label. All of
+//! them live in the shielded store's recovery connection, beside the records.
+//! A shielded Clear keeps them (they describe what the user paid, not scanned
+//! state); removing the wallet drops them.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use super::store::{SubwalletId, TipStage};
+use super::tip_payment::ShieldedTipSource;
 use crate::wallet::platform_wallet::WalletId;
 
 /// The identity id and raw Orchard address of a confirmed recipient.
 pub(super) type ConfirmedTipRecipient = ([u8; 32], [u8; 43]);
 
+/// A staged recipient as its row holds it, and whether the saved record of
+/// the transfer that pays it is still on file.
+pub(super) struct StagedRow {
+    pub(super) identity_id: Vec<u8>,
+    pub(super) address: Vec<u8>,
+    pub(super) record_on_file: bool,
+}
+
+/// The key of the paying side of a tip: the 32-byte id of the paying identity,
+/// or the 4-byte big-endian number of the paying account. The lengths differ,
+/// so the two never collide.
+pub(crate) fn payer_key(source: ShieldedTipSource) -> Vec<u8> {
+    match source {
+        ShieldedTipSource::Identity(identity_id) => identity_id.to_buffer().to_vec(),
+        ShieldedTipSource::Account(account) => account.to_be_bytes().to_vec(),
+    }
+}
+
+const CONFIRMED_TABLE: &str = "CREATE TABLE shielded_tip_recipients (
+    wallet_id   BLOB NOT NULL,
+    payer       BLOB NOT NULL,
+    label       TEXT NOT NULL,
+    identity_id BLOB NOT NULL,
+    address     BLOB NOT NULL,
+    PRIMARY KEY (wallet_id, payer, label)
+)";
+
+const STAGED_TABLE: &str = "CREATE TABLE shielded_tip_staged_recipients (
+    wallet_id     BLOB    NOT NULL,
+    account_index INTEGER NOT NULL,
+    activity_id   BLOB    NOT NULL,
+    payer         BLOB    NOT NULL,
+    label         TEXT    NOT NULL,
+    identity_id   BLOB    NOT NULL,
+    address       BLOB    NOT NULL,
+    PRIMARY KEY (wallet_id, account_index, activity_id)
+)";
+
+/// Create the tables, or replace them when they have the layout of an
+/// unreleased build (keyed by wallet and label only, staged rows not tied to a
+/// record). That layout never shipped, so its rows are dropped, not migrated.
 pub(super) fn create_table(conn: &Connection) -> rusqlite::Result<()> {
+    for (table, ddl, required) in [
+        ("shielded_tip_recipients", CONFIRMED_TABLE, "payer"),
+        (
+            "shielded_tip_staged_recipients",
+            STAGED_TABLE,
+            "activity_id",
+        ),
+    ] {
+        let columns = conn
+            .prepare(&format!("PRAGMA table_info({table})"))?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !columns.is_empty() && !columns.iter().any(|column| column == required) {
+            conn.execute(&format!("DROP TABLE {table}"), [])?;
+        }
+        conn.execute(
+            &ddl.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1),
+            [],
+        )?;
+    }
     conn.execute(
-        "CREATE TABLE IF NOT EXISTS shielded_tip_recipients (
-            wallet_id   BLOB NOT NULL,
-            label       TEXT NOT NULL,
-            identity_id BLOB NOT NULL,
-            address     BLOB NOT NULL,
-            PRIMARY KEY (wallet_id, label)
-        )",
-        [],
-    )?;
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS shielded_tip_staged_recipients (
-            wallet_id   BLOB NOT NULL,
-            label       TEXT NOT NULL,
-            identity_id BLOB NOT NULL,
-            address     BLOB NOT NULL,
-            PRIMARY KEY (wallet_id, label)
-        )",
+        "CREATE INDEX IF NOT EXISTS shielded_tip_staged_by_name \
+         ON shielded_tip_staged_recipients (wallet_id, payer, label)",
         [],
     )?;
     Ok(())
@@ -52,95 +106,136 @@ pub(super) fn create_table(conn: &Connection) -> rusqlite::Result<()> {
 pub(super) fn confirmed(
     conn: &Connection,
     wallet_id: WalletId,
-    label: &str,
-) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>)>> {
-    read(conn, "shielded_tip_recipients", wallet_id, label)
-}
-
-/// The stored identity id and address staged for `label` from `wallet_id`
-/// by a send that has not reported its outcome, as the row holds them.
-pub(super) fn staged(
-    conn: &Connection,
-    wallet_id: WalletId,
-    label: &str,
-) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>)>> {
-    read(conn, "shielded_tip_staged_recipients", wallet_id, label)
-}
-
-fn read(
-    conn: &Connection,
-    table: &str,
-    wallet_id: WalletId,
+    payer: &[u8],
     label: &str,
 ) -> rusqlite::Result<Option<(Vec<u8>, Vec<u8>)>> {
     conn.query_row(
-        &format!("SELECT identity_id, address FROM {table} WHERE wallet_id = ?1 AND label = ?2"),
-        params![wallet_id.as_slice(), label],
+        "SELECT identity_id, address FROM shielded_tip_recipients \
+         WHERE wallet_id = ?1 AND payer = ?2 AND label = ?3",
+        params![wallet_id.as_slice(), payer, label],
         |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?)),
     )
     .optional()
 }
 
-fn write(
+/// Every recipient staged for `label` from `wallet_id` by `payer`, oldest
+/// first, each with whether its transfer's record is still on file.
+pub(super) fn staged(
     conn: &Connection,
-    table: &str,
     wallet_id: WalletId,
+    payer: &[u8],
     label: &str,
-    recipient: &ConfirmedTipRecipient,
+) -> rusqlite::Result<Vec<StagedRow>> {
+    conn.prepare(
+        "SELECT s.identity_id, s.address, EXISTS (SELECT 1 FROM shielded_pending_spends p \
+           WHERE p.wallet_id = s.wallet_id AND p.account_index = s.account_index \
+           AND p.activity_id = s.activity_id) \
+         FROM shielded_tip_staged_recipients s \
+         WHERE s.wallet_id = ?1 AND s.payer = ?2 AND s.label = ?3 ORDER BY s.rowid",
+    )?
+    .query_map(params![wallet_id.as_slice(), payer, label], |row| {
+        Ok(StagedRow {
+            identity_id: row.get(0)?,
+            address: row.get(1)?,
+            record_on_file: row.get(2)?,
+        })
+    })?
+    .collect()
+}
+
+/// Stage `tip` for the spend `activity_id` of `id`, inside the transaction
+/// that saves the spend's record.
+pub(super) fn stage(
+    tx: &Transaction<'_>,
+    id: SubwalletId,
+    activity_id: &[u8; 32],
+    tip: &TipStage,
 ) -> rusqlite::Result<()> {
-    conn.execute(
-        &format!(
-            "INSERT OR REPLACE INTO {table} (wallet_id, label, identity_id, address) \
-             VALUES (?1, ?2, ?3, ?4)"
-        ),
+    tx.execute(
+        "INSERT OR REPLACE INTO shielded_tip_staged_recipients \
+         (wallet_id, account_index, activity_id, payer, label, identity_id, address) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
-            wallet_id.as_slice(),
-            label,
-            recipient.0.as_slice(),
-            recipient.1.as_slice()
+            id.wallet_id.as_slice(),
+            id.account_index,
+            activity_id.as_slice(),
+            tip.payer.as_slice(),
+            tip.label,
+            tip.recipient.0.as_slice(),
+            tip.recipient.1.as_slice(),
         ],
     )?;
     Ok(())
 }
 
-/// Stage `recipient` for `label` from `wallet_id`, replacing an earlier
-/// staged one: a send to it has not reported its outcome.
-pub(super) fn stage(
-    conn: &Connection,
-    wallet_id: WalletId,
-    label: &str,
-    recipient: &ConfirmedTipRecipient,
+/// Decide the recipient staged for the spend `activity_id` of `id`, inside the
+/// transaction that deletes the spend's record: an executed spend confirms it
+/// and drops every staged row of its name and payer; a spend that cannot
+/// execute drops its own staged row. A spend with no staged row is no tip.
+pub(super) fn settle_spend(
+    tx: &Transaction<'_>,
+    id: SubwalletId,
+    activity_id: &[u8; 32],
+    executed: bool,
 ) -> rusqlite::Result<()> {
-    write(
-        conn,
-        "shielded_tip_staged_recipients",
-        wallet_id,
-        label,
-        recipient,
-    )
-}
-
-/// Drop the recipient staged for `label` from `wallet_id`, if any.
-pub(super) fn unstage(conn: &Connection, wallet_id: WalletId, label: &str) -> rusqlite::Result<()> {
-    conn.execute(
-        "DELETE FROM shielded_tip_staged_recipients WHERE wallet_id = ?1 AND label = ?2",
-        params![wallet_id.as_slice(), label],
-    )?;
+    let spend = params![
+        id.wallet_id.as_slice(),
+        id.account_index,
+        activity_id.as_slice()
+    ];
+    if executed {
+        tx.execute(
+            "INSERT OR REPLACE INTO shielded_tip_recipients \
+             (wallet_id, payer, label, identity_id, address) \
+             SELECT wallet_id, payer, label, identity_id, address \
+             FROM shielded_tip_staged_recipients \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+            spend,
+        )?;
+        tx.execute(
+            "DELETE FROM shielded_tip_staged_recipients \
+             WHERE (wallet_id, payer, label) IN (SELECT wallet_id, payer, label \
+               FROM shielded_tip_staged_recipients \
+               WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3)",
+            spend,
+        )?;
+    } else {
+        tx.execute(
+            "DELETE FROM shielded_tip_staged_recipients \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND activity_id = ?3",
+            spend,
+        )?;
+    }
     Ok(())
 }
 
-/// Keep `recipient` as the one confirmed for `label` from `wallet_id`,
-/// replacing an earlier one, and drop the name's staged recipient, in one
+/// Keep `recipient` as the one confirmed for `label` from `wallet_id` by
+/// `payer`, replacing an earlier one, and drop the name's staged rows, in one
 /// transaction.
 pub(super) fn confirm(
     conn: &mut Connection,
     wallet_id: WalletId,
+    payer: &[u8],
     label: &str,
     recipient: &ConfirmedTipRecipient,
 ) -> rusqlite::Result<()> {
     let tx = conn.transaction()?;
-    write(&tx, "shielded_tip_recipients", wallet_id, label, recipient)?;
-    unstage(&tx, wallet_id, label)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO shielded_tip_recipients \
+         (wallet_id, payer, label, identity_id, address) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            wallet_id.as_slice(),
+            payer,
+            label,
+            recipient.0.as_slice(),
+            recipient.1.as_slice()
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM shielded_tip_staged_recipients \
+         WHERE wallet_id = ?1 AND payer = ?2 AND label = ?3",
+        params![wallet_id.as_slice(), payer, label],
+    )?;
     tx.commit()
 }
 

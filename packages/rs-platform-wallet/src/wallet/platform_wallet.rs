@@ -35,6 +35,8 @@ use super::shielded::note_selection::ensure_positive_amount;
 #[cfg(feature = "shielded")]
 use super::shielded::operations::shield_fee_reserve_credits;
 #[cfg(feature = "shielded")]
+use super::shielded::store::TipStage;
+#[cfg(feature = "shielded")]
 use crate::BlockTime;
 // Phase 4d.3 deleted the `ShieldedWallet` wrapper; per-account
 // keysets now live in `self.shielded_keys` directly. Spend
@@ -2523,6 +2525,7 @@ impl PlatformWallet {
             prover,
             expected_plan,
             || async { Ok(()) },
+            None,
         )
         .await
     }
@@ -2535,7 +2538,8 @@ impl PlatformWallet {
     /// before it records anything. `once_claimed` runs right after the
     /// transfer's notes are reserved and before anything is built or sent
     /// (`operations::transfer_once_claimed`): an `Err` from it releases the
-    /// notes and is returned, with nothing sent.
+    /// notes and is returned, with nothing sent. `tip`, for a tip, is staged
+    /// with the transfer's saved record.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn shielded_transfer_once_claimed<P, C, CFut>(
@@ -2549,6 +2553,7 @@ impl PlatformWallet {
         prover: P,
         expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
+        tip: Option<&TipStage>,
     ) -> Result<(), PlatformWalletError>
     where
         P: OrchardProver,
@@ -2579,6 +2584,7 @@ impl PlatformWallet {
             &prover,
             expected_plan,
             once_claimed,
+            tip,
         )
         .await
     }
