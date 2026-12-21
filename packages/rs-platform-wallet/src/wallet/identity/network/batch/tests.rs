@@ -351,13 +351,15 @@ impl Answers {
         attempt: &RawStateTransition,
         answer: WaitForStateTransitionResultResponseV1,
     ) -> &Self {
+        // A batch intent's wait from protocol version 16: version 1, asking for the state
+        // before the block
         let request = WaitForStateTransitionResultRequest {
             version: Some(WaitRequestVersion::V1(
                 WaitForStateTransitionResultRequestV1 {
                     state_transition_hash: attempt.id().to_vec(),
                     prove: true,
                     request_user_balance: false,
-                    prove_state_before_block: false,
+                    prove_state_before_block: true,
                 },
             )),
         };
